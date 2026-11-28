@@ -9,6 +9,7 @@ from balatro_horizons.evidence import compatibility
 from balatro_horizons.evidence.execution_identity import execution_manifest
 from balatro_horizons.evidence.identity_migrations import (
     MODEL_TABLE_UPGRADES,
+    NAMED_TERMINAL_UPGRADES,
     NATIVE_GATE_SOURCE,
     NATIVE_GATE_UPGRADES,
 )
@@ -18,8 +19,9 @@ from balatro_horizons.storage.journal import digest
 
 DEPLOYED = "68fe9fa25844eb23836292ab89de0cb594d4a1f2"
 GATE_TARGET = "7d0165c5f2b8fb78652e8c199b93ee7e50c454bd"
-# The model-table group composes with this one; runs at 68fe9fa now restore at its target.
-APPROVED_TARGET = "640a198a4ca3ce210c03377bfe92b1a256d1ba07"
+# The model-table and named-terminal groups compose with this one: runs at 68fe9fa now
+# restore at the target that carries both the model tables and the named terminals.
+APPROVED_TARGET = "9b7ff86055178641166d029658580402957dd357"
 PREFIX = "src/balatro_horizons/"
 
 
@@ -49,8 +51,9 @@ def test_native_gate_rule_is_the_only_execution_delta(deployed, approved_target,
     assert changed == NATIVE_GATE_UPGRADES
     assert native_component_manifest(deployed) == native_component_manifest(gate)
     tables = {PREFIX + path: target for path, (_, target) in MODEL_TABLE_UPGRADES.items()}
-    assert execution_manifest(deployed, historical=True) == {**after, **tables}
-    assert execution_manifest(approved_target) == {**after, **tables}
+    terminals = {PREFIX + path: target for path, (_, target) in NAMED_TERMINAL_UPGRADES.items()}
+    assert execution_manifest(deployed, historical=True) == {**after, **tables, **terminals}
+    assert execution_manifest(approved_target) == {**after, **tables, **terminals}
     protocol = {"implementation_hash": NATIVE_GATE_SOURCE}
     original = deepcopy(protocol)
     receipt = compatibility.prepare_compatibility({NATIVE_GATE_SOURCE}, protocol, game_kind=game_kind)
