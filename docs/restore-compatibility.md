@@ -269,6 +269,20 @@ edits three execution modules, `harness/runtime_diagnostics.py`,
 everything else a run executes are unchanged, and the native manifest is
 byte-identical.
 
+The group applies to every provider, like the model-table group, from exactly three
+sources: the certified `68fe9fa` (full fingerprint `a0f8e2cc…`, which also takes the
+native-gate and model-table groups), main at `6b95c0c` (`e9b5120a…`, which also takes
+the model-table group) and main at `239953f` (`4f4c2826…`, which takes this group
+only). Old and accepted whole-module ASTs are pinned, with the reviewed target at
+`9b7ff86`. A run has been recorded at the certified `68fe9fa`, so it is this
+migration's consumer. Unlisted fingerprints, reverts, missing modules and further
+edits refuse with `RESTORE_SOURCE_INCOMPATIBLE`. The model-table group's refused model
+still refuses at `68fe9fa` and `6b95c0c` with `RESTORE_MODEL_REQUEST_CHANGED`. The
+receipt, operator consent, release/environment and single-replay gates still apply.
+
+The listed fingerprints are computed over LF source. A run recorded from a CRLF
+working tree has a different fingerprint, which is not listed, so it is refused.
+
 ## Receipt, branch scope and trust
 
 The private receipt binds historical Git commits, original protocol hash, game
