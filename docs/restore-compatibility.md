@@ -257,6 +257,18 @@ continuation refuse such a run with `RESTORE_MODEL_REQUEST_CHANGED` before any
 provider call; execution rechecks the frozen model against its receipt. Runs on
 every previously declared model, and baselines, restore exactly as before.
 
+### Named unexpected terminals
+
+A run, restored or not, that fails with an unclassified exception now ends as
+`INFRASTRUCTURE_FAILURE` with the reason `HARNESS_UNEXPECTED_ERROR`, not the
+exception's class name. A failure before play keeps its raised message as the reason
+only when the whole message is a code (`[A-Z][A-Z0-9_]{0,79}`). Any other message
+ends the same way, and its class is written to the private failure diagnostic. This
+edits three execution modules, `harness/runtime_diagnostics.py`,
+`harness/terminals.py` and `service_execution.py`. Outcomes, named reasons and
+everything else a run executes are unchanged, and the native manifest is
+byte-identical.
+
 ## Receipt, branch scope and trust
 
 The private receipt binds historical Git commits, original protocol hash, game
