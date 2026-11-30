@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Observation, Action, Card } from "./api";
+import type { Observation, Action, Card } from "./api/client";
 import { cardLabel, cardClasses } from "./cardPresentation";
 import { CardName, CardModifiers } from "./CardModifiers";
 import { ModifierLegend } from "./ModifierLegend";

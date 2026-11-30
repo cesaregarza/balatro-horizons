@@ -234,18 +234,6 @@ header > span {
   align-items: center;
   gap: 15px;
 }
-.hero {
-  padding: 8px 0 28px;
-}
-.hero h1 {
-  font-size: 48px;
-  line-height: 1.12;
-  margin-bottom: 20px;
-}
-.hero p:not(.eyebrow) {
-  font-size: 14px;
-  line-height: 1.8;
-}
 .eyebrow {
   font-size: 10px;
   letter-spacing: 2px;
@@ -830,9 +818,6 @@ footer {
   .split {
     grid-template-columns: 1fr;
   }
-  .hero h1 {
-    font-size: 40px;
-  }
 }
 @media (max-width: 700px) {
   .shell {
@@ -868,9 +853,6 @@ footer {
   header {
     margin-bottom: 25px;
   }
-  .hero h1 {
-    font-size: 36px;
-  }
   .panel {
     padding: 20px;
   }
@@ -893,9 +875,6 @@ footer {
   }
   .cards {
     gap: 10px;
-  }
-  .desktop {
-    display: none;
   }
   .review-footer button {
     flex: 1;

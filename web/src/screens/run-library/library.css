@@ -21,8 +21,6 @@
 .episode-card p { margin: .45rem 0; }
 .episode-card small { color: var(--muted, #aebbc8); }
 .compare-pick { display: flex; align-items: center; gap: .3rem; white-space: nowrap; }
-.episode-children { margin: .7rem 0; padding: .6rem; border-left: 2px solid var(--accent, #ebc773); }
-.episode-children p { margin: .35rem 0; }
 .continuation-label { display: block; margin-top: .35rem; }
 .episode-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .8rem; }
 .library-pagination { display: flex; align-items: center; justify-content: center; gap: 1rem; margin: 1rem; }

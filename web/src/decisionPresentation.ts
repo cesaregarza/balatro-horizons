@@ -1,4 +1,4 @@
-import type { DecisionRow } from "./api";
+import type { DecisionRow } from "./api/client";
 import { cardLabel } from "./cardPresentation";
 import descriptors from "../../src/balatro_horizons/review/action_descriptors.json" with { type: "json" };
 
