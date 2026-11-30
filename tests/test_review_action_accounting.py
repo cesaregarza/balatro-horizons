@@ -3,7 +3,6 @@
 import json
 
 import pytest
-import test_campaign_budget
 from fastapi.testclient import TestClient
 
 from balatro_horizons.api import create_app
@@ -16,8 +15,6 @@ from balatro_horizons.review.export import export_response
 from balatro_horizons.review.service import ReviewService
 from balatro_horizons.service import RunService
 from balatro_horizons.workbench.branches import prepare_branch
-
-harness = test_campaign_budget.harness
 
 
 def branch(store, config, parent, decision):

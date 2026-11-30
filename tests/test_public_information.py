@@ -5,6 +5,7 @@ from copy import deepcopy
 
 import httpx
 import pytest
+from runner_support import episode_spending
 from test_boundary import project
 from test_provider_continuations import model
 
@@ -20,7 +21,6 @@ from balatro_horizons.harness.context.build import decision_context
 from balatro_horizons.harness.contract import Operation
 from balatro_horizons.harness.helpers import helper
 from balatro_horizons.harness.loop import Runner
-from balatro_horizons.harness.money import Spending
 from balatro_horizons.harness.transport import DirectProvider
 from balatro_horizons.observations.deltas import last_action
 from balatro_horizons.observations.projection import HandleIssuer
@@ -268,10 +268,7 @@ def test_last_action_preserves_departed_labels_without_promoting_agent_claims(st
         config,
         FakeGame(),
         ClaimingPolicy("heuristic"),
-        Spending.episode_only(
-            store.root / "private_runs" / "test-spending.json",
-            config.budgets.max_episode_cost_usd or 1,
-        ),
+        episode_spending(store, config),
     ).run()
     observations = [
         Observation.model_validate(e["payload"])

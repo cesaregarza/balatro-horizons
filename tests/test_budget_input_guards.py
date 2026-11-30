@@ -3,14 +3,12 @@
 from unittest.mock import Mock
 
 import pytest
-import test_campaign_budget
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from balatro_horizons.api import create_app
 from balatro_horizons.api.models import BudgetContinuationInput
 
-harness = test_campaign_budget.harness
 HEAD = "a" * 64
 
 

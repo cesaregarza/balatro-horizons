@@ -14,11 +14,6 @@ NEVER = 10**9
 HOUR = 3600
 
 
-@pytest.fixture
-def cloud(tmp_path):
-    return Cloud(tmp_path / "cloud")
-
-
 def lost_create(cloud, lag=3):
     """Create is accepted, the response is lost, and listings and the action log lag."""
     cloud.provider.partial_create = True

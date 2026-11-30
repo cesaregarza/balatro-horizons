@@ -19,11 +19,6 @@ NEVER = 10**9
 HOUR = 3600
 
 
-@pytest.fixture
-def cloud(tmp_path):
-    return Cloud(tmp_path / "cloud")
-
-
 def unseen_create(cloud):
     """Crash right after the provider accepts the create; nothing reveals the Droplet."""
     cloud.provider.listing_lag = NEVER

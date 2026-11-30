@@ -16,11 +16,6 @@ from balatro_horizons.cloud.fake import SimulatedCrash
 from balatro_horizons.cloud.ledger import Ledger
 
 
-@pytest.fixture
-def cloud(tmp_path):
-    return Cloud(tmp_path / "cloud")
-
-
 def reserved_remaining(cloud):
     runs = Ledger(cloud.root).runs()
     spent = sum(r.settled_usd if r.state == "torn_down" else r.reserved_usd for r in runs)

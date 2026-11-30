@@ -3,14 +3,11 @@
 import json
 
 import pytest
-import test_campaign_budget
 from test_restore_unfinished import finish, interrupted, request_for
 
 from balatro_horizons import service as service_module
 from balatro_horizons.service_restore import restore_preview, start_restore
 from balatro_horizons.workbench.budget_ledger import validate_spending_entries
-
-harness = test_campaign_budget.harness
 
 
 def terminal_game(monkeypatch, outcome):

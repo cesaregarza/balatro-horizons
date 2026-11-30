@@ -3,7 +3,6 @@
 import json
 
 import pytest
-import test_campaign_budget
 from fastapi.testclient import TestClient
 from test_budget_continuation import stopped
 from test_restore_unfinished import finish, interrupted, request_for
@@ -13,8 +12,6 @@ from balatro_horizons.evidence.certification import read_checkpoint
 from balatro_horizons.service_restore import restore_preview, start_restore
 from balatro_horizons.workbench import budget_continuation
 from balatro_horizons.workbench.budget_continuation import budget_preview
-
-harness = test_campaign_budget.harness
 
 
 def test_preview_is_read_only_and_adds_ten_to_accounted_spend(harness):

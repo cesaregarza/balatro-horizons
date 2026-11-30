@@ -11,7 +11,7 @@ import stat
 from datetime import timedelta
 
 import pytest
-from cloud_support import RESULTS, Cloud, worker_status
+from cloud_support import RESULTS, worker_status
 
 from balatro_horizons.cloud.ledger import Ledger
 from balatro_horizons.cloud.status import status_report
@@ -20,11 +20,6 @@ RESULTS_BYTES = 1 << 20
 # The results a worker writes when play fails after two committed moves.
 FAILED_RESULTS = RESULTS | {"outcome": None, "actions": 2}
 REFUSED = "move refused: bh_action discard: BUSY"
-
-
-@pytest.fixture
-def cloud(tmp_path):
-    return Cloud(tmp_path / "cloud")
 
 
 def running(cloud):

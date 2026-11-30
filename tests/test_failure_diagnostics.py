@@ -1,6 +1,7 @@
 import json
 
 import pytest
+from runner_support import episode_spending
 
 from balatro_horizons.evaluation.reports import episode_export
 from balatro_horizons.game.fake import FakeGame
@@ -28,10 +29,7 @@ def test_error_code_and_private_stack_without_secret_text(store, config, known):
         config,
         FakeGame(),
         FailingPolicy("heuristic"),
-        Spending.episode_only(
-            store.root / "private_runs" / "test-spending.json",
-            config.budgets.max_episode_cost_usd or 1,
-        ),
+        episode_spending(store, config),
     ).run()
     assert result["reason"] == ("LOCAL_CONTEXT_LIMIT" if known else "HARNESS_UNEXPECTED_ERROR")
     eid = result["episode_id"]

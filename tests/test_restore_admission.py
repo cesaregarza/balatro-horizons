@@ -3,7 +3,6 @@
 import json
 
 import pytest
-import test_campaign_budget
 from fastapi.testclient import TestClient
 from test_restore_boundaries import unfinished
 from test_restore_unfinished import interrupted, request_for
@@ -13,8 +12,6 @@ from balatro_horizons.evidence.certification import read_checkpoint
 from balatro_horizons.harness.terminals import INCOMPLETE_TERMINAL_REASON
 from balatro_horizons.service_restore import restore_preview, start_restore
 from balatro_horizons.storage.journal import atomic_json
-
-harness = test_campaign_budget.harness
 
 
 def test_unjournaled_reservation_is_not_refunded(harness):

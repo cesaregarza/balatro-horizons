@@ -7,7 +7,6 @@ Windows session, the native lock and the game itself are synthetic.
 from unittest.mock import Mock
 
 import pytest
-import test_campaign_budget
 from fastapi.testclient import TestClient
 from recovery_support import replay_run
 
@@ -20,8 +19,7 @@ from balatro_horizons.game.contract import NativeFailure
 from balatro_horizons.run_configuration import require_native_selection
 from balatro_horizons.storage.journal import atomic_json, digest
 
-harness = test_campaign_budget.harness
-__all__ = ["harness", "replay_run"]
+__all__ = ["replay_run"]
 
 LOCK = {"fixture": "native-shaped-synthetic-only"}
 CERTIFIED = ("RED", "GOLD")

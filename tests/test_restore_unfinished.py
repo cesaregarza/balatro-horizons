@@ -4,7 +4,6 @@ import json
 from copy import deepcopy
 
 import pytest
-import test_campaign_budget
 from fastapi.testclient import TestClient
 
 from balatro_horizons.api import create_app
@@ -16,8 +15,6 @@ from balatro_horizons.review.operator_status import OperatorStatus
 from balatro_horizons.service_restore import restore_preview, start_restore
 from balatro_horizons.storage.journal import atomic_json
 from balatro_horizons.workbench.restoration import prepare_restore
-
-harness = test_campaign_budget.harness
 
 
 def interrupted(h):

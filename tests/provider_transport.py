@@ -6,6 +6,7 @@ from copy import deepcopy
 import httpx
 
 from balatro_horizons.harness.baselines import Baseline
+from balatro_horizons.harness.transport import DirectProvider
 
 
 def output_text(item):
@@ -63,6 +64,13 @@ def with_input_count(receive):
         return response
 
     return wrapped
+
+
+def counted_provider(model, limits, receive):
+    """A provider whose HTTP calls go to `receive`, with token counting answered locally."""
+    return DirectProvider(
+        model, limits, client=httpx.Client(transport=httpx.MockTransport(with_input_count(receive)))
+    )
 
 
 def stream_response(message, provider):

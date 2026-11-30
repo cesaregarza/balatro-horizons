@@ -1,7 +1,6 @@
 from types import SimpleNamespace
 
 import pytest
-import test_campaign_budget
 from test_budget_continuation import certify, stopped
 
 from balatro_horizons.evidence import continuation_probe as probe
@@ -14,8 +13,6 @@ from balatro_horizons.evidence.certification import (
 from balatro_horizons.evidence.continuation_probe import verify_continuation_probe
 from balatro_horizons.game.contract import NativeFailure
 from balatro_horizons.game.fake import FakeGame
-
-harness = test_campaign_budget.harness
 
 
 class _Store:

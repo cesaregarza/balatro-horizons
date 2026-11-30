@@ -4,7 +4,6 @@ import json
 from copy import deepcopy
 
 import pytest
-import test_campaign_budget
 from fastapi.testclient import TestClient
 
 from balatro_horizons import service as service_module
@@ -25,7 +24,6 @@ from balatro_horizons.review.export import export_response
 from balatro_horizons.storage.journal import atomic_json
 from balatro_horizons.workbench.budget_continuation import prepare_budget_continuation
 
-harness = test_campaign_budget.harness
 STOP_CAP_USD = 0.019
 
 
