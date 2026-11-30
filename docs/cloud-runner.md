@@ -71,10 +71,8 @@ unknown field, with `CLOUD_ACCESS_INVALID`.
    tears the run down on the first reason that applies. See
    [Progress and the heartbeat](#progress-and-the-heartbeat).
 7. **Results.** Once a read finds the game finished, or finds that play failed, the
-   controller copies the results back, then tears the run down in the same tick:
-   as `succeeded` for a finished game, or as `worker_failed:play` for a failed
-   play. A failure in an earlier stage copies nothing. See
-   [The results copy](#the-results-copy).
+   controller copies the results back, then tears the run down in the same tick.
+   See [The results copy](#the-results-copy).
 8. **Tear down and settle.** Verified teardown settles the elapsed time against
    the infrastructure budget. The run record keeps the worker's latest report.
 
@@ -357,8 +355,7 @@ concurrency slot, shows a `CREATE_UNRESOLVED` alert, and refuses launches.
 Every teardown path holds it this way rather than tearing it down: the
 controller's tick, boot check and restart recovery, the reconciler's expiry and
 boot-timeout checks, `cancel` with or without `--allow-provider-calls`, the
-deadline, and the error path of the supervising loop. None of them settles the
-run on empty listings and no recorded IDs.
+deadline, and the error path of the supervising loop.
 
 The evidence standard is a sighting. The run is released only when its Droplet
 is found carrying both tags, and its deletion is verified as for any teardown.
@@ -383,11 +380,8 @@ startup, before each launch and on each reconciler pass, adopt and delete any
 owner-tagged Droplet whose run is no longer live.
 
 Clearing a create that the provider never shows is one of the open cases listed
-under [Cases that hold](#cases-that-hold). In this slice such a run holds launches
-and its reservation indefinitely, which is the intended fail-closed result.
-
-The action log is read newest first and only back that far, as described under
-[Reading the action log](#reading-the-action-log).
+under [Cases that hold](#cases-that-hold). Such a run holds launches and its
+reservation indefinitely, which is the intended fail-closed result.
 
 Listings are strict: a missing or wrongly typed `id`, `name`, `status`, `tags`,
 `created_at`, pagination link or `meta.total` makes the listing fail. It is never
@@ -495,12 +489,10 @@ with `TOO_MANY_PAGES`.
 
 The order check covers only the pages read, so it cannot rule out a newer match on
 a page the read never reached. A read that finishes without a match therefore
-proves nothing: teardown records it as `unknown`, never as proof that no destroy
-happened, and for an unresolved create it names nothing, which leaves the run
-`create_unresolved` with its reservation unless a listing finds the Droplet.
-
-The read fails closed. A read that fails clears nothing: teardown records it as
-`failed`, or `timed_out` when it ran out of time, and for an unresolved create it
+proves nothing: teardown records `unknown`, and for an unresolved create it names
+nothing, which leaves the run `create_unresolved` with its reservation unless a
+listing finds the Droplet. A read that fails clears nothing: teardown records
+`failed`, or `timed_out` when it ran out of time, and an unresolved create again
 names nothing. A read that stops early can only miss evidence, which leaves a run
 held; it can never clear one.
 
@@ -534,7 +526,7 @@ and the listing check that follow:
   acknowledgment.
 
 These still hold launches, and the run's reservation where there is one, until an
-operator path is designed in a later slice. Each needs an evidence-backed recovery
+operator path is designed. Each needs an evidence-backed recovery
 path, with no force-clear:
 
 - A create the provider never shows.
@@ -559,25 +551,23 @@ when it was found if that time is missing or unparseable.
 The dashboard's Cloud runs tab shows the same report. `bh cloud status` and
 `GET /api/cloud/status` call one function, so the alerts, refusals, budget and
 per-run costs cannot disagree. Each run reports `cost_usd`, the launch gate's own
-estimate (the settled amount once torn down, otherwise the larger of the
-reservation and the elapsed hours at the hourly price), next to `reserved_usd` and
-`settled_usd`, and `results_copy`, which is unset until a copy is tried. The report
-also carries `read_at`. The dashboard reads the ledger
-and the default settings file on every request, takes no lock and creates nothing,
-and answers `CLOUD_LEDGER_UNREADABLE` or `CLOUD_SETTINGS_INVALID` rather than an
-empty list. A ledger path of the wrong type, a directory that cannot be listed, a
+estimate ([Budget](#budget)), next to `reserved_usd`, `settled_usd` and
+`results_copy`, which is unset until a copy is tried. The report also carries
+`read_at`. A ledger path of the wrong type, a directory that cannot be listed, a
 run record with no history or a last transition that names another state, a
 `torn_down` record with no settled amount, a time without a zone and a negative or
-non-finite amount all count as unreadable, so `bh cloud status` now fails with an
-error on a damaged ledger instead of printing an empty report. It builds no provider client and reads no token. See the
-[dashboard](dashboard.md#cloud-runs) for the screen and its view-only serving mode.
+non-finite amount all count as unreadable (`CLOUD_LEDGER_UNREADABLE`), so
+`bh cloud status` fails with an error on a damaged ledger instead of printing an
+empty report. It builds no provider client and reads no token. See the
+[dashboard](dashboard.md#cloud-runs) for the screen, its read-per-request behavior,
+error codes and view-only serving mode.
 
 ## Budget
 
 Infrastructure spend is bounded separately from model spend. A launch is refused
 when its worst case, `max_run_hours × hourly_price_usd`, exceeds the remaining
-`infrastructure_budget_usd`. Live runs count at the larger of their reserved
-worst case and their elapsed cost; torn-down runs count at their settled cost.
+`infrastructure_budget_usd`. Live runs count at the larger of their reserved worst
+case and their elapsed hours at the hourly price; torn-down runs count at their settled cost.
 `max_concurrent_workers` is 1 until parallel runs arrive.
 
 ## Ledger

@@ -17,10 +17,9 @@ uv run bh evidence plan --resume-certification
 uv run bh evidence plan --connection-only
 ```
 
-The cold plan has 12 physical launches and 22 resets. Startup profile stability
-uses two launches; functional collection reuses the retained process; fresh
-process restoration uses nine launches; branch restoration uses one. Gameplay
-only uses one process and eight resets and does not certify restoration.
+The cold plan has 12 physical launches and 22 resets, the sums of the first four
+stage rows below. Functional collection reuses the retained process. The
+gameplay-only plan (last row) does not certify restoration.
 
 | Stage | Launches / resets | Evidence artifact |
 | --- | --- | --- |
@@ -31,9 +30,8 @@ only uses one process and eight resets and does not certify restoration.
 | gameplay collection only (alternative plan) | 1 / 8 | `native-gameplay-collection-*.json` |
 
 Collectors use `EvaluatorSession` ownership, public actions, fresh journals,
-handle issuers, and request IDs. Ambiguous execution retires a session; unknown
-status is infrastructure failure and is never silently retried. Resume only a
-named stage with matching prerequisites, and identify the episode when resuming
+handle issuers, and request IDs. Resume only a named stage with matching
+prerequisites, and identify the episode when resuming
 an action fixture using `bh evidence collect --from-stage "resumed functional
 collection" --episode-id EPISODE_ID`. A stage name selects the remaining suffix;
 it never turns missing prerequisite artifacts into completed evidence.
@@ -85,9 +83,7 @@ This three-pass certification is release evidence and remains separate from
 ordinary recovery: a branch replays its recorded prefix once, checks public and
 private state along the replay and at its target, then continues in that same
 game process before any provider call.
-Admission readiness is not a replay pass: the worker must still reach the
-saved boundary successfully before deciding anything new. Recovery requires
-the checkpoint's exact frozen implementation and protocol, or an explicit
+Recovery requires the checkpoint's exact frozen implementation and protocol, or an explicit
 run-level source-compatibility receipt as described below. Native evidence
 reuse alone does not migrate an older run across a harness-source change.
 The release collector's scripted branch is explicitly calibration-only and
@@ -106,8 +102,7 @@ code can change without re-certification or `bh evidence reuse`, because they do
 not change the game and code review covers them. A certificate without a native
 implementation hash predates this split and still requires the full
 implementation fingerprint. Run preflight, game creation, `bh doctor`,
-`bh native diagnose` and recovery all apply this one check; recovery still also
-requires the checkpoint's frozen implementation, as described above.
+`bh native diagnose` and recovery all apply this one check.
 
 Filename classification alone cannot establish scope: the manifest's explicit
 runtime/source scope and fingerprint must be checked. Absent evidence is named as skipped, never counted
@@ -179,10 +174,10 @@ The adapter's single request-status query supplies the observed status.
 
 This collector uses the existing comparison functions but writes **no certificate
 records or pointers**. It does not change the ordinary or separate probe policy.
-Actual WSL socket expiry between repetitions is not exercised by this slice:
+Actual WSL socket expiry between repetitions is not exercised by this study:
 `actual_socket_expiry_tested` and `complete_issue42_acceptance` remain false.
 Mocked expiry tests establish ordering only, not native socket-loss evidence.
-The partial study cannot close #42, authorize a live branch, or certify a release.
+The partial study cannot close #42.
 
 The remaining row has its own nonexecuting plan, `bh evidence plan
 --session-expiry-only`, and command:
@@ -235,11 +230,9 @@ change either certificate-selection policy.
 ### Cost-stopped continuation probes
 
 A terminal budget boundary may have no recorded replay suffix. Ordinary budget
-continuation uses the same single-replay recovery path: it replays the recorded
-prefix once, checks public and private state through the target, and continues
-in that same game process before any provider call. `bh continue-budget
-EPISODE_ID --plan` reports zero verification launches and one separately funded
-continuation launch; it executes neither. The optional `--verify` diagnostic
+continuation uses the same single-replay recovery path described above. `bh
+continue-budget EPISODE_ID --plan` reports zero verification launches and one
+separately funded continuation launch; it executes neither. The optional `--verify` diagnostic
 can still run the separate `checkpoint_probe`, which compares the original
 private continuation hash in at least three fresh processes, applies the same
 validated public action each time, and compares the resulting hashes. Those

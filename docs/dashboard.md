@@ -61,16 +61,15 @@ command's own `--data-dir` still works and takes precedence.
 The Cloud runs tab shows the report `bh cloud status` prints, from the same
 function, so the page works out nothing itself. `GET /api/cloud/status` needs the
 operator token, reads the cloud records under the data directory and the default
-cloud settings file on every request, and keeps nothing between requests. It
-creates no directory and no lock file.
+cloud settings file on every request, and keeps nothing between requests. It takes
+no lock and creates no directory or lock file.
 
 The screen shows, from the top: each active alert with its message and the time it
 started; whether launches are allowed and every refusal code; the budget total,
 the remainder and the worst case per run; when the inventory was last read and
 whether that read was complete; and each run with its ID, state, creation time,
 original deadline, teardown reason, cost, reservation and settled amount. A run's
-cost is the launch gate's own estimate: the settled amount once it is torn down,
-otherwise the larger of its reservation and its elapsed hours at the hourly price.
+cost is the launch gate's own estimate ([Budget](cloud-runner.md#budget)).
 The costs add up to the budget total less the remainder. Times are absolute UTC.
 The server states when it read the records, and the screen refreshes every five
 seconds.
@@ -239,22 +238,13 @@ marks paused/interrupted updates beside the last recorded total. No costs are
 added to the blinded library or staged prospective review, and journals,
 budget enforcement, and decision-download schemas are unchanged.
 
-After WSL or service recreation, preview and then apply only the required Windows
-session variables from a connected WSL shell:
-
-```bash
-uv run bh review session
-uv run bh review session --apply
-```
-
-The apply step writes an owner-only registration without restarting the service;
-it rejects a busy native worker and never imports shell credentials, proxies, or
-the general environment. Reapply when the registered terminal/socket expires.
+After WSL or service recreation, register the Windows session as described in
+[Windows connection](game-interface.md#windows-connection) and reapply it when the
+registered terminal/socket expires.
 The operator-only `/api/operator/runtime` endpoint and `bh doctor` report safe
 registration status, not game readiness or certification. The run form checks
 this status and disables native launch until it is ready; synthetic runs remain
-available. Use **Refresh connection** after registering. Loopback plus an
-operator-configured Tailscale Serve endpoint remain the supported remote path.
+available. Use **Refresh connection** after registering.
 
 ## Review and continuation
 
@@ -280,18 +270,14 @@ files. Recorded model notes remain claims, separate from observed transitions.
 
 Opening a stopped run checks recovery eligibility read-only. Completed games do
 not advertise Restore; unavailable plans explain the next step with the technical
-code in a disclosure. Use **Decision Explorer → Restore run**, then explicitly
-authorize the continuation and any compatible-code update. Restore creates an
-unscored child through one checked replay; it never rewrites the parent or resets
-its funding. See [run recovery](run-recovery.md#restore-unfinished-runs) for
-eligibility, API fields, immutable provenance and named refusals.
+code in a disclosure. See [run recovery](run-recovery.md#restore-unfinished-runs)
+for the Restore run flow, eligibility, API fields, immutable provenance and named
+refusals.
 
 ### Explicit budget continuation
 
 New model runs offer **Current limits**, **$10 total** and red, confirmed
-**Uncapped**. For a cost-stopped standalone root, **Review cost override** offers
-**$10 more** (all-attempt spend plus $10) or confirmed Uncapped. These are per-run
-choices, never saved defaults or batch settings. Uncapped still has a finite
-reservation envelope (remaining provider calls × maximum per-call reservation),
-and must be confirmed again for Restore or every branch mode. See [funding controls](run-recovery.md#funding-controls)
-for exact accounting, effective bounds, preview eligibility, API and CLI consent.
+**Uncapped**; a cost-stopped standalone root offers **Review cost override**. These
+are per-run choices, never saved defaults or batch settings. See
+[funding controls](run-recovery.md#funding-controls) for the $10-more rule, accounting,
+Uncapped's reservation envelope and reconfirmation, preview eligibility, API and CLI consent.
