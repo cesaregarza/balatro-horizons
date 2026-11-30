@@ -198,6 +198,27 @@ MODEL_TABLE_REFUSED = frozenset({("anthropic", "claude-fable-5-2")})
 REFUSED_FROZEN_MODELS = dict.fromkeys(MODEL_TABLE_SOURCES, MODEL_TABLE_REFUSED)
 
 
+# Unclassified exceptions end with a named reason, and a failure before play keeps its
+# message only when the whole message is a code. Outcomes and the native manifest are
+# unchanged, so runs of every provider recorded at the certified 68fe9fa, at main
+# 6b95c0c or at main 239953f adopt it. Only those three exact sources are listed.
+NAMED_TERMINAL_SOURCES = (
+    *MODEL_TABLE_SOURCES,
+    "4f4c28265027af4225e653795aa66cb234b5c1b5934035da6fb4220fc93c235a",
+)
+NAMED_TERMINAL_UPGRADES = {
+    "harness/runtime_diagnostics.py": (
+        "c5723c6f33cb8365141843005fb441c0e2f59e7704ac0a4106adbef07d47821a",
+        "941c944e84d948b964ae3956f037c1abb0dfbed045324c7fdbf2a27ff1a3067a"),
+    "harness/terminals.py": (
+        "8acf91b8982bedc06b5094c7b8c856423509a4938b950a57a3e8e0f37a7a763c",
+        "bdbadd0a3997f39a6f86225bc337e98c9c65a3544d5f2a581a2426e24f0fd50b"),
+    "service_execution.py": (
+        "d63d133f8384e35fe42be656e898a4b0ab99e94203599484f1ab79d47fc420bc",
+        "b172b3610ed034f36d214702caf0326134efdc54ca1d71bcd44fc4b65a73b787"),
+}
+
+
 def refuses_frozen_model(source_hash, model):
     """Whether a run recorded at this source on this frozen model must not restore here."""
     if not isinstance(model, dict):
@@ -227,6 +248,8 @@ def upgrade_historical_manifest(manifest, source_hash, *, preserved_provider=Non
         groups.append(WORKSPACE_UPGRADES)
     if source_hash in MODEL_TABLE_SOURCES:
         groups.append(MODEL_TABLE_UPGRADES)
+    if source_hash in NAMED_TERMINAL_SOURCES:
+        groups.append(NAMED_TERMINAL_UPGRADES)
     for group in groups:
         for path, (previous, accepted) in group.items():
             name = prefix + path

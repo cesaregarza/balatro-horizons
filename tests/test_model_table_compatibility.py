@@ -16,6 +16,7 @@ from balatro_horizons.evidence.execution_identity import execution_manifest
 from balatro_horizons.evidence.identity_migrations import (
     MODEL_TABLE_SOURCES,
     MODEL_TABLE_UPGRADES,
+    NAMED_TERMINAL_UPGRADES,
     NATIVE_GATE_SOURCE,
     NATIVE_GATE_UPGRADES,
 )
@@ -25,7 +26,7 @@ from balatro_horizons.storage.journal import digest
 
 CERTIFIED = "68fe9fa25844eb23836292ab89de0cb594d4a1f2"
 MAIN = "6b95c0c18d262512829a9e0c6fb4e82bd46defcd"
-APPROVED_TARGET = "640a198a4ca3ce210c03377bfe92b1a256d1ba07"
+APPROVED_TARGET = "9b7ff86055178641166d029658580402957dd357"
 PREFIX = "src/balatro_horizons/"
 PROTOCOLS = {
     "anthropic": {"provider": "anthropic", "model": "claude-sonnet-5-5"},
@@ -73,7 +74,7 @@ def test_model_tables_are_the_only_execution_delta(deployed, approved_target, pr
     commit, sources = deployed
     source = fingerprint_sources(sources)
     before, after = execution_manifest(sources), execution_manifest(approved_target)
-    expected = dict(MODEL_TABLE_UPGRADES)
+    expected = {**MODEL_TABLE_UPGRADES, **NAMED_TERMINAL_UPGRADES}
     if source == NATIVE_GATE_SOURCE:
         expected.update(NATIVE_GATE_UPGRADES)
     assert changes(before, after) == expected
