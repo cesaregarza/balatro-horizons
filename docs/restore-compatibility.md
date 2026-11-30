@@ -4,8 +4,10 @@ Restore resolves each saved checkpoint/protocol source hash to immutable Git
 source, verifies the full historical fingerprint, and compares it with the
 current executor. Historical code is parsed as data, never imported or executed.
 Missing history, unmatched behavior changes, retired interfaces or missing frozen
-snapshots refuse admission. The current native release/environment gate and one
-checked replay still apply; a source comparison is not a native replay pass.
+snapshots refuse admission. Every group below that admits older source also still
+requires the `restore-source-v1` receipt, operator acceptance, the current native
+release/environment gate and one checked replay; a source comparison is not a
+native replay pass.
 
 ## Identity coverage
 
@@ -52,7 +54,7 @@ The named migrations are:
 - `harness/context/freeze.py`, `harness/decision.py`, `harness/runtime.py`:
   exact frozen-protocol compatibility guards, current executor binding,
   continuation-hash requirement and child receipt persistence.
-- `evidence/provenance.py`: fingerprint the newly introduced Restore policy.
+- `evidence/provenance.py`: fingerprint the Restore policy.
 - `evidence/recovery.py`: accept a separately validated source receipt and bind
   it to the checkpoint's game kind.
 - `harness/terminals.py`, `workbench/budget_ledger.py`,
@@ -119,14 +121,11 @@ New snapshots retain their pair. A separately confirmed budget extension still
 changes only the dollar allowance, not either snapshot's prefix or pair. Saved
 defaults and dashboard drafts do not supply continuation context.
 
-The existing `restore-source-v1` receipt, operator acceptance, release/environment
-admission and single checked replay are still required. Direct branching from an
-old-source root still refuses; an admitted Restore child can carry its proof into
-a branch. Tests compare immutable Git source, reject mutations on both sides and
-exercise legacy/new Restore, branch and budget children with mock providers.
-These are offline compatibility checks, not new native certification or evidence
-of model quality. `tools_v8.5` is now the only active interface; `tools_v8`, v7
-and previously incompatible sources are not admitted by this migration.
+Tests compare immutable Git source, reject mutations on both sides and exercise
+legacy/new Restore, branch and budget children with mock providers. These are
+offline compatibility checks, not new native certification or evidence of model
+quality. `tools_v8.5` is the only active interface; `tools_v8`, v7 and previously
+incompatible sources are not admitted by this migration.
 
 ### Claude provider addition
 
@@ -143,8 +142,7 @@ exact historical source and current target ASTs, and binds that scope to the
 original protocol at execution. It does not infer the provider from current
 dashboard settings, omit provider files, normalize current code, or admit
 unlisted historical sources. Mutation tests cover every changed target and the
-new module. Original prompts, models, efforts, prices, caps and source hashes stay
-frozen. Operator acceptance and one checked native replay remain separate gates.
+new module. Original prompts, models, efforts, prices, caps and source hashes stay frozen.
 
 Historical Anthropic runs refuse this migration: adaptive thinking and caching
 can change provider behavior, even with the same V8 game tools. They need their
@@ -164,14 +162,13 @@ not newly admit pre-Claude Anthropic runs.
 
 Both old and accepted whole-module AST hashes are pinned. Unknown historical
 fingerprints, missing modules, reverts and further target edits refuse admission.
-The original protocol and journals remain immutable, and the existing receipt,
-operator consent, release/environment and single-replay gates still apply.
+The original protocol and journals remain immutable.
 Workspace routing is backend authentication like the API key, not frozen
 model-facing configuration; the value is never written into the protocol.
 
 ### Validated deck and stake at freeze: no migration
 
-Freezing now refuses a deck or stake outside `run_options.json` with
+Freezing refuses a deck or stake outside `run_options.json` with
 `UNKNOWN_DECK` or `UNKNOWN_STAKE`, and new runs are refused the same way before
 an episode is created. This edits two execution modules,
 `harness/context/freeze.py` and `service.py`. The membership test and refusal
@@ -209,7 +206,7 @@ migration would have no consumer.
 
 ### Native run gate
 
-The run gate now binds a capability certificate to its native implementation
+The run gate binds a capability certificate to its native implementation
 hash, lock digest, deck/stake pair and passed status, and no longer to the
 whole-harness fingerprint. This edits one execution module,
 `evidence/provenance.py`, and changes nothing a run executes once admitted.
@@ -218,12 +215,11 @@ adopt it: the group pins that exact source and the old and accepted whole-module
 ASTs. The native manifest is byte-identical. A capability certificate is being
 produced at `68fe9fa`, so runs started under it are this migration's consumer.
 Unlisted fingerprints, reverts and further edits of the target module refuse with
-`RESTORE_SOURCE_INCOMPATIBLE`. The receipt, operator consent, release/environment
-and single-replay gates still apply.
+`RESTORE_SOURCE_INCOMPATIBLE`.
 
 ### Model tables and presets
 
-Each provider's model facts now live in one table keyed by model ID, which the
+Each provider's model facts live in one table keyed by model ID, which the
 settings rules, display names and the one provider-labelled preset list all read.
 `claude-fable-5-2`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra` and `gpt-6.1-sol`
 are declared. This edits five execution modules (`config.py`,
@@ -237,8 +233,7 @@ sources: the certified `68fe9fa` (full fingerprint `a0f8e2cc…`, which also tak
 native-gate group) and main at `6b95c0c` (`e9b5120a…`). Old and accepted
 whole-module ASTs are pinned, with the reviewed target at `640a198`. Unlisted
 fingerprints, reverts, missing modules and further edits refuse with
-`RESTORE_SOURCE_INCOMPATIBLE`; the receipt, operator consent, release/environment
-and single-replay gates still apply.
+`RESTORE_SOURCE_INCOMPATIBLE`.
 
 A run recorded at either source that named a newly declared model before it was
 declared keeps its frozen configuration. A setting the new rules refuse, such as a
@@ -259,7 +254,7 @@ every previously declared model, and baselines, restore exactly as before.
 
 ### Named unexpected terminals
 
-A run, restored or not, that fails with an unclassified exception now ends as
+A run, restored or not, that fails with an unclassified exception ends as
 `INFRASTRUCTURE_FAILURE` with the reason `HARNESS_UNEXPECTED_ERROR`, not the
 exception's class name. A failure before play keeps its raised message as the reason
 only when the whole message is a code (`[A-Z][A-Z0-9_]{0,79}`). Any other message
@@ -277,8 +272,7 @@ only). Old and accepted whole-module ASTs are pinned, with the reviewed target a
 `9b7ff86`. A run has been recorded at the certified `68fe9fa`, so it is this
 migration's consumer. Unlisted fingerprints, reverts, missing modules and further
 edits refuse with `RESTORE_SOURCE_INCOMPATIBLE`. The model-table group's refused model
-still refuses at `68fe9fa` and `6b95c0c` with `RESTORE_MODEL_REQUEST_CHANGED`. The
-receipt, operator consent, release/environment and single-replay gates still apply.
+still refuses at `68fe9fa` and `6b95c0c` with `RESTORE_MODEL_REQUEST_CHANGED`.
 
 The listed fingerprints are computed over LF source. A run recorded from a CRLF
 working tree has a different fingerprint, which is not listed, so it is refused.
