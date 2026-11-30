@@ -346,6 +346,11 @@ td {
   padding: 16px 8px;
   border-bottom: 1px solid #243246;
 }
+/* A value that must read as one piece stays on one line; a wider table scrolls in its wrapper. */
+td.nowrap,
+td .nowrap {
+  white-space: nowrap;
+}
 td code {
   color: #b9c8dc;
 }

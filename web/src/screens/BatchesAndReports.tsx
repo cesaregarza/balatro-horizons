@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { bootstrap, batchExport, batchReport, createBatch, createPanel, listBatches, listPanels, runBatch, saveSettings } from "../api/client";
 import { configureModel, effortDefault, modelCatalog, modelLabel } from "../modelSelection";
 import { download } from "../api/client";
@@ -30,7 +30,9 @@ export function BatchesAndReports({ viewOnly, config, setConfig, panels, setPane
 function outcomeCounts(counts: Record<string, number>) {
   const entries = Object.entries(counts);
   const total = entries.reduce((sum, [, count]) => sum + count, 0);
-  return entries.length ? `${total} (${entries.map(([outcome, count]) => `${outcome} ${count}`).join(", ")})` : "0";
+  if (!entries.length) return "0";
+  // A count never wraps away from its code: the cell wraps only after the total or between pairs.
+  return <>{total} ({entries.map(([outcome, count], index) => <Fragment key={outcome}>{index > 0 && ", "}<span className="nowrap">{outcome} {count}</span></Fragment>)})</>;
 }
 
 function BatchReport({ report }: any) {
@@ -38,7 +40,7 @@ function BatchReport({ report }: any) {
   return <section className="panel">
     <h2>{synthetic ? "Synthetic test outcomes" : "Autonomous outcomes"}</h2>
     {synthetic && <p className="notice">Application accounting test only. These are not native benchmark results.</p>}
-    <p>Valid outcomes include protocol failure, agent abort, and budget exhaustion; these count in the denominator as non-game endings, never as game losses. Other terminals leave the slot unresolved and appear under all-attempt terminals. Coverage includes unresolved slots.</p>
+    <p>Valid outcomes include protocol failure, agent abort, and budget exhaustion; these count in the denominator as non-game endings, never as game losses. A slot whose first attempt ends in infrastructure failure is tried once more, unless the batch stops or its budget runs out. A slot with no valid outcome is unresolved. The all-attempts column counts every finished attempt that was not a win or a game loss, including valid non-game endings and failures that were retried. Coverage includes unresolved slots.</p>
     <div className="table-wrap"><table>
       <thead><tr>
         <th>Agent</th><th>Wins / valid</th><th>Game losses</th><th>Non-game endings (valid slots)</th>
@@ -46,12 +48,12 @@ function BatchReport({ report }: any) {
       </tr></thead>
       <tbody>{Object.entries(report.agents).map(([agent, value]: any) => <tr key={agent}>
         <td>{agent}</td>
-        <td>{value.wins} / {value.valid}</td>
+        <td className="nowrap">{value.wins} / {value.valid}</td>
         <td>{value.game_losses}</td>
         <td>{outcomeCounts(value.non_game_endings)}</td>
         <td>{outcomeCounts(value.non_game_attempts)}</td>
-        <td>{value.valid} / {value.planned}</td>
-        <td>{value.missing_outcome_bounds?.map((x: number) => (x * 100).toFixed(1) + "%").join(" – ")}</td>
+        <td className="nowrap">{value.valid} / {value.planned}</td>
+        <td className="nowrap">{value.missing_outcome_bounds?.map((x: number) => (x * 100).toFixed(1) + "%").join(" – ")}</td>
         <td>${value.all_attempt_cost_usd.toFixed(4)}</td>
       </tr>)}</tbody>
     </table></div>
