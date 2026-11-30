@@ -5,7 +5,7 @@ from copy import deepcopy
 
 import httpx
 import pytest
-from provider_transport import with_input_count
+from provider_transport import counted_provider
 from pydantic import ValidationError
 from runner_support import episode_spending
 from test_boundary import project
@@ -339,11 +339,7 @@ def test_tools_inspect_calculate_correct_error_and_finish(store, monkeypatch, pr
             }
         return httpx.Response(200, json=response)
 
-    policy = DirectProvider(
-        config.models["luna"],
-        config.budgets,
-        client=httpx.Client(transport=httpx.MockTransport(with_input_count(receive))),
-    )
+    policy = counted_provider(config.models["luna"], config.budgets, receive)
     runner = Runner(store, config, game, policy, episode_spending(store, config))
     result = runner.run()
     assert result["outcome"] == "WIN" and result["evidence_kind"] == "SYNTHETIC_TEST"
@@ -389,11 +385,7 @@ def test_helper_budget_stops_repeated_inspection_without_advancing_game(store, m
             },
         )
 
-    policy = DirectProvider(
-        config.models["luna"],
-        config.budgets,
-        client=httpx.Client(transport=httpx.MockTransport(with_input_count(receive))),
-    )
+    policy = counted_provider(config.models["luna"], config.budgets, receive)
     result = Runner(store, config, game, policy, episode_spending(store, config)).run()
     assert result["reason"] == "AGENT_PROTOCOL_FAILURE"
     assert result["committed_actions"] == 0 and result["provider_calls"] == 4
@@ -464,11 +456,7 @@ def test_oversized_named_note_write_exhausts_helpers_then_allows_model_game_acti
             }
         return httpx.Response(200, json=response)
 
-    policy = DirectProvider(
-        config.models["luna"],
-        config.budgets,
-        client=httpx.Client(transport=httpx.MockTransport(with_input_count(receive))),
-    )
+    policy = counted_provider(config.models["luna"], config.budgets, receive)
     runner = Runner(store, config, game, policy, episode_spending(store, config))
     result = runner.run()
     assert result["reason"] == "AGENT_ABORT"

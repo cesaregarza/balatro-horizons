@@ -8,7 +8,6 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-import test_campaign_budget
 from test_boundary import project
 from test_transport_parity import configured
 
@@ -256,9 +255,6 @@ def test_frozen_pair_is_inside_the_cached_anthropic_system_block(config):
     assert block["cache_control"] == {"type": "ephemeral", "ttl": "5m"}
     assert block["text"].endswith("Run configuration: deck=PLASMA; stake=ORANGE.")
     assert "Run configuration:" not in json.dumps(body["messages"])
-
-
-harness = test_campaign_budget.harness
 
 
 @pytest.mark.parametrize("kind", ["deck", "stake"])

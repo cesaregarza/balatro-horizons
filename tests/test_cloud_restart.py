@@ -3,7 +3,6 @@
 import os
 
 import pytest
-from cloud_support import Cloud
 
 from balatro_horizons.cloud.fake import SimulatedCrash
 
@@ -13,11 +12,6 @@ from balatro_horizons.cloud.fake import SimulatedCrash
 LEDGER_WRITES = 10
 # A crash on this write loses the acknowledgment of a DELETE the provider carried out.
 ACKNOWLEDGMENT_WRITE = 8
-
-
-@pytest.fixture
-def cloud(tmp_path):
-    return Cloud(tmp_path / "cloud")
 
 
 def crash_on_write(cloud, monkeypatch, number):

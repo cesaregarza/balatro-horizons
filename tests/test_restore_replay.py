@@ -3,7 +3,6 @@
 from unittest.mock import Mock
 
 import pytest
-import test_campaign_budget
 from recovery_support import replay_run
 from test_restore_unfinished import request_for
 
@@ -12,7 +11,6 @@ from balatro_horizons.evidence import certification
 from balatro_horizons.game.contract import NativeFailure
 from balatro_horizons.storage.journal import atomic_json
 
-harness = test_campaign_budget.harness
 replay_run = replay_run
 
 

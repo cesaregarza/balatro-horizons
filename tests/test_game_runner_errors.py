@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from runner_support import episode_spending
 
 from balatro_horizons.evaluation.reports import episode_export
 from balatro_horizons.game.contract import GameSession, NativeFailure, NativeRejected
@@ -88,10 +89,7 @@ def test_rejected_lua_code_is_terminal_reason_and_envelope_is_private(store, con
         def apply_public_action(self, action, issuer, request_id=None):
             raise NativeRejected("X", name="NOT_ALLOWED")
 
-    spending = Spending.episode_only(
-        store.root / "private_runs" / "test-spending.json",
-        config.budgets.max_episode_cost_usd or 1,
-    )
+    spending = episode_spending(store, config)
     summary = Runner(store, config, Rejected(), Baseline("heuristic"), spending).run()
     assert summary["outcome"] == "INVALID_EVALUATION"
     assert summary["reason"] == "NATIVE_PUBLIC_LEGALITY_MISMATCH"
@@ -114,10 +112,7 @@ def test_upstream_invalid_blind_scores_agent_rejection_with_private_raw_message(
         config,
         Upstream(),
         Baseline("heuristic"),
-        Spending.episode_only(
-            store.root / "private_runs" / "test-spending.json",
-            config.budgets.max_episode_cost_usd or 1,
-        ),
+        episode_spending(store, config),
     ).run()
     assert summary["outcome"] == "INVALID_EVALUATION"
     assert summary["reason"] == "NATIVE_ACTION_REJECTED"
@@ -140,10 +135,7 @@ def test_arbitrary_uppercase_native_code_is_private_not_a_public_reason(store, c
         config,
         Secret(),
         Baseline("heuristic"),
-        Spending.episode_only(
-            store.root / "private_runs" / "test-spending.json",
-            config.budgets.max_episode_cost_usd or 1,
-        ),
+        episode_spending(store, config),
     ).run()
     assert summary["outcome"] == "INFRASTRUCTURE_FAILURE"
     assert summary["reason"] == "NATIVE_BRIDGE_FAILURE"
@@ -171,10 +163,7 @@ def test_malformed_rejected_ledger_status_scores_infrastructure(store, config):
         config,
         Malformed(),
         Baseline("heuristic"),
-        Spending.episode_only(
-            store.root / "private_runs" / "test-spending.json",
-            config.budgets.max_episode_cost_usd or 1,
-        ),
+        episode_spending(store, config),
     ).run()
     assert summary["outcome"] == "INFRASTRUCTURE_FAILURE"
     assert summary["reason"] == "RPC_ENDPOINT_FAILURE"
@@ -190,10 +179,7 @@ def test_infrastructure_lua_code_is_not_collapsed(store, config):
         config,
         Busy(),
         Baseline("heuristic"),
-        Spending.episode_only(
-            store.root / "private_runs" / "test-spending.json",
-            config.budgets.max_episode_cost_usd or 1,
-        ),
+        episode_spending(store, config),
     ).run()
     assert summary["outcome"] == "INFRASTRUCTURE_FAILURE"
     assert summary["reason"] == "BUSY"

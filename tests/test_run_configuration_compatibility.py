@@ -4,7 +4,6 @@ import json
 from copy import deepcopy
 
 import pytest
-import test_campaign_budget
 from test_budget_continuation import stopped
 from test_restore_unfinished import finish, interrupted, request_for
 
@@ -31,7 +30,6 @@ from balatro_horizons.service_restore import restore_preview, start_restore
 from balatro_horizons.storage.journal import digest
 from balatro_horizons.workbench.budget_continuation import budget_preview
 
-harness = test_campaign_budget.harness
 DEPLOYED = "9dcd8bf5878338e090dc3363f5dd9d8d7bbd3893"
 APPROVED_TARGET = "27d96f060be84dc77e1ca2d3900fb5887106463f"
 PREFIX = "src/balatro_horizons/"

@@ -2,12 +2,7 @@
 before a run is recorded. A refusal leaves no record, no pin and no Droplet."""
 
 import pytest
-from cloud_support import BUNDLE_BYTES, FINGERPRINT, FIREWALL_ID, OPERATOR_SOURCE, Cloud
-
-
-@pytest.fixture
-def cloud(tmp_path):
-    return Cloud(tmp_path / "cloud")
+from cloud_support import BUNDLE_BYTES, FINGERPRINT, FIREWALL_ID, OPERATOR_SOURCE
 
 
 def assert_refused(cloud, *reasons):

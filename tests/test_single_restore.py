@@ -4,7 +4,6 @@ import json
 from unittest.mock import Mock
 
 import pytest
-import test_campaign_budget
 from fastapi.testclient import TestClient
 from recovery_support import replay_run
 
@@ -15,7 +14,6 @@ from balatro_horizons.evidence import certification, recovery
 from balatro_horizons.game.session import NativeFailure
 from balatro_horizons.storage.journal import atomic_json
 
-harness = test_campaign_budget.harness
 replay_run = replay_run
 
 

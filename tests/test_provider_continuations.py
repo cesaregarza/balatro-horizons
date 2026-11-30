@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import httpx
 import pytest
-from provider_transport import output_text, with_input_count
+from provider_transport import counted_provider, output_text
 from runner_support import episode_spending
 from test_boundary import project
 from test_harness_tools import config_for
@@ -311,11 +311,7 @@ def test_provider_continuation_resets_after_committed_game_action(store, monkeyp
             },
         )
 
-    policy = DirectProvider(
-        config.models["luna"],
-        config.budgets,
-        client=httpx.Client(transport=httpx.MockTransport(with_input_count(receive))),
-    )
+    policy = counted_provider(config.models["luna"], config.budgets, receive)
     runner = Runner(store, config, FakeGame(), policy, episode_spending(store, config))
     result = runner.run()
     assert result["reason"] == "AGENT_ABORT"

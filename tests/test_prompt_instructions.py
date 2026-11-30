@@ -1,6 +1,7 @@
 import shutil
 
 import pytest
+from runner_support import episode_spending
 from test_boundary import project
 
 from balatro_horizons.cli import prompt_sync as sync_module
@@ -70,7 +71,6 @@ def test_new_run_rejects_unsynced_instructions_before_game_start(
     config, store, tmp_path, monkeypatch
 ):
     from balatro_horizons.harness.loop import Runner
-    from balatro_horizons.harness.money import Spending
     prompts = tmp_path / "source/configs/prompts"
     shutil.copytree(ROOT / "configs/prompts", prompts)
     monkeypatch.setattr("balatro_horizons.harness.context.freeze.ROOT", prompts.parents[1])
@@ -88,10 +88,7 @@ def test_new_run_rejects_unsynced_instructions_before_game_start(
             config,
             UnstartedGame(),
             Policy(),
-            Spending.episode_only(
-                store.root / "private_runs" / "test-spending.json",
-                config.budgets.max_episode_cost_usd or 1,
-            ),
+            episode_spending(store, config),
         ).run()
     assert store.list_episodes() == []
     sync_module.sync(prompts.parents[1], write=True)

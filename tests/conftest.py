@@ -1,5 +1,6 @@
 import httpx
 import pytest
+from test_campaign_budget import harness  # noqa: F401 - shared by the funding and Restore tests
 
 from balatro_horizons.config import Config
 from balatro_horizons.game.fake import FakeGame
@@ -30,6 +31,13 @@ def workbench_config():
 @pytest.fixture
 def store(tmp_path):
     return Store(tmp_path / "data")
+
+
+@pytest.fixture
+def cloud(tmp_path):
+    from cloud_support import Cloud
+
+    return Cloud(tmp_path / "cloud")
 
 
 @pytest.fixture

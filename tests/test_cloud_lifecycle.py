@@ -10,11 +10,6 @@ from balatro_horizons.cloud.fake import SimulatedCrash
 from balatro_horizons.cloud.settings import run_tag
 
 
-@pytest.fixture
-def cloud(tmp_path):
-    return Cloud(tmp_path / "cloud")
-
-
 def test_run_and_absolute_deadline_are_durable_before_the_create(cloud):
     cloud.provider.crash_at.add("before_create")
     with pytest.raises(SimulatedCrash):

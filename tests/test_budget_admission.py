@@ -6,12 +6,9 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from unittest.mock import Mock
 
 import pytest
-import test_campaign_budget
 from test_budget_continuation import certify, stopped
 
 from balatro_horizons import service as service_module
-
-harness = test_campaign_budget.harness
 
 
 def test_busy_worker_refuses_budget_admission_without_waiting(harness):

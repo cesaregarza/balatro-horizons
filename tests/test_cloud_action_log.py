@@ -16,11 +16,6 @@ from balatro_horizons.cloud.ledger import Ledger
 SKEW = timedelta(minutes=5)
 
 
-@pytest.fixture
-def cloud(tmp_path):
-    return Cloud(tmp_path / "cloud")
-
-
 def deleted_outside(cloud, status="completed", started=None, logged_id=None):
     """Delete the run's Droplet behind the controller's back; the log shows a destroy."""
     droplet_id = cloud.owned_ids("r1")[0]

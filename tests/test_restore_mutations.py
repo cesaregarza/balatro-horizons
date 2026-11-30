@@ -6,7 +6,6 @@ fail. This pins the tests' ability to catch the bug, not just their baseline pas
 """
 
 import pytest
-import test_campaign_budget
 import test_restore_compatibility as compatibility_checks
 import test_restore_identity as identity_checks
 import test_restore_refusals as refusal_checks
@@ -14,7 +13,6 @@ import test_restore_refusals as refusal_checks
 from balatro_horizons.evidence import compatibility
 from balatro_horizons.workbench import restoration, restore_ledger
 
-harness = test_campaign_budget.harness
 historical = compatibility_checks.historical
 DECISION_CHANGE = (
     "harness/decision.py", b"!= implementation_fingerprint()", b"== implementation_fingerprint()",
