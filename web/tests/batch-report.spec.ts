@@ -58,7 +58,7 @@ test("batch report never splits an outcome code from its count", async ({ page }
     [3, ["BUDGET_EXHAUSTED 1", "AGENT_PROTOCOL_FAILURE 1"]],
     [4, ["BUDGET_EXHAUSTED 1", "AGENT_PROTOCOL_FAILURE 1", "INFRASTRUCTURE_FAILURE 2"]],
   ] as const) {
-    // Each code and its count form one element on one line; the cell wraps only between pairs.
+    // Each code and its count form one element that stays on one line while the squeezed cell wraps.
     const units = cells.nth(column).locator("*", { hasText: /^[A-Z][A-Z0-9_]* \d+$/ });
     await expect(units).toHaveText([...pairs]);
     for (const unit of await units.all()) expect(await lines(unit)).toBe(1);

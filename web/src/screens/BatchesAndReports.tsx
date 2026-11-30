@@ -31,7 +31,7 @@ function outcomeCounts(counts: Record<string, number>) {
   const entries = Object.entries(counts);
   const total = entries.reduce((sum, [, count]) => sum + count, 0);
   if (!entries.length) return "0";
-  // A count never wraps away from its code: the cell wraps only between pairs.
+  // A count never wraps away from its code: the cell wraps only after the total or between pairs.
   return <>{total} ({entries.map(([outcome, count], index) => <Fragment key={outcome}>{index > 0 && ", "}<span className="nowrap">{outcome} {count}</span></Fragment>)})</>;
 }
 
