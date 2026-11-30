@@ -2,7 +2,7 @@
 
 The cloud runner runs each game on a throwaway DigitalOcean Droplet, one per run,
 and guarantees the Droplet is deleted and verified gone afterwards, including
-after an error, a crash or a lost worker. The controller checks its
+after an error, a crash or a lost worker. In this slice the controller checks its
 access, creates the Droplet with a host key it pinned in advance, and installs and
 starts the game over SSH. The worker plays one scripted game, with no model, and the
 controller copies its results back before it tears the Droplet down.
