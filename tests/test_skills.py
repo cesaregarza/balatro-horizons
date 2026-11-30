@@ -6,7 +6,8 @@ from copy import deepcopy
 
 import httpx
 import pytest
-from provider_transport import with_input_count
+from provider_transport import counted_provider
+from runner_support import episode_spending
 from test_boundary import project
 from test_harness_tools import config_for
 
@@ -18,7 +19,6 @@ from balatro_horizons.harness.context.build import context, decision_context
 from balatro_horizons.harness.contract import Operation
 from balatro_horizons.harness.helpers import helper
 from balatro_horizons.harness.loop import Runner
-from balatro_horizons.harness.money import Spending
 from balatro_horizons.harness.skills import load_guide, prepare_rules, read_guide, restore_knowledge
 from balatro_horizons.harness.transport import DirectProvider
 from balatro_horizons.storage.journal import digest
@@ -164,20 +164,13 @@ def test_model_reads_skill_and_reference_then_completes_synthetic_run(
         }
         return httpx.Response(200, json=payload)
 
-    policy = DirectProvider(
-        config.models["luna"],
-        config.budgets,
-        client=httpx.Client(transport=httpx.MockTransport(with_input_count(receive))),
-    )
+    policy = counted_provider(config.models["luna"], config.budgets, receive)
     runner = Runner(
         store,
         config,
         game,
         policy,
-        Spending.episode_only(
-            store.root / "private_runs" / "test-spending.json",
-            config.budgets.max_episode_cost_usd or 1,
-        ),
+        episode_spending(store, config),
     )
     result = runner.run()
     assert result["outcome"] == "WIN"
@@ -200,10 +193,7 @@ def test_model_reads_skill_and_reference_then_completes_synthetic_run(
 
 
 def test_branch_uses_parent_knowledge_and_rejects_tampering(store, config, monkeypatch):
-    spending = Spending.episode_only(
-        store.root / "private_runs" / "test-spending.json",
-        config.budgets.max_episode_cost_usd or 1,
-    )
+    spending = episode_spending(store, config)
     summary = Runner(store, config, FakeGame(), Baseline("heuristic"), spending).run()
     eid = summary["episode_id"]
     checkpoint = json.loads((store.episode_path(eid, True) / "checkpoint-0.json").read_text())
@@ -241,10 +231,7 @@ def test_opt_out_and_skill_helper_budget_do_not_advance_game(store):
         cfg,
         FakeGame(),
         Baseline("heuristic"),
-        Spending.episode_only(
-            store.root / "private_runs" / "test-spending.json",
-            cfg.budgets.max_episode_cost_usd or 1,
-        ),
+        episode_spending(store, cfg),
     ).run()
     ctx = next(
         e["payload"]["context"]
@@ -261,10 +248,7 @@ def test_opt_out_and_skill_helper_budget_do_not_advance_game(store):
         cfg,
         game,
         ScriptedPolicy([read] * 4),
-        Spending.episode_only(
-            store.root / "private_runs" / "test-spending.json",
-            cfg.budgets.max_episode_cost_usd or 1,
-        ),
+        episode_spending(store, cfg),
     ).run()
     assert result["reason"] == "AGENT_PROTOCOL_FAILURE" and result["committed_actions"] == 0
     assert sum(
@@ -334,10 +318,7 @@ def test_native_calibration_probe_completes_offline_before_native_use(store, con
         config,
         FakeGame(),
         policy,
-        Spending.episode_only(
-            store.root / "private_runs" / "test-spending.json",
-            config.budgets.max_episode_cost_usd or 1,
-        ),
+        episode_spending(store, config),
     ).run()
     assert result["outcome"] == "WIN" and result["provider_calls"] == 0
     helpers = [e for e in store.events(result["episode_id"]) if e["type"] == "helper_result"]

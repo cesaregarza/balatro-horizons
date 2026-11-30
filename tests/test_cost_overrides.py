@@ -3,7 +3,6 @@
 import json
 
 import pytest
-import test_campaign_budget
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -17,8 +16,6 @@ from balatro_horizons.harness.money import (
     Spending,
     validate_caps,
 )
-
-harness = test_campaign_budget.harness
 
 
 @pytest.mark.parametrize("value", [False, True, 0, -1, float("inf"), float("nan"), "10", "", "Uncapped", 10**400, 1e300, 1_000_001])

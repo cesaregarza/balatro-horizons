@@ -5,15 +5,21 @@ import json
 
 import httpx
 import pytest
-from provider_transport import model_choice, output_text, stream_response, with_input_count
+from provider_transport import (
+    counted_provider,
+    model_choice,
+    output_text,
+    stream_response,
+    with_input_count,
+)
 from pydantic import ValidationError
+from runner_support import episode_spending
 from test_boundary import project
 
 from balatro_horizons.config import ROOT, Limits, ModelConfig, load_config
 from balatro_horizons.game.fake import FakeGame
 from balatro_horizons.harness.context.build import context
 from balatro_horizons.harness.loop import Runner
-from balatro_horizons.harness.money import Spending
 from balatro_horizons.harness.transport import DirectProvider, ProtocolFailure, ProviderFailure
 from balatro_horizons.workbench.service import WorkbenchService
 
@@ -160,20 +166,13 @@ def test_mock_luna_full_runner_helpers_memory_summary_and_prospective_review(sto
                 op["note_update"] = {"key": "memory", "text": "MOCK_MEMORY"}
         return httpx.Response(200, json=response(op))
 
-    policy = DirectProvider(
-        config.models["luna"],
-        config.budgets,
-        client=httpx.Client(transport=httpx.MockTransport(with_input_count(receive))),
-    )
+    policy = counted_provider(config.models["luna"], config.budgets, receive)
     summary = Runner(
         store,
         config,
         FakeGame(),
         policy,
-        Spending.episode_only(
-            store.root / "private_runs" / "test-spending.json",
-            config.budgets.max_episode_cost_usd or 1,
-        ),
+        episode_spending(store, config),
     ).run()
     assert summary["outcome"] == "WIN" and summary["evidence_kind"] == "SYNTHETIC_TEST"
     assert summary["provider_calls"] > summary["committed_actions"] > 0
@@ -208,20 +207,13 @@ def test_retryable_unknown_http_attempts_consume_budget_before_retry(store, monk
         calls.append(request)
         raise httpx.ConnectTimeout("mock timeout")
 
-    policy = DirectProvider(
-        config.models["luna"],
-        config.budgets,
-        client=httpx.Client(transport=httpx.MockTransport(with_input_count(receive))),
-    )
+    policy = counted_provider(config.models["luna"], config.budgets, receive)
     summary = Runner(
         store,
         config,
         FakeGame(),
         policy,
-        Spending.episode_only(
-            store.root / "private_runs" / "test-spending.json",
-            config.budgets.max_episode_cost_usd or 1,
-        ),
+        episode_spending(store, config),
     ).run()
     assert summary["outcome"] == "BUDGET_EXHAUSTED"
     assert len(calls) == 1 and summary["committed_actions"] == 0
@@ -249,20 +241,13 @@ def test_quota_failure_is_not_retried_and_private_error_text_is_not_logged(
             },
         )
 
-    policy = DirectProvider(
-        config.models["luna"],
-        config.budgets,
-        client=httpx.Client(transport=httpx.MockTransport(with_input_count(receive))),
-    )
+    policy = counted_provider(config.models["luna"], config.budgets, receive)
     result = Runner(
         store,
         config,
         FakeGame(),
         policy,
-        Spending.episode_only(
-            store.root / "private_runs" / "test-spending.json",
-            config.budgets.max_episode_cost_usd or 1,
-        ),
+        episode_spending(store, config),
     ).run()
     events = store.events(result["episode_id"])
     assert len(requests) == result["provider_calls"] == 1
@@ -298,11 +283,7 @@ def test_prompt_cache_comparison_uses_only_last_explicitly_completed_response(mo
         return stream_response(reply, "openai")
 
     config = luna()
-    policy = DirectProvider(
-        config.models["luna"],
-        config.budgets,
-        client=httpx.Client(transport=httpx.MockTransport(with_input_count(receive))),
-    )
+    policy = counted_provider(config.models["luna"], config.budgets, receive)
     ctx = context(project(FakeGame().observe_private()))
 
     first = policy.request(ctx, [])
@@ -368,11 +349,7 @@ def test_prompt_cache_comparison_is_episode_local_and_supported_models_only(monk
     terra_model = ModelConfig.model_validate(
         {**config.models["luna"].model_dump(), "model": "gpt-5.6-terra"}
     )
-    terra = DirectProvider(
-        terra_model,
-        config.budgets,
-        client=httpx.Client(transport=httpx.MockTransport(with_input_count(completed))),
-    )
+    terra = counted_provider(terra_model, config.budgets, completed)
     first = terra.request(ctx, [])
     assert first["prompt_cache_options"] == {"mode": "explicit"}
     terra.send(first)

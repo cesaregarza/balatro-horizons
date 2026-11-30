@@ -1,6 +1,7 @@
 import json
 
 import pytest
+from runner_support import episode_spending
 
 from balatro_horizons.evaluation.reports import episode_export
 from balatro_horizons.game.fake import FakeGame
@@ -31,10 +32,7 @@ def test_AT09_unknown_native_application_is_not_retried(store, config):
             raise NativeFailure("ACTION_STATUS_UNKNOWN")
 
     game = AppliedThenLost()
-    spending = Spending.episode_only(
-        store.root / "private_runs" / "test-spending.json",
-        config.budgets.max_episode_cost_usd or 1,
-    )
+    spending = episode_spending(store, config)
     summary = Runner(store, config, game, Baseline("heuristic"), spending).run()
     assert game.calls == 1 and game.committed == 1
     assert summary["outcome"] == "INFRASTRUCTURE_FAILURE"
@@ -87,10 +85,7 @@ def test_AT14_helpers_do_not_reset_invalid_counter(store, config):
         "envelope": {"observation_id": 999, "action": {"type": "select_blind", "blind_id": "no"}},
     }
     helper = {"kind": "arithmetic", "expression": "2+2"}
-    spending = Spending.episode_only(
-        store.root / "private_runs" / "test-spending.json",
-        config.budgets.max_episode_cost_usd or 1,
-    )
+    spending = episode_spending(store, config)
     summary = Runner(
         store,
         config,

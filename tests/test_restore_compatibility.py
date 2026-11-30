@@ -4,7 +4,6 @@ import json
 from copy import deepcopy
 
 import pytest
-import test_campaign_budget
 from test_restore_unfinished import finish, interrupted, request_for
 
 from balatro_horizons.config import ROOT
@@ -20,8 +19,6 @@ from balatro_horizons.harness import decision, runtime
 from balatro_horizons.harness.context import freeze
 from balatro_horizons.service_restore import restore_preview, start_restore
 from balatro_horizons.storage.journal import atomic_json, digest
-
-harness = test_campaign_budget.harness
 
 
 @pytest.fixture

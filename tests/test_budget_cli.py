@@ -4,7 +4,6 @@ import json
 from unittest.mock import Mock
 
 import pytest
-import test_campaign_budget
 from fastapi.testclient import TestClient
 from test_budget_continuation import stopped
 
@@ -12,8 +11,6 @@ from balatro_horizons.api import create_app
 from balatro_horizons.cli import continue_budget, main
 from balatro_horizons.config import Config
 from balatro_horizons.review import run_status
-
-harness = test_campaign_budget.harness
 
 
 def test_package_budget_plan_does_not_contact_worker(harness, monkeypatch, capsys):

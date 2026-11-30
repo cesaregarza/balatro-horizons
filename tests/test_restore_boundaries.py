@@ -4,13 +4,10 @@ import fcntl
 from unittest.mock import Mock
 
 import pytest
-import test_campaign_budget
 from test_restore_unfinished import finish, interrupted, request_for
 
 from balatro_horizons.service_restore import restore_admission, restore_preview, start_restore
 from balatro_horizons.workbench.restoration import prepare_restore
-
-harness = test_campaign_budget.harness
 
 
 def unfinished(h, monkeypatch):

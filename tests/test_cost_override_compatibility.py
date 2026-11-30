@@ -3,7 +3,6 @@
 import json
 
 import pytest
-import test_campaign_budget
 from test_budget_continuation import stopped
 from test_restore_unfinished import finish
 
@@ -23,7 +22,6 @@ from balatro_horizons.harness.context import freeze
 from balatro_horizons.storage.journal import atomic_json, digest
 from balatro_horizons.workbench.budget_continuation import budget_preview
 
-harness = test_campaign_budget.harness
 DEPLOYED = "8807caf56828351c8a0ca12b5a59b2c944a4b7aa"
 FUNDING_RELEASE = "14a32d0f95c62950203da4bda2d55be0318fb821"
 PREFIX = "src/balatro_horizons/"
