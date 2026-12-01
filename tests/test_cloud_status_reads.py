@@ -5,6 +5,8 @@ report and never half-show in this one. These tests wrap the three per-kind read
 call `Ledger.read`, so they pin the behavior and not one way of building it.
 """
 
+from datetime import timedelta
+
 import pytest
 
 from balatro_horizons.cloud.ledger import Ledger, RunRecord
@@ -104,3 +106,27 @@ def test_a_report_takes_no_lock_and_creates_nothing(cloud, monkeypatch):
     monkeypatch.setattr(Ledger, "lock", refused)
     status_report(Ledger(cloud.root), cloud.settings, cloud.clock())
     assert sorted(cloud.root.rglob("*")) == before
+
+
+def test_the_launch_gate_takes_its_time_before_its_own_reads(cloud):
+    now = cloud.clock()
+    # A run still live after three hours has outgrown its reservation: it costs 0.3, and 0.1
+    # more each hour.
+    overdue = RunRecord(run_id="r2", state="running", created_at=now - timedelta(hours=3),
+                        deadline=now - timedelta(hours=1),
+                        reserved_usd=cloud.settings.worst_case_usd)
+    overdue.move("running", now)
+    cloud.ledger.save(overdue)
+    # The budget leaves a worst case (0.2) and 0.0001 to spare, which is under 4 seconds of that
+    # run's cost.
+    cloud.settings = cloud.settings.model_copy(update={"infrastructure_budget_usd": 0.5001})
+    read_runs = cloud.ledger.runs
+
+    def slow_runs():
+        records = read_runs()
+        cloud.clock.advance(10)
+        return records
+
+    # Only the launch gate reads the runs here, and each of its reads takes 10 seconds.
+    cloud.ledger.runs = slow_runs
+    assert cloud.controller().launch("r3")["reasons"] == ["CONCURRENCY_LIMIT"]

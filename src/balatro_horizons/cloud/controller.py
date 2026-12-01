@@ -72,10 +72,12 @@ class Controller:
         # Admit nothing until what we already own is accounted for.
         reconcile_inventory(self.ledger, self.provider, self.settings, self.teardown,
                             self.clock)
-        # The read must follow the sweep, so the gate decides on what the sweep recorded.
+        # The read must follow the sweep, so the gate decides on what the sweep recorded. Its
+        # time is taken before the read, so the read's own duration cannot tip the budget.
+        now = self.clock()
         # The preflight only reads, and runs before the run is recorded, so its refusal
         # leaves no record. It runs only once the gate admits the launch.
-        return (launch_refusals(self.ledger.read(), self.settings, self.clock())
+        return (launch_refusals(self.ledger.read(), self.settings, now)
                 or preflight_refusals(self.provider, self.settings, self.access))
 
     def create(self, run_id):
