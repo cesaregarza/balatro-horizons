@@ -42,7 +42,7 @@ def active_alerts(records):
 
 
 def status_report(ledger, settings, now):
-    # One read feeds every field, so all of them describe the same records.
+    # Each kind of record is read once, and every field built from it uses that one read.
     records = ledger.read()
     runs, inventory = records.runs, records.inventory
     refusals = launch_refusals(records, settings, now)

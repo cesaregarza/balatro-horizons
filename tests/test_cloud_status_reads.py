@@ -1,8 +1,9 @@
-"""A status report is built from one read of each kind of record, so its parts agree.
+"""A status report reads each kind of record once, and builds every field from those reads.
 
-A sweep or a launch can write while a report is being built. That write must show in the next
-report and never half-show in this one. These tests wrap the three per-kind readers and never
-call `Ledger.read`, so they pin the behavior and not one way of building it.
+A sweep or a launch can write while a report is being built. The write may show in this report or
+only in the next, but every field built from one kind of record agrees, and a complete inventory
+never comes without the records its sweep wrote. These tests wrap the three per-kind readers and
+never call `Ledger.read`, so they pin the behavior and not one way of building it.
 """
 
 from datetime import timedelta
