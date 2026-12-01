@@ -29,13 +29,14 @@ def state(phase):
     }
 
 
-NEGATIVE_JOKER_ID = 3
+NEGATIVE_POSITION = 3
 
 
 def state_with_six_jokers_one_negative(phase):
     raw = state(phase)
-    jokers = [{"id": i, "label": f"jokers-{i}"} for i in range(6)]
-    jokers[NEGATIVE_JOKER_ID]["modifier"] = {"edition": "NEGATIVE"}
+    joker_ids = (17, 4, 29, 8, 13, 21)
+    jokers = [{"id": i, "label": f"jokers-{i}"} for i in joker_ids]
+    jokers[NEGATIVE_POSITION]["modifier"] = {"edition": "NEGATIVE"}
     # A Negative joker adds a slot, so the base limit of 5 becomes 6.
     raw["jokers"] = {"cards": jokers, "limit": 6}
     return raw
@@ -94,7 +95,7 @@ def test_six_jokers_with_a_negative_joker_reorder_only_as_full_permutations(phas
     issuer = HandleIssuer(b"r" * 32)
     obs = project(normalize(raw), issuer)
     assert len(obs.state.jokers) == 6
-    assert "edition: NEGATIVE" in obs.state.jokers[NEGATIVE_JOKER_ID].effects
+    assert "edition: NEGATIVE" in obs.state.jokers[NEGATIVE_POSITION].effects
     assert obs.state.resources.joker_capacity == 6
     assert "jokers" in obs.action_constraints["reorder"]["areas"]
     handles = [card.id for card in obs.state.jokers]
@@ -103,8 +104,8 @@ def test_six_jokers_with_a_negative_joker_reorder_only_as_full_permutations(phas
         action = {"type": "reorder", "area": "jokers", "ordered_ids": ordered_ids}
         return ActionEnvelope.model_validate({"observation_id": 0, "action": action})
 
-    negative_first = [NEGATIVE_JOKER_ID, 0, 1, 2, 4, 5]
-    others_swapped = [0, 1, 2, NEGATIVE_JOKER_ID, 5, 4]
+    negative_first = [NEGATIVE_POSITION, 0, 1, 2, 4, 5]
+    others_swapped = [0, 1, 2, NEGATIVE_POSITION, 5, 4]
     for order in (negative_first, others_swapped):
         assert order != list(range(6))
         validate_action(reorder([handles[i] for i in order]), obs)
@@ -121,6 +122,7 @@ def test_six_jokers_with_a_negative_joker_reorder_only_as_full_permutations(phas
     game.wait_ready = lambda: None
     sent = reorder([handles[i] for i in negative_first])
     game.apply_public_action(sent.action, issuer, request_id="reorder-six")
+    # The request carries each card's position in its area, not its ID.
     assert calls == [("rearrange", {"jokers": negative_first}, "reorder-six")]
 
     repeated_and_missing = [*handles[:5], handles[0]]
