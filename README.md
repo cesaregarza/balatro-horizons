@@ -26,8 +26,7 @@ decision ledger and optional Markdown recap, recording retrospective exposure.
 | [BalatroBench](https://github.com/coder/balatrobench) | BalatroLLM artifacts and strategy analysis. | Decision evidence, exposure control, and certified continuations. |
 
 These comparisons were checked 2026-09-16 and are not an exhaustive novelty
-review. See the [research reconciliation](docs/research/reconciliation-2026-09-14.md)
-for accepted direction and unselected proposals.
+review.
 
 ## Architecture and local setup
 
@@ -120,8 +119,7 @@ verification still requires the operator's existing runtime and recorded runs.
 `src/` contains the runtime and typed contracts; `web/` contains the operator
 client; `docs/balatro-guide/` is the canonical rules reference. Public exports
 are schema-selected and privacy-scanned. Private run data and generated reports
-are local artifacts, not source-controlled inputs. See [third-party notices](docs/THIRD_PARTY.md)
-and the [original contract](docs/contract/balatro_horizons_spec/BALATRO_HORIZONS_SPEC.md).
+are local artifacts, not source-controlled inputs. See [third-party notices](docs/THIRD_PARTY.md).
 
 Money admission, reserve-before-send ordering, unknown-usage retention, and
 durable campaign stops are documented in the [harness Money guide](docs/harness.md#money).
