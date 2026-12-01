@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-01 — Retire the original design records, the test-server helper's own tests, and `bh doctor --json`
+
+- The original contract folder and the research-input brief under
+  `docs/contract/`, and the two research notes dated 2026-09-14 under
+  `docs/research/`, are removed. They remain in git history at `d6f71e7`.
+  `docs/evidence.md` still maps the AT acceptance IDs.
+- The web tests that exercised the test-server helper itself, and the helper
+  options only they used, are removed. No test of the dashboard changed.
+- `bh doctor --json` is removed. It was parsed and never read.
+
 ## 2026-11-26 — Cloud runner: play one scripted game and copy its results back
 
 - The worker now plays one scripted game after the game is ready, reports each
