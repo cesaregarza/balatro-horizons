@@ -29,6 +29,18 @@ def state(phase):
     }
 
 
+NEGATIVE_JOKER_ID = 3
+
+
+def state_with_six_jokers_one_negative(phase):
+    raw = state(phase)
+    jokers = [{"id": i, "label": f"jokers-{i}"} for i in range(6)]
+    jokers[NEGATIVE_JOKER_ID]["modifier"] = {"edition": "NEGATIVE"}
+    # A Negative joker adds a slot, so the base limit of 5 becomes 6.
+    raw["jokers"] = {"cards": jokers, "limit": 6}
+    return raw
+
+
 @pytest.mark.parametrize(
     "phase", ["BLIND_SELECT", "ROUND_EVAL", "SHOP", "SELECTING_HAND", "SMODS_BOOSTER_OPENED"]
 )
@@ -72,6 +84,54 @@ def test_owned_ordering_is_advertised_validated_and_sent_once(phase):
         validate_action(action, obs)
         game.apply_public_action(action.action, issuer, request_id=area)
     assert calls == [("rearrange", {area: [1, 0]}, area) for area in expected]
+
+
+@pytest.mark.parametrize(
+    "phase", ["BLIND_SELECT", "ROUND_EVAL", "SHOP", "SELECTING_HAND", "SMODS_BOOSTER_OPENED"]
+)
+def test_six_jokers_with_a_negative_joker_reorder_only_as_full_permutations(phase):
+    raw = state_with_six_jokers_one_negative(phase)
+    issuer = HandleIssuer(b"r" * 32)
+    obs = project(normalize(raw), issuer)
+    assert len(obs.state.jokers) == 6
+    assert "edition: NEGATIVE" in obs.state.jokers[NEGATIVE_JOKER_ID].effects
+    assert obs.state.resources.joker_capacity == 6
+    assert "jokers" in obs.action_constraints["reorder"]["areas"]
+    handles = [card.id for card in obs.state.jokers]
+
+    def reorder(ordered_ids):
+        action = {"type": "reorder", "area": "jokers", "ordered_ids": ordered_ids}
+        return ActionEnvelope.model_validate({"observation_id": 0, "action": action})
+
+    negative_first = [NEGATIVE_JOKER_ID, 0, 1, 2, 4, 5]
+    others_swapped = [0, 1, 2, NEGATIVE_JOKER_ID, 5, 4]
+    for order in (negative_first, others_swapped):
+        assert order != list(range(6))
+        validate_action(reorder([handles[i] for i in order]), obs)
+
+    calls = []
+
+    class Bridge:
+        def rpc(self, method, params, request_id):
+            calls.append((method, params, request_id))
+
+    game = NativeGame.__new__(NativeGame)
+    game._closed = False
+    game.raw, game.bridge = raw, Bridge()
+    game.wait_ready = lambda: None
+    sent = reorder([handles[i] for i in negative_first])
+    game.apply_public_action(sent.action, issuer, request_id="reorder-six")
+    assert calls == [("rearrange", {"jokers": negative_first}, "reorder-six")]
+
+    repeated_and_missing = [*handles[:5], handles[0]]
+    five_of_six = handles[:5]
+    consumable_in_place = [*handles[:5], obs.state.consumables[0].id]
+    with pytest.raises(InvalidAction, match="INVALID_PERMUTATION"):
+        validate_action(reorder(repeated_and_missing), obs)
+    with pytest.raises(InvalidAction, match="INVALID_PERMUTATION"):
+        validate_action(reorder(five_of_six), obs)
+    with pytest.raises(InvalidAction, match="INVALID_PERMUTATION"):
+        validate_action(reorder(consumable_in_place), obs)
 
 
 @pytest.mark.parametrize("phase", ["BLIND_SELECT", "ROUND_EVAL", "SHOP"])
