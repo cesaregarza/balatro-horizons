@@ -308,8 +308,6 @@ def test_an_earlier_held_run_loads_as_stored_with_its_miss_read_as_unknown(cloud
     expected = earlier_held_run(cloud)
     assert expected["resources"][0]["destroy_check"] == "not_found"
     expected["resources"][0]["destroy_check"] = "unknown"
-    # The file predates the network shape, which a read leaves unset.
-    expected["network_shape"] = None
     loaded = [cloud.ledger.get("r1"), *cloud.ledger.runs()]
     assert [record.model_dump(mode="json") for record in loaded] == [expected, expected]
 

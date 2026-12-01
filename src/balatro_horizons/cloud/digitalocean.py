@@ -5,6 +5,7 @@ after the caller has listed and filtered on both tags.
 """
 
 import ipaddress
+import json
 import os
 import re
 import threading
@@ -295,17 +296,24 @@ def public_ipv4(networks):
     return None
 
 
-# Only a plain field name is kept as a key, so an address cannot be one.
-FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# Only a plain field name of up to 64 characters is kept as a key, so an address cannot be one.
+FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 # `networks` is level one. A dict or list deeper than this is named, not opened.
 SHAPE_LEVELS = 6
+# A shape larger than this, as JSON, is kept as its top-level type alone.
+SHAPE_BYTES = 4096
 # Tested in order, because a bool is an int. Any other value is named "object".
 LEAF_SHAPES = ((type(None), "null"), (bool, "boolean"), ((int, float), "number"), (str, "string"))
 
 
 def network_shape(networks):
     """The shape of a `networks` object: field names and value types, no values; never raises."""
-    return None if networks is None else shape_of(networks, 1)
+    if networks is None:
+        return None
+    shape = shape_of(networks, 1)
+    if len(json.dumps(shape)) > SHAPE_BYTES:
+        return "object" if isinstance(networks, dict) else "array"
+    return shape
 
 
 def shape_of(value, level):

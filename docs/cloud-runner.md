@@ -588,10 +588,15 @@ one operation at a time and waits up to 30 minutes for it. The reconciler waits
 `cloud/known_hosts/`, in an owner-only file named after the run, and each copied
 result is in `cloud/results/`, likewise.
 
-Each run's file also keeps the shape of the provider's `networks` object, taken
-from the read that found the Droplet active. The shape keeps field names and the
-type of each value, and drops every value, so it holds no address. If a run fails
-with `no_public_ipv4`, the shape shows what the provider sent.
+Each run may also have an owner-only file in `cloud/networks/`, named after the
+run, with the shape of the provider's `networks` object. It comes from the first
+read that found the Droplet active and carried that object, and later reads don't
+change it. The shape keeps field names and the type of each value and drops every
+value, so it holds no address. A field name longer than 64 characters is recorded
+as `"?"`, and a shape over 4 KB keeps only its top-level type. The file sits
+outside `cloud/runs/`, so a reconciler from an earlier version still reads the
+ledger, and failing to write it never stops a run or its teardown. If a run fails
+with `no_public_ipv4`, the file shows what the provider sent.
 
 ## Limits
 

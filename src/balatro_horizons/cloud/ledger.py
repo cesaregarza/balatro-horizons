@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from .durable import durable_json, ensure_directory
 
@@ -111,8 +111,6 @@ class RunRecord(BaseModel):
     create_rejected: bool = False
     # The Droplet's public IPv4 address, for SSH only; status never shows it.
     address: str | None = None
-    # The shape of the networks the provider sent once the Droplet was active: no values.
-    network_shape: JsonValue | None = None
     # The latest SSH attempt's failure, cleared by a success; it names a boot timeout.
     last_ssh_failure: Literal["unreachable", "host_key_mismatch"] | None = None
     worker_started_at: AwareDatetime | None = None

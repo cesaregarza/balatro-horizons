@@ -174,6 +174,23 @@ def test_only_a_plain_field_name_is_kept_as_a_key(key):
         "?": "string", "ip_address": "string", "_v6": "string"}
 
 
+@pytest.mark.parametrize(("length", "kept"), [(64, True), (65, False)])
+def test_a_field_name_is_kept_only_up_to_64_characters(length, kept):
+    key = "k" * length
+    assert shape_of_reply({key: "x"}) == {key if kept else "?": "string"}
+
+
+def test_a_shape_over_4096_bytes_keeps_only_its_top_level_type():
+    # As JSON the first shape is 4096 bytes long, and one more character in its key makes the
+    # second 4097. A list of n strings is 10 n bytes, so 409 fit and 410 do not.
+    at_the_limit, over = {"k" * 10: ["string"] * 408}, {"k" * 11: ["string"] * 408}
+    assert [len(json.dumps(shape)) for shape in (at_the_limit, over)] == [4096, 4097]
+    assert shape_of_reply({key: ["x"] * 408 for key in at_the_limit}) == at_the_limit
+    assert shape_of_reply({key: ["x"] * 408 for key in over}) == "object"
+    assert shape_of_reply(["x"] * 409) == ["string"] * 409
+    assert shape_of_reply(["x"] * 410) == "array"
+
+
 def odd_values():
     """Values no reply can carry, and two that no recursion could finish, each with its shape."""
     array, mapping = [], {}
