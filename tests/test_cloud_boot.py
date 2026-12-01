@@ -21,6 +21,7 @@ from cloud_support import (
     PINNED_KEY,
     Cloud,
     DigitalOceanStub,
+    assert_shape_holds_no_address,
     cloud_settings,
     worker_status,
 )
@@ -184,6 +185,36 @@ def test_a_droplet_without_a_public_ipv4_address_fails_at_once(cloud):
     launched_and_ticked(cloud, 1)
     cloud.assert_torn_down("r1", "no_public_ipv4")
     assert cloud.transport.calls == []
+
+
+# The fake's networks object has one public IPv4 entry and no IPv6 entry.
+FAKE_NETWORKS_SHAPE = {"v4": [{"ip_address": "string", "netmask": "string",
+                               "gateway": "string", "type": "string"}], "v6": []}
+
+
+def test_the_run_keeps_the_shape_of_the_networks_the_provider_sent(cloud):
+    launched_and_ticked(cloud, 1)
+    record = cloud.ledger.get("r1")
+    assert record.address is not None
+    assert record.network_shape == FAKE_NETWORKS_SHAPE
+
+
+def test_a_run_that_fails_for_want_of_an_address_still_keeps_the_shape(cloud):
+    cloud.provider.no_public_ipv4 = True
+    launched_and_ticked(cloud, 1)
+    record = cloud.assert_torn_down("r1", "no_public_ipv4")
+    assert (record.address, record.network_shape) == (None, {"v4": [], "v6": []})
+
+
+@pytest.mark.parametrize("no_public_ipv4", [False, True], ids=["with_an_address", "without"])
+def test_no_address_reaches_the_stored_shape(cloud, no_public_ipv4):
+    cloud.provider.no_public_ipv4 = no_public_ipv4
+    launched_and_ticked(cloud, 1)
+    record = cloud.ledger.get("r1")
+    # The record's address field holds the public address by design. The shape must hold none.
+    assert record.network_shape is not None
+    handed_out = [record.address, "192.0.2.1", "255.255.255.0"]
+    assert_shape_holds_no_address(record.network_shape, [text for text in handed_out if text])
 
 
 def test_a_cancel_during_the_install_tears_down(cloud):

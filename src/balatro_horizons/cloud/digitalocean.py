@@ -6,6 +6,7 @@ after the caller has listed and filtered on both tags.
 
 import ipaddress
 import os
+import re
 import threading
 import time
 from datetime import UTC, datetime
@@ -277,7 +278,8 @@ def parse_droplet(item):
         raise ProviderError("MALFORMED_RESPONSE")
     return Droplet(id=whole_number(item.get("id")), name=name, status=status,
                    tags=tuple(tags), created_at=parse_time(created),
-                   public_ipv4=public_ipv4(item.get("networks")))
+                   public_ipv4=public_ipv4(item.get("networks")),
+                   network_shape=network_shape(item.get("networks")))
 
 
 def public_ipv4(networks):
@@ -291,6 +293,32 @@ def public_ipv4(networks):
             except ValueError:
                 return None
     return None
+
+
+# Only a plain field name is kept as a key, so an address cannot be one.
+FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# `networks` is level one. A dict or list deeper than this is named, not opened.
+SHAPE_LEVELS = 6
+# Tested in order, because a bool is an int. Any other value is named "object".
+LEAF_SHAPES = ((type(None), "null"), (bool, "boolean"), ((int, float), "number"), (str, "string"))
+
+
+def network_shape(networks):
+    """The shape of a `networks` object: field names and value types, no values; never raises."""
+    return None if networks is None else shape_of(networks, 1)
+
+
+def shape_of(value, level):
+    if isinstance(value, dict):
+        if level > SHAPE_LEVELS:
+            return "object"
+        return {key if isinstance(key, str) and FIELD_NAME.fullmatch(key) else "?":
+                shape_of(item, level + 1) for key, item in value.items()}
+    if isinstance(value, list):
+        if level > SHAPE_LEVELS:
+            return "array"
+        return [shape_of(item, level + 1) for item in value]
+    return next((name for kind, name in LEAF_SHAPES if isinstance(value, kind)), "object")
 
 
 def parse_action(item):

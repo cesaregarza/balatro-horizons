@@ -588,6 +588,11 @@ one operation at a time and waits up to 30 minutes for it. The reconciler waits
 `cloud/known_hosts/`, in an owner-only file named after the run, and each copied
 result is in `cloud/results/`, likewise.
 
+Each run's file also keeps the shape of the provider's `networks` object, taken
+from the read that found the Droplet active. The shape keeps field names and the
+type of each value, and drops every value, so it holds no address. If a run fails
+with `no_public_ipv4`, the shape shows what the provider sent.
+
 ## Limits
 
 - The driver and its policy have never played a real game. The shapes of its

@@ -2,7 +2,9 @@
 wired controller. Every key, address, fingerprint and ID here is made up."""
 
 import hashlib
+import ipaddress
 import json
+import re
 import subprocess
 import tempfile
 import uuid
@@ -398,3 +400,48 @@ def page_across_the_cutoff():
              "started_at": (start - before).strftime("%Y-%m-%dT%H:%M:%SZ")}
             for n, before in enumerate((timedelta(minutes=1), timedelta(minutes=2),
                                         timedelta(hours=1)))]
+
+
+# What a leaf of a network shape may say.
+SHAPE_LEAVES = {"string", "number", "boolean", "null", "object", "array"}
+PLAIN_FIELD_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+
+
+def parses_as_address(text):
+    try:
+        ipaddress.ip_interface(text)
+    except ValueError:
+        return False
+    return True
+
+
+def keys_and_leaves(value):
+    """Each key and each leaf of a JSON value, as ("key", text) or ("leaf", value)."""
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            yield "key", key
+            yield from keys_and_leaves(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            yield from keys_and_leaves(inner)
+    else:
+        yield "leaf", value
+
+
+def addresses_in(value):
+    """The strings of a JSON value, keys included, that parse as an address."""
+    return [text for _, text in keys_and_leaves(value)
+            if isinstance(text, str) and parses_as_address(text)]
+
+
+def assert_shape_holds_no_address(shape, addresses):
+    """Every key is a plain field name or "?", every leaf names a type, none of them parses
+    as an address, and none of `addresses` appears anywhere in the shape."""
+    for kind, text in keys_and_leaves(shape):
+        assert isinstance(text, str)
+        if kind == "key":
+            assert text == "?" or re.fullmatch(PLAIN_FIELD_NAME, text)
+        else:
+            assert text in SHAPE_LEAVES
+        assert not parses_as_address(text)
+    assert not [address for address in addresses if address in json.dumps(shape)]

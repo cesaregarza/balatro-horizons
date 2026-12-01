@@ -114,6 +114,8 @@ class Install:
             return Progress(failure="boot_failed")
         if droplet is None or droplet.status != "active":
             return Progress()
+        # Kept before the address check, so a run that fails it still shows what was sent.
+        record.network_shape = droplet.network_shape
         if droplet.public_ipv4 is None:
             return Progress(failure="no_public_ipv4")
         if record.address is None:

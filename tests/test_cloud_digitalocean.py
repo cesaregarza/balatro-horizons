@@ -8,7 +8,15 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-from cloud_support import FINGERPRINT, FIREWALL_ID, Cloud, DigitalOceanStub, FakeClock
+from cloud_support import (
+    FINGERPRINT,
+    FIREWALL_ID,
+    Cloud,
+    DigitalOceanStub,
+    FakeClock,
+    addresses_in,
+    assert_shape_holds_no_address,
+)
 
 from balatro_horizons.cli import main
 from balatro_horizons.cloud.digitalocean import (
@@ -16,6 +24,7 @@ from balatro_horizons.cloud.digitalocean import (
     PAGE_SIZE,
     DigitalOceanClient,
     client_from_environment,
+    network_shape,
 )
 from balatro_horizons.cloud.provider import DropletSpec, ProviderError
 
@@ -74,6 +83,120 @@ def test_create_sends_the_spec_with_both_tags_and_bearer_auth():
 def test_the_public_ipv4_address_is_read_or_left_unknown(networks, expected):
     handler, _ = replies(httpx.Response(200, json={"droplet": DROPLET | {"networks": networks}}))
     assert getattr(client_for(handler).get_droplet(7), "public_ipv4", "not read") == expected
+
+
+NETWORKS = {
+    "v4": [{"ip_address": "192.0.2.200", "netmask": "255.255.255.0", "gateway": "192.0.2.1",
+            "type": "private"},
+           {"ip_address": "198.51.100.7", "netmask": "255.255.255.0", "gateway": "198.51.100.1",
+            "type": "public"}],
+    "v6": [{"ip_address": "2001:db8::7", "netmask": 64, "gateway": "2001:db8::1",
+            "type": "public"}],
+}
+ENTRY_SHAPE = {"ip_address": "string", "netmask": "string", "gateway": "string", "type": "string"}
+
+
+def in_objects(levels, leaf):
+    """`leaf` inside `levels` objects, each holding one field."""
+    for _ in range(levels):
+        leaf = {"a": leaf}
+    return leaf
+
+
+def in_arrays(levels, leaf):
+    """`leaf` inside `levels` arrays, each holding one item."""
+    for _ in range(levels):
+        leaf = [leaf]
+    return leaf
+
+
+# Each networks object a Droplet may carry, with the shape kept of it. Four are the inputs of
+# the public-address test above. The rest cover the rules of the shape: a key that is not a
+# plain field name, every type of leaf, and the cut below level six.
+NETWORK_SHAPES = {
+    "a full object": (NETWORKS, {"v4": [ENTRY_SHAPE, ENTRY_SHAPE],
+                                 "v6": [ENTRY_SHAPE | {"netmask": "number"}]}),
+    "two v4 entries and no v6": (
+        {"v4": [{"ip_address": "192.0.2.200", "type": "private"},
+                {"ip_address": "198.51.100.7", "type": "public"}], "v6": []},
+        {"v4": [{"ip_address": "string", "type": "string"}] * 2, "v6": []}),
+    "a v6 address alone": (
+        {"v4": [], "v6": [{"ip_address": "2001:db8::7", "type": "public"}]},
+        {"v4": [], "v6": [{"ip_address": "string", "type": "string"}]}),
+    "an address with a prefix": (
+        {"v4": [{"ip_address": "198.51.100.7/24", "type": "public"}]},
+        {"v4": [{"ip_address": "string", "type": "string"}]}),
+    "a string for the v4 list": ({"v4": "198.51.100.7"}, {"v4": "string"}),
+    "a boolean is not a number": (
+        {"v4": [{"ip_address": "198.51.100.7", "netmask": None, "gateway": 1.5, "type": True}]},
+        {"v4": [{"ip_address": "string", "netmask": "null", "gateway": "number",
+                 "type": "boolean"}]}),
+    "addresses as keys": (
+        {"v4": [{"198.51.100.7": "public"}], "2001:db8::7": {"203.0.113.9/24": 5}},
+        {"v4": [{"?": "string"}], "?": {"?": "number"}}),
+    "six levels of objects": (in_objects(6, "198.51.100.7"), in_objects(6, "string")),
+    "a seventh level of objects": (in_objects(7, "198.51.100.7"), in_objects(6, "object")),
+    "six levels of arrays": (in_arrays(6, "198.51.100.7"), in_arrays(6, "string")),
+    "a seventh level of arrays": (in_arrays(7, "198.51.100.7"), in_arrays(6, "array")),
+}
+
+
+def shape_of_reply(networks):
+    """The shape `get_droplet` keeps for a Droplet that carries these networks."""
+    handler, _ = replies(httpx.Response(200, json={"droplet": DROPLET | {"networks": networks}}))
+    return client_for(handler).get_droplet(7).network_shape
+
+
+@pytest.mark.parametrize("case", NETWORK_SHAPES)
+def test_the_networks_of_a_droplet_are_kept_as_a_shape(case):
+    networks, expected = NETWORK_SHAPES[case]
+    assert shape_of_reply(networks) == expected
+
+
+@pytest.mark.parametrize("case", NETWORK_SHAPES)
+def test_no_address_reaches_the_shape(case):
+    networks, _ = NETWORK_SHAPES[case]
+    addresses = addresses_in(networks)
+    assert addresses
+    assert_shape_holds_no_address(shape_of_reply(networks), addresses)
+
+
+@pytest.mark.parametrize("fields", [{}, {"networks": None}], ids=["absent", "null"])
+def test_a_droplet_without_networks_has_no_shape(fields):
+    handler, _ = replies(httpx.Response(200, json={"droplet": DROPLET | fields}))
+    assert client_for(handler).get_droplet(7).network_shape is None
+
+
+@pytest.mark.parametrize("key", ["198.51.100.7", "2001:db8::7", "ip address", "ip_address\n",
+                                 "", "4v", "\u00e9"])
+def test_only_a_plain_field_name_is_kept_as_a_key(key):
+    assert shape_of_reply({key: "x", "ip_address": "x", "_v6": "x"}) == {
+        "?": "string", "ip_address": "string", "_v6": "string"}
+
+
+def odd_values():
+    """Values no reply can carry, and two that no recursion could finish, each with its shape."""
+    array, mapping = [], {}
+    array.append(array)
+    mapping["a"] = mapping
+    return {
+        "object": (object(), "object"), "bytes": (b"bytes", "object"), "set": ({1, 2}, "object"),
+        "tuple": ((1, 2), "object"), "complex": (1j, "object"), "nan": (float("nan"), "number"),
+        "huge int": (10**5000, "number"), "odd keys": ({1: 2, ("t",): 3}, {"?": "number"}),
+        "array holding itself": (array, in_arrays(6, "array")),
+        "object holding itself": (mapping, in_objects(6, "object")),
+        "deep objects": (in_objects(5000, "x"), in_objects(6, "object")),
+        "deep arrays": (in_arrays(5000, "x"), in_arrays(6, "array")),
+    }
+
+
+ODD_VALUES = odd_values()
+
+
+@pytest.mark.parametrize("case", ODD_VALUES)
+def test_the_shape_of_any_value_is_made_without_raising(case):
+    value, expected = ODD_VALUES[case]
+    assert network_shape(value) == expected
 
 
 def test_list_by_tag_follows_pagination():
