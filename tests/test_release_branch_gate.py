@@ -3,7 +3,6 @@
 from unittest.mock import Mock
 
 import pytest
-import test_campaign_budget
 from recovery_support import replay_run
 
 from balatro_horizons.evidence.certification import verify_checkpoint
@@ -11,7 +10,6 @@ from balatro_horizons.evidence.release import _branch_restoration
 from balatro_horizons.service import RunService
 from balatro_horizons.workbench import branches
 
-harness = test_campaign_budget.harness
 replay_run = replay_run
 
 

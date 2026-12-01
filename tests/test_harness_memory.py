@@ -5,7 +5,7 @@ from copy import deepcopy
 
 import httpx
 import pytest
-from provider_transport import output_text, with_input_count
+from provider_transport import counted_provider, output_text
 from runner_support import episode_spending
 from test_boundary import project
 from test_decision_transcript import unmarked
@@ -30,7 +30,7 @@ from balatro_horizons.harness.contract import ActionResult
 from balatro_horizons.harness.helpers import helper
 from balatro_horizons.harness.loop import Runner
 from balatro_horizons.harness.tool_interface import ACTION_MODELS, decode_tool
-from balatro_horizons.harness.transport import DirectProvider, context_payload
+from balatro_horizons.harness.transport import context_payload
 from balatro_horizons.workbench.branches import prepare_branch
 from balatro_horizons.workbench.service import WorkbenchService
 
@@ -255,13 +255,20 @@ def test_durable_attached_note_survives_native_failure_without_claiming_success(
     assert read_checkpoint(store, result["episode_id"], 0)["run_notebook"]["revision"] == 0
 
 
-def test_note_storage_failure_prevents_game_action(store, config, monkeypatch):
+def fail_append(monkeypatch, store, failing_kind, message):
+    """Make the journal refuse one event kind with an OSError and accept every other."""
     original = store.append
+
     def append(eid, kind, payload, **kwargs):
-        if kind == "run_note":
-            raise OSError("test storage failure")
+        if kind == failing_kind:
+            raise OSError(message)
         return original(eid, kind, payload, **kwargs)
+
     monkeypatch.setattr(store, "append", append)
+
+
+def test_note_storage_failure_prevents_game_action(store, config, monkeypatch):
+    fail_append(monkeypatch, store, "run_note", "test storage failure")
     runner = Runner(
         store,
         config,
@@ -275,14 +282,7 @@ def test_note_storage_failure_prevents_game_action(store, config, monkeypatch):
 
 
 def test_failed_helper_note_journal_append_does_not_make_note_visible(store, config, monkeypatch):
-    original = store.append
-
-    def append(eid, kind, payload, **kwargs):
-        if kind == "run_note":
-            raise OSError("simulated storage failure")
-        return original(eid, kind, payload, **kwargs)
-
-    monkeypatch.setattr(store, "append", append)
+    fail_append(monkeypatch, store, "run_note", "simulated storage failure")
     runner = Runner(
         store,
         config,
@@ -298,14 +298,7 @@ def test_failed_helper_note_journal_append_does_not_make_note_visible(store, con
 
 
 def test_helper_note_stays_durable_when_acknowledgment_write_fails(store, config, monkeypatch):
-    original = store.append
-
-    def append(eid, kind, payload, **kwargs):
-        if kind == "helper_result":
-            raise OSError("simulated failure after durable note write")
-        return original(eid, kind, payload, **kwargs)
-
-    monkeypatch.setattr(store, "append", append)
+    fail_append(monkeypatch, store, "helper_result", "simulated failure after durable note write")
     result = Runner(
         store,
         config,
@@ -477,10 +470,7 @@ def test_provider_parity_dynamic_notes_and_bounded_helper_feedback(store, monkey
     monkeypatch.setenv(
         "OPENAI_API_KEY" if provider == "openai" else "ANTHROPIC_API_KEY", "test-only"
     )
-    policy = DirectProvider(
-        provider_model, config.budgets,
-        httpx.Client(transport=httpx.MockTransport(with_input_count(respond))),
-    )
+    policy = counted_provider(provider_model, config.budgets, respond)
     result = Runner(store, config, FakeGame(), policy, episode_spending(store, config)).run()
     assert result["committed_actions"] == 1 and result["reason"] == "AGENT_ABORT"
     assert len(requests) == 4

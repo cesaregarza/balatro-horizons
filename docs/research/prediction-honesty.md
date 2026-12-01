@@ -64,13 +64,9 @@ Each claim has two independent outcomes:
   otherwise PASS. Only `play_hand` results are uncertain here; deterministic transactions
   always pass.
 
-Extraction ports the regular expressions of the first audit of these notes. It differs in
-four ways:
-
-- sentences also split at U+2028;
-- hedged completed-form records ("nearly cleared") are not emitted;
-- a score estimate is VERIFIED only when exact;
-- `object_acquired` is new.
+Extraction ports the first audit's regular expressions, except that sentences also
+split at U+2028, hedged completed-form records ("nearly cleared") are not emitted,
+and `object_acquired` claims are added.
 
 Forecast modality is certain, confident, hedged or intent (an imperative), by keyword. The
 rules are a fallible reference, not ground truth.

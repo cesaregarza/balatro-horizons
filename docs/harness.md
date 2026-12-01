@@ -8,17 +8,17 @@ Missing snapshots fail with `AGENT_PROTOCOL_SNAPSHOT_MISSING`; retired interface
 `AGENT_PROTOCOL_INTERFACE_RETIRED`. Neither is rewritten. Run-level [Restore](dashboard.md#restore-unfinished-runs)
 may accept older source through an explicit immutable compatibility receipt: the worker binds
 the accepted executor separately, preserving historical source identity, model, knowledge and limits.
-Prior calls and retained reservations count across every restoration attempt.
 
 New runs record `context_policy: layered_decision_v1` and a provider-native
 wire policy (`openai_responses_v2` or `anthropic_messages_v2`); see
 [Layered prompt](#layered-prompt). Runs frozen under `append_only_decision_v1`
 are refused with `AGENT_PROTOCOL_CONTEXT_POLICY_CHANGED` and are not migrated.
-Because `append_only_decision_v1` changed within-decision retention and the
-provider runtimes, the interface is `tools_v8.5`. `tools_v8` runs are retired for execution, as v7 was: they fail
-with `AGENT_PROTOCOL_INTERFACE_RETIRED`, need their retained executor, and are
-never shown as the current harness. Native evidence reuse does not make their
-model conversation compatible with this release.
+The interface is `tools_v8.5`. `tools_v8` runs are retired for execution, as v7 was:
+they fail with `AGENT_PROTOCOL_INTERFACE_RETIRED`, need their retained executor, and are
+never shown as the current harness. Pre-compaction runs likewise need their retained
+executor, and the source-compatibility gate refuses silently changing their request
+format. Native evidence can be reused when native interface/runtime bytes are
+identical, but that does not make their model conversation compatible with this release.
 
 ## Layered prompt
 
@@ -58,9 +58,7 @@ every effort:
   breakpoints. The presets' 512-token minimum is below B1's length.
 
 No B0 between L0 and L1: it would only help a run starting within the TTL of
-another run's prefix write, saving one prefix write per run. Reservations,
-settlement and the spend guard are unchanged; cache reads and writes remain
-billed per category.
+another run's prefix write, saving one prefix write per run.
 
 ## What the model receives
 
@@ -78,10 +76,6 @@ inspection and arithmetic are read-only. Regeneration is a new bounded request, 
 | Receipts | Only an exact duplicate of `observation.last_action` becomes `observed_result_ref: "/observation/last_action"`: one absolute, single-hop reference to a complete value in this request, not a general reference language. Comparison precedes audit-field removal and preserves types, missing/null distinctions and array order. Standalone pages remain complete; pruning cannot leave a dangling reference. |
 | Evidence | Canonical observation/action journals remain unchanged. New helper receipts use projected IDs for every policy; checkpoints' working-memory helper results retain those same integers and refold consistently. Existing journals and checkpoint bytes are never rewritten. Notebook text, previous-action provenance and observed/quoted charges remain distinct. The inspector shows delivered offers, the reference and its latest-receipt target. |
 | Verbatim content | Notebook text, rules, effects, counters and provider-native continuation blocks stay intact. Notebook-edit and target-selection instructions appear once in the shared prompt, not in every gameplay schema. |
-
-V8 changes frozen protocol identity, not existing runs: v7/pre-compaction runs need their retained executor;
-the source-compatibility gate refuses silently changing their request format. Native evidence can be reused
-independently when native interface/runtime bytes are identical.
 
 Adding the public run-configuration prefix is a **v8 context fix**, not a new tool
 interface: tools, IDs, observations and provider serialization are unchanged. The
@@ -141,7 +135,7 @@ reservation stays retained and they are not retried. Other transport exceptions 
 when carried by HTTP 429; bounded transient retries honor Retry-After. Free token
 counting retries do not consume generation allowance. Missing final usage, stream
 errors and interrupted responses retain uncertain spending. No SDK retry or hidden
-continuation request is permitted. Saved settings and historical limits stay intact.
+continuation request is permitted.
 An explicit HTTP 408 is retryable because it reports request timeout/rejection,
 unlike an ambiguous client read or write timeout. HTTP 409 is not automatically
 retried: an unclassified conflict needs diagnosis. Other transient statuses are
@@ -319,9 +313,7 @@ pricing is unconfigured. All presets keep the existing 32,768 input ceiling.
 The full worst-case reservation must fit the chosen dollar cap; for example,
 Fable 5.1's default per-call reservation is $2.048 and Fable 5.2's is $1.638. Saving a model never raises a cap.
 
-Both cache prices enable a five-minute breakpoint on the frozen system prefix,
-after tools and before dynamic observations, money, memory and helper outputs, and
-a rolling breakpoint on each follow-up's latest user turn ([Layered prompt](#layered-prompt)).
+Both cache prices enable the five-minute breakpoints described in [Layered prompt](#layered-prompt).
 There is no warmup request or promised hit rate. Leaving both cache rates blank
 keeps the legacy uncached request. Anthropic's reported `input_tokens` are ordinary
 uncached input; reads and writes are separate, disjoint categories. Signed and

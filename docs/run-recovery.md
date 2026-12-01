@@ -129,6 +129,4 @@ Starts and optional diagnostics use the operator-protected worker so the dashboa
 can stop the child. Verification is not spending consent. Each start needs a cap
 above the root's original binding cap (smaller finite episode/campaign ceiling),
 not necessarily a prior child's cap, and enough remaining call reservation.
-Action/call limits and batch slots are not extended. A passing initial-blind
-fixture never overrides a historical direct-save replay failure or certifies
-later checkpoints.
+Action/call limits and batch slots are not extended.

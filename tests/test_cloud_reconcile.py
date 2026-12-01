@@ -4,15 +4,9 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
-from cloud_support import Cloud
 
 from balatro_horizons.cloud.ledger import LedgerBusy
 from balatro_horizons.cloud.settings import run_tag
-
-
-@pytest.fixture
-def cloud(tmp_path):
-    return Cloud(tmp_path / "cloud")
 
 
 def test_orphan_for_a_run_the_ledger_never_recorded_is_deleted_and_verified(cloud):

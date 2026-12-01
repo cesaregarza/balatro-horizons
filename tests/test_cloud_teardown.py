@@ -4,16 +4,10 @@ import json
 from dataclasses import replace
 
 import pytest
-from cloud_support import Cloud
 
 from balatro_horizons.cli import main
 
 NEVER = 10**9
-
-
-@pytest.fixture
-def cloud(tmp_path):
-    return Cloud(tmp_path / "cloud")
 
 
 def test_delete_that_fails_then_succeeds_is_retried_with_backoff(cloud):

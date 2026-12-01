@@ -3,7 +3,6 @@
 from unittest.mock import Mock
 
 import pytest
-import test_campaign_budget
 from fastapi.testclient import TestClient
 
 from balatro_horizons.api import create_app
@@ -12,7 +11,6 @@ from balatro_horizons.config import Config, load_config
 from balatro_horizons.evaluation.batches import plan_batch
 from balatro_horizons.storage.journal import atomic_json, digest
 
-harness = test_campaign_budget.harness
 MODES = ["agent_continue", "single_action_override", "short_human_sequence", "human_takeover"]
 CAPS = ["max_episode_cost_usd", "max_batch_cost_usd"]
 

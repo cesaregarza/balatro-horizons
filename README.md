@@ -95,8 +95,7 @@ unresolved and is never silently converted into a pass.
 
 ## Operational commands
 
-Use `uv run bh COMMAND --help` for flags and required inputs. These commands
-retain the former scripts' defaults, guards, and output formats:
+Use `uv run bh COMMAND --help` for flags and required inputs:
 
 | Command | Purpose |
 | --- | --- |

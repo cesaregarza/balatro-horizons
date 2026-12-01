@@ -3,6 +3,7 @@ import shutil
 from copy import deepcopy
 
 import pytest
+from runner_support import episode_spending
 
 from balatro_horizons.config import ROOT
 from balatro_horizons.evaluation.reports import episode_export
@@ -11,7 +12,6 @@ from balatro_horizons.game.fake import FakeGame
 from balatro_horizons.harness.baselines import Baseline
 from balatro_horizons.harness.context.freeze import freeze_protocol, restore_protocol
 from balatro_horizons.harness.loop import Runner
-from balatro_horizons.harness.money import Spending
 from balatro_horizons.harness.outcomes import VERSION as ACTION_OUTCOME_VERSION
 from balatro_horizons.storage.journal import digest
 from balatro_horizons.workbench.branches import prepare_branch
@@ -26,10 +26,7 @@ def test_prompt_edit_during_run_and_before_branch_cannot_change_requests(
     monkeypatch.setattr("balatro_horizons.harness.context.build.ROOT", prompts.parents[1])
     path = prompts / "harness.txt"
     original = path.read_text()
-    spending = Spending.episode_only(
-        store.root / "private_runs" / "test-spending.json",
-        config.budgets.max_episode_cost_usd or 1,
-    )
+    spending = episode_spending(store, config)
 
     class Policy:
         paid = False
@@ -108,10 +105,7 @@ def test_frozen_outcome_gate_survives_resume_and_branch(store, config, monkeypat
         return bundle
 
     old_policy = RecordingPolicy()
-    spending = Spending.episode_only(
-        store.root / "private_runs" / "test-spending.json",
-        config.budgets.max_episode_cost_usd or 1,
-    )
+    spending = episode_spending(store, config)
     with monkeypatch.context() as patch:
         patch.setattr("balatro_horizons.harness.runtime.freeze_protocol", older_bundle)
         old = Runner(store, config, FakeGame(), old_policy, spending).run()
@@ -213,10 +207,7 @@ def test_config_mutation_does_not_change_running_allowance(store, config):
             config.budgets.max_game_actions = 1
             return super().decide(ctx, exchanges)
 
-    spending = Spending.episode_only(
-        store.root / "private_runs" / "test-spending.json",
-        config.budgets.max_episode_cost_usd or 1,
-    )
+    spending = episode_spending(store, config)
     runner = Runner(store, config, FakeGame(), MutatingBaseline("heuristic"), spending)
     result = runner.run()
     assert result["outcome"] == "WIN" and result["committed_actions"] > 1

@@ -35,11 +35,6 @@ INSTALL = ["probe", "push_worker", "push_worker", "push_worker", "push_bundle", 
 STEPS = ["probe", "push_worker", "push_bundle", "start", "status"]
 
 
-@pytest.fixture
-def cloud(tmp_path):
-    return Cloud(tmp_path / "cloud")
-
-
 def launched_and_ticked(cloud, ticks, **wiring):
     controller = cloud.controller(**wiring)
     assert controller.launch("r1")["outcome"] == "launched"

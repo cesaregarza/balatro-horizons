@@ -5,7 +5,6 @@ import re
 from copy import deepcopy
 
 import pytest
-import test_campaign_budget
 from test_boundary import project
 from test_budget_continuation import stopped
 from test_harness_context import cache_model
@@ -22,8 +21,6 @@ from balatro_horizons.harness.context.references import ModelReferences
 from balatro_horizons.harness.contract import Operation
 from balatro_horizons.harness.helpers import helper
 from balatro_horizons.harness.transport import DirectProvider, ProtocolFailure
-
-harness = test_campaign_budget.harness
 
 
 def delivered_ids(events):

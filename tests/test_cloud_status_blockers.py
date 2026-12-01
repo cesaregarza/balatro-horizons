@@ -8,7 +8,6 @@ that point, so the alert must come from the blocker itself.
 import json
 
 import pytest
-from cloud_support import Cloud
 
 from balatro_horizons.cli import main
 from balatro_horizons.cli.cloud import status_report
@@ -16,11 +15,6 @@ from balatro_horizons.cloud.fake import SimulatedCrash
 from balatro_horizons.cloud.ledger import Ledger
 
 NEVER = 10**9
-
-
-@pytest.fixture
-def cloud(tmp_path):
-    return Cloud(tmp_path / "cloud")
 
 
 def crash_after_saving(cloud, monkeypatch, state):
