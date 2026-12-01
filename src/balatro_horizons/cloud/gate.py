@@ -21,29 +21,28 @@ BLOCKING_STATES = {"cleanup_unverified": "CLEANUP_UNVERIFIED",
                    "create_unresolved": "CREATE_UNRESOLVED"}
 
 
-def blockers(ledger):
+def blockers(records):
     """The durable records that refuse launches; status shows exactly these as alerts.
 
     Each is read from the record that commits it, so no second write can be lost.
     Each may be billing unnoticed, and there is no override.
     """
     found = [{"code": BLOCKING_STATES[r.state], "run_id": r.run_id, "droplet_id": None,
-              "since": r.history[-1].at} for r in ledger.runs() if r.state in BLOCKING_STATES]
+              "since": r.history[-1].at} for r in records.runs if r.state in BLOCKING_STATES]
     found += [{"code": "UNMATCHED_DROPLET", "run_id": None, "droplet_id": w.droplet_id,
-               "since": w.found_at} for w in ledger.unmatched()]
-    inventory = ledger.inventory()
+               "since": w.found_at} for w in records.unmatched]
+    inventory = records.inventory
     if inventory is not None and not inventory.complete:
         found.append({"code": "INVENTORY_UNVERIFIED", "run_id": None, "droplet_id": None,
                       "since": inventory.at})
     return found
 
 
-def launch_refusals(ledger, settings, now):
+def launch_refusals(records, settings, now):
     """Every blocker's code, then the capacity limits, which are not alerts."""
-    reasons = list(dict.fromkeys(blocker["code"] for blocker in blockers(ledger)))
-    runs = ledger.runs()
-    if sum(record.live for record in runs) >= settings.max_concurrent_workers:
+    reasons = list(dict.fromkeys(blocker["code"] for blocker in blockers(records)))
+    if sum(record.live for record in records.runs) >= settings.max_concurrent_workers:
         reasons.append("CONCURRENCY_LIMIT")
-    if settings.worst_case_usd > remaining_budget_usd(runs, settings, now):
+    if settings.worst_case_usd > remaining_budget_usd(records.runs, settings, now):
         reasons.append("INFRASTRUCTURE_BUDGET")
     return reasons
