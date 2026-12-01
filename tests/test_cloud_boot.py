@@ -9,6 +9,7 @@ a deadline partway through.
 import json
 import shlex
 import stat
+from dataclasses import replace
 from datetime import timedelta
 
 import httpx
@@ -21,6 +22,7 @@ from cloud_support import (
     PINNED_KEY,
     Cloud,
     DigitalOceanStub,
+    assert_shape_holds_no_address,
     cloud_settings,
     worker_status,
 )
@@ -184,6 +186,133 @@ def test_a_droplet_without_a_public_ipv4_address_fails_at_once(cloud):
     launched_and_ticked(cloud, 1)
     cloud.assert_torn_down("r1", "no_public_ipv4")
     assert cloud.transport.calls == []
+
+
+# The fields of a run file as the earlier release wrote them. Its reconciler rejects any other
+# key, and reads every run before it expires one or sweeps, so a new field in the run file
+# needs a compatibility decision first.
+EARLIER_RUN_FIELDS = (
+    "run_id", "state", "created_at", "deadline", "reserved_usd", "resources", "released",
+    "create_attempted_at", "create_rejected", "address", "last_ssh_failure",
+    "worker_started_at", "worker_status", "actions_seen", "grace_from", "results_copy",
+    "cancel_requested", "teardown_reason", "teardown_started_at", "verified_at", "settled_usd",
+    "history",
+)
+# The fake's networks object has one public IPv4 entry and no IPv6 entry, or no IPv4 entry.
+FAKE_NETWORKS_SHAPE = {"v4": [{"ip_address": "string", "netmask": "string",
+                               "gateway": "string", "type": "string"}], "v6": []}
+NO_ADDRESS_SHAPE = {"v4": [], "v6": []}
+
+
+def shape_file(cloud, run_id="r1"):
+    return cloud.root / "networks" / f"{run_id}.json"
+
+
+def stored_file(cloud, run_id="r1"):
+    """The run's shape file, which must be there and owner-only."""
+    path = shape_file(cloud, run_id)
+    assert path.is_file()
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    return path
+
+
+def stored_shape(cloud, run_id="r1"):
+    return json.loads(stored_file(cloud, run_id).read_text())
+
+
+def assert_the_earlier_release_reads_the_run_file(cloud, run_id="r1"):
+    saved = json.loads((cloud.root / "runs" / f"{run_id}.json").read_text())
+    assert set(saved) <= set(EARLIER_RUN_FIELDS)
+    assert "network_shape" not in saved
+
+
+def assert_shape_file(cloud, expected):
+    """The shape file holds `expected` and no address, and the run file is one the earlier
+    release reads. The run's address field holds the public address, by design."""
+    shape = stored_shape(cloud)
+    assert shape == expected
+    handed_out = [cloud.ledger.get("r1").address, "192.0.2.1", "255.255.255.0"]
+    assert_shape_holds_no_address(shape, [text for text in handed_out if text])
+    assert_the_earlier_release_reads_the_run_file(cloud)
+
+
+def test_the_run_keeps_the_shape_of_the_networks_the_provider_sent(cloud):
+    launched_and_ticked(cloud, 1)
+    assert cloud.ledger.get("r1").address is not None
+    assert_shape_file(cloud, FAKE_NETWORKS_SHAPE)
+
+
+def test_a_run_that_fails_for_want_of_an_address_still_keeps_the_shape(cloud):
+    cloud.provider.no_public_ipv4 = True
+    launched_and_ticked(cloud, 1)
+    cloud.assert_torn_down("r1", "no_public_ipv4")
+    assert_shape_file(cloud, NO_ADDRESS_SHAPE)
+
+
+@pytest.mark.parametrize("later", [None, {"v4": "string"}],
+                         ids=["without_networks", "other_networks"])
+def test_a_later_active_read_leaves_the_shape_file_as_it_was(cloud, later):
+    # The probe is refused once, so the install waits and the next tick reads the Droplet again.
+    cloud.transport.refusals = ["unreachable"]
+    controller = launched_and_ticked(cloud, 1)
+    assert cloud.ledger.get("r1").worker_started_at is None
+    kept = stored_file(cloud).read_bytes()
+    (droplet_id,) = cloud.owned_ids("r1")
+    cloud.provider.inventory[droplet_id] = replace(
+        cloud.provider.inventory[droplet_id], network_shape=later)
+    controller.tick()
+    assert cloud.ledger.get("r1").worker_started_at is not None
+    assert stored_file(cloud).read_bytes() == kept
+    assert_the_earlier_release_reads_the_run_file(cloud)
+
+
+def test_the_first_active_read_that_carries_networks_gives_the_shape_file(cloud):
+    cloud.transport.refusals = ["unreachable"]
+    controller = cloud.controller()
+    assert controller.launch("r1")["outcome"] == "launched"
+    (droplet_id,) = cloud.owned_ids("r1")
+    shaped = cloud.provider.inventory[droplet_id]
+    cloud.provider.inventory[droplet_id] = replace(shaped, network_shape=None)
+    controller.tick()
+    assert not shape_file(cloud).exists()
+    cloud.provider.inventory[droplet_id] = replace(
+        cloud.provider.inventory[droplet_id], network_shape=shaped.network_shape)
+    controller.tick()
+    assert_shape_file(cloud, FAKE_NETWORKS_SHAPE)
+
+
+def tick_with_the_shape_directory_blocked(cloud):
+    """Put a plain file where the `networks` directory goes, so the write must fail."""
+    controller = cloud.controller()
+    assert controller.launch("r1")["outcome"] == "launched"
+    (cloud.root / "networks").write_text("in the way\n")
+    controller.tick()
+    assert (cloud.root / "networks").read_text() == "in the way\n"
+
+
+def test_a_shape_that_cannot_be_written_does_not_stop_the_install(cloud):
+    tick_with_the_shape_directory_blocked(cloud)
+    assert cloud.ledger.get("r1").worker_started_at is not None
+    assert cloud.transport.steps() == INSTALL
+    assert_the_earlier_release_reads_the_run_file(cloud)
+
+
+def test_a_shape_that_cannot_be_written_does_not_stop_a_teardown(cloud):
+    cloud.provider.no_public_ipv4 = True
+    tick_with_the_shape_directory_blocked(cloud)
+    cloud.assert_torn_down("r1", "no_public_ipv4")
+    assert_the_earlier_release_reads_the_run_file(cloud)
+
+
+def test_the_reconciler_takes_a_run_with_a_shape_file_through_expiry(cloud):
+    launched_and_ticked(cloud, 1)
+    kept = stored_file(cloud).read_bytes()
+    cloud.clock.advance(3 * 3600)
+    cloud.reconcile()
+    record = cloud.assert_torn_down("r1", "deadline")
+    assert [move.reason for move in record.history if move.state == "tearing_down"] == ["deadline"]
+    assert stored_file(cloud).read_bytes() == kept
+    assert_the_earlier_release_reads_the_run_file(cloud)
 
 
 def test_a_cancel_during_the_install_tears_down(cloud):

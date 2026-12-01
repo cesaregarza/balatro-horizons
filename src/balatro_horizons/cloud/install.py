@@ -16,6 +16,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from .durable import durable_json
 from .hostkey import known_hosts_path
 from .ledger import WorkerStatus
 from .ssh import RETRIED, Reply, ssh
@@ -114,6 +115,8 @@ class Install:
             return Progress(failure="boot_failed")
         if droplet is None or droplet.status != "active":
             return Progress()
+        # Before the address check, so a run that fails it still shows what the provider sent.
+        keep_network_shape(self.ledger.root, record.run_id, droplet.network_shape)
         if droplet.public_ipv4 is None:
             return Progress(failure="no_public_ipv4")
         if record.address is None:
@@ -225,3 +228,18 @@ def start_command(bundle, deadline):
         "--bundle-name", bundle.name, "--bundle-bytes", str(bundle.bytes),
         "--bundle-sha256", bundle.sha256, "--deadline", deadline.isoformat(),
     ])
+
+
+def networks_path(ledger_root, run_id):
+    return Path(ledger_root) / "networks" / f"{run_id}.json"
+
+
+def keep_network_shape(ledger_root, run_id, shape):
+    """Write the first shape an active read carries, owner-only, and never replace it."""
+    path = networks_path(ledger_root, run_id)
+    try:
+        if shape is not None and not path.exists():
+            durable_json(path, shape, private=True)
+    except Exception:
+        # A diagnostic must never block the install or a teardown.
+        pass

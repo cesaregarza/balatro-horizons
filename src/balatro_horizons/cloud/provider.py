@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
+from pydantic import JsonValue
+
 from .ledger import WorkerStatus
 
 
@@ -35,6 +37,8 @@ class Droplet:
     created_at: datetime | None = None
     # None until the provider reports a usable public IPv4 address.
     public_ipv4: str | None = None
+    # The shape of the networks the provider sent, with every value dropped; None if none.
+    network_shape: JsonValue | None = None
 
 
 @dataclass(frozen=True)

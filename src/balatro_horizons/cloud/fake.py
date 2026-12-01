@@ -6,7 +6,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
-from .digitalocean import parse_firewall, parse_size, parse_time
+from .digitalocean import network_shape, parse_firewall, parse_size, parse_time
 from .provider import CreateAction, DestroyAction, Droplet, ProviderError, WorkerReport
 
 
@@ -105,8 +105,12 @@ class FakeProvider:
         created = self.clock() if self.clock else None
         droplet_id = self.allocate()
         address = None if self.no_public_ipv4 else f"192.0.2.{droplet_id % 254 + 1}"
+        networks = {"v4": [] if address is None else [
+            {"ip_address": address, "netmask": "255.255.255.0", "gateway": "192.0.2.1",
+             "type": "public"}], "v6": []}
         droplet = Droplet(id=droplet_id, name=spec.name, status="new", tags=spec.tags,
-                          created_at=created, public_ipv4=address)
+                          created_at=created, public_ipv4=address,
+                          network_shape=network_shape(networks))
         self.inventory[droplet.id] = droplet
         self.log_create(droplet.id)
         if self.listing_lag:
