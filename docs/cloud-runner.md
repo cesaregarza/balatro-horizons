@@ -550,7 +550,9 @@ when it was found if that time is missing or unparseable.
 
 The dashboard's Cloud runs tab shows the same report. `bh cloud status` and
 `GET /api/cloud/status` call one function, so the alerts, refusals, budget and
-per-run costs cannot disagree. Each run reports `cost_usd`, the launch gate's own
+per-run costs cannot disagree. A report reads each kind of record once, without a
+lock, so a write that lands during the read shows in the next report.
+Each run reports `cost_usd`, the launch gate's own
 estimate ([Budget](#budget)), next to `reserved_usd`, `settled_usd` and
 `results_copy`, which is unset until a copy is tried. The report also carries
 `read_at`. A ledger path of the wrong type, a directory that cannot be listed, a

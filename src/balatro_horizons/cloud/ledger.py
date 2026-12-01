@@ -167,6 +167,16 @@ class InventoryCheck(BaseModel):
     at: AwareDatetime
 
 
+class Records(BaseModel):
+    """What one read of the ledger returned. Not a snapshot: the files are read one by one."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    runs: list[RunRecord]
+    unmatched: list[UnmatchedDroplet]
+    inventory: InventoryCheck | None
+
+
 class Ledger:
     def __init__(self, root: Path):
         self.root = Path(root)
@@ -206,6 +216,15 @@ class Ledger:
     def save_inventory(self, complete, at):
         check = InventoryCheck(complete=complete, at=at)
         durable_json(self.inventory_path, check.model_dump(mode="json"))
+
+    def read(self):
+        """Each kind of record once. Takes no lock; the caller decides whether to hold one."""
+        # Hazard: a sweep writes runs, then unmatched Droplets, then the inventory. Reading in the
+        # opposite order keeps a complete inventory from coming with records older than its sweep.
+        inventory = self.inventory()
+        unmatched = self.unmatched()
+        runs = self.runs()
+        return Records(runs=runs, unmatched=unmatched, inventory=inventory)
 
     @contextmanager
     def lock(self, wait_seconds=0.0):

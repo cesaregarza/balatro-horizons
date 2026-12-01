@@ -34,21 +34,23 @@ class CloudStatusError(Exception):
         self.code = code
 
 
-def active_alerts(ledger):
+def active_alerts(records):
     """One alert per durable blocker, from the same records the launch gate reads."""
     return [blocker | {"since": blocker["since"].isoformat(),
                        "message": ALERT_MESSAGES[blocker["code"]].format(**blocker)}
-            for blocker in blockers(ledger)]
+            for blocker in blockers(records)]
 
 
 def status_report(ledger, settings, now):
-    runs, inventory = ledger.runs(), ledger.inventory()
-    refusals = launch_refusals(ledger, settings, now)
+    # One read feeds every field, so all of them describe the same records.
+    records = ledger.read()
+    runs, inventory = records.runs, records.inventory
+    refusals = launch_refusals(records, settings, now)
     return {
         "read_at": now.isoformat(),
         "launches": "REFUSED" if refusals else "ALLOWED",
         "refusals": refusals,
-        "alerts": active_alerts(ledger),
+        "alerts": active_alerts(records),
         "inventory": None if inventory is None else {
             "complete": inventory.complete, "checked_at": inventory.at.isoformat()},
         "budget_usd": {
