@@ -27,7 +27,6 @@ def add_runtime_commands(sub):
         parser.add_argument("--config", type=Path, default=ROOT / "configs/pilot.yaml")
         add_command_options(parser, name)
     sub.choices["doctor"].add_argument("--live", action="store_true")
-    sub.choices["doctor"].add_argument("--json", action="store_true")
     sub.choices["batch"].add_argument("operation", choices=["plan", "run"])
     sub.choices["batch"].add_argument("--seed-file", type=Path)
     sub.choices["batch"].add_argument("--agents", nargs="+", default=["model_a", "model_b"])

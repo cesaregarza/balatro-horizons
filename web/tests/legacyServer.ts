@@ -41,19 +41,15 @@ function freePort(): Promise<number> {
 }
 
 export type LegacyServer = { origin: string; dataDir: string; pid: number | undefined; seeded: any; persisted: () => any; stop: () => Promise<void> };
-type Spawn = (command: string, args: string[], options: { env: NodeJS.ProcessEnv; stdio: ["ignore", "ignore", "pipe"] }) => ChildProcess;
-// Tests of the helper's own failure paths replace the server command, shorten the waits, or
-// (for kill errors no real process produces on demand) inject a fake child.
-type Options = { command?: (dataDir: string, port: number) => [string, string[]]; readyTimeoutMs?: number; fetchTimeoutMs?: number; stopTimeoutMs?: number; spawn?: Spawn };
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const asError = (value: unknown) => (value instanceof Error ? value : new Error(String(value)));
 
-export async function startLegacyServer(reserved: string[], options: Options = {}): Promise<LegacyServer> {
+export async function startLegacyServer(reserved: string[]): Promise<LegacyServer> {
   const seed = spawnSync(python, ["-c", SEED], { input: JSON.stringify(reserved), env: childEnv(), encoding: "utf8" });
   if (seed.status !== 0) throw new Error("Could not build the legacy config:\n" + (seed.stderr ?? seed.error));
   const dataDir = mkdtempSync(join(tmpdir(), "bh-legacy-"));
-  const stopTimeoutMs = options.stopTimeoutMs ?? 3000;
+  const stopTimeoutMs = 3000;
   let child: ChildProcess | undefined;
   let stderr = "";
   let exited = false;
@@ -90,8 +86,8 @@ export async function startLegacyServer(reserved: string[], options: Options = {
     const settingsPath = join(dataDir, "operator-settings.json");
     writeFileSync(settingsPath, seed.stdout);
     const port = await freePort();
-    const [command, args] = options.command?.(dataDir, port) ?? [python, ["-m", "balatro_horizons.cli", "review", "--data-dir", dataDir, "--host", "127.0.0.1", "--port", String(port)]];
-    const spawned = (options.spawn ?? (spawn as Spawn))(command, args, { env: childEnv(), stdio: ["ignore", "ignore", "pipe"] });
+    const args = ["-m", "balatro_horizons.cli", "review", "--data-dir", dataDir, "--host", "127.0.0.1", "--port", String(port)];
+    const spawned = spawn(python, args, { env: childEnv(), stdio: ["ignore", "ignore", "pipe"] });
     child = spawned;
     let spawnError: Error | undefined;
     spawned.stderr?.on("data", (chunk) => { stderr += chunk; });
@@ -103,7 +99,7 @@ export async function startLegacyServer(reserved: string[], options: Options = {
       else spawnError ??= error;
     });
     const origin = `http://127.0.0.1:${port}`;
-    const readyTimeoutMs = options.readyTimeoutMs ?? 30000;
+    const readyTimeoutMs = 30000;
     const deadline = Date.now() + readyTimeoutMs;
     while (true) {
       if (spawnError) throw new Error(`The legacy server could not be started: ${spawnError.message}`);
@@ -116,7 +112,7 @@ export async function startLegacyServer(reserved: string[], options: Options = {
       if (remaining <= 0) throw new Error(`The legacy server did not start within ${readyTimeoutMs}ms:\n` + stderr);
       try {
         // Bounded, so a request that hangs cannot outlast the deadline.
-        const abort = AbortSignal.timeout(Math.min(options.fetchTimeoutMs ?? 2000, remaining));
+        const abort = AbortSignal.timeout(Math.min(2000, remaining));
         if ((await fetch(origin + "/api/bootstrap", { signal: abort })).ok) break;
       } catch { /* not listening or not answering yet */ }
       await sleep(200);

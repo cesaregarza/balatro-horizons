@@ -52,4 +52,4 @@
   evidence with `bh evidence reuse`; see `docs/evidence.md`. Do not rewrite
   historical source hashes or migrate checkpoint certificates. Changes to native
   execution sequencing still require relevant native checks, even in a harness file.
-- Before changing research measures or annotation/navigation semantics, read `docs/research/reconciliation-2026-09-14.md` and its preserved source handoff; keep user decisions distinct from assistant proposals.
+- When changing research measures or annotation/navigation semantics, keep user decisions distinct from assistant proposals.
