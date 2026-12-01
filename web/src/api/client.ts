@@ -329,13 +329,11 @@ export const saveSettings = (input: unknown) => request<any>("/settings", "PUT",
 });
 export const openReview = (input: ReviewOpenInput) => request<{ review_token: string; view: View }>("/reviews", "POST", input);
 export const openExplorer = (input: ReviewOpenInput) => request<{ review_token: string; view: View | null }>("/explore/sessions", "POST", { ...input, retrospective: true, include_view: false });
-export const reviewView = (token: string) => request<View>("/review", "GET", undefined, token);
 export const advanceReview = (token: string) => request<View>("/review/advance", "POST", {}, token);
 export const revisitReview = (token: string, decision: number) => request<View>("/review/revisit", "POST", { decision }, token);
 export const listDecisions = (token: string) => request<DecisionLedger>(explorerPath("/decisions"), "GET", undefined, token);
 export const decisionDetail = (token: string, decision: number, technical = false, signal?: AbortSignal) => request<View>(`${explorerPath("/decisions")}/${decision}${technical ? "" : "?technical=false"}`, "GET", undefined, token, signal);
 export const decisionTrace = (token: string, decision: number, signal?: AbortSignal) => request<any>(`${explorerPath("/decisions")}/${decision}/trace`, "GET", undefined, token, signal);
-export const seekReview = (token: string, decision: number) => request<View>(explorerPath("/seek"), "POST", { decision }, token);
 export const listAnnotations = (token: string, decision?: number) => request<any[]>(`${explorerPath("/annotations")}${decision === undefined ? "" : `?decision=${decision}`}`, "GET", undefined, token);
 export const saveAnnotation = (token: string, input: AnnotationInput) => request<any>(explorerPath("/annotations"), "POST", input, token);
 export const listReviewAnnotations = (token: string, decision?: number) => request<any[]>(`/review/annotations${decision === undefined ? "" : `?decision=${decision}`}`, "GET", undefined, token);

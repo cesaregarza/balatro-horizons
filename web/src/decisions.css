@@ -2,9 +2,6 @@
   font-size: 34px;
   margin-bottom: 10px;
 }
-.explorer-intro {
-  max-width: 720px;
-}
 .explorer-identity {
   display: flex;
   flex-wrap: wrap;
@@ -17,36 +14,6 @@
 .explorer-identity strong {
   color: #f0d1ac;
   font-size: 16px;
-}
-.explorer-stats {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr) 1.5fr;
-  gap: 12px;
-  margin-bottom: 18px;
-}
-.explorer-stats > div {
-  padding: 18px;
-  border: 1px solid #304154;
-  border-radius: 10px;
-  background: linear-gradient(140deg, #1b2a3b, #141f2d);
-}
-.explorer-stats small {
-  display: block;
-}
-.explorer-stats strong {
-  display: block;
-  font-size: 28px;
-  margin-top: 9px;
-  font-weight: 550;
-}
-.explorer-stats .outcome {
-  font-size: 18px;
-  text-transform: capitalize;
-  margin-bottom: 8px;
-}
-.explorer-stop {
-  font-size: 12px;
-  overflow-wrap: anywhere;
 }
 .ante-navigation {
   display: flex;
@@ -271,9 +238,6 @@
   .back-to-choices {
     display: inline-block;
   }
-  .explorer-stats {
-    grid-template-columns: repeat(2, 1fr);
-  }
 }
 @media (max-width: 700px) {
   .decision-explorer h1 {
@@ -281,15 +245,6 @@
   }
   .decision-detail {
     padding: 16px;
-  }
-  .explorer-stats > div {
-    padding: 14px;
-  }
-  .explorer-stats strong {
-    font-size: 24px;
-  }
-  .explorer-stats .outcome {
-    font-size: 15px;
   }
   .decision-toolbar {
     gap: 4px 10px;
