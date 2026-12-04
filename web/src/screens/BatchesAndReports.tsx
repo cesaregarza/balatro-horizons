@@ -53,7 +53,7 @@ const OUTCOME_DESCRIPTIONS: Record<string, string> = {
   AGENT_PROTOCOL_FAILURE: "Valid: the agent gave too many invalid replies for one decision.",
   BUDGET_EXHAUSTED: "Valid: the run reached its own limit on cost, game actions or provider calls.",
   CAMPAIGN_INTERRUPTED: "Not valid: the batch ran out of budget during the run.",
-  INFRASTRUCTURE_FAILURE: "Not valid: the game, the model provider or the harness failed, and a slot whose first attempt ends this way is tried once more.",
+  INFRASTRUCTURE_FAILURE: "Not valid: the game, the model provider or the harness failed, and a slot whose first attempt ends this way is tried once more, unless the batch stops or its budget runs out.",
   INVALID_EVALUATION: "Not valid: the game rejected an action the harness had checked as legal.",
   OPERATOR_ABORT: "Not valid: the operator stopped the run.",
 };
