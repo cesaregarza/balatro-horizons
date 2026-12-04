@@ -46,6 +46,8 @@ export function DecisionExplorer({ token, initialDecision, workbench = false, vi
   const [annotationView, setAnnotationView] = useState<View | null>(null);
   const [annotations, setAnnotations] = useState<any[]>([]);
   const [annotationDirty, setAnnotationDirty] = useState(false);
+  const [anteRow, setAnteRow] = useState<HTMLDivElement | null>(null);
+  const [chipsOverflow, setChipsOverflow] = useState(false);
   const annotationPanel = useRef<HTMLElement>(null);
   const focusOpenedAnnotation = useRef(false);
   // Counts annotation openings; a heading focus queued before one must not take focus after it.
@@ -93,6 +95,7 @@ export function DecisionExplorer({ token, initialDecision, workbench = false, vi
   const active = rows.find((row) => row.decision === selected) || visible[0] || rows[0];
   const activeIndex = active ? visible.indexOf(active) : -1;
   const antes = [...new Set(rows.map((row) => row.ante))];
+  const anteKeys = antes.map(String).join(",");
   const model = ledger?.manifest.config?.models?.[ledger.manifest.agent];
   const effort = model?.settings.reasoning_effort;
   const thinkingBudget = model?.settings.thinking_budget;
@@ -100,6 +103,18 @@ export function DecisionExplorer({ token, initialDecision, workbench = false, vi
     ? [...rows].reverse().find((row) => !row.action_number || row.rejection_code) : undefined;
   const budgetStoppedRoot = Boolean(workbench && ledger && ["EPISODE_COST_CAP", "CAMPAIGN_COST_CAP", "EPISODE_AND_CAMPAIGN_COST_CAP"].includes(ledger.summary?.reason ?? "") && !ledger.manifest.parent_episode_id && !ledger.manifest.batch_id);
 
+  // Phone styles fade the ante row's edge to say that more antes lie past it, so the row is marked only
+  // while its chips overflow it. Measure the last chip, not the scroll width: that counts the room the
+  // mark adds after the chips, so a marked row would stay marked. New antes bring new chips to observe.
+  useEffect(() => {
+    if (!anteRow) return;
+    const observer = new ResizeObserver(() => {
+      const chipsEnd = anteRow.lastElementChild!.getBoundingClientRect().right - anteRow.getBoundingClientRect().left - anteRow.clientLeft + anteRow.scrollLeft;
+      setChipsOverflow(chipsEnd > anteRow.clientWidth);
+    });
+    for (const element of [anteRow, ...anteRow.children]) observer.observe(element);
+    return () => observer.disconnect();
+  }, [anteRow, anteKeys]);
   useEffect(() => { setView(null); setBoardSide("before"); }, [token, active?.decision]);
   useEffect(() => {
     const key = `${token}:${view?.decision}`;
@@ -194,7 +209,7 @@ export function DecisionExplorer({ token, initialDecision, workbench = false, vi
     <div className="actions explorer-live-controls"><label className="check"><input type="checkbox" checked={liveUpdates} onChange={(e) => setLiveUpdates(e.target.checked)} />Update live</label><span role="status" aria-live="polite" className="muted">{ledger?.summary?.outcome ? "Run finished · all recorded decisions loaded" : !liveUpdates ? "Live updates paused" : error ? "Connection interrupted · retrying" : "Live · updates every 2 seconds"}</span><button disabled={!rows.length} onClick={() => jumpTo(rows[rows.length - 1])}>Jump to latest decision</button></div>
     {error && <p className="error" role="alert">{error}</p>}{!ledger && loading && <p role="status">Loading decisions…</p>}
     {ledger && <>
-      <div className="ante-navigation" aria-label="Filter by ante"><button aria-pressed={ante === "all"} onClick={() => { setAnte("all"); setMobileDetail(false); }}>All antes</button>{antes.map((value) => <button key={String(value)} aria-pressed={ante === String(value)} onClick={() => { setAnte(String(value)); setMobileDetail(false); }}>{value == null ? "Unknown ante" : `Ante ${value}`}<span>{rows.filter((row) => row.ante === value).length}</span></button>)}</div>
+      <div ref={setAnteRow} className="ante-navigation" data-overflows={chipsOverflow ? "true" : undefined} aria-label="Filter by ante"><button aria-pressed={ante === "all"} onClick={() => { setAnte("all"); setMobileDetail(false); }}>All antes</button>{antes.map((value) => <button key={String(value)} aria-pressed={ante === String(value)} onClick={() => { setAnte(String(value)); setMobileDetail(false); }}>{value == null ? "Unknown ante" : `Ante ${value}`}<span>{rows.filter((row) => row.ante === value).length}</span></button>)}</div>
       <div className="decision-toolbar"><label>Search decisions<input type="search" value={search} onChange={(e) => { setSearch(e.target.value); setMobileDetail(false); }} placeholder="Joker, card, or model note…" /></label><label>Action filter<select value={filter} onChange={(e) => { setFilter(e.target.value); setMobileDetail(false); }}>{filters.map(([value, title]) => <option key={value} value={value}>{title}</option>)}</select></label><button onClick={() => { setSearch(""); setFilter("all"); setAnte("all"); setMobileDetail(false); }}>Clear filters</button></div>
       <form className="decision-jump" onSubmit={goToDecision}><label>Go to decision<input type="number" min={1} step={1} max={(rows[rows.length - 1]?.decision ?? 0) + 1} value={jump} onChange={(e) => setJump(e.target.value)} /></label><button disabled={!rows.length}>Go</button>{jumpError && <p className="error" role="alert">{jumpError}</p>}</form>
       <p className="muted" aria-live="polite">{visible.length} of {rows.length} recorded requests · Includes unfinished attempts. Numbers start at 1.</p>

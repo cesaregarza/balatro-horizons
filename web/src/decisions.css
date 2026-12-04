@@ -260,16 +260,18 @@
   .decision-toolbar label {
     min-width: 120px;
   }
-  /* Chips past the right edge fade out, so a row that scrolls shows it at rest. */
   .ante-navigation {
     flex-wrap: nowrap;
     overflow-x: auto;
     padding-bottom: 6px;
+  }
+  /* The explorer marks the row only while its chips overflow it. Chips past the right edge then fade out, so a row that scrolls shows it at rest; a row whose chips fit shows no fade. */
+  .ante-navigation[data-overflows="true"] {
     -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
     mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
   }
   /* Room after the last chip, wider than the fade, so it reads in full at the end of the scroll. */
-  .ante-navigation::after {
+  .ante-navigation[data-overflows="true"]::after {
     content: "";
     flex: 0 0 40px;
   }
