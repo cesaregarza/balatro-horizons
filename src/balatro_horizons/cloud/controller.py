@@ -190,6 +190,9 @@ class Controller:
             # A certify run succeeds only with its checked certificate stored; its
             # `results_copy` and `certificate` name what stopped that. The teardown follows.
             if record.kind == "certify" and record.certificate != "stored":
+                if record.certificate == "selection_uncertain":
+                    # Selected, but a power loss may undo the selection: not a success.
+                    return "certificate_selection_uncertain"
                 return "certificate_not_stored"
             return "succeeded"
         if grew(report.actions, record.actions_seen) or grew(report.beats, record.beats_seen):

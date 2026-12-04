@@ -11,6 +11,11 @@ import uuid
 from pathlib import Path
 
 
+class ReplacedNotSynced(OSError):
+    """The new file has replaced the old one, but the sync of its directory failed: readers
+    see the new file now, and a power loss may undo the replace."""
+
+
 def durable_json(path: Path, value, *, private=False):
     """Write `value` as JSON in place of `path`; `private` makes the file owner-only."""
     text = json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n"
@@ -18,7 +23,9 @@ def durable_json(path: Path, value, *, private=False):
 
 
 def durable_bytes(path: Path, data: bytes, *, private=False):
-    """Write `data` in place of `path`; `private` makes the file owner-only."""
+    """Write `data` in place of `path`; `private` makes the file owner-only. A failure before
+    the replace leaves the old file and is raised as it is; a failed directory sync after
+    it raises ReplacedNotSynced."""
     ensure_directory(path.parent)
     temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
@@ -28,7 +35,10 @@ def durable_bytes(path: Path, data: bytes, *, private=False):
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(temporary, path)
-    sync_directory(path.parent)
+    try:
+        sync_directory(path.parent)
+    except OSError as error:
+        raise ReplacedNotSynced(*error.args) from error
 
 
 def ensure_directory(directory: Path):

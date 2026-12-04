@@ -13,9 +13,13 @@ Each store makes a new generation under `certified/<bundle sha256>/generations/`
 owner-only directory holding the record, the lock and the certificate exactly as read.
 Nothing writes to a generation once its store is done. Only once the generation's files
 are durable does the store replace the pointer, `selected.json`, to name it: the one
-file a store replaces. A store that fails before then leaves the previous selection
-whole, and any partly written generation stays where it is, named by nothing. A reader
-reads the pointer, then only the generation it names.
+file a store replaces. A store that fails before that replace leaves the previous
+selection whole, and any partly written generation stays where it is, named by nothing.
+If the pointer is replaced but the sync of its directory then fails, the store returns
+`selection_uncertain`: the pointer names the new generation now, but after a power loss
+it may name the previous one again, or be absent if there was none. Both generations are
+complete, so whichever one the pointer names is whole. A reader reads the pointer, then
+only the generation it names.
 """
 
 import json
@@ -26,7 +30,13 @@ from pathlib import Path
 
 from balatro_horizons.storage.journal import digest
 
-from .durable import durable_bytes, durable_json, ensure_directory, sync_directory
+from .durable import (
+    ReplacedNotSynced,
+    durable_bytes,
+    durable_json,
+    ensure_directory,
+    sync_directory,
+)
 
 MEMBER_BYTES = 1 << 20
 LOCK = "private/environment.lock.json"
@@ -42,8 +52,9 @@ def certified_path(ledger_root, bundle_sha256):
 
 def store_certificate(archive_path, record, bundle_sha256, ledger_root):
     """Store a passed battery's certificate from its evidence archive as a new generation,
-    then select it: "stored", or the name of the check that failed, in which case nothing
-    is stored and any previous selection stands."""
+    then select it: "stored"; "selection_uncertain" when the pointer names the new
+    generation but a power loss may undo that; or the name of the check or write that
+    failed, in which case nothing new is selected and any previous selection stands."""
     try:
         (lock_data, lock), (certificate_data, certificate), record_member = read_members(
             archive_path)
@@ -71,7 +82,14 @@ def store_certificate(archive_path, record, bundle_sha256, ledger_root):
         durable_bytes(generation / Path(record_name).name, record_data, private=True)
         durable_bytes(generation / Path(LOCK).name, lock_data, private=True)
         durable_bytes(generation / Path(CERTIFICATE).name, certificate_data, private=True)
+    except OSError:
+        # ReplacedNotSynced included: the pointer is untouched, so the selection stands.
+        return "certificate_unwritable"
+    # A block of its own, so that only the pointer's unsynced replace reads as uncertain.
+    try:
         durable_json(directory / SELECTED, {"generation": generation.name}, private=True)
+    except ReplacedNotSynced:
+        return "selection_uncertain"
     except OSError:
         return "certificate_unwritable"
     return "stored"

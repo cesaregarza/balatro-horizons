@@ -3,13 +3,16 @@ and the certificate store, with the fake provider, a fake SSH transport and a fa
 Nothing connects. Only the test of a real checkout runs git, in a temporary repository.
 """
 
+import errno
 import hashlib
 import io
 import json
+import os
 import shlex
 import stat
 import subprocess
 import tarfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -290,27 +293,53 @@ def refuse(*arguments, **options):
     raise OSError("refused")
 
 
+def failing_step(monkeypatch, name, step):
+    """The real durable write of the file called `name` fails at `step` alone: "temporary",
+    the sync of its temporary file; "replace", its replace; or "directory", the sync of its
+    directory once it has replaced the old file. Every other step and write goes through."""
+    fsync, replace = os.fsync, os.replace
+    replaced = []
+
+    def failing_fsync(descriptor):
+        path = Path(os.readlink(f"/proc/self/fd/{descriptor}"))
+        temporary = path.name.startswith(f"{name}.") and path.suffix == ".tmp"
+        if (step == "temporary" and temporary) or path in replaced:
+            replaced.clear()
+            raise OSError(errno.EIO, "not synced")
+        fsync(descriptor)
+
+    def failing_replace(source, target):
+        if step == "replace" and Path(target).name == name:
+            raise OSError(errno.EIO, "not replaced")
+        replace(source, target)
+        if step == "directory" and Path(target).name == name:
+            replaced.append(Path(target).parent)
+
+    monkeypatch.setattr(os, "fsync", failing_fsync)
+    monkeypatch.setattr(os, "replace", failing_replace)
+
+
+# Where a recertification's write fails: the file, and the step of its durable write.
+FAILURES = {
+    "record": (f"capability-record-{SECOND}.json", "temporary"),
+    "lock": ("environment.lock.json", "temporary"),
+    "certificate": ("capability-certificate.json", "temporary"),
+    "certificate_sync": ("capability-certificate.json", "directory"),
+    "pointer_temporary": ("selected.json", "temporary"),
+    "pointer_replace": ("selected.json", "replace"),
+}
+
+
 def failing_at(monkeypatch, write):
-    """The store's `write` fails: its generation's directory, its record, lock or
-    certificate, or the pointer."""
+    """The store's `write` fails: making its generation's directory, or one step of a
+    file's durable write, as FAILURES names it."""
     if write == "generation":
         monkeypatch.setattr(certificates, "tempfile", SimpleNamespace(mkdtemp=refuse))
-    elif write == "pointer":
-        monkeypatch.setattr(certificates, "durable_json", refuse)
     else:
-        name = {"record": f"capability-record-{SECOND}.json", "lock": "environment.lock.json",
-                "certificate": "capability-certificate.json"}[write]
-        write_bytes = certificates.durable_bytes
-
-        def failing(path, data, **options):
-            if path.name == name:
-                raise OSError("refused")
-            write_bytes(path, data, **options)
-
-        monkeypatch.setattr(certificates, "durable_bytes", failing)
+        failing_step(monkeypatch, *FAILURES[write])
 
 
-@pytest.mark.parametrize("write", ["generation", "record", "lock", "certificate", "pointer"])
+@pytest.mark.parametrize("write", ["generation", *FAILURES])
 def test_a_recertification_that_fails_before_it_selects_leaves_the_last_selection_usable(
         cloud, monkeypatch, write):
     first = certified_once(cloud)
@@ -325,6 +354,24 @@ def test_a_recertification_that_fails_before_it_selects_leaves_the_last_selectio
     assert certificate["environment_hash"] == certificates.digest(lock)
     # A partly written generation stays where it is, named by nothing.
     assert len(generations(cloud)) == (1 if write == "generation" else 2)
+
+
+def test_a_pointer_replaced_but_not_synced_is_uncertain_and_both_generations_stay_whole(
+        cloud, monkeypatch):
+    first_name, first_files = certified_once(cloud)
+    failing_step(monkeypatch, "selected.json", "directory")
+    recertifies(cloud)
+    record = cloud.assert_torn_down("r2", "certificate_selection_uncertain")
+    assert (record.results_copy, record.certificate) == ("copied", "selection_uncertain")
+    # The pointer names the second generation now, though a power loss may undo that.
+    name = selected(cloud)
+    assert name.startswith("r2.") and stored(cloud) == kept(RECERTIFIED)
+    # Both generations are whole, so whichever one the pointer names can be read.
+    assert generations(cloud) == {first_name: first_files, name: kept(RECERTIFIED)}
+    for files in generations(cloud).values():
+        lock, certificate = (json.loads(files[member]) for member in
+                             ("environment.lock.json", "capability-certificate.json"))
+        assert certificate["environment_hash"] == certificates.digest(lock)
 
 
 def test_a_second_certification_selects_a_generation_of_its_own_and_keeps_the_first(cloud):

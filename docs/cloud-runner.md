@@ -298,6 +298,7 @@ down with no copy, and its kept status holds the evidence tails as before.
 | --- | --- |
 | A read before the run deadline finds the game finished, or the battery finished with its certificate stored; the results or evidence copy runs first | `succeeded` |
 | A read before the run deadline finds the battery finished, but its certificate is not stored: the final status has no archive, the copy failed, or the store refused or failed. `results_copy` and `certificate` name the cause | `certificate_not_stored` |
+| A read before the run deadline finds the battery finished, and its store replaced the pointer, but the sync after the replace failed: `certificate` is `selection_uncertain`, and a power loss may undo the selection | `certificate_selection_uncertain` |
 | Play not started within `boot_timeout_seconds`, or the Droplet gone during boot | `boot_failed` |
 | Play not started within `boot_timeout_seconds`, and the last SSH attempt met a host key other than the pinned one | `host_key_mismatch` |
 | The active Droplet has no public IPv4 address | `no_public_ipv4` |
@@ -410,6 +411,7 @@ these in place of the `results_` outcomes: `evidence_missing`, `evidence_too_lar
 (over 1 GiB), `evidence_mismatch` (a size or SHA256 other than the final status
 gives) and `evidence_unwritable`. The teardown follows in the same tick whatever the
 outcome: `succeeded` for a finished battery whose certificate is stored,
+`certificate_selection_uncertain` for one whose store returned `selection_uncertain`,
 `certificate_not_stored` for any other finished battery, or `worker_failed:battery`.
 A cancelled, expired or heartbeat-lost run is torn down with no copy, as in a play
 run. A failed battery's status also says how each of its game units ended, in
@@ -437,21 +439,26 @@ ledger's durable write, and nothing writes to the generation again. Only then do
 the store replace the pointer, `selected.json` beside `generations/`, to name the new
 generation, through the same durable write. The pointer is the only file a store
 replaces, so a later pass for the same bundle switches the selection in one step, and
-earlier generations stay. A store that fails before the pointer is written leaves
+earlier generations stay. A store that fails before the pointer is replaced leaves
 the previous selection whole, and its own partial generation stays, named by nothing.
+If the pointer is replaced but the sync of its directory then fails, the store
+returns `selection_uncertain`: the pointer names the new generation now, but after a
+power loss it may name the previous one again, or be absent if there was none. Both
+generations are complete, so whichever one the pointer names is whole.
 
 A reader reads `selected.json`, then only the files of the generation it names. A
 generation the pointer doesn't name may be incomplete. Nothing reads the store yet.
-The run's `certificate` names how the store went, and any outcome but `stored` leaves
-the selection as it was:
+The run's `certificate` names how the store went, and any outcome but `stored` or
+`selection_uncertain` leaves the selection as it was:
 
 | `certificate` | Meaning |
 | --- | --- |
 | `stored` | All five checks held, and the pointer names the new generation. |
+| `selection_uncertain` | All five checks held and the pointer names the new generation, but the sync of its directory failed after the replace, so a power loss may undo the selection. |
 | `record_mismatch` | Check 1 failed: the record is not the certificate. |
 | `not_passed_on_linux`, `environment_hash_mismatch`, `bundle_mismatch`, `native_hash_mismatch` | Check 2, 3, 4 or 5 failed. |
 | `evidence_unreadable` | The archive cannot be read, or a member is missing, repeated, not a regular file, over 1 MiB or not a JSON object. |
-| `certificate_unwritable` | The controller could not write the generation or the pointer. |
+| `certificate_unwritable` | The controller could not write the generation, or the pointer failed before its replace. |
 
 A failed battery's evidence is copied but never stored.
 
