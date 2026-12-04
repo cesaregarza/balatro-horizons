@@ -374,8 +374,8 @@ def test_running_worker_kept_only_within_its_original_deadline_after_restart(clo
     cloud.assert_torn_down("r1", "deadline")
 
 
-def test_provider_unreachable_at_startup_blocks_launches_and_shows_unverified(tmp_path):
-    cloud = Cloud(tmp_path / "cloud", settings=cloud_settings())
+def test_provider_unreachable_at_startup_blocks_launches_and_shows_unverified(tmp_path, job_kind):
+    cloud = Cloud(tmp_path / "cloud", settings=cloud_settings(), kind=job_kind)
     cloud.provider.boot = False
     cloud.controller().launch("r1")
     cloud.provider.list_failures = NEVER

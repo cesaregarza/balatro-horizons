@@ -35,11 +35,11 @@ from balatro_horizons.workbench.policies import (
 )
 
 
-def require_session(platform):
+def require_session(platform, check=None):
     """The Windows interop-session check, which a Linux game does without. It looks up this
-    module's `load_session` each time it runs."""
+    module's `load_session` each time it runs, or runs the caller's own `check`."""
     if platform != "linux":
-        load_session()
+        (check or load_session)()
 
 
 class RunService:

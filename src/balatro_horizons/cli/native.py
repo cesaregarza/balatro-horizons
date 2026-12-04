@@ -5,7 +5,13 @@ def run_native_command(args):
     from balatro_horizons.config import load_config
     from balatro_horizons.game.session import make_bridge
 
-    bridge = make_bridge(load_config().environment)
+    environment = load_config().environment
+    if args.operation == "lock":
+        # On Windows the bootstrap script writes the lock.
+        if environment.platform != "linux":
+            raise ValueError("NATIVE_LOCK_REQUIRES_LINUX")
+        return make_bridge(environment).write_lock(args.bundle_sha256)
+    bridge = make_bridge(environment)
     if args.operation == "stop":
         bridge.stop()
         return {"stopped": True}

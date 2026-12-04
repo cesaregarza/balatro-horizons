@@ -122,7 +122,7 @@ def test_untagged_and_foreign_resources_survive_every_path(cloud, path):
             controller.cancel("r1")
     controller.tick()
     cloud.reconcile()
-    cloud.assert_torn_down("r1", path)
+    cloud.assert_torn_down("r1", cloud.finished_reason if path == "succeeded" else path)
 
 
 def unmatched_alerted(cloud, tmp_path, capsys):

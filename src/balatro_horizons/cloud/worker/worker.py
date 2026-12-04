@@ -1,11 +1,13 @@
-"""The worker: install the game on this Droplet, start it, play one scripted game, and report.
+"""The worker: install the game on this Droplet, then play one scripted game or certify the
+runtime, and report.
 
-The controller copies this file, the driver and the pins here, then starts it as root
-with systemd-run. It uses only the standard library and imports nothing from the
-controller's package. It writes its status file, which the controller reads over SSH,
-as each stage starts, after each committed move and at the end. A failure writes
-`failed` with the stage and a short reason, then the worker exits. The game's token and
-instance ID are made here and never leave the Droplet.
+The controller copies this file, the driver and the pins here, and for a certify job the
+certify stages and the harness, then starts it as root with systemd-run. It uses only
+the standard library and imports nothing from the controller's package. It writes its
+status file, which the controller reads over SSH, as each stage starts, after each
+committed move or battery heartbeat, and at the end. A failure writes `failed` with the
+stage and a short reason, then the worker exits. The game's token and instance ID are
+made here and never leave the Droplet.
 """
 
 import argparse
@@ -35,6 +37,8 @@ DISPLAY_SECONDS = 15
 TAIL_CHARS = 2000
 EVIDENCE_FILES = ("display.out", "display.err", "game.out", "game.err")
 BUNDLE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+# A battery command rewrites the status at least this often while it runs.
+BEAT_SECONDS = 30
 BUILD_ID = re.compile(r"\b\d+\.\d+\.\d{8}\.\d+\b")
 
 # The launch recipe, as the pilot ran it. The variable names are the game's and the mod's own.
@@ -78,9 +82,10 @@ GAME_STAGES = ("game", "ready", "play")
 STOPPED_EXITS = (3, 4)
 UNIT_READ_SECONDS = 20
 # Only the fields the worker parses: a record's text never leaves the journal.
-JOURNAL = ("journalctl", "--unit=bh-game.service", "--output=json", "--lines=200", "--quiet",
-           "--output-fields=MESSAGE_ID,EXIT_CODE,EXIT_STATUS,UNIT_RESULT", "--no-pager")
-CONTROL_GROUP = ("systemctl", "show", "--property=ControlGroup", "--value", "bh-game.service")
+JOURNAL_FIELDS = "MESSAGE_ID,EXIT_CODE,EXIT_STATUS,UNIT_RESULT"
+# The Linux bridge runs each of the battery's games in its own unit, named for its instance.
+BATTERY_UNIT = re.compile(r"bh-game-[0-9a-f]{32}\.service")
+UNITS_REPORTED = 32
 # The message IDs systemd gives a unit's records when the unit succeeds, and when the
 # kernel's out-of-memory killer kills one of its processes.
 UNIT_SUCCEEDED = "7ad2d189f7e94e70a38c781354912448"
@@ -90,6 +95,15 @@ NUMBER = re.compile(r"[0-9]{1,20}")
 # An absolute cgroup path, with no part that is . or ..
 CGROUP_PATH = re.compile(r"(/(?!\.\.?(?:/|$))[A-Za-z0-9_.@-]+)+")
 UNAVAILABLE = "unavailable"
+
+
+def journal(units, fields=JOURNAL_FIELDS, *options):
+    return ("journalctl", f"--unit={units}", *options, "--output=json", "--lines=200",
+            "--quiet", f"--output-fields={fields}", "--no-pager")
+
+
+# systemd's own records about the battery's units name each one; the games' output does not.
+BATTERY_JOURNAL = journal("bh-game-*.service", JOURNAL_FIELDS + ",UNIT", "--identifier=systemd")
 
 
 class StageFailed(Exception):
@@ -125,20 +139,43 @@ class Machine:
     """This Droplet: commands, downloads, the display socket and the game's local API."""
 
     def run(self, argv, *, timeout=COMMAND_SECONDS, check=True, env=None):
-        log("run " + argv[0])
+        """A command named by its program's file name, as a failure reports it."""
+        name = os.path.basename(argv[0])
+        log("run " + name)
         try:
             completed = subprocess.run(argv, capture_output=True, timeout=timeout, check=False,
                                        env=None if env is None else os.environ | env)
         except subprocess.TimeoutExpired:
-            raise StageFailed(f"{argv[0]} timed out") from None
+            raise StageFailed(f"{name} timed out") from None
         except OSError:
-            raise StageFailed(f"{argv[0]} could not start") from None
+            raise StageFailed(f"{name} could not start") from None
         if completed.returncode != 0:
-            log(f"{argv[0]} exit {completed.returncode}: "
+            log(f"{name} exit {completed.returncode}: "
                 + completed.stderr.decode(errors="replace")[-500:])
         if check and completed.returncode != 0:
-            raise StageFailed(f"{argv[0]} exit {completed.returncode}")
+            raise StageFailed(f"{name} exit {completed.returncode}")
         return completed
+
+    def watch(self, argv, *, env, cwd, beat, every=BEAT_SECONDS):
+        """A long command with exactly `env` and its output dropped, calling `beat` each time
+        `every` seconds pass while it runs; its exit status. Any error stops it."""
+        name = os.path.basename(argv[0])
+        log("run " + name)
+        try:
+            process = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            raise StageFailed(f"{name} could not start") from None
+        try:
+            while True:
+                try:
+                    return process.wait(timeout=every)
+                except subprocess.TimeoutExpired:
+                    beat()
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
 
     def download(self, url, path, limit):
         """Stop as soon as the file outgrows its pinned size."""
@@ -193,27 +230,33 @@ class Worker:
         self.clock = clock
         self.token = secrets.token_hex(32)
         self.instance_id = uuid.uuid4().hex
-        self.job = self.pins = self.driver = self.rpc = self.game = None
+        self.job = self.pins = self.driver = self.rpc = self.game = self.certify = None
         self.status = {"stage": "packages", "state": "running", "reason": None, "actions": 0,
                        "started_at": {}, "observed": {}}
 
     def stages(self):
-        return (
-            ("packages", self.install_packages), ("dependencies", self.install_dependencies),
-            ("bundle", self.unpack_bundle), ("user", self.create_user),
-            ("display", self.start_display), ("game", self.start_game),
-            ("ready", self.wait_until_ready), ("play", self.play),
-        )
+        first = (("packages", self.install_packages), ("dependencies", self.install_dependencies),
+                 ("bundle", self.unpack_bundle))
+        if self.certify is not None:
+            job = self.certify
+            return (*first, ("harness", job.unpack_harness), ("user", self.create_user),
+                    ("display", self.start_display), ("lock", job.lock), ("battery", job.battery))
+        return (*first, ("user", self.create_user), ("display", self.start_display),
+                ("game", self.start_game), ("ready", self.wait_until_ready), ("play", self.play))
 
     def run(self, job, pins):
-        """Every stage in order, then the final report; the exit status is 0 only once play
-        has finished. The driver is loaded first, so a missing one costs no install."""
+        """Every stage in order, then the final report; the exit status is 0 only once play,
+        or the battery, has finished. The driver, or the certify stages, load first, so a
+        missing one costs no install."""
         self.job, self.pins = job, pins
         try:
-            self.driver = load_driver()
+            if job.kind == "certify":
+                self.certify = load_beside("certify").Certify(self, sys.modules[__name__])
+            else:
+                self.driver = load_beside("driver")
+                self.rpc = self.driver.Rpc(self.machine.post, API_URL, self.token)
         except StageFailed as failure:
             return self.abort("packages", str(failure))
-        self.rpc = self.driver.Rpc(self.machine.post, API_URL, self.token)
         for stage, action in self.stages():
             self.begin(stage)
             try:
@@ -236,27 +279,41 @@ class Worker:
 
     def finish(self, state, reason=None):
         """The final report. A failure adds its evidence. Once a move has committed, the
-        results come first, so the controller finds them once the status is final. Results a
-        finished game cannot write fail play instead; a failed play keeps its own reason."""
+        results come first, as the battery's evidence does once it began, so the controller
+        finds them once the status is final. What a finished job cannot write fails its
+        last stage instead; a failed stage keeps its own reason."""
         self.status.update(state=state, reason=reason and reason[:200],
                            finished_at=self.clock().isoformat())
         self.status["observed"].update(self.observe())
         if state == "failed":
             self.describe_failure()
-        if self.game is not None and self.game.moves:
-            problem = self.write_results()
-            if problem and state == "finished":
-                state = "failed"
-                self.status.update(state=state, reason=f"results not written: {problem}")
-                self.describe_failure()
+        problem = self.bring_home()
+        if problem and state == "finished":
+            state = "failed"
+            self.status.update(state=state, reason=problem)
+            self.describe_failure()
         self.write_status()
         return 0 if state == "finished" else 1
 
+    def bring_home(self):
+        """What the controller copies: the results once a move has committed, or the
+        battery's evidence once it began. None once written or when there is none."""
+        if self.game is not None and self.game.moves:
+            problem = self.write_results()
+            return problem and f"results not written: {problem}"
+        if self.certify is not None and "battery" in self.status["started_at"]:
+            problem = self.certify.pack()
+            return problem and f"evidence not packed: {problem}"
+        return None
+
     def describe_failure(self):
-        """The log tails, and for a failure in the game's stages, how its unit stands."""
+        """The log tails, and for a failure in the game's stages or the battery, how the
+        game's units stand."""
         log("failed: " + self.status["reason"])
         if self.status["stage"] in GAME_STAGES:
             self.status["observed"]["game_unit"] = self.game_unit()
+        elif self.status["stage"] == "battery":
+            self.status["observed"]["game_units"] = self.battery_units()
         self.status["evidence"] = self.evidence()
 
     def write_results(self):
@@ -264,9 +321,7 @@ class Worker:
         try:
             write_private(self.layout.results, json.dumps(self.results(), sort_keys=True))
         except Exception as error:
-            # An OSError is named by its errno, such as ENOSPC; anything else, by its type.
-            code = isinstance(error, OSError) and errno.errorcode.get(error.errno)
-            return code or type(error).__name__
+            return error_code(error)
         return None
 
     def write_status(self):
@@ -287,10 +342,12 @@ class Worker:
                          timeout=APT_SECONDS, env={"DEBIAN_FRONTEND": "noninteractive"})
 
     def install_dependencies(self):
-        """Every pinned file is downloaded and checked before any is installed or unpacked."""
+        """Every pinned file is downloaded and checked before any is installed or unpacked.
+        A certify job adds uv."""
         self.layout.downloads.mkdir(parents=True, exist_ok=True)
         files = []
-        for pin in self.pins["downloads"]:
+        uv = [self.pins["uv"] | {"use": "uv"}] if self.certify is not None else []
+        for pin in self.pins["downloads"] + uv:
             path = self.layout.downloads / pin["name"]
             self.machine.download(pin["url"], path, pin["bytes"])
             verify(path, pin["bytes"], pin["sha256"])
@@ -301,6 +358,8 @@ class Worker:
         self.unpack(runner, self.layout.staged_runner, "--strip-components=1")
         if not (self.layout.staged_runner / "proton").is_file():
             raise StageFailed("runner has no proton script")
+        if self.certify is not None:
+            self.certify.install_uv(next(path for use, path in files if use == "uv"))
 
     def unpack_bundle(self):
         bundle = self.layout.worker / self.job.bundle_name
@@ -473,21 +532,39 @@ class Worker:
             found.append(f"{path.parent.name}: {' '.join(builds) or 'no build id'}")
         return "; ".join(found)[:TAIL_CHARS] or "not found"
 
-    def game_unit(self):
-        """One line of closed values and numbers: whether the game's unit still runs, then its
+    def game_unit(self, unit="bh-game", records=None):
+        """One line of closed values and numbers: whether a game's unit still runs, then its
         memory while it runs, or how it ended once it has stopped, and whether the journal
-        records an out-of-memory kill for it. A value that cannot be read is unavailable."""
+        records an out-of-memory kill for it. A value that cannot be read is unavailable.
+        The play job's unit reads its journal here; the battery's units come with theirs."""
         try:
-            running = "yes" if self.machine.unit_active("bh-game") else "no"
+            running = "yes" if self.machine.unit_active(unit) else "no"
         except StageFailed:
             running = UNAVAILABLE
-        records = journal_records(self.unit_read(JOURNAL))
+        if records is None:
+            records = journal_records(self.unit_read(journal(f"{unit}.service")))
         fields = {"running": running}
         # A transient unit is unloaded once it stops, so only the journal knows how it ended.
-        fields |= self.unit_memory() if running == "yes" else unit_end(records)
+        fields |= self.unit_memory(unit) if running == "yes" else unit_end(records)
         fields["journal_oom"] = UNAVAILABLE if records is None else (
             "yes" if any(record.get("MESSAGE_ID") == OOM_KILLED for record in records) else "no")
         return " ".join(f"{name}={value}" for name, value in fields.items())[:200]
+
+    def battery_units(self):
+        """Each of the battery's game units the journal names, numbered in launch order and
+        reported as the play job's unit is. A unit's name holds its instance ID, so the
+        report never shows it."""
+        records = journal_records(self.unit_read(BATTERY_JOURNAL))
+        if records is None:
+            return UNAVAILABLE
+        units = {}
+        for record in records:
+            name = record.get("UNIT")
+            if isinstance(name, str) and BATTERY_UNIT.fullmatch(name):
+                units.setdefault(name.removesuffix(".service"), []).append(record)
+        lines = [f"unit {number}: {self.game_unit(unit, found)}" for number, (unit, found)
+                 in enumerate(list(units.items())[:UNITS_REPORTED], 1)]
+        return "; ".join(lines)[:TAIL_CHARS] or "none"
 
     def unit_read(self, command):
         """A read-only command's output, or None when it fails or cannot be decoded."""
@@ -497,9 +574,10 @@ class Worker:
         except (StageFailed, ValueError):
             return None
 
-    def unit_memory(self):
+    def unit_memory(self, unit):
         """The running unit's memory use and events, from the cgroup its ControlGroup names."""
-        path = (self.unit_read(CONTROL_GROUP) or "").strip()
+        command = ("systemctl", "show", "--property=ControlGroup", "--value", f"{unit}.service")
+        path = (self.unit_read(command) or "").strip()
         cgroup = self.layout.cgroup_root / path.lstrip("/") if CGROUP_PATH.fullmatch(path) else None
         files = {name: cgroup and read_small(cgroup / name)
                  for name in ("memory.peak", "memory.current", "memory.events")}
@@ -532,6 +610,12 @@ def verify(path, size, sha256):
             digest.update(chunk)
     if digest.hexdigest() != sha256:
         raise StageFailed(f"{path.name} sha256 mismatch")
+
+
+def error_code(error):
+    """An OSError is named by its errno, such as ENOSPC; anything else, by its type."""
+    code = isinstance(error, OSError) and errno.errorcode.get(error.errno)
+    return code or type(error).__name__
 
 
 def lost_answer(error):
@@ -618,16 +702,17 @@ def log(message):
     print(f"{datetime.now(UTC).isoformat()} {message}", flush=True)
 
 
-def load_driver():
-    """The driver beside this file. One that cannot load is a named failure."""
-    # `python3 -I` keeps this directory off the import path, so the driver loads by its path.
-    path = Path(__file__).with_name("driver.py")
+def load_beside(name):
+    """The driver, or the certify stages, beside this file. One that cannot load is a named
+    failure."""
+    # `python3 -I` keeps this directory off the import path, so each loads by its path.
+    path = Path(__file__).with_name(f"{name}.py")
     try:
-        spec = importlib.util.spec_from_file_location("driver", path)
+        spec = importlib.util.spec_from_file_location(name, path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
     except Exception:
-        raise StageFailed("driver unreadable") from None
+        raise StageFailed(f"{name} unreadable") from None
     return module
 
 
@@ -638,13 +723,20 @@ class Arguments(argparse.ArgumentParser):
 
 
 def parse_job(argv):
+    """The job, and for a certify job only, the harness archive's descriptor."""
     parser = Arguments(prog="worker", add_help=False)
+    parser.add_argument("--kind", choices=("play", "certify"), default="play")
+    parser.add_argument("--harness-bytes", type=int)
+    parser.add_argument("--harness-sha256")
     parser.add_argument("--bundle-name", required=True)
     parser.add_argument("--bundle-bytes", type=int, required=True)
     parser.add_argument("--bundle-sha256", required=True)
     parser.add_argument("--deadline", type=datetime.fromisoformat, required=True)
     job = parser.parse_args(argv)
-    if not BUNDLE_NAME.fullmatch(job.bundle_name) or job.deadline.tzinfo is None:
+    certify = job.kind == "certify"
+    if (not BUNDLE_NAME.fullmatch(job.bundle_name) or job.deadline.tzinfo is None
+            or certify != (job.harness_bytes is not None)
+            or certify != (job.harness_sha256 is not None)):
         raise StageFailed("bad arguments")
     return job
 

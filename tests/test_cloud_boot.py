@@ -24,6 +24,7 @@ from cloud_support import (
     DigitalOceanStub,
     assert_shape_holds_no_address,
     cloud_settings,
+    play_only,
     worker_status,
 )
 
@@ -62,6 +63,7 @@ def test_an_active_droplet_stays_provisioning_until_play_starts(cloud):
     assert states == ["provisioning"] * 5 + ["running"]
 
 
+@play_only
 def test_play_runs_and_the_run_keeps_the_worker_report(cloud):
     launched_and_ticked(cloud, 2)
     record = cloud.ledger.get("r1")
@@ -72,6 +74,7 @@ def test_play_runs_and_the_run_keeps_the_worker_report(cloud):
     assert cloud.transport.steps() == [*INSTALL, "status"]
 
 
+@play_only
 def test_a_game_that_finished_by_the_first_read_runs_then_succeeds(cloud):
     cloud.transport.statuses = [worker_status("finished", "play", actions=3)]
     controller = launched_and_ticked(cloud, 2, channel=None)
@@ -82,6 +85,7 @@ def test_a_game_that_finished_by_the_first_read_runs_then_succeeds(cloud):
     assert cloud.transport.steps() == [*INSTALL, "status", "status", "results"]
 
 
+@play_only
 def test_the_install_pushes_the_worker_its_driver_and_its_pins(cloud):
     launched_and_ticked(cloud, 1)
     pushes = calls_for(cloud, "push_worker")
@@ -101,7 +105,7 @@ def test_nothing_is_pushed_until_the_pinned_host_key_answers(cloud):
     assert cloud.transport.steps() == ["probe", "probe", "probe"]
     pinned = pin.read_text()
     controller.tick()
-    assert cloud.transport.steps()[3:] == INSTALL
+    assert cloud.transport.steps()[3:] == cloud.install_steps()
     assert pin.read_text() == pinned == f"* {PINNED_KEY}\n"
 
 
@@ -198,6 +202,10 @@ EARLIER_RUN_FIELDS = (
     "cancel_requested", "teardown_reason", "teardown_started_at", "verified_at", "settled_usd",
     "history",
 )
+# The decision for the certify job: a play run never writes its fields, so the earlier
+# release still reads every play run. A certify run's file holds them, and only a release
+# that has them reads it.
+CERTIFY_RUN_FIELDS = ("kind", "harness", "beats_seen", "certificate")
 # The fake's networks object has one public IPv4 entry and no IPv6 entry, or no IPv4 entry.
 FAKE_NETWORKS_SHAPE = {"v4": [{"ip_address": "string", "netmask": "string",
                                "gateway": "string", "type": "string"}], "v6": []}
@@ -221,8 +229,10 @@ def stored_shape(cloud, run_id="r1"):
 
 
 def assert_the_earlier_release_reads_the_run_file(cloud, run_id="r1"):
+    """For a certify run, the file adds only the certify job's fields."""
     saved = json.loads((cloud.root / "runs" / f"{run_id}.json").read_text())
-    assert set(saved) <= set(EARLIER_RUN_FIELDS)
+    later = CERTIFY_RUN_FIELDS if cloud.kind == "certify" else ()
+    assert set(saved) <= set(EARLIER_RUN_FIELDS) | set(later)
     assert "network_shape" not in saved
 
 
@@ -293,7 +303,7 @@ def tick_with_the_shape_directory_blocked(cloud):
 def test_a_shape_that_cannot_be_written_does_not_stop_the_install(cloud):
     tick_with_the_shape_directory_blocked(cloud)
     assert cloud.ledger.get("r1").worker_started_at is not None
-    assert cloud.transport.steps() == INSTALL
+    assert cloud.transport.steps() == cloud.install_steps()
     assert_the_earlier_release_reads_the_run_file(cloud)
 
 
@@ -354,9 +364,9 @@ def test_the_bundle_push_may_take_only_what_is_left_of_the_boot_timeout(cloud):
     assert (stdin, timeout) == (cloud.bundle_path, 200)
 
 
-def timed_cloud(tmp_path, **settings):
+def timed_cloud(tmp_path, kind="play", **settings):
     """The documented 1,200-second boot timeout, for SSH calls that take time on the clock."""
-    return Cloud(tmp_path / "cloud",
+    return Cloud(tmp_path / "cloud", kind=kind,
                  settings=cloud_settings(boot_timeout_seconds=1200, **settings))
 
 
@@ -376,10 +386,10 @@ def states(record):
     return [transition.state for transition in record.history]
 
 
-def test_no_install_step_starts_once_no_time_is_left_in_the_tick(tmp_path):
+def test_no_install_step_starts_once_no_time_is_left_in_the_tick(tmp_path, job_kind):
     # Ten seconds are left when the install starts. The probe and the first push take five
     # each, so the second push would start at the boot deadline with none left.
-    cloud = timed_cloud(tmp_path)
+    cloud = timed_cloud(tmp_path, job_kind)
     cloud.transport.durations = {"probe": 5, "push_worker": 5}
     ticked_at(cloud, 1190)
     assert cloud.transport.steps() == ["probe", "push_worker"]
@@ -388,9 +398,9 @@ def test_no_install_step_starts_once_no_time_is_left_in_the_tick(tmp_path):
     assert record.worker_started_at is None and "running" not in states(record)
 
 
-def test_an_earlier_run_deadline_stops_the_install_in_the_tick(tmp_path):
+def test_an_earlier_run_deadline_stops_the_install_in_the_tick(tmp_path, job_kind):
     # The run deadline falls at t=900, before the boot deadline at t=1,200.
-    cloud = timed_cloud(tmp_path, max_run_hours=0.25)
+    cloud = timed_cloud(tmp_path, job_kind, max_run_hours=0.25)
     cloud.transport.durations = {"probe": 5, "push_worker": 5}
     ticked_at(cloud, 890)
     assert cloud.transport.steps() == ["probe", "push_worker"]
@@ -413,8 +423,8 @@ def test_each_step_may_take_only_the_time_left_when_it_starts(tmp_path):
 
 
 @pytest.mark.parametrize("returns_at", [1201, 1200])
-def test_a_play_report_read_by_the_boot_deadline_does_not_count(tmp_path, returns_at):
-    cloud = timed_cloud(tmp_path)
+def test_a_play_report_read_by_the_boot_deadline_does_not_count(tmp_path, job_kind, returns_at):
+    cloud = timed_cloud(tmp_path, job_kind)
     cloud.transport.durations = {"status": returns_at - 1199}
     controller = launched_and_ticked(cloud, 1)
     cloud.clock.advance(1199)
@@ -424,8 +434,8 @@ def test_a_play_report_read_by_the_boot_deadline_does_not_count(tmp_path, return
     assert calls_for(cloud, "status")[0][3] == 1
 
 
-def test_a_play_report_read_in_time_runs_from_when_the_read_returns(tmp_path):
-    cloud = timed_cloud(tmp_path)
+def test_a_play_report_read_in_time_runs_from_when_the_read_returns(tmp_path, job_kind):
+    cloud = timed_cloud(tmp_path, job_kind)
     cloud.transport.durations = {"status": 5}
     controller = launched_and_ticked(cloud, 1)
     cloud.clock.advance(1190)
@@ -437,8 +447,8 @@ def test_a_play_report_read_in_time_runs_from_when_the_read_returns(tmp_path):
 
 
 @pytest.mark.parametrize("path", ["tick", "reconcile"])
-def test_the_boot_deadline_holds_from_its_instant_on_both_paths(tmp_path, path):
-    cloud = timed_cloud(tmp_path)
+def test_the_boot_deadline_holds_from_its_instant_on_both_paths(tmp_path, job_kind, path):
+    cloud = timed_cloud(tmp_path, job_kind)
     cloud.provider.boot = False
     controller = launched_and_ticked(cloud, 1)
     cloud.clock.advance(1200)
@@ -449,10 +459,10 @@ def test_the_boot_deadline_holds_from_its_instant_on_both_paths(tmp_path, path):
     cloud.assert_torn_down("r1", "boot_failed")
 
 
-def test_a_probe_cut_off_with_no_time_left_keeps_the_host_key_mismatch(tmp_path):
+def test_a_probe_cut_off_with_no_time_left_keeps_the_host_key_mismatch(tmp_path, job_kind):
     # Five seconds are left, less than the SSH connect timeout, so the last probe times out
     # at its cap before it could meet the other host key again.
-    cloud = timed_cloud(tmp_path)
+    cloud = timed_cloud(tmp_path, job_kind)
     cloud.transport.refusals = ["host_key_mismatch", "host_key_mismatch"]
     cloud.transport.failures = {"probe": "timed_out"}
     controller = launched_and_ticked(cloud, 2)
@@ -478,10 +488,10 @@ def slow_reads(cloud, seconds, errors=()):
 
 @pytest.mark.parametrize("answer", ["not_active", "failed"])
 def test_a_droplet_read_that_returns_after_the_boot_deadline_ends_the_boot_in_that_tick(
-        tmp_path, answer):
+        tmp_path, job_kind, answer):
     # The read starts a second before the boot deadline and returns two seconds later with
     # no progress: the Droplet is not active yet, or the read failed.
-    cloud = timed_cloud(tmp_path)
+    cloud = timed_cloud(tmp_path, job_kind)
     cloud.provider.boot = answer == "failed"
     slow_reads(cloud, 2, errors=["TRANSPORT_ERROR"] if answer == "failed" else ())
     ticked_at(cloud, 1199)
@@ -489,10 +499,10 @@ def test_a_droplet_read_that_returns_after_the_boot_deadline_ends_the_boot_in_th
     assert record.teardown_started_at - record.created_at == timedelta(seconds=1201)
 
 
-def http_cloud(tmp_path):
+def http_cloud(tmp_path, kind):
     """A timed cloud over the real client and the fake HTTP API, on one clock. The client's
     waits before a retry go on that clock and into the API's log."""
-    cloud = timed_cloud(tmp_path)
+    cloud = timed_cloud(tmp_path, kind)
     stub = DigitalOceanStub(cloud.settings)
     stub.clock = cloud.clock
     cloud.provider = DigitalOceanClient("test-token", transport=httpx.MockTransport(stub),
@@ -506,10 +516,10 @@ def read_by_id(kind, item):
 
 @pytest.mark.parametrize(("status", "headers"), [(503, {}), (429, {"retry-after": "4"})],
                          ids=["503", "429"])
-def test_a_provisioning_read_in_an_outage_spends_only_the_time_left(tmp_path, status, headers):
+def test_a_provisioning_read_in_an_outage_spends_only_the_time_left(tmp_path, job_kind, status, headers):
     # The read starts 10 seconds before the boot deadline, and the API answers every read
     # by ID with an error that the client retries.
-    cloud, stub = http_cloud(tmp_path)
+    cloud, stub = http_cloud(tmp_path, job_kind)
     stub.read_status, stub.read_headers = status, headers
     controller = launched_and_ticked(cloud, 0)
     since = len(stub.log)
@@ -534,10 +544,10 @@ def test_a_provisioning_read_in_an_outage_spends_only_the_time_left(tmp_path, st
     assert (record.teardown_reason, record.teardown_started_at) == ("boot_failed", deadline)
 
 
-def test_a_cleanup_read_keeps_its_full_retry_policy_past_the_boot_deadline(tmp_path):
+def test_a_cleanup_read_keeps_its_full_retry_policy_past_the_boot_deadline(tmp_path, job_kind):
     # The boot deadline holds when the tick begins, so the first read by ID is the
     # teardown's, in an outage that lasts.
-    cloud, stub = http_cloud(tmp_path)
+    cloud, stub = http_cloud(tmp_path, job_kind)
     stub.read_status = 503
     controller = launched_and_ticked(cloud, 0)
     since = len(stub.log)
@@ -624,7 +634,7 @@ def test_through_the_ssh_channel_an_unreadable_worker_is_no_news(cloud):
     cloud.transport.refusals = ["unreachable"] * 5
     cloud.clock.advance(100)
     controller.tick()
-    assert cloud.transport.steps() == [*INSTALL, "status", "status"]
+    assert cloud.transport.steps() == [*cloud.install_steps(), "status", "status"]
     assert cloud.ledger.get("r1").state == "running"
     cloud.clock.advance(21)
     controller.tick()
@@ -640,7 +650,7 @@ def test_through_the_ssh_channel_a_finished_report_read_by_the_run_deadline_does
     cloud.transport.durations = {"status": returns_at - 7199}
     cloud.clock.advance(7199)
     controller.tick()
-    assert cloud.transport.steps() == [*INSTALL, "status", "status"]
+    assert cloud.transport.steps() == [*cloud.install_steps(), "status", "status"]
     record = cloud.assert_torn_down("r1", "deadline")
     assert getattr(record, "results_copy", None) is None
 
@@ -653,5 +663,5 @@ def test_through_the_ssh_channel_the_heartbeat_grace_is_judged_when_the_read_ret
     cloud.transport.durations = {"status": 10}
     cloud.clock.advance(115)
     controller.tick()
-    assert cloud.transport.steps() == [*INSTALL, "status", "status"]
+    assert cloud.transport.steps() == [*cloud.install_steps(), "status", "status"]
     cloud.assert_torn_down("r1", "heartbeat_lost")

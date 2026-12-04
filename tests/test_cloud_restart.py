@@ -94,7 +94,7 @@ def lose_the_acknowledgment(cloud, monkeypatch):
 def test_crash_before_the_acknowledgment_is_written_clears_on_the_action_log(cloud,
                                                                               monkeypatch):
     restarted = lose_the_acknowledgment(cloud, monkeypatch)
-    record = cloud.assert_torn_down("r1", "succeeded")
+    record = cloud.assert_torn_down("r1", cloud.finished_reason)
     assert record.resources[0].acknowledged_at is None
     assert len(cloud.provider.deleted()) == 1
     assert restarted.launch("r2")["outcome"] == "launched"

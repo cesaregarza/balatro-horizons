@@ -15,19 +15,40 @@ from balatro_horizons.evidence.provenance import (
 )
 from balatro_horizons.evidence.validation import require
 from balatro_horizons.game.environment import VISIBLE_GAME_SPEED
-from balatro_horizons.game.session import WindowsBridge
+from balatro_horizons.game.session import make_bridge
 from balatro_horizons.storage.journal import Store, atomic_json, digest, now
+
+PROVENANCE_KEYS = (
+    "game_version", "game_sha256", "lovely_version", "injector_sha256",
+    "balatrobot_commit", "steamodded_release", "steamodded_commit",
+    "mods_sha256", "bridge_sha256",
+)
+# The Windows-only checks a Linux certificate records as not applicable, each with its
+# reason. docs/evidence.md shows the same table.
+LINUX_NOT_APPLICABLE = {
+    "interop_session": (
+        "No interop session: the harness and the game run on one machine, and the bridge "
+        "reaches the game on its loopback port."
+    ),
+    "bridge_script": (
+        "No bridge script: the Linux bridge is harness code, and the native fingerprint "
+        "covers it."
+    ),
+}
 
 
 def _read(root: Path, name: str) -> dict:
     return json.loads((root / "reports/verification" / name).read_text())
 
 
-def _verified_lock(root: Path):
-    lock, lock_hash = read_with_digest(root)
+def _environment(root: Path):
     config_path = root / "configs/pilot.yaml"
-    config = load_config(config_path if config_path.is_file() else None)
-    verified = WindowsBridge(config.environment).verify_files()
+    return load_config(config_path if config_path.is_file() else None).environment
+
+
+def _verified_lock(root: Path, environment):
+    lock, lock_hash = read_with_digest(root)
+    verified = make_bridge(environment).verify_files()
     require(digest(verified) == lock_hash, "NATIVE_ENVIRONMENT_LOCK_CHANGED")
     return lock, lock_hash
 
@@ -102,8 +123,9 @@ def _validate_certificates(store, release: dict):
     return gold, child, phases
 
 
-def _certificate(lock_hash: str, source: str, native_hash: str, profiles: dict, phases: set):
-    return {
+def _certificate(lock_hash: str, source: str, native_hash: str, profiles: dict, phases: set,
+                 platform: str = "windows"):
+    certificate = {
         "schema_version": 2, "certificate_id": uuid.uuid4().hex, "status": "passed",
         "created_at": now(), "environment_hash": lock_hash, "implementation_hash": source,
         "accepted_implementation_hash": source, "native_implementation_hash": native_hash,
@@ -112,18 +134,23 @@ def _certificate(lock_hash: str, source: str, native_hash: str, profiles: dict, 
         "accelerated": True, "gamespeed": VISIBLE_GAME_SPEED, "fast": False,
         "paid_provider_validation": False,
         "evidence": "reports/verification/native-release.json",
+        "platform": platform,
     }
+    if platform == "linux":
+        certificate["not_applicable"] = dict(LINUX_NOT_APPLICABLE)
+    return certificate
 
 
-def _public(store, lock: dict, gold: str, child: str):
-    provenance = {
-        key: lock[key]
-        for key in (
-            "game_version", "game_sha256", "lovely_version", "injector_sha256",
-            "balatrobot_commit", "steamodded_release", "steamodded_commit",
-            "mods_sha256", "bridge_sha256",
-        )
-    }
+def _provenance(lock: dict, platform: str) -> dict:
+    """The lock's pins for the public export. A Linux lock pins fewer files and has no
+    bridge script, so its export holds only the keys the lock has."""
+    if platform == "linux":
+        return {key: lock[key] for key in PROVENANCE_KEYS if key in lock}
+    return {key: lock[key] for key in PROVENANCE_KEYS}
+
+
+def _public(store, lock: dict, gold: str, child: str, platform: str):
+    provenance = _provenance(lock, platform)
     result = {
         "provenance": provenance,
         "interpretation": "Native calibration and assisted diagnostic evidence, not a model comparison or an estimate of win probability.",
@@ -139,13 +166,16 @@ def publish(root: Path | None = None):
     root = Path(ROOT if root is None else root).resolve()
     store = Store(root / "data")
     release = _read(root, "native-release.json")
-    lock, lock_hash = _verified_lock(root)
+    environment = _environment(root)
+    lock, lock_hash = _verified_lock(root, environment)
     source = implementation_fingerprint()
     _validate_release(root, release, lock_hash, source)
     profiles = _validate_functional(root, store, release, lock_hash)
     gold, child, phases = _validate_certificates(store, release)
     native_hash = native_implementation_fingerprint()
-    certificate = _certificate(lock_hash, source, native_hash, profiles, phases)
+    certificate = _certificate(
+        lock_hash, source, native_hash, profiles, phases, environment.platform
+    )
     evidence = {
         "environment_hash": lock_hash, "implementation_hash": source,
         "accepted_implementation_hash": source, "native_implementation_hash": native_hash,
@@ -158,7 +188,7 @@ def publish(root: Path | None = None):
     ]
     for key in ("AT-04", "AT-05", "AT-07", "AT-08", "AT-09", "AT-10", "AT-11", "AT-12", "AT-23"):
         evidence[key] = {"status": "passed", "evidence_kind": "NATIVE", "artifacts": artifacts}
-    public = _public(store, lock, gold, child)
+    public = _public(store, lock, gold, child, environment.platform)
     atomic_json(root / "reports/verification/public-native-diagnostic.json", public)
     summary = {
         "ordinary_runs": release["ordinary_runs"], "branch": release["branch"],

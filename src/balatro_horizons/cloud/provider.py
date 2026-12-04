@@ -132,10 +132,12 @@ class WorkerReport:
     """One read of a running worker. It carries no time: only the controller's clock decides.
 
     It says one of four things: no news, when the read failed or found nothing, and every
-    field is unset; a committed-move count; finished, with the count; or a named failure.
+    field is unset; a committed-move count, with a certify job's heartbeat count; finished,
+    with the counts; or a named failure.
     """
 
     actions: int | None = None
+    beats: int | None = None
     finished: bool = False
     # worker_failed:<stage>, or worker_status_malformed for a status that does not parse.
     failure: str | None = None

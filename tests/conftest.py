@@ -33,11 +33,17 @@ def store(tmp_path):
     return Store(tmp_path / "data")
 
 
+@pytest.fixture(params=["play", "certify"])
+def job_kind(request):
+    """Each kind of cloud job, so every path a run can take is tried for both."""
+    return request.param
+
+
 @pytest.fixture
-def cloud(tmp_path):
+def cloud(tmp_path, job_kind):
     from cloud_support import Cloud
 
-    return Cloud(tmp_path / "cloud")
+    return Cloud(tmp_path / "cloud", kind=job_kind)
 
 
 @pytest.fixture

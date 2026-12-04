@@ -118,8 +118,11 @@ that runs under Proton on a throwaway Linux machine. `make_bridge` in
   a link in its place, and hands each file it writes for `load` to the run user.
 - **Admission.** A Linux run needs a certificate from Linux; one without a
   platform counts as Windows. Run, branch, budget continuation and batch
-  admission skip the Windows registration on Linux. Restore replay and the
-  evidence collectors stay Windows-only for now.
+  admission skip the Windows registration on Linux, and so does the evidence
+  battery's checkpoint replay. Operator restore and the evidence diagnostics
+  stay Windows-only; see [Linux evidence](evidence.md#linux).
+- **Lock.** `bh native lock --bundle-sha256 SHA` writes a Linux runtime's lock
+  from its files; see [Linux evidence](evidence.md#linux).
 
 The Linux refusals:
 
@@ -137,6 +140,10 @@ The Linux refusals:
 | `LINUX_RUN_USER_MISSING` | The run user does not exist. |
 | `ENVIRONMENT_PLATFORM_MISMATCH` | The lock's platform is not the bridge's. |
 | `NATIVE_CAPABILITY_CERTIFICATE_PLATFORM_MISMATCH` | The certificate's platform is not the environment's. |
+| `NATIVE_LOCK_REQUIRES_LINUX` | `bh native lock` ran for a Windows environment, whose lock the bootstrap script writes. |
+| `LINUX_LOCK_BUNDLE_INVALID` | The bundle's SHA256 is not 64 lowercase hex digits. |
+| `LINUX_LOCK_RUNTIME_INCOMPLETE` | The executable or the injector is missing or not a regular file, or the mod directory is missing. |
+| `LINUX_LOCK_EXISTS` | The private lock already exists. The command never replaces it. |
 
 All tests use a fake command runner and a fake loopback server; no real game has
 been launched this way yet. The first real launch is the Linux certificate's live

@@ -1,11 +1,14 @@
-"""Shared offline fixtures for the cloud runner: a fake clock, a fake SSH transport and a
-wired controller. Every key, address, fingerprint and ID here is made up."""
+"""Shared offline fixtures for the cloud runner: a fake clock, a fake SSH transport, a fake
+git and a wired controller. Every key, address, fingerprint, commit and ID here is made up."""
 
 import hashlib
+import io
 import ipaddress
 import json
 import re
+import shlex
 import subprocess
+import tarfile
 import tempfile
 import uuid
 from dataclasses import dataclass, field
@@ -13,14 +16,20 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
+import pytest
 
 from balatro_horizons.cli.cloud import status_report
 from balatro_horizons.cloud.access import AccessSettings
 from balatro_horizons.cloud.controller import Controller
 from balatro_horizons.cloud.fake import FakeChannel, FakeProvider
+from balatro_horizons.cloud.harness import Checkout
+from balatro_horizons.cloud.install import HARNESS_NAME
 from balatro_horizons.cloud.ledger import Ledger
 from balatro_horizons.cloud.reconcile import reconcile
+from balatro_horizons.cloud.results import EVIDENCE_NAME
 from balatro_horizons.cloud.settings import CloudSettings, run_tag
+from balatro_horizons.evidence.provenance import native_implementation_fingerprint
+from balatro_horizons.storage.journal import digest
 
 FOREIGN_OWNER = "bh-owner:someone-else"
 FINGERPRINT = "00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff"
@@ -39,6 +48,94 @@ REFUSED = {
 # The operator's files live apart from every ledger, so they never create a ledger's
 # parents. The directory outlives each Cloud and goes when the test process ends.
 OPERATOR_FILES = tempfile.TemporaryDirectory(prefix="bh-operator-")
+# A test of the play job alone, which a certify run never reaches.
+play_only = pytest.mark.parametrize("job_kind", ["play"])
+
+
+def packed(files):
+    """A gzipped tar of `files`, by name, as git or the worker packs one."""
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+        for name, data in files.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+    return stream.getvalue()
+
+
+def described(data):
+    """An archive's descriptor, as a status or a run keeps it."""
+    return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+# A certify launch packs the checkout's HEAD: here a made-up commit whose tree holds these.
+COMMIT = "5eed" * 10
+PREFIX = "src/balatro_horizons/"
+HEAD_FILES = {
+    "pyproject.toml": b"[project]\nname = 'stand-in'\n",
+    PREFIX + "contracts.py": b"CONTRACT = 'stand-in'\n",
+    PREFIX + "game/linux_bridge.py": b"BRIDGE = 'stand-in'\n",
+    PREFIX + "harness/loop.py": b"LOOP = 'stand-in'\n",
+}
+HEAD_ARCHIVE = packed(HEAD_FILES)
+NATIVE_FINGERPRINT = native_implementation_fingerprint(HEAD_FILES)
+# A passed battery's lock and certificate, which hold every check the store makes.
+CERTIFICATE_ID = "c3" * 16
+LOCK = {"schema_version": 1, "platform": "linux", "identity": "BalatroHorizons",
+        "game_sha256": "1" * 64, "injector_sha256": "2" * 64, "mods_sha256": "3" * 64,
+        "bundle_sha256": BUNDLE_SHA256}
+
+
+def evidence_files(certificate=(), lock=(), record=()):
+    """A battery's evidence as the worker packs it, its certificate and lock changed by
+    `certificate` and `lock`. The certificate's environment hash is the digest of the lock
+    as changed, unless `certificate` names one. The record holds the certificate's bytes,
+    as publish writes both from one object, unless `record` changes its fields."""
+    locked = LOCK | dict(lock)
+    issued = {"status": "passed", "platform": "linux", "certificate_id": CERTIFICATE_ID,
+              "environment_hash": digest(locked),
+              "native_implementation_hash": NATIVE_FINGERPRINT} | dict(certificate)
+    return {"private/environment.lock.json": json.dumps(locked, indent=2).encode(),
+            "private/capability-certificate.json": json.dumps(issued, indent=2).encode(),
+            f"private/capability-record-{issued['certificate_id']}.json":
+                json.dumps(issued | dict(record), indent=2).encode(),
+            "reports/verification/native-evidence.json": b"{}\n"}
+
+
+EVIDENCE_ARCHIVE = packed(evidence_files())
+
+
+class FakeGit:
+    """Stands in for git in a certify launch: a clean checkout at COMMIT whose HEAD packs
+    to HEAD_ARCHIVE. `changes` is what `git status --porcelain` prints, and each command
+    in `failing` exits 128."""
+
+    def __init__(self):
+        self.changes = b""
+        self.failing = set()
+        self.commands = []
+
+    def __call__(self, argv, *, stdout, stderr, timeout, check):
+        command = argv[3]
+        self.commands.append(argv[3:])
+        if command in self.failing:
+            return finished(argv, 128)
+        if command == "archive":
+            stdout.write(HEAD_ARCHIVE)
+            return finished(argv, 0, stdout=None)
+        return finished(argv, 0, stdout={"status": self.changes,
+                                         "rev-parse": f"{COMMIT}\n".encode()}[command])
+
+
+class KindController(Controller):
+    """A controller whose launches take the test's kind unless they name one."""
+
+    def __init__(self, *arguments, kind, **wiring):
+        super().__init__(*arguments, **wiring)
+        self.kind = kind
+
+    def launch(self, run_id, kind=None):
+        return super().launch(run_id, kind or self.kind)
 
 
 class FakeClock:
@@ -62,15 +159,21 @@ def cloud_settings(**overrides):
     return CloudSettings(**values | overrides)
 
 
-def worker_status(state="running", stage="play", reason=None, actions=None):
-    """A status file as the worker writes it. The committed-move count is written only when
-    a test gives one, and a finished game ends in a game over."""
+def worker_status(state="running", stage="play", reason=None, actions=None, beats=None,
+                  evidence=None):
+    """A status file as the worker writes it. The committed-move and heartbeat counts are
+    written only when a test gives them, as is the descriptor of `evidence`, the archive
+    a certify worker packed. A finished game ends in a game over."""
     status = {"stage": stage, "state": state, "reason": reason,
               "started_at": {stage: "2026-11-24T12:04:00+00:00"},
               "observed": {"kernel": "6.8.0-test"}}
     if actions is not None:
         status["actions"] = actions
-    if state == "finished":
+    if beats is not None:
+        status["beats"] = beats
+    if evidence is not None:
+        status["evidence_archive"] = described(evidence)
+    if state == "finished" and stage == "play":
         status["outcome"] = "game_over"
     return status
 
@@ -94,6 +197,9 @@ class FakeTransport:
         self.statuses = [worker_status()]
         # What a read of the results file prints.
         self.results = json.dumps(RESULTS).encode()
+        # What a read of a certify run's evidence archive streams, and the files it went to.
+        self.evidence = EVIDENCE_ARCHIVE
+        self.streamed = []
         # On the clock, a call that times out runs to its timeout. Any other call takes its
         # step's seconds here, even past its timeout.
         self.durations = {}
@@ -101,7 +207,7 @@ class FakeTransport:
         self.keygen_failure = False
         self.key_directories = []
 
-    def run(self, argv, *, stdin=None, timeout):
+    def run(self, argv, *, stdin=None, stdout=None, timeout):
         if argv[0] == "ssh-keygen":
             return self.keygen(argv)
         step = step_of(argv[-1], stdin)
@@ -119,6 +225,11 @@ class FakeTransport:
             return finished(argv, 255, stderr=REFUSED[self.failures[step]])
         if step == "results":
             return finished(argv, 0, stdout=self.results)
+        if step == "evidence":
+            # Like head -c, it writes no more than the command's cap.
+            self.streamed.append(stdout)
+            stdout.write_bytes(self.evidence[:int(shlex.split(argv[-1])[2])])
+            return finished(argv, 0)
         if step != "status":
             return finished(argv, 0)
         status = self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
@@ -140,7 +251,7 @@ class FakeTransport:
 
 def step_of(command, stdin):
     if isinstance(stdin, Path):
-        return "push_bundle"
+        return "push_harness" if HARNESS_NAME in command else "push_bundle"
     if isinstance(stdin, bytes):
         return "push_worker"
     if command == "true":
@@ -151,6 +262,8 @@ def step_of(command, stdin):
         return "status"
     if "results.json" in command:
         return "results"
+    if EVIDENCE_NAME in command:
+        return "evidence"
     raise AssertionError("unexpected remote command")
 
 
@@ -188,9 +301,15 @@ class Cloud:
     channel: FakeChannel = field(default_factory=FakeChannel)
     clock: FakeClock = field(default_factory=FakeClock)
     transport: FakeTransport = field(default_factory=FakeTransport)
+    # The kind of job each launch takes unless it names one.
+    kind: str = "play"
 
     def __post_init__(self):
         self.ledger = Ledger(self.root)
+        self.git = FakeGit()
+        if self.kind == "certify":
+            # A certify worker reports its battery as a play worker reports play.
+            self.transport.statuses = [worker_status(stage="battery")]
         # The fake provider stamps creation times and its action log from this clock.
         self.provider.clock = self.clock
         self.transport.clock = self.clock
@@ -210,6 +329,12 @@ class Cloud:
             self.provider.seed(run_tag("r1")),
         ]
 
+    @property
+    def finished_reason(self):
+        """How a run is torn down once the fake channel reports its worker finished. That
+        report has no evidence archive, so a certify run has no certificate to store."""
+        return "certificate_not_stored" if self.kind == "certify" else "succeeded"
+
     def access_file(self):
         """The access settings as operations writes them."""
         return {"ssh_key_path": str(self.key_path), "ssh_key_fingerprint": FINGERPRINT,
@@ -220,14 +345,24 @@ class Cloud:
     def wiring(self):
         return {"channel": self.channel, "clock": self.clock, "sleep": self.clock.advance,
                 "access": AccessSettings.model_validate(self.access_file()),
-                "transport": self.transport}
+                "transport": self.transport,
+                "checkout": Checkout(self.root / "checkout", run=self.git)}
 
     def controller(self, **overrides):
-        return Controller(self.ledger, self.provider, self.settings, **self.wiring() | overrides)
+        return KindController(self.ledger, self.provider, self.settings, kind=self.kind,
+                              **self.wiring() | overrides)
 
     def restarted(self):
         """A fresh controller over a fresh ledger object on the same directory."""
-        return Controller(Ledger(self.root), self.provider, self.settings, **self.wiring())
+        return KindController(Ledger(self.root), self.provider, self.settings, kind=self.kind,
+                              **self.wiring())
+
+    def install_steps(self):
+        """The install's SSH calls for this kind, the start last. A certify run also pushes
+        its certify stages, and its harness after the bundle."""
+        if self.kind == "certify":
+            return ["probe", *["push_worker"] * 4, "push_bundle", "push_harness", "start"]
+        return ["probe", *["push_worker"] * 3, "push_bundle", "start"]
 
     def creates(self):
         return [call for call in self.provider.calls if call[0] == "create"]

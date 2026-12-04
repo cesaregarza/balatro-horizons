@@ -46,3 +46,11 @@ url = "https://github.com/Open-Wine-Components/umu-launcher/releases/download/1.
 bytes = 12954
 sha256 = "8d11aa5bf0edaa988a4cbb04a1414a3d2249128913e6130e6a2a8528c9ef31b1"
 use = "package"
+
+# uv, which a certify job installs its harness's Python and locked dependencies with.
+[uv]
+name = "uv-x86_64-unknown-linux-gnu.tar.gz"
+version = "0.8.17"
+url = "https://github.com/astral-sh/uv/releases/download/0.8.17/uv-x86_64-unknown-linux-gnu.tar.gz"
+bytes = 21146267
+sha256 = "920cbcaad514cc185634f6f0dcd71df5e8f4ee4456d440a22e0f8c0f142a8203"

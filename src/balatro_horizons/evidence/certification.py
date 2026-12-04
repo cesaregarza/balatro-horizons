@@ -149,13 +149,20 @@ def _replay_once(store, config, eid, decision, mode, checkpoint, suffix, snapsho
             game.close()
     return None
 
+def _require_session(config):
+    """The interop-session read before a native replay, which a Linux game does without. It
+    passes this module's `load_session`, looked up when it runs."""
+    from balatro_horizons.service import require_session
+
+    require_session(config.environment.platform, load_session)
+
 def _replay_failures(store, config, eid, decision, mode, checkpoint, suffix, snapshot, repetitions):
     native = checkpoint["game"]["kind"] == "native"
     lock_path = ROOT / "private/native-worker.lock" if native else store.root / "verification.lock"
     with locked(lock_path):
         for repetition in range(repetitions):
             if native:
-                load_session()
+                _require_session(config)
             failure = _replay_once(
                 store, config, eid, decision, mode, checkpoint, suffix, snapshot, repetition
             )
@@ -192,7 +199,7 @@ def verify_checkpoint(store, config, eid, decision, *, repetitions=3, mode="chec
         raise ValueError("UNKNOWN_RESTORATION_MODE")
     checkpoint = read_checkpoint(store, eid, decision)
     if checkpoint["game"]["kind"] == "native":
-        load_session()
+        _require_session(config)
     steps = steps_for(store, eid)
     suffix = [s for s in steps if s["observation"]["observation_id"] > decision]
     if not any(s["kind"] == "action" for s in suffix):

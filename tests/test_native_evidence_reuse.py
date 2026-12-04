@@ -223,3 +223,15 @@ def test_old_checkpoint_source_identity_still_fails_closed(migration, monkeypatc
     checkpoint = {'agent_protocol': {'episode_id': eid, 'hash': digest(deepcopy(bundle))}}
     with pytest.raises(ValueError, match='AGENT_PROTOCOL_IMPLEMENTATION_CHANGED'):
         restore_protocol(store, checkpoint)
+
+
+def test_reuse_keeps_the_certificates_platform(migration):
+    from balatro_horizons.evidence.publish import LINUX_NOT_APPLICABLE
+
+    root, candidate, report, old = migration
+    linux = {**old, 'platform': 'linux', 'not_applicable': dict(LINUX_NOT_APPLICABLE)}
+    for name in ('capability-certificate.json', 'capability-record-' + old['certificate_id'] + '.json'):
+        (root/'private'/name).write_text(json.dumps(linux))
+    cert, _ = reuse.prepare(root, candidate, 'baseline', report)
+    assert cert['platform'] == 'linux'
+    assert cert['not_applicable'] == LINUX_NOT_APPLICABLE

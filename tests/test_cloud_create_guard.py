@@ -125,7 +125,7 @@ def test_controller_error_holds_an_unseen_create(cloud, monkeypatch):
     assert_recovers_only_on_sight(cloud, "controller_error")
 
 
-def http_controller(tmp_path, actions, droplets=(), unlisted=(), pages=None):
+def http_controller(tmp_path, kind, actions, droplets=(), unlisted=(), pages=None):
     """A controller over the real client and a fake HTTP API whose create answers 500."""
     stub = DigitalOceanStub()
     stub.create_status = 500
@@ -133,7 +133,7 @@ def http_controller(tmp_path, actions, droplets=(), unlisted=(), pages=None):
     stub.droplets = {d["id"]: d for d in droplets}
     stub.unlisted = set(unlisted)
     stub.action_pages = pages
-    cloud = Cloud(tmp_path / "cloud")
+    cloud = Cloud(tmp_path / "cloud", kind=kind)
     client = DigitalOceanClient("test-token", transport=httpx.MockTransport(stub),
                                 sleep=cloud.clock.advance)
     cloud.provider = client
@@ -161,27 +161,27 @@ def assert_still_held_long_after(cloud, controller, stub, client):
     assert methods.count("POST") == 1 and "DELETE" not in methods
 
 
-def test_in_progress_create_with_no_resource_id_keeps_the_run_unresolved(tmp_path):
-    held = http_controller(tmp_path, [create_action(None, "in-progress")])
+def test_in_progress_create_with_no_resource_id_keeps_the_run_unresolved(tmp_path, job_kind):
+    held = http_controller(tmp_path, job_kind, [create_action(None, "in-progress")])
     assert_still_held_long_after(*held)
 
 
-def test_in_progress_create_whose_id_returns_404_keeps_the_run_unresolved(tmp_path):
-    held = http_controller(tmp_path, [create_action(7777, "in-progress")])
+def test_in_progress_create_whose_id_returns_404_keeps_the_run_unresolved(tmp_path, job_kind):
+    held = http_controller(tmp_path, job_kind, [create_action(7777, "in-progress")])
     assert_still_held_long_after(*held)
 
 
-def test_all_empty_reads_long_past_the_create_never_clear_it(tmp_path):
-    held = http_controller(tmp_path, [])
+def test_all_empty_reads_long_past_the_create_never_clear_it(tmp_path, job_kind):
+    held = http_controller(tmp_path, job_kind, [])
     assert_still_held_long_after(*held)
 
 
-def test_a_create_past_a_page_crossing_the_cutoff_keeps_the_run_unresolved(tmp_path):
+def test_a_create_past_a_page_crossing_the_cutoff_keeps_the_run_unresolved(tmp_path, job_kind):
     ours = {"id": 7777, "name": "bh-r1", "status": "active", "created_at": "2026-11-24T12:00:00Z",
             "tags": ["bh-owner:test-ctl", "bh-run:r1"]}
     # Page 1 is neatly sorted and crosses the cutoff. The completed create naming our
     # Droplet follows on page 2, newer than page 1's last entry, and every listing lags.
-    held = http_controller(tmp_path, [create_action(7777, "completed")], [ours],
+    held = http_controller(tmp_path, job_kind, [create_action(7777, "completed")], [ours],
                            unlisted={7777}, pages=lambda log: [page_across_the_cutoff(), log])
     cloud, _, stub, _ = held
     reserved = cloud.ledger.get("r1").reserved_usd
@@ -191,12 +191,12 @@ def test_a_create_past_a_page_crossing_the_cutoff_keeps_the_run_unresolved(tmp_p
     assert {r.url.params["page"] for r in stub.requests if r.url.path == "/v2/actions"} == {"1"}
 
 
-def test_completed_create_naming_our_droplet_is_deleted_and_verified(tmp_path):
+def test_completed_create_naming_our_droplet_is_deleted_and_verified(tmp_path, job_kind):
     ours = {"id": 7777, "name": "bh-r1", "status": "active", "created_at": "2026-11-24T12:00:00Z",
             "tags": ["bh-owner:test-ctl", "bh-run:r1"]}
     # The by-ID read sees it even while every listing lags behind.
     cloud, controller, stub, _ = http_controller(
-        tmp_path, [create_action(7777, "completed")], [ours], unlisted={7777})
+        tmp_path, job_kind, [create_action(7777, "completed")], [ours], unlisted={7777})
     controller.tick()
     record = cloud.ledger.get("r1")
     assert (record.state, record.teardown_reason) == ("torn_down", "create_failed")

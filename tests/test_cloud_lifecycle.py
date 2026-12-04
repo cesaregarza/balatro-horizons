@@ -32,7 +32,7 @@ def test_success_tears_down_and_settles_elapsed_time(cloud):
     cloud.clock.advance(1800)
     cloud.channel.finish("r1")
     controller.tick()
-    record = cloud.assert_torn_down("r1", "succeeded")
+    record = cloud.assert_torn_down("r1", cloud.finished_reason)
     assert record.settled_usd == pytest.approx(0.05)
 
 
@@ -121,16 +121,18 @@ def test_controller_error_tears_live_runs_down_before_raising(cloud):
     cloud.assert_torn_down("r1", "controller_error")
 
 
-def test_launch_is_refused_when_worst_case_exceeds_the_remaining_budget(tmp_path):
-    cloud = Cloud(tmp_path, settings=cloud_settings(infrastructure_budget_usd=0.19))
+def test_launch_is_refused_when_worst_case_exceeds_the_remaining_budget(tmp_path, job_kind):
+    cloud = Cloud(tmp_path, settings=cloud_settings(infrastructure_budget_usd=0.19),
+                  kind=job_kind)
     result = cloud.controller().launch("r1")
     assert result == {"outcome": "refused", "run_id": "r1", "reasons": ["INFRASTRUCTURE_BUDGET"]}
     assert cloud.ledger.get("r1") is None
     assert not [call for call in cloud.provider.calls if call[0] == "create"]
 
 
-def test_settled_spend_reduces_the_budget_for_later_launches(tmp_path):
-    cloud = Cloud(tmp_path, settings=cloud_settings(infrastructure_budget_usd=0.3))
+def test_settled_spend_reduces_the_budget_for_later_launches(tmp_path, job_kind):
+    cloud = Cloud(tmp_path, settings=cloud_settings(infrastructure_budget_usd=0.3),
+                  kind=job_kind)
     controller = cloud.launched()
     cloud.clock.advance(3600 + 1800)
     cloud.channel.finish("r1")
