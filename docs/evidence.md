@@ -174,7 +174,7 @@ The adapter's single request-status query supplies the observed status.
 
 This collector uses the existing comparison functions but writes **no certificate
 records or pointers**. It does not change the ordinary or separate probe policy.
-Actual WSL socket expiry between repetitions is not exercised by this study:
+Actual WSL socket expiry between repetitions is not exercised by this collector:
 `actual_socket_expiry_tested` and `complete_issue42_acceptance` remain false.
 Mocked expiry tests establish ordering only, not native socket-loss evidence.
 The partial study cannot close #42.
@@ -300,7 +300,7 @@ or stochastic interaction. Unsupported availability fails closed.
 
 Harness-only candidates may reuse evidence only with an immutable parent
 certificate, unchanged `contracts.py`, `game/` (except `fake.py`), `observations/`,
-`actions/`, and `storage/` bytes, the same environment lock, existing
+`actions/`, `storage/`, and `evidence/continuation_probe.py` bytes, the same environment lock, existing
 artifacts, and a matching offline report. Reuse records the original native
 identity, candidate identity, parent certificate, and zero native launches; it
 does not migrate checkpoint certificates or frozen protocol snapshots.

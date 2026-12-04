@@ -212,7 +212,7 @@ whole-harness fingerprint. This edits one execution module,
 `evidence/provenance.py`, and changes nothing a run executes once admitted.
 Checkpoints recorded at `68fe9fa`, whose full fingerprint is `a0f8e2cc…`, may
 adopt it: the group pins that exact source and the old and accepted whole-module
-ASTs. The native manifest is byte-identical. A capability certificate is being
+ASTs. The native manifest is byte-identical. A capability certificate was
 produced at `68fe9fa`, so runs started under it are this migration's consumer.
 Unlisted fingerprints, reverts and further edits of the target module refuse with
 `RESTORE_SOURCE_INCOMPATIBLE`.
