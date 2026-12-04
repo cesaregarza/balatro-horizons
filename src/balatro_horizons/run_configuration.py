@@ -27,7 +27,9 @@ def require_native_selection(environment):
     from balatro_horizons.game.contract import NativeFailure
     from balatro_horizons.game.windows_context import load_session
 
-    load_session()
+    # Only a Windows game needs the interop session; a Linux game is reached directly.
+    if environment.platform != "linux":
+        load_session()
     try:
         require_environment_certificate(read_lock(), environment)
     except NativeFailure as error:
