@@ -356,7 +356,8 @@ td button {
   border-collapse: separate;
   border-spacing: 0;
 }
-.batch-report-table th:first-child {
+.batch-report-table thead tr:first-child th:first-child,
+.batch-report-table tbody th {
   position: sticky;
   left: 0;
   z-index: 1;
@@ -365,7 +366,7 @@ td button {
   /* The column's edge is a shadow, so it moves with the column and adds no width. */
   box-shadow: inset -1px 0 #334155;
 }
-.batch-report-table thead th:first-child {
+.batch-report-table thead tr:first-child th:first-child {
   z-index: 2;
 }
 /* An agent's row header reads like the values beside it. */
@@ -378,9 +379,13 @@ td button {
   padding: 16px 8px;
   border-bottom: 1px solid #243246;
 }
-/* An agent key wraps after a colon and nowhere else. */
+/* An agent key wraps after a colon and nowhere else, and the "Wins / valid" header wraps after its slash, never before it. */
 .batch-report-table th .nowrap {
   white-space: nowrap;
+}
+/* "WINS /" is the header's widest piece, about 5 px wider than "VALID": a right padding 5 px narrower keeps the bound slash from widening the column. */
+.batch-report-table th.wins-valid {
+  padding-right: 3px;
 }
 /* A heading's batch name never breaks between "Batch" and its ID. */
 h2 .nowrap {
