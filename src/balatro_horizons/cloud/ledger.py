@@ -16,6 +16,8 @@ from pydantic import (
     model_serializer,
 )
 
+from balatro_horizons.harness.terminals import TERMINAL_CODE
+
 from .durable import durable_json, ensure_directory
 
 LIVE_STATES = (
@@ -23,11 +25,13 @@ LIVE_STATES = (
 )
 RUN_ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,62}$"
 SHA256_PATTERN = r"^[0-9a-f]{64}$"
-# The worker's stages. A play job runs packages, dependencies, bundle, user, display, game,
-# ready and play; a certify job runs packages, dependencies, bundle, harness, user, display,
-# lock and battery.
+# A code a terminal summary may keep, as the harness keeps one.
+TERMINAL_PATTERN = rf"^{TERMINAL_CODE.pattern}$"
+# The worker's stages. Both jobs run packages, dependencies, bundle, harness, user, display
+# and lock; a play job then runs certificate and episode, and a certify job battery. Records
+# kept from the scripted driver's play job also name game, ready and play.
 Stage = Literal["packages", "dependencies", "bundle", "harness", "user", "display", "lock",
-                "battery", "game", "ready", "play"]
+                "certificate", "episode", "battery", "game", "ready", "play"]
 # Text the worker reports is capped, so a run record stays small.
 Bounded = Annotated[str, Field(max_length=4000)]
 
@@ -103,11 +107,29 @@ class Archive(BaseModel):
 
 
 class Harness(Archive):
-    """The harness archive a certify run pushes: the commit it packs, and the native
-    fingerprint of the source files inside it."""
+    """The harness archive a run pushes: the commit it packs, and the native fingerprint of
+    the source files inside it."""
 
     commit: str = Field(pattern=r"^[0-9a-f]{40}$")
     native_fingerprint: str = Field(pattern=SHA256_PATTERN)
+
+
+class CertificateUsed(Archive):
+    """The certificate a play run pushes: the selected generation it was read from, and the
+    certificate file's size and SHA256."""
+
+    generation: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,127}$")
+
+
+class EpisodeSummary(BaseModel):
+    """A play run's imported episode: its ID, and its summary's outcome and reason, each
+    kept only when it is a code."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    episode_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    outcome: str | None = Field(default=None, pattern=TERMINAL_PATTERN)
+    reason: str | None = Field(default=None, pattern=TERMINAL_PATTERN)
 
 
 class Transition(BaseModel):
@@ -119,8 +141,9 @@ class Transition(BaseModel):
 
 
 class WorkerStatus(LaterFields):
-    """The worker's status file: its stage, its committed moves or battery heartbeats, and
-    on the way out, what it saw, how play ended and the evidence it packed."""
+    """The worker's status file: its stage, its heartbeats, and on the way out, what it saw
+    and the archive it packed. Records kept from the scripted driver also hold its committed
+    moves and how its play ended; nothing writes those now."""
 
     model_config = ConfigDict(extra="forbid")
     LATER = ("beats", "evidence_archive")
@@ -130,7 +153,7 @@ class WorkerStatus(LaterFields):
     state: Literal["running", "finished", "failed", "ready"]
     reason: str | None = Field(default=None, max_length=200)
     actions: int = Field(default=0, ge=0)
-    # While a battery command runs, a count that only grows.
+    # While a battery command or the episode runs, a count that only grows.
     beats: int = Field(default=0, ge=0)
     outcome: Literal["game_over", "won", "action_cap"] | None = None
     started_at: dict[Stage, AwareDatetime] = {}
@@ -140,21 +163,25 @@ class WorkerStatus(LaterFields):
                    Bounded] = {}
     # Capped log tails, written only on failure.
     evidence: dict[Literal["stage_log", "display_stderr", "game_stderr"], Bounded] = {}
-    # The evidence a certify job packed once its battery began.
+    # The archive the worker packed: a certify job's evidence once its battery began, or a
+    # play job's episode once it began.
     evidence_archive: Archive | None = None
 
 
 class RunRecord(LaterFields):
     # Times must carry a zone and amounts must be finite: the gate subtracts and sums them.
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    LATER = ("kind", "harness", "beats_seen", "certificate")
+    LATER = ("kind", "harness", "beats_seen", "certificate", "certificate_used",
+             "store_import", "episode_summary")
 
     run_id: str
-    # What the worker does: play one scripted game, or certify the runtime. A record written
+    # What the worker does: run one harness episode, or certify the runtime. A record written
     # before kinds existed reads as play.
     kind: Literal["play", "certify"] = "play"
-    # A certify run's harness archive.
+    # The harness archive the run pushes.
     harness: Harness | None = None
+    # The selected certificate a play run pushes, read at its launch.
+    certificate_used: CertificateUsed | None = None
     state: Literal["provisioning", "create_unresolved", "running", "tearing_down", "torn_down",
                    "cleanup_unverified"]
     created_at: AwareDatetime
@@ -175,14 +202,18 @@ class RunRecord(LaterFields):
     worker_status: WorkerStatus | None = None
     # The most committed moves a read has shown; only a higher count restarts the grace.
     actions_seen: int = Field(default=0, ge=0)
-    # Likewise for a certify run's heartbeat count.
+    # Likewise for the worker's heartbeat count.
     beats_seen: int = Field(default=0, ge=0)
     grace_from: AwareDatetime | None = None
-    # How the copy of the results, or of a certify run's evidence, went: "copied", or why
-    # not. Unset when none was tried.
+    # How the copy of the run's archive went: "copied", or why not. Unset when none was
+    # tried. Records kept from the scripted driver name the copy of its results file.
     results_copy: str | None = None
     # A certify run's certificate store: "stored", or the check that failed.
     certificate: str | None = None
+    # A play run's store import: "imported", or the check that failed.
+    store_import: str | None = None
+    # The episode a play run imported.
+    episode_summary: EpisodeSummary | None = None
     cancel_requested: bool = False
     teardown_reason: str | None = None
     teardown_started_at: AwareDatetime | None = None

@@ -1,10 +1,12 @@
 # Cloud runner
 
 The cloud runner runs each game on a throwaway DigitalOcean Droplet, one per
-admitted run. In this slice the controller checks its
-access, creates the Droplet with a host key it pinned in advance, and installs and
-starts the game over SSH. The worker plays one scripted game, with no model, and the
-controller copies its results back before it tears the Droplet down.
+admitted run. In this slice the controller checks its access, creates the Droplet
+with a host key it pinned in advance, and installs and starts the worker over SSH.
+A play run, the default, runs one harness episode with the heuristic agent and no
+model, under the run gate and the certificate the launch checked. The controller
+copies the episode's store back and imports it before it tears the Droplet down. A
+certify run certifies the runtime instead; see [Certification job](#certification-job).
 
 During teardown, the controller confirms that the provider no longer has the Droplet
 before it marks the run torn down. If it cannot confirm that, the ledger keeps the
@@ -21,7 +23,7 @@ compatibility is untouched.
 | Command | Provider calls | Purpose |
 | --- | --- | --- |
 | `bh cloud status` | none | Ledger, launch gate, budget, the last inventory read and active alerts. Exits 1 while an alert is active. |
-| `bh cloud launch RUN_ID --allow-provider-calls [--kind KIND] [--access-config FILE]` | yes | Start the controller, re-evaluate existing runs and the owned inventory, run the preflight, launch one run and supervise until every run is torn down. `KIND` is `play`, the default, or `certify`; see [Certification job](#certification-job). Exits nonzero if any alert is active at the end. |
+| `bh cloud launch RUN_ID --allow-provider-calls [--kind KIND] [--access-config FILE]` | yes | Start the controller, re-evaluate existing runs and the owned inventory, run the preflight, launch one run and supervise until every run is torn down. `KIND` is `play`, the default, which runs one harness episode, or `certify`; see [The episode](#the-episode) and [Certification job](#certification-job). Exits nonzero if any alert is active at the end. |
 | `bh cloud cancel RUN_ID [--allow-provider-calls]` | only with the flag | Without the flag, record the request for the controller. With it, also tear down now. |
 | `bh cloud reconcile --allow-provider-calls` | yes | Tear down expired runs and orphans, look for the Droplets of unresolved creates, and verify each. Safe from a timer while the controller is down. |
 
@@ -55,32 +57,38 @@ unknown field, with `CLOUD_ACCESS_INVALID`.
 ## Run lifecycle
 
 1. **Preflight.** Once the launch gate admits a launch, the controller reads the
-   provider and the bundle, and refuses with the codes listed below. The preflight
-   creates nothing and runs before the run is recorded, so a refusal leaves no
-   record. It is the one exception to persisting a run before any provider call.
-2. **Persist first.** The run and its absolute UTC deadline
-   (`now + max_run_hours`) are written before the create.
-3. **Create.** One Droplet is created with two tags, the owner tag
+   provider, the bundle and its own checkout, and refuses with the codes listed
+   below. The preflight creates nothing and runs before the run is recorded, so a
+   refusal leaves no record. It is the one exception to persisting a run before any
+   provider call.
+2. **Harness and certificate.** The controller packs its checkout's HEAD as the
+   run's harness; see [The harness](#the-harness). A play run then reads the
+   certificate selected for the bundle, and refuses unless that certificate can run
+   the episode; see [The certificate a play run uses](#the-certificate-a-play-run-uses).
+   These refusals leave no record either.
+3. **Persist first.** The run, its harness, a play run's certificate and the run's
+   absolute UTC deadline (`now + max_run_hours`) are written before the create.
+4. **Create.** One Droplet is created with two tags, the owner tag
    `bh-owner:<controller_id>` and the run tag `bh-run:<run_id>`, the registered SSH
    key, and user data that installs the run's host key. See
    [SSH and the host key](#ssh-and-the-host-key).
-4. **Install.** Once the Droplet is `active` and has a public IPv4 address, the
-   controller connects over SSH, pushes the worker program, its driver and its
-   pins, pushes the bundle, and starts the worker detached with `systemd-run`, so
-   no tick waits on the install. Each later tick reads the worker's status file
-   over SSH. A certify run also pushes its harness; see
-   [Certification job](#certification-job).
-5. **Play.** The run stays `provisioning` until the worker reports that play has
-   started, or that it has already finished, then moves to `running`. A ready game
-   is not enough. A certify run moves once its battery has started.
-6. **Supervise.** Each tick re-reads the ledger, reads the worker's status, and
+5. **Install.** Once the Droplet is `active` and has a public IPv4 address, the
+   controller connects over SSH. It pushes the worker program, the stages both jobs
+   share, the job's own stages and the pins, then the bundle, the harness and a play
+   run's certificate. It starts the worker detached with `systemd-run`, so no tick
+   waits on the install. Each later tick reads the worker's status file over SSH.
+6. **Start.** The run stays `provisioning` until the worker reports that the
+   episode, or a certify run's battery, has started, or that it has already
+   finished, then moves to `running`.
+7. **Supervise.** Each tick re-reads the ledger, reads the worker's status, and
    tears the run down on the first reason that applies. See
    [Progress and the heartbeat](#progress-and-the-heartbeat).
-7. **Results.** Once a read finds the game finished, or finds that play failed, the
-   controller copies the results back, then tears the run down in the same tick.
-   See [The results copy](#the-results-copy). A certify run copies its evidence
-   instead.
-8. **Tear down and settle.** Verified teardown settles the elapsed time against
+8. **Bring home.** Once a read finds the worker finished, or finds that it failed
+   after its last stage began, the controller copies the worker's archive back. It
+   then imports a play run's episode, or stores a certify run's certificate, and
+   tears the run down in the same tick. See [The archive copy](#the-archive-copy)
+   and [The store import](#the-store-import).
+9. **Tear down and settle.** Verified teardown settles the elapsed time against
    the infrastructure budget. The run record keeps the worker's latest report.
 
 The preflight reports every check that fails, in this order:
@@ -92,150 +100,183 @@ The preflight reports every check that fails, in this order:
 | `SIZE_NOT_OFFERED` | The size is unavailable, or not offered in the region. |
 | `PRICE_UNDERSTATED` | The size's hourly price is higher than `hourly_price_usd`, the price the budget reserves at. |
 | `BUNDLE_MISMATCH` | The bundle's file name, size or SHA256 differs from its descriptor. The size is checked first, then the SHA256, read in chunks. |
-| `HARNESS_TREE_DIRTY` | A certify launch only: git reports a change in the controller's checkout, tracked or untracked, so its commit would not name what runs. |
-| `HARNESS_UNAVAILABLE` | A certify launch only: git cannot read the checkout. Once the preflight passes, a harness that cannot be packed or written also refuses with this code, before anything is recorded. |
+| `HARNESS_TREE_DIRTY` | Git reports a change in the controller's checkout, tracked or untracked, so its commit would not name what runs. |
+| `HARNESS_UNAVAILABLE` | Git cannot read the checkout. Once the preflight passes, a harness that cannot be packed or written also refuses with this code, before anything is recorded. |
 
 A provider read that fails or is malformed refuses with `PREFLIGHT_UNVERIFIED`
-in place of the provider's checks, since none was made; a certify launch's
-checkout is still checked. A run's host key that cannot be made or pinned
-refuses with `HOST_KEY_UNAVAILABLE`, also before anything is recorded.
+in place of the provider's checks, since none was made; the checkout is still
+checked. A run's host key that cannot be made or pinned refuses with
+`HOST_KEY_UNAVAILABLE`, also before anything is recorded.
+
+### The harness
+
+Once the preflight passes, the controller packs its checkout's HEAD with
+`git archive`: the commit's whole tree, which has what `uv sync`, the episode and
+the battery need. The preflight refuses a checkout with any change, so the commit
+names exactly what runs. The archive is kept owner-only in `cloud/harness/`, named
+after the run. The run records the commit, the archive's size and SHA256, and the
+native fingerprint of the source files inside it, read from the archive itself. The
+install pushes the archive after the bundle, and the start passes the kind and the
+archive's size and SHA256.
+
+### The certificate a play run uses
+
+Right after the pack, a play launch reads the certificate selected for the pushed
+bundle's SHA256 from [the certificate store](#the-certificate-store): the pointer,
+`selected.json`, then only the generation it names. Each read is capped at 1 MiB,
+follows no link and takes only a regular file. The launch repeats every check the
+store made, in the store's order, starting with the record check. It then adds the
+checks the run gate on the Droplet makes against this harness and the episode's
+deck and stake, `RED` and `WHITE`, which a test pins to what `configs/smoke.yaml`
+loads. A refusal on the Droplet would cost a run; at launch it costs nothing. The
+first check that fails refuses the launch:
+
+| Code | Refused when |
+| --- | --- |
+| `CERTIFICATE_NOT_SELECTED` | No pointer names a generation for this bundle. |
+| `CERTIFICATE_UNREADABLE` | The pointer, the certificate, its record or the lock cannot be read: it is missing, reached through a link, not a regular file, over 1 MiB or, apart from the record, not a JSON object. A pointer that names no valid generation, and a certificate with no valid `certificate_id`, refuse the same way. The record is the generation's `capability-record-<certificate_id>.json`, named by the certificate's ID as the store names it. |
+| `CERTIFICATE_RECORD_MISMATCH` | The record's bytes are not the certificate's, checked right after the reads. |
+| `CERTIFICATE_NOT_PASSED_ON_LINUX` | The certificate did not pass, or its platform is not `linux`. |
+| `CERTIFICATE_LOCK_MISMATCH` | Its `environment_hash` is not the digest of the generation's lock, or that lock's `bundle_sha256` is not the pushed bundle's. |
+| `CERTIFICATE_HARNESS_MISMATCH` | Its `native_implementation_hash` is not this harness archive's native fingerprint. |
+| `CERTIFICATE_CONFIGURATION_MISSING` | Its `configurations` lack `RED`/`WHITE`, or it has no SHA256 profile hash for `RED/WHITE`. |
+
+On one of these refusals nothing is recorded or created, and the packed harness is
+removed. The launch only reads the store. A launch that passes records
+`certificate_used`: the generation's name and the certificate file's size and
+SHA256. The install pushes that generation's certificate after the harness, and
+the start passes its size and SHA256.
 
 ### The worker's stages
 
-The worker is a standard-library Python program in `cloud/worker/`, copied to the
-Droplet with its driver, `driver.py`, and with `pins.toml`, which pins each download
-by URL, size and SHA256. It runs under `python3 -I`, which keeps its own directory
-off the import path, so it loads the driver by its path, as it reads the pins; a
-driver that cannot load fails the `packages` stage before anything is installed.
-Before each stage starts, the worker writes the stage to its status file, renamed
-into place so a reader never sees half of it. A failure writes `failed` with the
-stage, a short reason, and capped tails of the worker's log and of the display's
-and the game's stderr. The worker then exits.
+The worker is a standard-library Python program in `cloud/worker/`. It is copied to
+the Droplet with `harness_setup.py`, the stages both jobs share; the job's own
+stages, `episode.py` for play or `certify.py` for certify; and `pins.toml`, which
+pins each download by URL, size and SHA256. It runs under `python3 -I`, which keeps
+its own directory off the import path, so it loads each stage file by its path, as
+it reads the pins. A stage file that cannot load fails the `packages` stage as
+`<name> unreadable` before anything is installed. Before each stage starts, the
+worker writes the stage to its status file, renamed into place so a reader never
+sees half of it. A failure writes `failed` with the stage, a short reason, and capped
+tails of the worker's log and of the display's stderr. The worker then exits.
+
+Both jobs run these stages, then their own: `certificate` and `episode` for play
+(see [The episode](#the-episode)), or `battery` for certify (see
+[Certification job](#certification-job)).
 
 1. `packages`: wait for cloud-init and record its final status, which shows
    whether the user data's command failed. Then add the i386 architecture and
    install the apt package list in `pins.toml`.
-2. `dependencies`: download GE-Proton and the two UMU packages and check each
-   one's size and SHA256. Only then install the packages and unpack the runner.
+2. `dependencies`: download GE-Proton, the two UMU packages and uv, which is also
+   pinned by version, and check each one's size and SHA256. Only then install the
+   packages and unpack the runner and uv.
 3. `bundle`: check the pushed bundle's size and SHA256 against the descriptor
    values the controller passes, then unpack it. The bundle is a tar archive whose
    top level holds the game's executable and its mod directory. A bundle that
    nests them in a directory, such as `game/`, fails this stage.
-4. `user`: create the unprivileged account if it does not exist yet, and move the
+4. `harness`: check the harness archive's size and SHA256, unpack it root-only
+   under the worker's directory, then run `uv sync --frozen --no-dev` there, within
+   15 minutes. That installs the Python version the archive names and its locked
+   dependencies. The package runs from there, so its root and both fingerprints
+   read the archive's files. A failure is named by its program, such as
+   `uv exit 2`. For `uv sync`, the Droplet must reach the package index and the
+   host uv downloads Python from.
+5. `user`: create the unprivileged account if it does not exist yet, and move the
    game and the runner into its home.
-5. `display`: start Xvfb in its own transient unit, check within a bound that
+6. `display`: start Xvfb in its own transient unit, check within a bound that
    display `:99` answers while Xvfb is still running, and record `glxinfo -B`.
-6. `game`: start the game as that account in a transient unit, with only the
-   launch recipe's environment, `CPUQuota=200%`, `MemoryMax=6656M`, `UMask=0077`,
-   and `RuntimeMaxSec` set to the time left before the run's deadline. Past the
-   deadline, nothing starts.
-7. `ready`: an authenticated `bh_inspect` on 127.0.0.1:12346 reports the menu
-   within 180 seconds.
-8. `play`: the driver plays one game, described below. The status file is written
-   again after each committed move. Play ends at a game over, a win or the action
-   cap, and the worker then writes its results and the `finished` status. Any
-   other end fails the stage with a named reason. When play ends normally, results
-   that cannot be built or written fail it too, with the reason
-   `results not written: <code>`, where the code is the errno name, such as
-   `ENOSPC`, or else the error's type. A failed play keeps its own reason, as
-   [the results copy](#the-results-copy) says.
+7. `lock`: write `private/machine.yaml` with the platform `linux`, the game's
+   directory as the runtime and the worker's 180-second startup cap as the launch
+   timeout. Write the runtime's token file afresh, owner-only, and its checkpoint
+   folder for the run user. Then run `bh native lock` with the pushed bundle's
+   SHA256.
 
-The game's token and instance ID are made on the Droplet and never leave it. They
-are taken out of the log tails, and they reach the game through an owner-only
-environment file, never a command line. On the way out the worker records what it
-observed, because the apt packages and steamrt4 are not pinned: the kernel, a
-digest of the installed package list, the steamrt4 build, cloud-init's final
-status, the renderer, the game's version and the game's seed. Each is capped in
-size.
+The job's long commands, the episode's and the battery's, run in the unpacked
+archive with exactly the Linux bridge's four machine variables, so no token reaches
+them, and their output is dropped. The Linux bridge starts each game they play as
+the run user, in its own transient unit; see
+[the game interface](game-interface.md#linux-bridge).
 
-### The driver
+The runtime's token is made on the Droplet and never leaves it. It is taken out of
+the log tails, and it reaches the runtime only through its token file, never a
+command line. On the way out the worker records what it observed, because the apt
+packages and steamrt4 are not pinned: the kernel, a digest of the installed package
+list, the steamrt4 build, cloud-init's final status and the renderer. Each is capped
+in size.
 
-The driver, `cloud/worker/driver.py`, uses only the standard library and runs in the
-worker's process once the game is ready. It talks to the game's local API with
-JSON-RPC 2.0. Every request carries the run's token among its parameters and a
-fresh random ID, and a reply counts only if it carries that ID; an `error` reply is
-a refusal.
+### The episode
 
-- **The game.** Deck `RED`, stake `WHITE`, and a fresh eight-character seed from
-  the run API's alphabet, recorded before play starts.
-- **Between moves.** The driver inspects every 0.25 seconds, for at most 15
-  seconds, until the game reports itself ready and not busy. An inspect that fails
-  counts as not ready. Otherwise play fails with `not ready between moves`, or with
-  `game exited` once the game's unit has stopped.
-- **The end.** After each inspect, a win ends play as `won` and `GAME_OVER` as
-  `game_over`. Once 200 moves have committed, play ends as `action_cap`. Every call
-  but an inspect or a request-status counts as a move, `start` included.
-- **A lost answer.** When a move's answer is lost or does not answer the call, the
-  driver asks `bh_request_status` by the move's own ID, however late the answer
-  was lost. That lookup has its own 12-second timeout. The game settles every move
-  it admits within its own bound of at most 60 seconds, so a `pending` status is
-  asked about again every 2 seconds while the move's window lasts. The window is 85
-  seconds from the send. It limits only these repeats, and no repeat starts once it
-  has passed. Only `committed` lets play go on, with the stored response as the
-  move's result. A move is never sent twice. Any other status, a status call that
-  fails, or a move still pending when its window ends, ends play with
-  `uncertain move: <move>; answer <kind> after <n> s; status <value>`. When the
-  status call fails, `status lookup <kind>` takes the place of `status <value>`, or
-  `status lookup refused <code>` when the game refused it, with `<code>` read as for
-  a refusal.
-  - `<move>` is the method, or `bh_action <action>`, where `<action>` is the action
-    when it is 1 to 20 lowercase letters and underscores, and `other` otherwise.
-  - `<kind>` is how the answer was lost: the class of the transport's error, such
-    as `TimeoutError` or `RemoteDisconnected`, or `HTTPError <code>` for an HTTP
-    error; and `reply id mismatch` or `no result` for a reply that does not answer
-    the call. Anything else reads `other`.
-  - `<n>` is the whole seconds from the move's send to its lost answer.
-  - `<value>` is `pending` or `rejected`; `unknown` when the game admitted the move
-    and gave up on it, so its record keeps the move's intent; `unseen` when the game
-    has no record of it; or `invalid` for a status the driver cannot read.
-  - When the asking ends and systemctl reports the game's unit not active or
-    unknown, the reason begins `game exited during <move>` instead, with the same
-    detail after it. A check that fails leaves the move's own reason.
+A play run's own stages come from `cloud/worker/episode.py`:
 
-  Every reason fits in 200 characters.
-- **A refusal.** An error reply to a move ends play with
-  `move refused: <move>: <code>`. `<code>` is the error's message when it is 1 to 40
-  capital letters and underscores, which is how the game's patches send their codes.
-  The mod's own refusals carry prose there instead, so `<code>` is otherwise the
-  name in the error's `data`, when that is one of the mod's four: `INTERNAL_ERROR`,
-  `BAD_REQUEST`, `INVALID_STATE` or `NOT_ALLOWED`. Anything else reads `other`.
-  Nothing is retried.
-- **Timeouts.** 10 seconds for an inspect, 12 for a request-status and 85 for any
-  other call. Each timeout bounds a single wait for the reply, not the whole call.
-- **The policy.** The pilot's scripted choices, from the public observation only,
-  never the seed or the undealt cards. It selects each blind and cashes out each
-  round. It plays the best-scoring hand, discarding the rest first once a game and
-  again while the hand is weak. In the shop it buys a joker there is room for,
-  uses one planet, opens one pack and rerolls once if money allows, then moves on.
-  In an open pack it takes the first card it can use, or skips the pack. It
-  exercises the game; it does not try to play it well.
+- `certificate`: check the pushed certificate's size and SHA256 against the
+  descriptor the start passes, then install it root-only as the harness's
+  `private/capability-certificate.json`, written beside it and renamed into place.
+  That is the one file the run gate reads.
+- `episode`: run one command,
+  `bh --data-dir <store> run --config <harness>/configs/smoke.yaml --agent heuristic`.
+  `<store>` is a fresh root-only directory beside the worker, made by this stage,
+  so everything in it came from this command. The command has no `--calibration`,
+  no `--allow-paid` and no seed file, so the run gate holds and the seed is fresh.
+  The run gate checks the installed certificate against the lock the `lock` stage
+  wrote, the harness's native fingerprint, and the deck and stake, as the launch
+  did. The heuristic agent builds no model client and reads no key. A nonzero exit
+  fails the stage as `bh run exit <code>`. The command exits 1 for an
+  infrastructure failure or an invalid evaluation, and a run-gate refusal is one of
+  those.
+
+Once `episode` has begun, the worker packs the store's one episode before its final
+status, whether the stage finished or failed. The archive, `evidence.tar.gz` in the
+worker's directory, is written owner-only and renamed into place, and the final
+status carries its size and SHA256 as `evidence_archive`, as a certify run's
+evidence does. It holds every file of `public_runs/<episode>/` and
+`private_runs/<episode>/` but the writer's lock, `.writer.lock`, and
+`review/<episode>-exposure.jsonl` when there is one. The index and the store's other
+files stay behind. Only regular files go in, no link is followed, and each name must
+be one [the import](#the-store-import) accepts. The pack refuses by name, so nothing
+is dropped quietly:
+
+- `no_episode` or `several_episodes`: the folders hold no episode, or more than one;
+- `unexpected_entry`: a link, a directory or anything else but a regular file, in
+  an episode's folder or in place of one;
+- `bad_member_name`: a file or episode name the import would refuse.
+
+A finished episode that cannot be packed fails the stage with
+`evidence not packed: <code>`, where the code is one of those names, or for an
+error its errno name, such as `ENOSPC`, or else the error's type. A failed episode
+keeps its own reason.
 
 ### The status file
 
 | Field | Meaning |
 | --- | --- |
-| `stage` | The current stage, from `packages` to `play`, or to `battery` in a certify run. |
-| `state` | `running` until the worker ends, then `finished` once play ended normally or every battery command exited 0, or `failed`. Only records kept from before play existed carry `ready`. |
+| `stage` | The current stage, from `packages` to `episode`, or to `battery` in a certify run. Records kept from the scripted driver also name `game`, `ready` and `play`. |
+| `state` | `running` until the worker ends, then `finished` once the episode's command, or every battery command, exited 0 and the archive was packed, or `failed`. Only records kept from before play existed carry `ready`. |
 | `reason` | A failure's short reason. |
-| `actions` | Committed moves so far. |
-| `beats` | In a certify run, a count raised every 30 seconds while a battery command runs. |
-| `outcome` | Once finished: `game_over`, `won` or `action_cap`. |
+| `beats` | A count raised every 30 seconds while the episode or a battery command runs. |
+| `actions`, `outcome` | Only in records kept from the scripted driver: its committed moves, and how its play ended. |
 | `started_at`, `finished_at` | When each stage started, and when the worker ended. |
-| `observed` | What the run observed, listed above, including the seed. |
-| `observed.game_unit` | After a failure in the `game`, `ready` or `play` stage only: how the game's unit stood, in one line of closed values and numbers of at most 200 characters. It starts `running=yes`, `no` or `unavailable`. `no` means systemctl reported the unit not active or unknown, and a check that fails any other way reads `unavailable`. A running unit adds `memory.peak` and `memory.current`, then the `oom`, `oom_kill` and `max` counts from `memory.events`, read from the unit's cgroup through its `ControlGroup` property. Otherwise it adds `main=<how>/<status>`, where `<how>` is `exited`, `killed` or `dumped`, and the unit's `result`, such as `exit-code`, `signal`, `oom-kill` or `success`, both from the unit's journal records, since a transient unit is unloaded once it stops. At systemd's default log level the journal records how a main process ended only when it did not end cleanly, so after a clean end `main` reads `unavailable` though the journal was read. Last, `journal_oom=yes` or `no` says whether the journal records an out-of-memory kill for the unit, and either value shows the journal was read. A value that cannot be read or parsed is `unavailable`, and no journal or cgroup text is kept. |
-| `observed.game_units` | After a failure in a certify run's `battery` stage only. The battery's games run in the Linux bridge's own units, `bh-game-<instance>`, one per launch. For each such unit the journal names, in the journal's order, it gives `unit <n>: ` and the line `observed.game_unit` gives, which says how the unit ended and whether the journal records an out-of-memory kill. No instance ID is shown. It covers at most 32 units in 2,000 characters, and reads `none` when the journal names no such unit, or `unavailable` when it cannot be read. |
+| `observed` | What the run observed, listed above. Records kept from the scripted driver also hold the game's version and seed. |
+| `observed.game_units` | After a failure in the `episode` or `battery` stage only. Those stages' games run in the Linux bridge's own units, `bh-game-<instance>`, one per launch. For each such unit the journal names, in the journal's order, it gives `unit <n>: ` and one line of closed values and numbers of at most 200 characters. The line starts `running=yes`, `no` or `unavailable`. `no` means systemctl reported the unit not active or unknown, and a check that fails any other way reads `unavailable`. A running unit adds `memory.peak` and `memory.current`, then the `oom`, `oom_kill` and `max` counts from `memory.events`, read from the unit's cgroup through its `ControlGroup` property. Otherwise it adds `main=<how>/<status>`, where `<how>` is `exited`, `killed` or `dumped`, and the unit's `result`, such as `exit-code`, `signal`, `oom-kill` or `success`, both from the unit's journal records, since a transient unit is unloaded once it stops. At systemd's default log level the journal records how a main process ended only when it did not end cleanly, so after a clean end `main` reads `unavailable` though the journal was read. Last, `journal_oom=yes` or `no` says whether the journal records an out-of-memory kill for the unit, and either value shows the journal was read. A value that cannot be read or parsed is `unavailable`, and no journal or cgroup text is kept. No instance ID is shown. It covers at most 32 units in 2,000 characters, and reads `none` when the journal names no such unit, or `unavailable` when it cannot be read. |
+| `observed.game_unit` | Only in records kept from the scripted driver, after a failure in its `game`, `ready` or `play` stage: the same line for the game's own unit. |
 | `evidence` | On failure only: the capped log tails. |
-| `evidence_archive` | Once a certify run's worker ends, if its battery began: the packed evidence's `bytes` and `sha256`. |
+| `evidence_archive` | Once the worker ends, if its last stage began: the packed archive's `bytes` and `sha256`. |
 
 ### Progress and the heartbeat
 
 Only the controller's clock decides. A time the worker writes never does, so the
-worker's report carries none: it is no news, a committed-move count, a finished
-game with its count, or a named failure. A certify run's heartbeat count serves
-as its moves; see [The heartbeat](#the-heartbeat). A read that fails or finds
-nothing is no news. The run record keeps the highest count a read has shown, and
-only a higher count restarts the heartbeat grace, from when that read returned. A
-read that succeeds with the same count is not progress.
+worker's report carries none: it is no news, a heartbeat count, a finished job with
+its count, or a named failure. A read that fails or finds nothing is no news. The
+run record keeps the highest count a read has shown, as `beats_seen`, and only a
+higher count restarts the heartbeat grace, from when that read returned. A read
+that succeeds with the same count is not progress. A status kept from the scripted
+driver reports committed moves instead, which count the same way, as
+`actions_seen`.
+
+While the episode or a battery command runs, the worker raises `beats` in its
+status every 30 seconds. A worker or Droplet that dies stops the count, and the run
+ends as `heartbeat_lost`. The count comes from the worker's own wait, not from the
+episode's or the battery's progress. So a command that hangs while its process
+stays alive never loses the heartbeat: that run ends at its run deadline.
 
 Each tick of a running run, in order:
 
@@ -245,9 +286,11 @@ Each tick of a running run, in order:
 3. A fresh clock reading when the read returns, then the stop check again. A
    deadline that has passed by then wins over a finished report.
 4. A failed stage, or a status that does not parse, tears the run down at once. A
-   failed play first copies the results, in the same tick.
-5. A finished game: the results copy, then teardown as `succeeded`, in the same
-   tick.
+   failed stage whose status names an archive has it brought home first, in the
+   same tick.
+5. A finished worker: the archive's copy, then the episode's import or the
+   certificate's store, then teardown, in the same tick, for the reason
+   [Teardown reasons](#teardown-reasons) gives.
 6. A higher count is recorded, and the grace restarts.
 7. The heartbeat check: more than `heartbeat_grace_seconds` since the grace last
    restarted ends the run as `heartbeat_lost`.
@@ -256,67 +299,144 @@ One function decides the stop reasons for every caller, the controller and the
 reconciler alike: a cancel, then the run deadline, then the boot deadline while the
 run provisions.
 
-### The results copy
+### The archive copy
 
-At the end of play, once a move has committed, the worker writes `results.json` in
-its directory, owner-only and atomically, before its final status, `finished` or
-`failed`. It holds the outcome, which is `null` after a failed play, and the count,
-the ante and round reached, the seed, deck and stake, each committed move with its
-method, its action if it has one and the state it left the game in, the stage
-start times and the observations. It never holds the token, the instance ID or a
-request ID. A failed play whose results cannot be written keeps its own reason,
-and the copy then finds no file.
-
-When a read finds the game finished, or finds that play failed, the controller
-reads the file with one SSH call. The call may take 60 seconds or the time left
-before the run deadline, whichever is less, and reads at most 1 MiB. The file must
-parse as a JSON object. The controller writes it owner-only to
-`cloud/results/<run_id>.json`, through the same durable write as the ledger. The
-run record's `results_copy`, which `bh cloud status` shows, names how it went:
+In the tick that ends the run, once the worker's status names an archive, the
+controller streams it to an owner-only file beside `cloud/results/<run_id>.tar.gz`,
+renamed into place once it checks out. The copy may take 15 minutes or the time
+left before the run deadline, whichever is less, and reads at most 1 GiB. Its size,
+then its SHA256, must match the status. The run record's `results_copy`, which
+`bh cloud status` shows, names how it went:
 
 | `results_copy` | Meaning |
 | --- | --- |
-| `copied` | The results are on the controller host. |
+| `copied` | The archive is on the controller host. |
 | `ssh_<outcome>` | The call failed: `ssh_failed`, `ssh_unreachable`, `ssh_host_key_mismatch` or `ssh_timed_out`. |
-| `results_missing` | The file was not there, or was empty. |
-| `results_too_large` | The file is larger than 1 MiB. |
-| `results_malformed` | The file is not a JSON object, or is nested too deeply to parse. |
-| `results_unwritable` | The controller could not write the copy, as on a full disk. |
+| `evidence_missing` | The file was not there, or was empty. |
+| `evidence_too_large` | The file is larger than 1 GiB. |
+| `evidence_mismatch` | Its size or SHA256 is not the one the status gives. |
+| `evidence_unwritable` | The controller could not write the copy, as on a full disk. |
 | `no_time_left` | The run deadline cut the copy short. |
 
-Teardown follows in the same tick whatever the copy's outcome, and a failed copy
-never delays it. The status read decides the teardown reason: a finished report
-read before the run deadline means `succeeded`, and a copy cut short is named only
-in `results_copy`. A failed play read before the run deadline, while the run boots
-or once it runs, is copied the same way and torn down as `worker_failed:play`. A
-failure in an earlier stage, or a cancelled, expired or heartbeat-lost run, is torn
-down with no copy, and its kept status holds the evidence tails as before.
+Records kept from the scripted driver may also hold `results_missing`,
+`results_too_large`, `results_malformed` or `results_unwritable`, from the copy of
+its results file.
+
+A copied play archive is then imported, whether the worker finished or failed; see
+[The store import](#the-store-import). A copied certify archive is stored once its
+battery finished; see [The certificate store](#the-certificate-store). Teardown
+follows in the same tick whatever the copy's outcome, and a failed copy never
+delays it. A failure before the last stage began, or a cancelled, expired or
+heartbeat-lost run, is torn down with no copy, and its kept status holds the
+evidence tails as before.
+
+### The store import
+
+Once a play run's archive is copied, the controller imports its episode into a
+store of the run's own, `cloud/stores/<run_id>/`, never into a shared store. On the
+controller host, `bh review --view-only --data-dir <data-dir>/cloud/stores/<run_id>`
+serves it.
+
+Every member is checked before it is written. It must be a regular file named
+`public_runs/<episode>/<name>`, `private_runs/<episode>/<name>` or
+`review/<episode>-exposure.jsonl`. `<episode>` is 32 lowercase hex digits, the same
+across the archive, and `<name>` starts with a letter or digit, then has letters,
+digits, `.`, `_` or `-`, up to 128 characters. No member may repeat, and both
+manifests must be present. The controller writes each file itself, never through
+`tarfile`'s extraction, owner-only, into a hidden directory beside the target. Each
+member's bytes must end at its declared size. `tarfile` never reads past that size,
+and it stops quietly at a block it cannot read as a header, so the rest of each
+member's last block must be zeros, and only zeros may follow the last member. That
+shows the whole archive was read.
+
+The store's own code then rebuilds the index, which checks the journal's hash
+chain. Nothing recovers or repairs the journal: a recovery would write a terminal
+event into the evidence and can cut its journal short. The import then checks that
+the journal is the episode's own:
+
+- every event names the episode, so a valid chain copied from another episode fails;
+- the public manifest names the episode;
+- at most one terminal event, and only as the journal's last event;
+- `summary.json` is there exactly when that terminal event is, and equals the
+  summary the store builds from it.
+
+Only then does the import write `cloud-import.json`, its restart marker, naming the
+run, the archive's SHA256, which the worker's status gave and the copy checked, and
+the episode. It syncs the hidden directory and renames it into place, so the marker
+is committed with the store. Any failure removes the hidden directory and names the
+check, and the copied archive stays under `cloud/results/`.
+
+**Its limits.** The copy's 1 GiB cap on the compressed archive and the import's caps
+on the files it writes are separate: at most 8192 members and 4 GiB in all. The
+import stops at the earlier of the run deadline and its own cap, 900 seconds from
+its start. It reads the clock before each member, before each chunk of up to 1 MiB
+that it writes, and before the reindex. A reindex that starts in time runs to its
+end; it reads one episode's journal and writes one index row, so its tail is short.
+An import that is cut off removes what it wrote and is named for the limit that
+stopped it, and the teardown follows in the same tick.
+
+**A restart.** A store already in place is never overwritten. If the controller
+stopped after the store's rename but before the run was saved, the next tick copies
+the archive again, and the import reads the store's `cloud-import.json`, capped and
+without following a link. If the marker names this run, this archive's SHA256 and
+the store's one episode, the import verifies the store again as a fresh import
+would, writing nothing but its index, and records `imported` with the same summary.
+Any other store in place is refused as `store_exists` and left as it was. Before
+either, the import removes any hidden directory an earlier attempt of this run left:
+only directories named for this run, and never through a link.
+
+The run record's `store_import`, which `bh cloud status` shows, names how it went:
+
+| `store_import` | Meaning |
+| --- | --- |
+| `imported` | The store is in place and verified. |
+| `archive_unreadable` | The archive is not a gzip tar archive, is cut short, or has bytes after its gzip stream. |
+| `not_a_regular_file` | A member is a link, a directory or anything else but a regular file. |
+| `bad_member_name` | A member's name has none of the three forms, as with an absolute path, `..` or a store file such as the index. |
+| `several_episodes` | The members name more than one episode. |
+| `repeated_member` | A member's name repeats. |
+| `too_many_members` | The archive holds more than 8192 members. |
+| `too_large` | The members hold more than 4 GiB in all. |
+| `member_size_mismatch` | A member's bytes run past its declared size, or something other than zeros follows the last member. |
+| `manifest_missing` | The archive names no episode, or lacks either manifest. |
+| `journal_unverified` | The index cannot be rebuilt, or a journal check fails. |
+| `store_exists` | A store this run did not import from this archive is already in place. |
+| `store_unwritable` | The controller could not write the store, as on a full disk. |
+| `no_time_left` | The run deadline passed during the import. |
+| `import_timed_out` | The import's own 900 seconds passed first. |
+
+The record's `episode_summary` keeps the imported episode's ID, and its summary's
+outcome and reason, each only when it is a code; `bh cloud status` shows the ID and
+the outcome as `episode`. An episode whose journal has no terminal event imports
+with no outcome.
 
 ### Teardown reasons
 
 | Trigger | Teardown reason |
 | --- | --- |
-| A read before the run deadline finds the game finished, or the battery finished with its certificate stored; the results or evidence copy runs first | `succeeded` |
-| A read before the run deadline finds the battery finished, but its certificate is not stored: the final status has no archive, the copy failed, or the store refused or failed. `results_copy` and `certificate` name the cause | `certificate_not_stored` |
+| A read before the run deadline finds a play run's worker finished, its store imported and its episode ended `WIN` or `GAME_LOSS`, a game terminal; or a certify run's battery finished with its certificate stored. The archive's copy and its import or store run first | `succeeded` |
+| A read before the run deadline finds a play run's worker finished, but its store is not imported: the status has no archive, the copy failed, or the import refused. `results_copy` and `store_import` name the cause | `store_not_imported` |
+| A read before the run deadline finds a play run's worker finished and its store imported, but its episode did not end at a game terminal. `episode_summary` names the outcome, such as `BUDGET_EXHAUSTED` once 1500 actions have committed, or none when the journal has no terminal event | `episode_incomplete` |
+| A read before the run deadline finds the battery finished, but its certificate is not stored: the status has no archive, the copy failed, or the store refused or failed. `results_copy` and `certificate` name the cause | `certificate_not_stored` |
 | A read before the run deadline finds the battery finished, and its store replaced the pointer, but the sync after the replace failed: `certificate` is `selection_uncertain`, and a power loss may undo the selection | `certificate_selection_uncertain` |
-| Play not started within `boot_timeout_seconds`, or the Droplet gone during boot | `boot_failed` |
-| Play not started within `boot_timeout_seconds`, and the last SSH attempt met a host key other than the pinned one | `host_key_mismatch` |
+| The episode or the battery not started within `boot_timeout_seconds`, or the Droplet gone during boot | `boot_failed` |
+| The episode or the battery not started within `boot_timeout_seconds`, and the last SSH attempt met a host key other than the pinned one | `host_key_mismatch` |
 | The active Droplet has no public IPv4 address | `no_public_ipv4` |
-| The worker reports a failed stage, `play` or `battery` included | `worker_failed:<stage>` |
-| During boot, an SSH call fails, or it times out with time still left before the boot and run deadlines. The step is `probe`, `push_worker`, `push_bundle`, `push_harness`, `start` or `status`. A call that times out with no time left is named by the deadline instead: `deadline`, `boot_failed` or `host_key_mismatch`. The bundle and harness pushes may take all the time left, so neither gets `ssh_timed_out` | `ssh_failed:<step>` or `ssh_timed_out:<step>` |
-| The worker's status file does not parse, during boot or play | `worker_status_malformed` |
+| The worker reports a failed stage, `certificate`, `episode` or `battery` included. Once the episode has begun, a play run's archive is still copied and imported first | `worker_failed:<stage>` |
+| During boot, an SSH call fails, or it times out with time still left before the boot and run deadlines. The step is `probe`, `push_worker`, `push_bundle`, `push_harness`, `push_certificate`, `start` or `status`. A call that times out with no time left is named by the deadline instead: `deadline`, `boot_failed` or `host_key_mismatch`. The bundle and harness pushes may take all the time left, so neither gets `ssh_timed_out` | `ssh_failed:<step>` or `ssh_timed_out:<step>` |
+| The worker's status file does not parse, during boot or once the run runs | `worker_status_malformed` |
 | The create call is rejected with a 4xx, or an ambiguous create resolves | `create_failed` |
 | The absolute deadline passes | `deadline` |
 | A cancel request | `cancelled` |
-| No higher committed-move or heartbeat count within `heartbeat_grace_seconds`, whether or not the reads succeed | `heartbeat_lost` |
+| No higher heartbeat count, or committed-move count in a status kept from the scripted driver, within `heartbeat_grace_seconds`, whether or not the reads succeed | `heartbeat_lost` |
 | Any error or interrupt in the supervising loop | `controller_error` |
 | A run still provisioning when a controller starts | `restart_while_provisioning` |
 | An owner-tagged Droplet with no live ledger run | `orphan` |
 
-`boot_timeout_seconds` covers everything from the create until play starts,
-including the install. It is 1200. Run 2's boot fit within it. It stays at 1200
-until a decision changes it. In a certify run it lasts until the battery starts, so
-it also covers the `harness` and `lock` stages.
+`boot_timeout_seconds` covers everything from the create until the episode or the
+battery starts, including the install and the `harness` and `lock` stages. It is
+1200. Run 2's boot, which ran neither of those stages, fit within it. It stays at
+1200 until a decision changes it.
 
 On a controller restart, every live run is re-evaluated. A provisioning run,
 including one whose worker is still installing, is torn down, never adopted; one
@@ -335,87 +455,47 @@ that read fails or is malformed, the launch is refused with
 ## Certification job
 
 A certify run, `bh cloud launch RUN_ID --kind certify`, runs the evidence battery on
-the Droplet in place of a scripted game: `bh evidence collect`, `certify` and
-`publish`, as [the evidence guide](evidence.md#linux) describes them on Linux. It
-certifies this checkout's commit with the pushed bundle, under Proton, and brings the
-certificate home. The run record keeps the kind, and a record without one reads as
-`play`. Everything else, from the launch gate to verified teardown, is the same for
+the Droplet in place of an episode: `bh evidence collect`, `certify` and `publish`,
+as [the evidence guide](evidence.md#linux) describes them on Linux. It certifies this
+checkout's commit with the pushed bundle, under Proton, and brings the certificate
+home. The run record keeps the kind, and a record without one reads as `play`. A
+certify launch reads no certificate. Apart from that, its own stage and what it
+brings home, everything from the launch gate to verified teardown is the same for
 both kinds.
 
 **The job has not run live yet.** It is tested offline only, and no offline fake can
-play the battery's games, so its first live run is its end-to-end check. For
-`uv sync`, that run needs the Droplet to reach the package index and the host uv
-downloads Python from. If it cannot, `harness` fails with a named reason and the run
-tears down.
+play the battery's games, so its first live run is its end-to-end check. If that
+run's `uv sync` cannot reach what it downloads, `harness` fails with a named reason
+and the run tears down.
 
-### The harness and the stages
+### The battery
 
-At launch the controller packs its checkout's HEAD with `git archive`: the commit's
-whole tree, which has what `uv sync` and the battery need. The preflight refuses a
-checkout with any change, so the commit names exactly what runs. The archive is kept
-owner-only in `cloud/harness/`, named after the run. The run records the commit, the
-archive's size and SHA256, and the native fingerprint of the source files inside it,
-read from the archive itself. The install pushes the worker's certify stages,
-`certify.py`, beside its other files, and the archive after the bundle. The start
-passes the kind and the archive's size and SHA256.
+A certify run's own stage comes from `cloud/worker/certify.py`. In `battery`, the
+worker runs `collect`, `certify` and `publish`, in order, each as a long command
+with the heartbeat; see [The worker's stages](#the-workers-stages). Their evidence
+is the files they write. A non-zero exit fails the stage with
+`bh evidence <command> exit <code>`.
 
-The worker's stages are `packages`, `dependencies`, `bundle`, `harness`, `user`,
-`display`, `lock` and `battery`. `dependencies` also downloads uv, pinned in
-`pins.toml` by version, URL, size and SHA256, and checks it with the other downloads
-before any is installed. The stages a play run shares are otherwise unchanged.
-
-- `harness`: check the archive's size and SHA256, unpack it root-only under the
-  worker's directory, then run `uv sync --frozen --no-dev` there, within 15 minutes.
-  That installs the Python version the archive names and its locked dependencies.
-  The package runs from there, so its root and both fingerprints read the archive's
-  files. A failure is named by its program, such as `uv exit 2`.
-- `lock`: write `private/machine.yaml` with the platform `linux`, the game's
-  directory as the runtime and the worker's 180-second startup cap as the launch
-  timeout. Write the runtime's token file afresh, owner-only, and its checkpoint
-  folder for the run user. Then run `bh native lock` with the pushed bundle's SHA256.
-- `battery`: `collect`, `certify` and `publish`, in order. Each is a child process
-  run in the unpacked archive with exactly the Linux bridge's four machine
-  variables, so no token reaches it. Their output is dropped; their evidence is the
-  files they write. A non-zero exit fails the stage with
-  `bh evidence <command> exit <code>`.
-
-### The heartbeat
-
-While a battery command runs, the worker raises `beats` in its status every 30
-seconds. The controller counts a higher `beats` as it counts committed moves: the run
-keeps the highest as `beats_seen`, and the heartbeat grace restarts. A worker or
-Droplet that dies stops the count, and the run ends as `heartbeat_lost`. The count
-comes from the worker's own wait, not from the battery's progress. So a battery
-command that hangs while its process stays alive never loses the heartbeat: that run
-ends at its run deadline.
-
-### The evidence copy
+### The evidence
 
 Once the `battery` stage has begun, a worker that finishes or fails packs the
-evidence before its final status. The archive, `evidence.tar.gz` in the worker's
-directory, is owner-only. It holds only regular files from the unpacked archive,
-with no link followed: `private/environment.lock.json`,
-`private/capability-certificate.json`, each `private/capability-record-*.json`, and
-the files under `reports/verification/` and `data/`. Nothing comes from the runtime
-directory, the worker's environment file or the rest of `private/`. The final status
-carries the archive's size and SHA256 as `evidence_archive`. A finished battery whose
-archive cannot be written fails with `evidence not packed: <code>`, the code read as
-for results. A failed battery keeps its own reason.
+evidence before its final status, into the archive a play run packs its episode
+into, and the status carries it as `evidence_archive` in the same way. It holds only
+regular files from the unpacked archive, with no link followed:
+`private/environment.lock.json`, `private/capability-certificate.json`, each
+`private/capability-record-*.json`, and the files under `reports/verification/` and
+`data/`. Nothing comes from the runtime directory, the worker's environment file or
+the rest of `private/`. A finished battery whose archive cannot be written fails with
+`evidence not packed: <code>`, the code read as for an episode. A failed battery
+keeps its own reason.
 
-In the tick that ends the run, the controller streams the archive to an owner-only
-file beside `cloud/results/<run_id>.tar.gz`, renamed into place once it checks out.
-The copy may take 15 minutes or the time left before the run deadline, whichever is
-less, and reads at most 1 GiB. Its size, then its SHA256, must match the final
-status. `results_copy` names how it went, as for [results](#the-results-copy), with
-these in place of the `results_` outcomes: `evidence_missing`, `evidence_too_large`
-(over 1 GiB), `evidence_mismatch` (a size or SHA256 other than the final status
-gives) and `evidence_unwritable`. The teardown follows in the same tick whatever the
-outcome: `succeeded` for a finished battery whose certificate is stored,
-`certificate_selection_uncertain` for one whose store returned `selection_uncertain`,
-`certificate_not_stored` for any other finished battery, or `worker_failed:battery`.
-A cancelled, expired or heartbeat-lost run is torn down with no copy, as in a play
-run. A failed battery's status also says how each of its game units ended, in
-`observed.game_units`; see [The status file](#the-status-file).
+The controller copies it as [The archive copy](#the-archive-copy) says. The teardown
+follows in the same tick whatever the outcome: `succeeded` for a finished battery
+whose certificate is stored, `certificate_selection_uncertain` for one whose store
+returned `selection_uncertain`, `certificate_not_stored` for any other finished
+battery, or `worker_failed:battery`. A failed battery's status also says how each of
+its game units ended, in `observed.game_units`; see
+[The status file](#the-status-file).
 
 ### The certificate store
 
@@ -447,8 +527,9 @@ power loss it may name the previous one again, or be absent if there was none. B
 generations are complete, so whichever one the pointer names is whole.
 
 A reader reads `selected.json`, then only the files of the generation it names. A
-generation the pointer doesn't name may be incomplete. Nothing reads the store yet.
-The run's `certificate` names how the store went, and any outcome but `stored` or
+generation the pointer doesn't name may be incomplete. A play launch is that reader;
+see [The certificate a play run uses](#the-certificate-a-play-run-uses). The run's
+`certificate` names how the store went, and any outcome but `stored` or
 `selection_uncertain` leaves the selection as it was:
 
 | `certificate` | Meaning |
@@ -473,13 +554,21 @@ kernel and the renderer are only observed: no lock or certificate names them. Th
 worker's pins fix the runner, and its status records the rest on the run, as in a
 play run. The worker and the controller are outside the native fingerprint.
 
-### Compatibility
+## Compatibility
 
-A play run's record and status keep their earlier fields, so an earlier controller,
-reconciler or dashboard still reads them. A certify run's record adds `kind`,
-`harness`, `beats_seen` and `certificate`, and its status adds the certify stages,
-`beats` and `evidence_archive`, which an earlier release rejects. Update every
-controller and reconciler that shares the ledger before the first certify launch.
+A record leaves out each later field while it holds its default, so a record
+written before a field existed still reads. A certify run's record adds `kind`,
+`harness`, `beats_seen` and `certificate`. A play run's record now adds `harness` and
+`certificate_used` at launch, and `beats_seen`, `store_import` and `episode_summary`
+as it runs. Both kinds' status adds the `harness`, `lock` and job stages, `beats` and
+`evidence_archive`. A release from before the certification job rejects all of
+these, and one from before the harness episode rejects a play run's new fields and
+the `certificate` and `episode` stages. Update every controller, reconciler and
+dashboard that shares the ledger before the first play launch.
+
+Records kept from the scripted driver still load and show: its stages, `actions`,
+`outcome`, the game's version, seed and unit, the game's stderr tail, and the
+`results_` copy outcomes.
 
 ## SSH and the host key
 
@@ -723,7 +812,9 @@ not a snapshot across files: a write that lands while the report is being read c
 show in it or only in the next report.
 Each run reports `cost_usd`, the launch gate's own
 estimate ([Budget](#budget)), next to `reserved_usd`, `settled_usd` and
-`results_copy`, which is unset until a copy is tried. The report also carries
+`results_copy`, which is unset until a copy is tried. A play run also reports
+`store_import`, unset until an import is tried, and `episode`, its imported
+episode's ID and outcome. The report also carries
 `read_at`. A ledger path of the wrong type, a directory that cannot be listed, a
 run record with no history or a last transition that names another state, a
 `torn_down` record with no settled amount, a time without a zone and a negative or
@@ -752,8 +843,10 @@ the original absolute deadline and the spend reservation. The controller
 and the reconciler serialize on `cloud/ledger.lock`. The controller holds it for
 one operation at a time and waits up to 30 minutes for it. The reconciler waits
 30 seconds and then exits with `LEDGER_BUSY`. Each run's pinned host key is in
-`cloud/known_hosts/`, in an owner-only file named after the run, and each copied
-result is in `cloud/results/`, likewise.
+`cloud/known_hosts/`, in an owner-only file named after the run. Each run's harness
+archive is in `cloud/harness/` and each copied archive in `cloud/results/`,
+likewise. Each play run's imported store is in `cloud/stores/<run_id>/`, and each
+stored certificate under `cloud/certified/`.
 
 Each run may also have an owner-only file in `cloud/networks/`, named after the
 run, with the shape of the provider's `networks` object. It comes from the first
@@ -775,8 +868,9 @@ still unproven.
 - **Run 1 (2026-11-27).** It made real provider calls, ran the host-key bootstrap on
   a real Droplet, connected over SSH with the pinned host key, and ran the worker
   and the game. It then failed during play, so it is not a completed run.
-- **Run 2.** It played one unattended scripted game to a normal game over and copied
-  the results back. It then verified teardown: the provider acknowledged the DELETE,
+- **Run 2.** It played one unattended scripted game, with the driver that the
+  harness episode has since replaced, to a normal game over and copied the results
+  back. It then verified teardown: the provider acknowledged the DELETE,
   the controller verified the Droplet gone, and the account action log held a
   completed destroy action that matched the Droplet.
 - **Address extraction and SSH.** In run 2 the controller took a valid public IPv4
@@ -797,6 +891,11 @@ still unproven.
   [Cases that hold](#cases-that-hold)), and both are tested offline only. Run 2's
   destroy entry shows that a matching entry is real. It does not show that these
   cases work live.
+- **The harness episode.** No play run has run it live. The certificate's install,
+  `bh run` under the run gate, the Linux bridge's game launch, the pack, the copy and
+  the import are tested offline only. So is a boot that runs the `harness` and `lock`
+  stages within `boot_timeout_seconds`. The first live play run needs a certificate
+  from a live certify run, which has not run either.
 - **Everything beyond one scripted run.** The reconciler on its own timer, recovery
   after a crash, model-driven play and parallel runs have never run live. The only
   completed live run is one scripted game, with the controller in the foreground.
@@ -806,6 +905,7 @@ still unproven.
 - Xvfb runs in its own unit, outside the game's memory limit.
 - Only Droplets are created. The ledger records each resource's kind so firewalls
   and SSH keys can join later.
-- All tests use a fake provider or a fake HTTP transport, a fake SSH transport, a
-  fake machine for the worker, and an in-process fake of the game's local API for
-  the driver. The two live runs are the only real checks.
+- All tests use a fake provider or a fake HTTP transport, a fake SSH transport and a
+  fake machine for the worker. One test runs a real offline episode on the fake
+  game, packs it with the worker's code and imports it with the controller's. The
+  two live runs are the only real checks.

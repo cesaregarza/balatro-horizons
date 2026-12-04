@@ -1,8 +1,8 @@
-"""Booting a run: SSH with the pinned host key, the install, and the start of play.
+"""Booting a run: SSH with the pinned host key, the install, and the start of its job.
 
 The fake transport stands in for OpenSSH and ssh-keygen, so nothing connects. A run
-stays provisioning until the worker reports that play has started, and the boot timeout
-covers the whole install. Calls can take time on the fake clock, so a tick can cross
+stays provisioning until the worker reports that the episode, or the battery, has
+started, and the boot timeout covers the whole install. Calls can take time on the fake clock, so a tick can cross
 a deadline partway through.
 """
 
@@ -18,6 +18,7 @@ from cloud_support import (
     BUNDLE_BYTES,
     BUNDLE_NAME,
     BUNDLE_SHA256,
+    EPISODE_ARCHIVE,
     FINGERPRINT,
     PINNED_KEY,
     Cloud,
@@ -29,12 +30,10 @@ from cloud_support import (
 )
 
 from balatro_horizons.cloud.digitalocean import DigitalOceanClient
-from balatro_horizons.cloud.install import WORKER_SOURCE
 from balatro_horizons.cloud.ledger import Ledger
 from balatro_horizons.cloud.provider import ProviderError
 from balatro_horizons.cloud.status import status_report
 
-INSTALL = ["probe", "push_worker", "push_worker", "push_worker", "push_bundle", "start"]
 STEPS = ["probe", "push_worker", "push_bundle", "start", "status"]
 
 
@@ -50,8 +49,8 @@ def calls_for(cloud, step):
     return [call for call in cloud.transport.calls if call[0] == step]
 
 
-def test_an_active_droplet_stays_provisioning_until_play_starts(cloud):
-    # A ready game is not play yet, nor is a status kept from before play existed.
+def test_an_active_droplet_stays_provisioning_until_the_episode_starts(cloud):
+    # Neither a ready game nor a status kept from before the episode existed is the episode.
     cloud.transport.statuses = [b"", worker_status("running", "dependencies"),
                                 worker_status("running", "ready"), worker_status("ready", "ready"),
                                 worker_status()]
@@ -64,35 +63,26 @@ def test_an_active_droplet_stays_provisioning_until_play_starts(cloud):
 
 
 @play_only
-def test_play_runs_and_the_run_keeps_the_worker_report(cloud):
+def test_the_episode_runs_and_the_run_keeps_the_worker_report(cloud):
     launched_and_ticked(cloud, 2)
     record = cloud.ledger.get("r1")
     report = record.worker_status
     assert record.state == "running"
-    assert report is not None and (report.state, report.stage) == ("running", "play")
+    assert report is not None and (report.state, report.stage) == ("running", "episode")
     assert report.observed["kernel"] == "6.8.0-test"
-    assert cloud.transport.steps() == [*INSTALL, "status"]
+    assert cloud.transport.steps() == [*cloud.install_steps(), "status"]
 
 
 @play_only
-def test_a_game_that_finished_by_the_first_read_runs_then_succeeds(cloud):
-    cloud.transport.statuses = [worker_status("finished", "play", actions=3)]
+def test_an_episode_that_finished_by_the_first_read_runs_then_succeeds(cloud):
+    cloud.transport.statuses = [worker_status("finished", "episode", beats=3,
+                                              evidence=EPISODE_ARCHIVE)]
     controller = launched_and_ticked(cloud, 2, channel=None)
     assert cloud.ledger.get("r1").state == "running"
     controller.tick()
     record = cloud.assert_torn_down("r1", "succeeded")
-    assert getattr(record, "results_copy", None) == "copied"
-    assert cloud.transport.steps() == [*INSTALL, "status", "status", "results"]
-
-
-@play_only
-def test_the_install_pushes_the_worker_its_driver_and_its_pins(cloud):
-    launched_and_ticked(cloud, 1)
-    pushes = calls_for(cloud, "push_worker")
-    names = [shlex.split(call[1][-1])[-1].rsplit("/", 1)[-1] for call in pushes]
-    assert names == ["worker.py", "driver.py", "pins.toml"]
-    for name, (_, _, stdin, _) in zip(names, pushes, strict=True):
-        assert stdin == (WORKER_SOURCE / name).read_bytes()
+    assert (record.results_copy, record.store_import) == ("copied", "imported")
+    assert cloud.transport.steps() == [*cloud.install_steps(), "status", "status", "evidence"]
 
 
 def test_nothing_is_pushed_until_the_pinned_host_key_answers(cloud):
@@ -145,21 +135,22 @@ def test_a_failed_stage_tears_down_with_the_stage_as_the_reason(cloud):
     assert record.worker_status.reason == "umu.deb sha256 mismatch"
 
 
-def test_while_a_run_boots_only_a_failed_play_has_its_results_copied(tmp_path):
-    # Each worker fails before the boot's first read could find it playing.
+def test_while_a_run_boots_only_a_failed_episode_has_its_store_copied(tmp_path):
+    # Each worker fails before the boot's first read could find its episode running. The
+    # worker packs the store only once the episode began, so only that failure names one.
     seen = {}
-    for stage in ("display", "game", "ready", "play"):
+    for stage in ("display", "lock", "certificate", "episode"):
         cloud = Cloud(tmp_path / stage)
-        actions = 2 if stage == "play" else None
-        cloud.transport.statuses = [worker_status("failed", stage, "a failure", actions)]
+        packed = EPISODE_ARCHIVE if stage == "episode" else None
+        cloud.transport.statuses = [worker_status("failed", stage, "a failure",
+                                                  evidence=packed)]
         launched_and_ticked(cloud, 2)
         record = cloud.assert_torn_down("r1", f"worker_failed:{stage}")
-        seen[stage] = (getattr(record, "results_copy", None),
-                       cloud.transport.steps()[len(INSTALL):],
-                       (cloud.root / "results" / "r1.json").exists())
-    assert seen == {"display": (None, ["status"], False), "game": (None, ["status"], False),
-                    "ready": (None, ["status"], False),
-                    "play": ("copied", ["status", "results"], True)}
+        seen[stage] = (record.results_copy, record.store_import,
+                       cloud.transport.steps()[len(cloud.install_steps()):])
+    assert seen == {"display": (None, None, ["status"]), "lock": (None, None, ["status"]),
+                    "certificate": (None, None, ["status"]),
+                    "episode": ("copied", "imported", ["status", "evidence"])}
 
 
 # These calls time out with time left. The bundle push may take all the time left, so
@@ -202,10 +193,13 @@ EARLIER_RUN_FIELDS = (
     "cancel_requested", "teardown_reason", "teardown_started_at", "verified_at", "settled_usd",
     "history",
 )
-# The decision for the certify job: a play run never writes its fields, so the earlier
-# release still reads every play run. A certify run's file holds them, and only a release
-# that has them reads it.
-CERTIFY_RUN_FIELDS = ("kind", "harness", "beats_seen", "certificate")
+# The decision for the certify job: a certify run's file holds its fields, and only a
+# release that has them reads it. The decision for the harness episode: a play run's file
+# now holds the harness and certificate it pushed and its store's import, so every
+# controller and reconciler sharing the ledger is updated before the first play launch.
+LATER_RUN_FIELDS = {"certify": ("kind", "harness", "beats_seen", "certificate"),
+                    "play": ("harness", "certificate_used", "beats_seen", "store_import",
+                             "episode_summary")}
 # The fake's networks object has one public IPv4 entry and no IPv6 entry, or no IPv4 entry.
 FAKE_NETWORKS_SHAPE = {"v4": [{"ip_address": "string", "netmask": "string",
                                "gateway": "string", "type": "string"}], "v6": []}
@@ -228,22 +222,21 @@ def stored_shape(cloud, run_id="r1"):
     return json.loads(stored_file(cloud, run_id).read_text())
 
 
-def assert_the_earlier_release_reads_the_run_file(cloud, run_id="r1"):
-    """For a certify run, the file adds only the certify job's fields."""
+def assert_the_run_file_adds_only_its_kinds_fields(cloud, run_id="r1"):
+    """The file holds the earlier release's fields and those decided for its kind alone."""
     saved = json.loads((cloud.root / "runs" / f"{run_id}.json").read_text())
-    later = CERTIFY_RUN_FIELDS if cloud.kind == "certify" else ()
-    assert set(saved) <= set(EARLIER_RUN_FIELDS) | set(later)
+    assert set(saved) <= set(EARLIER_RUN_FIELDS) | set(LATER_RUN_FIELDS[cloud.kind])
     assert "network_shape" not in saved
 
 
 def assert_shape_file(cloud, expected):
-    """The shape file holds `expected` and no address, and the run file is one the earlier
-    release reads. The run's address field holds the public address, by design."""
+    """The shape file holds `expected` and no address, and the run file adds only its
+    kind's fields. The run's address field holds the public address, by design."""
     shape = stored_shape(cloud)
     assert shape == expected
     handed_out = [cloud.ledger.get("r1").address, "192.0.2.1", "255.255.255.0"]
     assert_shape_holds_no_address(shape, [text for text in handed_out if text])
-    assert_the_earlier_release_reads_the_run_file(cloud)
+    assert_the_run_file_adds_only_its_kinds_fields(cloud)
 
 
 def test_the_run_keeps_the_shape_of_the_networks_the_provider_sent(cloud):
@@ -273,7 +266,7 @@ def test_a_later_active_read_leaves_the_shape_file_as_it_was(cloud, later):
     controller.tick()
     assert cloud.ledger.get("r1").worker_started_at is not None
     assert stored_file(cloud).read_bytes() == kept
-    assert_the_earlier_release_reads_the_run_file(cloud)
+    assert_the_run_file_adds_only_its_kinds_fields(cloud)
 
 
 def test_the_first_active_read_that_carries_networks_gives_the_shape_file(cloud):
@@ -304,14 +297,14 @@ def test_a_shape_that_cannot_be_written_does_not_stop_the_install(cloud):
     tick_with_the_shape_directory_blocked(cloud)
     assert cloud.ledger.get("r1").worker_started_at is not None
     assert cloud.transport.steps() == cloud.install_steps()
-    assert_the_earlier_release_reads_the_run_file(cloud)
+    assert_the_run_file_adds_only_its_kinds_fields(cloud)
 
 
 def test_a_shape_that_cannot_be_written_does_not_stop_a_teardown(cloud):
     cloud.provider.no_public_ipv4 = True
     tick_with_the_shape_directory_blocked(cloud)
     cloud.assert_torn_down("r1", "no_public_ipv4")
-    assert_the_earlier_release_reads_the_run_file(cloud)
+    assert_the_run_file_adds_only_its_kinds_fields(cloud)
 
 
 def test_the_reconciler_takes_a_run_with_a_shape_file_through_expiry(cloud):
@@ -322,7 +315,7 @@ def test_the_reconciler_takes_a_run_with_a_shape_file_through_expiry(cloud):
     record = cloud.assert_torn_down("r1", "deadline")
     assert [move.reason for move in record.history if move.state == "tearing_down"] == ["deadline"]
     assert stored_file(cloud).read_bytes() == kept
-    assert_the_earlier_release_reads_the_run_file(cloud)
+    assert_the_run_file_adds_only_its_kinds_fields(cloud)
 
 
 def test_a_cancel_during_the_install_tears_down(cloud):
@@ -410,15 +403,15 @@ def test_an_earlier_run_deadline_stops_the_install_in_the_tick(tmp_path, job_kin
 
 
 def test_each_step_may_take_only_the_time_left_when_it_starts(tmp_path):
-    # Each call takes five seconds. The install runs from t=1,150 to t=1,180, and the next
+    # Each call takes five seconds. The install runs from t=1,140 to t=1,185, and the next
     # tick's read from t=1,190 to t=1,195, before the boot deadline.
-    cloud = timed_cloud(tmp_path)
-    cloud.transport.durations = dict.fromkeys(STEPS, 5)
-    controller = ticked_at(cloud, 1150)
+    cloud = timed_cloud(tmp_path, poll_seconds=5)
+    cloud.transport.durations = dict.fromkeys([*STEPS, "push_harness", "push_certificate"], 5)
+    controller = ticked_at(cloud, 1140)
     cloud.clock.advance(cloud.settings.poll_seconds)
     controller.tick()
-    assert cloud.transport.steps() == [*INSTALL, "status"]
-    assert timeouts(cloud) == [50, 45, 40, 35, 30, 25, 10]
+    assert cloud.transport.steps() == [*cloud.install_steps(), "status"]
+    assert timeouts(cloud) == [60, 55, 50, 45, 40, 35, 30, 25, 20, 10]
     assert cloud.ledger.get("r1").state == "running"
 
 
@@ -645,14 +638,15 @@ def test_through_the_ssh_channel_an_unreadable_worker_is_no_news(cloud):
 def test_through_the_ssh_channel_a_finished_report_read_by_the_run_deadline_does_not_succeed(
         cloud, returns_at):
     # The run deadline falls at t=7,200, and the read starts a second before it.
-    cloud.transport.statuses = [worker_status(), worker_status("finished", "play", actions=9)]
+    cloud.transport.statuses = [worker_status(), worker_status("finished", beats=9,
+                                                               evidence=EPISODE_ARCHIVE)]
     controller = cloud.launched(controller=cloud.controller(channel=None))
     cloud.transport.durations = {"status": returns_at - 7199}
     cloud.clock.advance(7199)
     controller.tick()
     assert cloud.transport.steps() == [*cloud.install_steps(), "status", "status"]
     record = cloud.assert_torn_down("r1", "deadline")
-    assert getattr(record, "results_copy", None) is None
+    assert (record.results_copy, record.store_import) == (None, None)
 
 
 def test_through_the_ssh_channel_the_heartbeat_grace_is_judged_when_the_read_returns(cloud):

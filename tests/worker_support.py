@@ -1,9 +1,11 @@
-"""The worker's fake machine, for the worker tests: no root, apt, network, display or game.
+"""The worker's fake machine, for the worker tests: no root, apt, network, display, game or
+harness command.
 
-The fake machine records every command, simulates what the commands would leave on disk,
-serves the pinned downloads from memory, and answers the game's API in process, as a
-test scripts it or as the fake local API plays one short game. For a certify job it runs
-no battery: each battery command leaves the files a real one would, as a test scripts it.
+The fake machine records every command, simulates what the commands would leave on disk
+and serves the pinned downloads from memory. It runs no harness command: each battery
+command leaves the files a real one would, and the episode leaves a store holding one
+episode, as a test scripts them. A harness command's games are the Linux bridge's, so it
+also leaves the runtime umu fetches for them.
 """
 
 import fnmatch
@@ -13,8 +15,6 @@ import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from local_api_support import FakeLocalApi
-
 from balatro_horizons.cloud.worker import worker
 
 START = datetime(2026, 11, 24, 12, 0, tzinfo=UTC)
@@ -23,8 +23,10 @@ PACKAGE = b"stand-in package"
 BUNDLE = b"stand-in game bundle"
 UV = b"stand-in uv archive"
 HARNESS = b"stand-in harness archive"
+CERTIFICATE = b'{"certificate_id": "stand-in", "status": "passed"}\n'
 BUILD = "4.0.20260101.100000"
 CERTIFICATE_ID = "c3" * 16
+EPISODE_ID = "e9" * 16
 
 
 def pin(name, data, use=None):
@@ -54,6 +56,21 @@ BATTERY_FILES = {
 }
 
 
+def episode_files(episode=EPISODE_ID):
+    """What one episode leaves in its store, as a real one names its files: the episode's
+    folders and exposure log, the locks the pack leaves out, and the store's own files."""
+    return {f"public_runs/{episode}/events.jsonl": "{}\n",
+            f"public_runs/{episode}/manifest.json": "{}\n",
+            f"public_runs/{episode}/summary.json": "{}\n",
+            f"public_runs/{episode}/.writer.lock": "",
+            f"private_runs/{episode}/checkpoint-0.json": "{}\n",
+            f"private_runs/{episode}/manifest.json": "{}\n",
+            f"review/{episode}-exposure.jsonl": "{}\n",
+            f"review/{episode}-exposure.lock": "",
+            "index.sqlite3": "stand-in index",
+            "worker.lock": ""}
+
+
 class Clock:
     def __init__(self):
         self.now = START
@@ -76,31 +93,26 @@ class FakeMachine:
         self.user_exists = False
         self.display_up = True
         self.units = {}
-        self.posts = []
-        # A scripted answer to every request, in place of the local API.
-        self.reply = None
-        self.local_api = None
-        # The committed-move count the status file held as each request was sent.
-        self.counts_at_post = []
         self.broken = None
-        # The journal's records, each a dict or a raw line: the game unit's, and other units'
-        # by name. A journalctl that names a unit reads only that unit's records.
-        self.journal = []
+        # The journal's records by unit name. A journalctl that names a unit, or a pattern,
+        # reads only the records of the units it names.
         self.journals = {}
-        # The ControlGroup property of the game's unit, and of other units by name.
-        self.control_group = "/system.slice/bh-game.service"
-        self.control_groups = {"bh-display.service": "/system.slice/bh-display.service"}
+        # The ControlGroup property of each unit, by name.
+        self.control_groups = {}
         # The commands that time out, and those that exit non-zero, by name, with no output.
         self.unreadable = set()
         self.exits = {}
         self.timeouts = []
-        # Each battery command watched, as (argv, env, cwd); the exits of those that fail,
-        # by name; the heartbeats each calls; and the count each heartbeat left in the
-        # status file.
+        # Each harness command watched, as (argv, env, cwd); the exits of the battery's
+        # commands that fail, by name, and of the episode; the heartbeats each calls; and
+        # the count each heartbeat left in the status file.
         self.watched = []
         self.battery_exits = {}
+        self.episode_exit = 0
         self.beats = 2
         self.counts_at_beat = []
+        # What the episode leaves in its store, by name under the store.
+        self.store_files = episode_files()
 
     def run(self, argv, *, timeout=worker.COMMAND_SECONDS, check=True, env=None):
         self.commands.append(list(argv))
@@ -129,13 +141,19 @@ class FakeMachine:
         return json.loads(self.layout.status.read_text())["stage"]
 
     def watch(self, argv, *, env, cwd, beat, every=worker.BEAT_SECONDS):
-        """A battery command: its heartbeats, then the files it leaves, then its exit."""
+        """A harness command: its heartbeats, then the files it leaves, then its exit."""
         self.commands.append(list(argv))
+        self.timeouts.append(None)
         self.stages.append((Path(argv[0]).name, self.stage()))
         self.watched.append((list(argv), env, cwd))
         for _ in range(self.beats):
             beat()
             self.counts_at_beat.append(json.loads(self.layout.status.read_text())["beats"])
+        self.write_under(self.layout.home / ".local/share/umu/steamrt4",
+                         {"VERSIONS.txt": f"depot\t{BUILD}\n"})
+        if "run" in argv:
+            self.write_under(Path(argv[argv.index("--data-dir") + 1]), self.store_files)
+            return self.episode_exit
         self.write_under(Path(cwd), BATTERY_FILES[argv[-1]])
         return self.battery_exits.get(argv[-1], 0)
 
@@ -152,16 +170,13 @@ class FakeMachine:
         if argv[0] == "dpkg-query":
             return b"xvfb=2:21.1.12\npython3=3.12.3\n"
         if argv[0] == "journalctl":
-            journals = {"bh-game.service": self.journal} | self.journals
             named = [a.removeprefix("--unit=") for a in argv if a.startswith("--unit=")]
-            # A unit may be named by a pattern, as journalctl allows.
-            records = [r for pattern in (named or ["*"]) for unit, found in journals.items()
+            records = [r for pattern in (named or ["*"]) for unit, found in self.journals.items()
                        if fnmatch.fnmatchcase(unit, pattern) for r in found]
             lines = [r if isinstance(r, str) else json.dumps(r) for r in records]
             return "".join(line + "\n" for line in lines).encode()
         if argv[:2] == ["systemctl", "show"]:
-            groups = {"bh-game.service": self.control_group} | self.control_groups
-            return f"{groups.get(argv[-1], '')}\n".encode()
+            return f"{self.control_groups.get(argv[-1], '')}\n".encode()
         return b""
 
     def extract(self, argv):
@@ -179,17 +194,6 @@ class FakeMachine:
     def start(self, argv):
         unit = next(a for a in argv if a.startswith("--unit=")).split("=", 1)[1]
         self.units[unit] = True
-        if unit != "bh-game":
-            return
-        # The game fetches its runtime on first launch, and leaves its token in its stderr.
-        umu = self.layout.home / ".local/share/umu/steamrt4"
-        umu.mkdir(parents=True)
-        (umu / "VERSIONS.txt").write_text(f"depot\t{BUILD}\n")
-        environment = {name: value.strip("'") for name, value in (
-            line.split("=", 1) for line in self.layout.env_file.read_text().split("\n") if line)}
-        token = environment["BH_TOKEN"]
-        (self.layout.evidence / "game.err").write_text("x" * 5000 + f"\ntoken={token}\n")
-        self.local_api = FakeLocalApi(token, environment["BH_INSTANCE_ID"], end_after=5)
 
     def download(self, url, path, limit):
         if url not in self.files:
@@ -199,19 +203,10 @@ class FakeMachine:
     def unit_active(self, unit):
         if "systemctl" in self.unreadable:
             raise worker.StageFailed("systemctl timed out")
-        if unit == "bh-game" and self.local_api is not None and not self.local_api.running():
-            return False
         return self.units.get(unit, False)
 
     def display_answers(self, path):
         return self.display_up
-
-    def post(self, url, body, timeout):
-        self.posts.append((url, body, timeout))
-        self.counts_at_post.append(json.loads(self.layout.status.read_text()).get("actions"))
-        if self.reply is not None:
-            return self.reply(body)
-        return self.local_api(url, body, timeout)
 
     def sleep(self, seconds):
         self.clock.now += timedelta(seconds=seconds)
@@ -220,40 +215,34 @@ class FakeMachine:
         return next(c for c in self.commands if c[0] == "systemd-run" and f"--unit={unit}" in c)
 
 
-def fault_at(machine, fault, call=("bh_action", 1)):
-    """Script a fault on the game's local API for one call, once the game has started."""
-    start = machine.start
-
-    def starting(argv):
-        start(argv)
-        if machine.local_api is not None:
-            machine.local_api.faults = {call: fault}
-
-    machine.start = starting
-
-
 def layout_in(directory):
     layout = worker.Layout(worker=directory / "worker", home=directory / "player",
                            display_socket=directory / "X99")
-    # The cgroup tree the game's unit is read from.
+    # The cgroup tree a game's unit is read from.
     layout.cgroup_root = directory / "cgroup"
     layout.worker.mkdir(parents=True)
     (layout.worker / "bundle.tar").write_bytes(BUNDLE)
     (layout.worker / "harness.tar.gz").write_bytes(HARNESS)
+    (layout.worker / "certificate.json").write_bytes(CERTIFICATE)
     return layout
 
 
-def job(deadline=START + timedelta(hours=2), kind="play"):
-    """The arguments the controller passes, parsed the way the worker parses them. A
-    certify job's carry the harness archive's descriptor."""
-    harness = [] if kind == "play" else [
-        "--harness-bytes", str(len(HARNESS)),
-        "--harness-sha256", hashlib.sha256(HARNESS).hexdigest()]
-    return worker.parse_job([
-        "--kind", kind, *harness,
-        "--bundle-name", "bundle.tar", "--bundle-bytes", str(len(BUNDLE)),
-        "--bundle-sha256", hashlib.sha256(BUNDLE).hexdigest(), "--deadline", deadline.isoformat(),
-    ])
+def described(name, data):
+    return [f"--{name}-bytes", str(len(data)), f"--{name}-sha256", hashlib.sha256(data).hexdigest()]
+
+
+def job_arguments(deadline=START + timedelta(hours=2), kind="play"):
+    """The arguments the controller passes: the harness archive's descriptor for either job,
+    and a play job's certificate's."""
+    return ["--kind", kind, *described("harness", HARNESS),
+            *(described("certificate", CERTIFICATE) if kind == "play" else []),
+            "--bundle-name", "bundle.tar", *described("bundle", BUNDLE),
+            "--deadline", deadline.isoformat()]
+
+
+def job(**arguments):
+    """The job, parsed the way the worker parses it."""
+    return worker.parse_job(job_arguments(**arguments))
 
 
 def run(machine, layout, **arguments):

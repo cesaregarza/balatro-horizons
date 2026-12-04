@@ -602,10 +602,11 @@ def worker_constants():
     return values
 
 
-def test_the_game_runs_as_the_cloud_worker_runs_it():
+def test_the_bridge_shares_the_cloud_workers_user_bundle_and_renderer_settings():
+    # The worker installs the bundle and makes the user the bridge runs the game as, and
+    # reads the renderer with the game's settings; only the bridge launches the game.
     worker = worker_constants()
-    for name in ("RUN_USER", "GAME_LIMITS", "STOPPED_EXITS", "LOOPBACK", "API_PORT",
-                 "MOD_DIRECTORY", "MOD_SETTINGS"):
+    for name in ("RUN_USER", "STOPPED_EXITS", "MOD_DIRECTORY"):
         assert getattr(linux_bridge, name) == worker[name], name
     del worker["RUNTIME_SETTINGS"]["DISPLAY"]
     assert linux_bridge.RUNTIME_SETTINGS == worker["RUNTIME_SETTINGS"]

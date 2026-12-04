@@ -1,0 +1,276 @@
+"""Importing a play run's episode, once its archive is copied home, into a store of its own.
+
+The archive is the worker's pack of one episode: the files of `public_runs/<eid>/` and
+`private_runs/<eid>/`, and `review/<eid>-exposure.jsonl` when the episode has one. The
+import writes them to `<ledger root>/stores/<run_id>/`, a store `bh review --view-only`
+reads. Each run's store is its own.
+
+Every member is checked before it is written: a regular file with a name from that list,
+one episode across the archive, no repeats, at most 8192 members and 4 GiB in all, and
+bytes that end at the member's declared size. The controller writes each file itself,
+owner-only, never through tarfile's extraction, into a hidden directory beside the target.
+The store's own code then rebuilds the index, which checks the journal's hash chain;
+nothing recovers or repairs the journal. The import then checks that the journal and the
+manifest are the episode's own, that at most one terminal event ends the journal, and that
+`summary.json` is there exactly when that event is and agrees with it. Only then does it
+write `cloud-import.json`, naming the run, the archive's SHA256 and the episode, and sync
+and rename the directory into place. Any failure removes what was written and names the
+check; the copied archive stays where it is.
+
+The import stops at the earlier of the run's deadline and its own cap of 900 seconds from
+its start, checked before each member, before each chunk it writes and before the reindex,
+so the teardown never waits on it past the deadline. A reindex that starts in time runs to
+its end: it reads one episode's journal and writes one index row.
+
+A store already in place is never overwritten. If its `cloud-import.json` names this run,
+this archive and the store's one episode, an earlier attempt of this run imported it and
+stopped before the run was saved: it is verified again as a fresh import would be, writing
+nothing but its index. Any other store is refused as `store_exists`. First, the import
+removes any hidden directory an earlier attempt of this run left.
+"""
+
+import gzip
+import json
+import os
+import re
+import shutil
+import sqlite3
+import stat
+import tarfile
+import tempfile
+import zlib
+from datetime import timedelta
+from pathlib import Path
+
+from balatro_horizons.harness.terminals import TERMINAL_CODE
+from balatro_horizons.storage.journal import Store
+
+from .certificates import json_object, read_capped
+from .durable import durable_json, ensure_directory, sync_directory
+from .ledger import EpisodeSummary
+
+STORE_MEMBERS = 8192
+STORE_BYTES = 4 << 30
+# The import's own cap, from its start; the run's deadline may come first.
+IMPORT_SECONDS = 900
+EPISODE = r"[0-9a-f]{32}"
+# A file name in an episode's folders, as the worker's pack allows it.
+NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
+MEMBER = re.compile(rf"(?:public_runs|private_runs)/({EPISODE})/{NAME}"
+                    rf"|review/({EPISODE})-exposure\.jsonl")
+MANIFESTS = ("public_runs/{}/manifest.json", "private_runs/{}/manifest.json")
+FOLDERS = ("public_runs", "private_runs")
+# What the import imported, renamed into place with the store.
+MARKER = "cloud-import.json"
+# Past the last member, tar writes its end marker, then zeros to the end of its record.
+END_BYTES = tarfile.RECORDSIZE + 2 * tarfile.BLOCKSIZE
+CHUNK_BYTES = 1 << 20
+
+
+class ImportRefused(Exception):
+    """The archive cannot be imported; the message names the check."""
+
+
+def stores_path(ledger_root):
+    return Path(ledger_root) / "stores"
+
+
+def import_store(archive_path, ledger_root, run_id, archive_sha256, deadline, clock):
+    """Import the archive, whose SHA256 the copy checked, as the run's store: ("imported",
+    the episode's summary), or the check that failed and None."""
+    store_import = StoreImport(ledger_root, run_id, archive_sha256, deadline, clock)
+    try:
+        store_import.remove_leftovers()
+        if os.path.lexists(store_import.target):
+            return "imported", store_import.recognized()
+        return "imported", store_import.fresh(archive_path)
+    except ImportRefused as refused:
+        return str(refused), None
+
+
+class StoreImport:
+    def __init__(self, ledger_root, run_id, archive_sha256, deadline, clock):
+        self.stores = stores_path(ledger_root)
+        self.target = self.stores / run_id
+        self.run_id = run_id
+        self.archive_sha256 = archive_sha256
+        self.clock = clock
+        self.deadline = deadline
+        self.cap = clock() + timedelta(seconds=IMPORT_SECONDS)
+
+    def check_time(self):
+        """Stop once the earlier limit passes, named for that limit."""
+        if self.clock() >= min(self.deadline, self.cap):
+            raise ImportRefused("no_time_left" if self.deadline <= self.cap
+                                else "import_timed_out")
+
+    def remove_leftovers(self):
+        """Remove the hidden directories an earlier attempt of this run left: only those
+        named for this run, and never through a link."""
+        leftover = re.compile(rf"\.{re.escape(self.run_id)}\.[a-z0-9_]{{8}}")
+        try:
+            ensure_directory(self.stores)
+            for name in os.listdir(self.stores):
+                path = self.stores / name
+                if leftover.fullmatch(name) and stat.S_ISDIR(os.lstat(path).st_mode):
+                    shutil.rmtree(path)
+        except OSError:
+            raise ImportRefused("store_unwritable") from None
+
+    def fresh(self, archive_path):
+        """Write and verify the store in a hidden directory, with what it imported, then
+        rename it into place. Any failure removes it."""
+        placed = False
+        try:
+            hidden = Path(tempfile.mkdtemp(prefix=f".{self.run_id}.", dir=self.stores))
+        except OSError:
+            raise ImportRefused("store_unwritable") from None
+        try:
+            episode = write_members(archive_path, hidden, self.check_time)
+            summary = verified(hidden, episode, self.check_time)
+            durable_json(hidden / MARKER, {"run_id": self.run_id, "episode_id": episode,
+                                           "archive_sha256": self.archive_sha256},
+                         private=True)
+            sync_tree(hidden)
+            os.rename(hidden, self.target)
+            placed = True
+            sync_directory(self.stores)
+        except ImportRefused:
+            shutil.rmtree(hidden, ignore_errors=True)
+            raise
+        except OSError:
+            shutil.rmtree(self.target if placed else hidden, ignore_errors=True)
+            raise ImportRefused("store_unwritable") from None
+        return summary
+
+    def recognized(self):
+        """The store in place, if an earlier attempt of this run imported it from this
+        archive, verified again writing nothing but its index. Any other is left as it is."""
+        try:
+            marker = json_object(read_capped(self.stores, (self.run_id, MARKER)))
+            episode = marker.get("episode_id")
+            mine = (marker.get("run_id") == self.run_id
+                    and marker.get("archive_sha256") == self.archive_sha256
+                    and episodes_in(self.target) == [episode])
+        except (OSError, ValueError, RecursionError):
+            mine = False
+        if not mine:
+            raise ImportRefused("store_exists")
+        return verified(self.target, episode, self.check_time)
+
+
+def write_members(archive_path, hidden, check_time):
+    """Write each member under `hidden` once its checks hold, and return the episode's ID."""
+    written, total, episode = set(), 0, None
+    try:
+        with tarfile.open(archive_path, "r:gz") as archive:
+            for member in archive:
+                check_time()
+                if len(written) == STORE_MEMBERS:
+                    raise ImportRefused("too_many_members")
+                if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE):
+                    raise ImportRefused("not_a_regular_file")
+                named = MEMBER.fullmatch(member.name)
+                if named is None:
+                    raise ImportRefused("bad_member_name")
+                if episode not in (None, named[1] or named[2]):
+                    raise ImportRefused("several_episodes")
+                episode = named[1] or named[2]
+                if member.name in written:
+                    raise ImportRefused("repeated_member")
+                total += member.size
+                if total > STORE_BYTES:
+                    raise ImportRefused("too_large")
+                write_member(archive, member, hidden, check_time)
+                written.add(member.name)
+            zeros_only(archive, archive.offset, END_BYTES, last=True)
+    except (tarfile.TarError, EOFError, zlib.error, gzip.BadGzipFile):
+        raise ImportRefused("archive_unreadable") from None
+    if episode is None or not {name.format(episode) for name in MANIFESTS} <= written:
+        raise ImportRefused("manifest_missing")
+    return episode
+
+
+def write_member(archive, member, hidden, check_time):
+    """The member's bytes in a new owner-only file, synced, ending at its declared size."""
+    path = hidden / member.name
+    for directory in (path.parent.parent, path.parent):
+        if directory != hidden:
+            directory.mkdir(mode=0o700, exist_ok=True)
+    source = archive.extractfile(member)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "wb") as stream:
+        while chunk := source.read(CHUNK_BYTES):
+            check_time()
+            stream.write(chunk)
+        stream.flush()
+        os.fsync(stream.fileno())
+    zeros_only(archive, member.offset_data + member.size, -member.size % tarfile.BLOCKSIZE)
+
+
+def zeros_only(archive, start, length, last=False):
+    """Refuse unless the `length` bytes at `start` are zeros, and for the `last` check,
+    unless the archive ends within them. tarfile never reads past a member's declared size,
+    and stops quietly at a block it cannot read as a header, so nothing else sees these
+    bytes. In a member's padding they would be its bytes past its declared size; past the
+    last member, members tarfile never read, so only some would be imported."""
+    archive.fileobj.seek(start)
+    data = archive.fileobj.read(length + 1 if last else length)
+    if len(data) > length or data.strip(b"\0"):
+        raise ImportRefused("member_size_mismatch")
+
+
+def episodes_in(store):
+    """The episode folders a store holds; a link in either folder's place is refused."""
+    found = set()
+    for folder in FOLDERS:
+        if not stat.S_ISDIR(os.lstat(store / folder).st_mode):
+            raise ValueError("not a folder")
+        found.update(os.listdir(store / folder))
+    return sorted(found)
+
+
+def verified(root, episode, check_time):
+    """Rebuild the store's index for the episode, which checks the journal's hash chain,
+    then check the journal is the episode's own; its summary as the run keeps it."""
+    check_time()
+    try:
+        store = Store(root)
+    except (OSError, sqlite3.Error):
+        raise ImportRefused("store_unwritable") from None
+    try:
+        store.reindex(episode)
+        summary = checked_summary(store, episode) or {}
+    except Exception:
+        # A manifest or journal that is not what the store writes fails in many ways, and
+        # each of them means the episode is unverified.
+        raise ImportRefused("journal_unverified") from None
+    return EpisodeSummary(episode_id=episode, outcome=terminal_code(summary.get("outcome")),
+                          reason=terminal_code(summary.get("reason")))
+
+
+def checked_summary(store, episode):
+    """The summary the store builds from the journal's terminal event, once every event
+    and the manifest name the episode, at most one terminal event ends the journal, and
+    `summary.json` is there exactly when that event is, equal to that summary."""
+    events = store.events(episode)
+    terminals = [number for number, event in enumerate(events) if event["type"] == "terminal"]
+    summary = store.summary(episode)
+    names = ("public_runs", episode, "summary.json")
+    written = (json.loads(read_capped(store.root, names))
+               if os.path.lexists(store.root.joinpath(*names)) else None)
+    if (any(event["episode_id"] != episode for event in events)
+            or store.manifest(episode)["episode_id"] != episode
+            or terminals not in ([], [len(events) - 1]) or written != summary):
+        raise ValueError("journal_unverified")
+    return summary
+
+
+def terminal_code(value):
+    return value if isinstance(value, str) and TERMINAL_CODE.fullmatch(value) else None
+
+
+def sync_tree(root):
+    """Sync every directory under `root`, deepest first, then `root` itself."""
+    for directory, _, _ in sorted(os.walk(root), key=lambda found: -len(found[0])):
+        sync_directory(Path(directory))

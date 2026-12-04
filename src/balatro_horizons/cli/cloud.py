@@ -26,7 +26,7 @@ def configure_parser(parser):
     launch = operations.add_parser("launch", help="Start the controller and launch one run")
     launch.add_argument("run_id")
     launch.add_argument("--kind", choices=("play", "certify"), default="play",
-                        help="Play one scripted game, or certify the Linux runtime")
+                        help="Run one harness episode, or certify the Linux runtime")
     # Only launch reads the private values, so every teardown path works without them.
     launch.add_argument("--access-config", type=Path, default=ACCESS_PATH,
                         help="The private SSH key, firewall and bundle settings")

@@ -41,6 +41,13 @@ def active_alerts(records):
             for blocker in blockers(records)]
 
 
+def episode_of(record):
+    """A play run's imported episode, as status shows it: its ID and its outcome."""
+    summary = record.episode_summary
+    return None if summary is None else {"episode_id": summary.episode_id,
+                                         "outcome": summary.outcome}
+
+
 def status_report(ledger, settings, now):
     # Each kind of record is read once, and every field built from it uses that one read.
     records = ledger.read()
@@ -62,6 +69,7 @@ def status_report(ledger, settings, now):
             "run_id": record.run_id, "state": record.state,
             "created_at": record.created_at.isoformat(), "deadline": record.deadline.isoformat(),
             "teardown_reason": record.teardown_reason, "results_copy": record.results_copy,
+            "store_import": record.store_import, "episode": episode_of(record),
             # The gate's own estimate, so the runs add up to the total less the remainder.
             "cost_usd": round(exposure_usd(record, settings, now), 6),
             "reserved_usd": record.reserved_usd, "settled_usd": record.settled_usd,

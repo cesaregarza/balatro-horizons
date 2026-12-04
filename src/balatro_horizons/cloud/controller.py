@@ -9,7 +9,9 @@ import tarfile
 import time
 from datetime import timedelta
 
-from .certificates import store_certificate
+from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES
+
+from .certificates import CertificateRefused, selected_certificate, store_certificate
 from .channel import SshChannel
 from .creation import CreateResolver, definite_rejection
 from .gate import launch_refusals
@@ -26,8 +28,9 @@ from .ledger import RUN_ID_PATTERN, RunRecord
 from .preflight import preflight_refusals
 from .provider import DropletSpec
 from .reconcile import reconcile_inventory
-from .results import copy_evidence, copy_results, evidence_path
+from .results import copy_evidence, evidence_path
 from .settings import droplet_name, run_tag, utc_now
+from .stores import import_store
 from .teardown import Teardown
 
 SUPERVISED_STATES = ("provisioning", "running")
@@ -46,9 +49,32 @@ def grew(count, seen):
     return count is not None and count > seen
 
 
+def refused(run_id, reason):
+    """Nothing is recorded or created yet, so this refuses like the preflight."""
+    return {"outcome": "refused", "run_id": run_id, "reasons": [reason]}
+
+
+def finished_reason(record):
+    """How a run whose worker finished ends. It succeeds only with what it brought home in
+    place: a certify run's checked certificate stored, or a play run's store imported with
+    an episode that reached a game terminal. Otherwise the reason names what is missing,
+    and the record's fields name why."""
+    if record.kind == "certify":
+        if record.certificate == "stored":
+            return "succeeded"
+        # Selected, but a power loss may undo the selection: not a success.
+        return ("certificate_selection_uncertain" if record.certificate == "selection_uncertain"
+                else "certificate_not_stored")
+    if record.store_import != "imported":
+        return "store_not_imported"
+    if record.episode_summary.outcome not in GAME_TERMINAL_OUTCOMES:
+        return "episode_incomplete"
+    return "succeeded"
+
+
 class Controller:
     """Launching and booting need the access settings and an SSH transport; teardown never
-    does. A certify launch also packs `checkout`, this checkout unless a test gives one."""
+    does. A launch also packs `checkout`, this checkout unless a test gives one."""
 
     def __init__(self, ledger, provider, settings, *, access=None, transport=None,
                  channel=None, checkout=None, clock=utc_now, sleep=time.sleep):
@@ -72,12 +98,12 @@ class Controller:
             existing = self.ledger.get(run_id)
             if existing is not None:
                 return {"outcome": "duplicate", "run_id": run_id, "state": existing.state}
-            reasons = self.admission_refusals(kind)
+            reasons = self.admission_refusals()
             if reasons:
                 return {"outcome": "refused", "run_id": run_id, "reasons": reasons}
             return self.create(run_id, kind)
 
-    def admission_refusals(self, kind="play"):
+    def admission_refusals(self):
         # Admit nothing until what we already own is accounted for.
         reconcile_inventory(self.ledger, self.provider, self.settings, self.teardown,
                             self.clock)
@@ -86,29 +112,33 @@ class Controller:
         now = self.clock()
         # The preflight only reads, and runs before the run is recorded, so its refusal
         # leaves no record. It runs only once the gate admits the launch.
-        # A certify run's checkout must be clean, so its commit names what runs.
+        # The checkout must be clean, so the harness's commit names what runs.
         return (launch_refusals(self.ledger.read(), self.settings, now)
                 or preflight_refusals(self.provider, self.settings, self.access)
-                + (self.checkout.refusals() if kind == "certify" else []))
+                + self.checkout.refusals())
 
     def create(self, run_id, kind="play"):
-        """Pack a certify run's harness, pin a fresh host key, persist the run, then create
-        its Droplet."""
-        harness = None
-        if kind == "certify":
+        """Pack the harness, read a play run's selected certificate, pin a fresh host key,
+        persist the run, then create its Droplet."""
+        packed = harness_path(self.ledger.root, run_id)
+        try:
+            harness = self.checkout.pack(packed)
+        except (HarnessRefused, OSError, tarfile.TarError):
+            return refused(run_id, "HARNESS_UNAVAILABLE")
+        certificate = None
+        if kind == "play":
             try:
-                harness = self.checkout.pack(harness_path(self.ledger.root, run_id))
-            except (HarnessRefused, OSError, tarfile.TarError):
-                # Nothing is recorded or created yet, so this refuses like the preflight.
-                return {"outcome": "refused", "run_id": run_id,
-                        "reasons": ["HARNESS_UNAVAILABLE"]}
+                certificate = selected_certificate(self.ledger.root, self.access.bundle.sha256,
+                                                   harness)
+            except CertificateRefused as refusal:
+                packed.unlink(missing_ok=True)
+                return refused(run_id, str(refusal))
         try:
             host_key = generate_host_key(self.transport)
             pin_host_key(known_hosts_path(self.ledger.root, run_id), host_key)
         except (HostKeyError, OSError):
-            # Nothing is recorded or created yet, so this refuses like the preflight.
-            return {"outcome": "refused", "run_id": run_id, "reasons": ["HOST_KEY_UNAVAILABLE"]}
-        record = self.persist_new(run_id, kind, harness)
+            return refused(run_id, "HOST_KEY_UNAVAILABLE")
+        record = self.persist_new(run_id, kind, harness, certificate)
         try:
             droplet = self.provider.create_droplet(self.spec(run_id, host_key))
         except Exception as error:
@@ -127,12 +157,13 @@ class Controller:
         outcome = "create_unresolved" if record.state == "create_unresolved" else "create_failed"
         return {"outcome": outcome, "run_id": record.run_id, "state": record.state}
 
-    def persist_new(self, run_id, kind="play", harness=None):
-        """Write the run, its kind and absolute deadline, and a certify run's harness,
-        before the create."""
+    def persist_new(self, run_id, kind="play", harness=None, certificate=None):
+        """Write the run, its kind and absolute deadline, its harness and a play run's
+        certificate, before the create."""
         now = self.clock()
         record = RunRecord(
-            run_id=run_id, kind=kind, harness=harness, state="provisioning", created_at=now,
+            run_id=run_id, kind=kind, harness=harness, certificate_used=certificate,
+            state="provisioning", created_at=now,
             deadline=now + timedelta(hours=self.settings.max_run_hours),
             reserved_usd=self.settings.worst_case_usd, create_attempted_at=now,
         )
@@ -186,15 +217,9 @@ class Controller:
             self.copy_home(record, report.status)
             return report.failure
         if report.finished:
-            self.copy_home(record, report.status, finished=True)
-            # A certify run succeeds only with its checked certificate stored; its
-            # `results_copy` and `certificate` name what stopped that. The teardown follows.
-            if record.kind == "certify" and record.certificate != "stored":
-                if record.certificate == "selection_uncertain":
-                    # Selected, but a power loss may undo the selection: not a success.
-                    return "certificate_selection_uncertain"
-                return "certificate_not_stored"
-            return "succeeded"
+            # The teardown follows whatever the copy and its import or store bring.
+            self.copy_home(record, report.status)
+            return finished_reason(record)
         if grew(report.actions, record.actions_seen) or grew(report.beats, record.beats_seen):
             record.actions_seen = max(report.actions or 0, record.actions_seen)
             record.beats_seen = max(report.beats or 0, record.beats_seen)
@@ -205,8 +230,8 @@ class Controller:
         return None
 
     def check_boot(self, record):
-        """A run provisions from the create until its worker reports that play, or the
-        battery, has started."""
+        """A run provisions from the create until its worker reports that the episode, or
+        the battery, has started."""
         reason = stop_reason(record, self.settings, self.clock())
         if reason:
             return self.resolver.tear_down(record, reason)
@@ -217,7 +242,7 @@ class Controller:
             self.copy_home(record, progress.status)
             return self.resolver.tear_down(record, progress.failure)
         # The step took time, so a stop reason that holds once it has returned comes first:
-        # play is then too late, and no news is not waited on.
+        # the start is then too late, and no news is not waited on.
         returned_at = self.clock()
         reason = stop_reason(record, self.settings, returned_at)
         if reason:
@@ -230,22 +255,26 @@ class Controller:
             self.ledger.save(record)
         return record
 
-    def copy_home(self, record, status, finished=False):
-        """Before the teardown, a play run brings its results home once its game finished or
-        failed in play. A certify run brings its evidence home once the worker packed it,
-        which it does once its battery began, and a passed battery's certificate is stored."""
-        if record.kind == "certify":
-            if status is None or status.evidence_archive is None:
-                return
-            record.results_copy = copy_evidence(self.link, record, status.evidence_archive,
-                                                self.ledger.root, self.clock)
-            if record.results_copy == "copied" and status.state == "finished":
-                record.certificate = store_certificate(
-                    evidence_path(self.ledger.root, record.run_id), record,
-                    self.link.access.bundle.sha256, self.ledger.root)
-        elif finished or (status is not None and status.stage == "play"):
-            record.results_copy = copy_results(self.link, record, self.ledger.root,
-                                               self.clock)
+    def copy_home(self, record, status):
+        """Before the teardown, a run brings its archive home once the worker packed it: a
+        certify run's evidence, once its battery began, or a play run's episode, once it
+        began. A passed battery's certificate is then stored, and a copied episode imported
+        whether the worker finished or failed."""
+        if status is None or status.evidence_archive is None:
+            return
+        record.results_copy = copy_evidence(self.link, record, status.evidence_archive,
+                                            self.ledger.root, self.clock)
+        if record.results_copy != "copied":
+            return
+        archive = evidence_path(self.ledger.root, record.run_id)
+        if record.kind == "play":
+            record.store_import, record.episode_summary = import_store(
+                archive, self.ledger.root, record.run_id, status.evidence_archive.sha256,
+                record.deadline, self.clock)
+        elif status.state == "finished":
+            record.certificate = store_certificate(archive, record,
+                                                   self.link.access.bundle.sha256,
+                                                   self.ledger.root)
 
     def cancel(self, run_id, *, now=False):
         """Record the request; with now=True also tear down in this call."""
