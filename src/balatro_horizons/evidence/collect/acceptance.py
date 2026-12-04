@@ -9,12 +9,14 @@ from typing import Any
 from balatro_horizons.actions.validation import validate_action
 from balatro_horizons.config import ROOT
 from balatro_horizons.contracts import ActionEnvelope, RemainingBudget
+from balatro_horizons.evidence.collect.action_rows import buy_offer, require
 from balatro_horizons.evidence.collect.action_table import (
     fixture,
     run_action_table,
     run_shop_table,
     win_rows,
 )
+from balatro_horizons.evidence.collect.reorder_probe import ReorderProbe
 from balatro_horizons.evidence.provenance import (
     continuation_fingerprint,
     implementation_fingerprint,
@@ -222,13 +224,18 @@ def _reorder_one(audit: Audit, area: str, checks: list[str], *, duplicate: bool 
 
 
 def exercise_reorder(config: Any, *, game_factory=None):
-    """Check owned-card reorder boundaries and duplicate request idempotency."""
+    """Check owned-card reorder boundaries and duplicate request idempotency. Two probes
+    also move the Negative joker, at blind selection and with a Buffoon pack open, each
+    kept in an owner-only receipt before its request and again with the game's answer."""
     audit = Audit(config, "native_reorder_boundaries", game_factory=game_factory)
     checks: list[str] = []
+    report = ROOT / "reports/verification"
     try:
         fixture(audit, "reorder_inventory")
         audit.capture()
         assert audit.obs.phase == "BLIND_SELECT" and len(audit.obs.state.jokers) == 6
+        probe = ReorderProbe(audit, report)
+        probe.move_negative_joker("BLIND_SELECT", checks, front=True)
         _reorder_one(audit, "jokers", checks, duplicate=True)
         _reorder_one(audit, "consumables", checks)
         select = {
@@ -249,6 +256,15 @@ def exercise_reorder(config: Any, *, game_factory=None):
         audit.take({"type": "cash_out"})
         _reorder_one(audit, "jokers", checks)
         _reorder_one(audit, "consumables", checks)
+        # The shop fixture funds the purchase and offers one pack, a Buffoon pack. It keeps
+        # the six jokers.
+        fixture(audit, "shop")
+        audit.take(buy_offer(audit, "pack"))
+        # The first probe left the Negative joker at the front, and each swap since moved
+        # only the last two, so this probe moves it to the back.
+        probe.move_negative_joker("SMODS_BOOSTER_OPENED", checks, front=False)
+        audit.take({"type": "skip_pack"})
+        require(audit.obs.phase == "SHOP", "SKIP_PACK_DID_NOT_RETURN_TO_SHOP")
         result = {
             **audit.finish(),
             "status": "passed",
@@ -256,7 +272,6 @@ def exercise_reorder(config: Any, *, game_factory=None):
             "implementation_hash": implementation_fingerprint(),
             "environment_hash": digest(audit.game.lock),
         }
-        report = ROOT / "reports/verification"
         atomic_json(report / f"native-reorder-{audit.eid}.json", result, immutable=True)
         atomic_json(report / "native-reorder.json", result)
         return result

@@ -359,6 +359,16 @@ or stochastic interaction. Unsupported availability fails closed.
 | AT-19–20 | Attempt accounting and seed-clustered uncertainty: reporting and deterministic bootstrap tests. |
 | AT-21–24 | Schema-selected exports, synthetic provenance, isolated runtime identity, and rejection of uncertified/assisted evidence: export, native-gate, and release tests. |
 
+**Reorder probe.** The reorder acceptance episode also moves its Negative joker at blind
+selection and with a Buffoon pack open, and keeps each move in the owner-only receipt
+`reports/verification/native-reorder-probe-<episode>.json`, written before the request
+and again with the answer: the installed `rearrange.lua` handler's SHA256, the lock's
+digest, and per move the harness phase, engine state, joker count, the moved joker's key
+and edition, the method, positions and request ID, and either the order before and after
+or the engine's code, name and message (a message of 200 characters or more, or one with
+a path separator, as its SHA256 and length). A rejection fails the episode and the
+collection, and the failed battery's evidence archive still carries the receipt home.
+
 ## Reuse and publication
 
 Harness-only candidates may reuse evidence only with an immutable parent
