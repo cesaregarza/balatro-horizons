@@ -1,9 +1,12 @@
 export type DashboardTab = "runs" | "explore" | "review" | "human" | "batches" | "models" | "comparison" | "cloud";
-export type DashboardRoute = { tab: DashboardTab; episodeId?: string; decision?: number };
+export type DashboardRoute = { tab: DashboardTab; episodeId?: string; decision?: number; section?: "connection" };
 
 const tabs = new Set<DashboardTab>(["runs", "explore", "review", "human", "batches", "models", "comparison", "cloud"]);
 export function readRoute(hash = window.location.hash): DashboardRoute {
-  const [name, episodeId, rawDecision] = hash.replace(/^#/, "").split("/");
+  const path = hash.replace(/^#/, "");
+  // Only this exact path opens the model form; any other path under #models is the tab alone.
+  if (path === "models/connection") return { tab: "models", section: "connection" };
+  const [name, episodeId, rawDecision] = path.split("/");
   if (!tabs.has(name as DashboardTab)) return { tab: "runs" };
   const tab = name as DashboardTab;
   if (!["explore", "review", "comparison"].includes(tab)) return { tab };
@@ -12,7 +15,7 @@ export function readRoute(hash = window.location.hash): DashboardRoute {
   return { tab, episodeId, ...(Number.isSafeInteger(decision) ? { decision } : {}) };
 }
 export function routeHash(route: DashboardRoute) {
-  return "#" + route.tab + (route.episodeId ? "/" + route.episodeId : "") +
+  return "#" + route.tab + (route.section ? "/" + route.section : "") + (route.episodeId ? "/" + route.episodeId : "") +
     (route.decision == null ? "" : "/" + route.decision);
 }
 export function routeKey(route: DashboardRoute) {
