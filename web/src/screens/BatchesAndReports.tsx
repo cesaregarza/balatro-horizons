@@ -68,7 +68,7 @@ function BatchReport({ report }: any) {
     <p>Valid outcomes include protocol failure, agent abort, and budget exhaustion; these count in the denominator as non-game endings, never as game losses. A slot whose first attempt ends in infrastructure failure is tried once more, unless the batch stops or its budget runs out. A slot with no valid outcome is unresolved. The per-valid-slot column counts each slot whose valid outcome was not a win or a game loss. The per-attempt column counts every finished attempt that was not a win or a game loss, including valid non-game endings and failures that were retried. Coverage includes unresolved slots.</p>
     <div className="table-wrap batch-report-table"><table>
       <thead><tr>
-        <th rowSpan={2}>Agent</th><th rowSpan={2}><span className="nowrap">Wins /</span> valid</th><th rowSpan={2}>Game losses</th>
+        <th rowSpan={2}>Agent</th><th rowSpan={2} className="wins-valid"><span className="nowrap">Wins /</span> valid</th><th rowSpan={2}>Game losses</th>
         <th colSpan={2}>Ended outside the game</th><th rowSpan={2}>Coverage</th><th rowSpan={2}>Missing-outcome bounds</th><th rowSpan={2}>All-attempt cost</th>
       </tr><tr>
         <th>Per valid slot</th><th>Per attempt</th>

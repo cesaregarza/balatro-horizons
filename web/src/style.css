@@ -383,6 +383,10 @@ td button {
 .batch-report-table th .nowrap {
   white-space: nowrap;
 }
+/* "WINS /" is the header's widest piece, about 5 px wider than "VALID": a right padding 5 px narrower keeps the bound slash from widening the column. */
+.batch-report-table th.wins-valid {
+  padding-right: 3px;
+}
 /* A heading's batch name never breaks between "Batch" and its ID. */
 h2 .nowrap {
   white-space: nowrap;
