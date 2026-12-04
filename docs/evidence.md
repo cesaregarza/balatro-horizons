@@ -359,6 +359,28 @@ or stochastic interaction. Unsupported availability fails closed.
 | AT-19–20 | Attempt accounting and seed-clustered uncertainty: reporting and deterministic bootstrap tests. |
 | AT-21–24 | Schema-selected exports, synthetic provenance, isolated runtime identity, and rejection of uncertified/assisted evidence: export, native-gate, and release tests. |
 
+**Reorder probe.** The reorder acceptance episode also moves its Negative joker at blind
+selection and with a Buffoon pack open, and keeps each move in the owner-only receipt
+`reports/verification/native-reorder-probe-<episode>.json`. The receipt holds the
+installed `rearrange.lua` handler's SHA256 and the lock's digest, and per move the harness
+phase, engine state, joker count, the moved joker's key and edition, and the method,
+positions and request ID, written before the request is sent. The call's reply is kept the
+moment the call returns or raises, before the session settles: `accepted`; `rejected`, or
+`failed` for a failure with a name such as `BUSY`, with the error's code, name and
+message; or `unknown` for a failure without a name, which the session then asks the
+request ledger about, and only that status word is kept. Once the move settles, the
+receipt keeps the order before and after. Engine text is kept as it is only when it is on
+a named list: the contract's and the bridges' codes, with the Windows bridge's OS error
+code only for `None` or one to five digits; the error names; the ledger's status words;
+and the seven fixed messages the pinned handler, dispatcher and validator send for this
+request, or a message that is itself a kept code. A message with a number or state names
+filled in is on no list. A joker key is kept only when it is one of the fixture's six.
+Anything else is kept as its SHA256 and length. A failed receipt write never hides the
+call's outcome: after the call raises, its error goes on with a note that names the failed
+write by its error's class, and any other failed write fails the move as
+`REORDER_PROBE_RECEIPT_WRITE_FAILED`. Any failure fails the episode and the collection,
+and the failed battery's evidence archive still carries the receipt home.
+
 ## Reuse and publication
 
 Harness-only candidates may reuse evidence only with an immutable parent
