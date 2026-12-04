@@ -1,4 +1,4 @@
-"""Identity coverage and one-way migrations are independently mutation-pinned."""
+"""Identity coverage is independently mutation-pinned."""
 
 from copy import deepcopy
 
@@ -7,23 +7,15 @@ import pytest
 from balatro_horizons.config import ROOT
 from balatro_horizons.evidence.compatibility import _identity
 from balatro_horizons.evidence.execution_identity import execution_manifest
-from balatro_horizons.evidence.identity_migrations import (
-    MODULE_UPGRADES,
-    SOURCE_ADDITIONS,
-    upgrade_historical_manifest,
-)
 from balatro_horizons.evidence.provenance import (
     fingerprint_sources,
     native_component_manifest,
     native_implementation_fingerprint,
     source_files,
 )
-from balatro_horizons.evidence.reuse import revision_sources
 from balatro_horizons.storage.journal import digest
 
 PREFIX = "src/balatro_horizons/"
-# A reviewed source whose service_execution.py is the #57 accepted version.
-CALIBRATION_TARGET = "27d96f060be84dc77e1ca2d3900fb5887106463f"
 
 
 def test_every_fingerprinted_file_has_an_explicit_comparison_or_exclusion():
@@ -39,43 +31,6 @@ def test_every_fingerprinted_file_has_an_explicit_comparison_or_exclusion():
     execution = set(execution_manifest(sources))
     assert not (execution & (native | excluded))
     assert execution | native | excluded == fingerprinted
-
-
-def test_original_catalogue_targets_are_exact_restore_release_module_asts():
-    # The original catalogue continues to bind its 1x target. The funding
-    # upgrade has a separate exact-source gate and current-target test.
-    _, target = revision_sources(ROOT, "bb26f797b69ba42a32f6e0787e8d94b26ae9fadd")
-    current = execution_manifest(target)
-    for path, (previous, accepted) in MODULE_UPGRADES.items():
-        assert previous and accepted not in previous
-        assert current[PREFIX + path] == accepted, path
-        for historical in previous:
-            manifest = {PREFIX + path: historical}
-            assert upgrade_historical_manifest(manifest, "unlisted") == {PREFIX + path: accepted}
-            assert manifest[PREFIX + path] == historical
-        mutated = {PREFIX + path: digest("unreviewed behavioral edit")}
-        assert upgrade_historical_manifest(mutated, "unlisted") == mutated
-    for additions in SOURCE_ADDITIONS.values():
-        for path, accepted in additions.items():
-            assert current[PREFIX + path] == accepted, path
-    assert upgrade_historical_manifest({}, "unlisted") == {}
-
-
-def test_calibration_migration_is_one_way_and_never_normalizes_current_regression():
-    # The #57 upgrade targets one reviewed module version, not whatever is current.
-    commit, target = revision_sources(ROOT, CALIBRATION_TARGET)
-    path = PREFIX + "service_execution.py"
-    assert commit == CALIBRATION_TARGET
-    assert execution_manifest(target)[path] == MODULE_UPGRADES["service_execution.py"][1]
-    older = deepcopy(target)
-    assert b"calibration=calibration," in older[path]
-    older[path] = older[path].replace(
-        b"calibration=calibration,", b"calibration=calibration or bool(request.resume),",
-    )
-    assert execution_manifest(older, historical=True) == execution_manifest(target)
-    assert execution_manifest(older) != execution_manifest(target, historical=True)
-    # Later edits are never inherited: #57-era sources do not reach the current runtime.
-    assert execution_manifest(older, historical=True) != execution_manifest(source_files(ROOT))
 
 
 def test_synthetic_identity_includes_fake_game_without_changing_native_contract():

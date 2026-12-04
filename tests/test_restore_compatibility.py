@@ -200,3 +200,14 @@ def test_branch_inherits_restore_proof_but_old_root_branch_still_refuses(histori
     assert checkpoint["source_compatibility"] == read_checkpoint(h.store, child, 0)["source_compatibility"]
     assert freeze.restore_protocol(h.store, checkpoint)["implementation_hash"] == old_hash
     assert {p: p.read_bytes() for p in original} == original
+
+
+def test_provider_scope_cannot_be_changed_independently_of_frozen_protocol(monkeypatch):
+    source = "a" * 64
+    protocol = {"implementation_hash": source, "model": None}
+    receipt = {"protocol_hash": digest(protocol), "source_revisions": {source: "1" * 40},
+               "preserved_provider": None}
+    # Even a separately accepted receipt cannot change the frozen provider binding.
+    monkeypatch.setattr(compatibility, "read_compatibility", lambda *_: receipt)
+    with pytest.raises(ValueError, match="^AGENT_PROTOCOL_IMPLEMENTATION_CHANGED$"):
+        compatibility.require_protocol_compatibility(None, {}, protocol)

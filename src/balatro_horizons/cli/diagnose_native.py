@@ -14,6 +14,7 @@ from pathlib import Path
 from balatro_horizons.config import ROOT, load_config
 from balatro_horizons.evidence.certification import require_environment_certificate
 from balatro_horizons.game.contract import NativeFailure, NativeRejected
+from balatro_horizons.game.session import make_bridge
 from balatro_horizons.game.transport import WindowsBridge
 
 
@@ -142,7 +143,8 @@ def run(args):
         args.operation_parser.error("--report requires --connection")
     if args.workbench:
         return workbench_startup(args.preset)
-    bridge = WindowsBridge(load_config(args.config).environment)
+    environment = load_config(args.config).environment
+    bridge = make_bridge(environment) if environment.platform == "linux" else WindowsBridge(environment)
     result = {"provider_calls": 0, "restart_requested": args.restart}
     try:
         with (ROOT / "private/native-worker.lock").open("a") as worker_lock:

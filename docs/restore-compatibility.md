@@ -4,8 +4,8 @@ Restore resolves each saved checkpoint/protocol source hash to immutable Git
 source, verifies the full historical fingerprint, and compares it with the
 current executor. Historical code is parsed as data, never imported or executed.
 Missing history, unmatched behavior changes, retired interfaces or missing frozen
-snapshots refuse admission. Every group below that admits older source also still
-requires the `restore-source-v1` receipt, operator acceptance, the current native
+snapshots refuse admission. An older source that matches also still requires the
+`restore-source-v1` receipt, operator acceptance, the current native
 release/environment gate and one checked replay; a source comparison is not a
 native replay pass.
 
@@ -29,142 +29,27 @@ The only fingerprinted Python exclusions from both comparison layers are:
 
 - `evidence/compatibility.py`: the current receipt admission and validation policy.
 - `evidence/execution_identity.py`: the current comparison algorithm and selectors.
-- `evidence/identity_migrations.py`: the current reviewed migration catalogue.
+- `evidence/identity_migrations.py`: the reviewed migration catalogue, empty since
+  the cut below.
 
 Those three define compatibility itself, rather than historical gameplay. Their
 exact bytes are still pinned by the receipt's full **current** implementation
 hash, and changing any of them invalidates existing receipts. They require code
 review, not a claim of equivalence with their historical versions.
 
-## Explicit historical migrations
+## Runs recorded before the Linux bridge
 
-The catalogue admits exact, named **whole-module AST** versions reviewed from
-`5ad4219` (pre-single-restore), `2d31ce0` (single-restore) and `75d384e`
-(initial Restore). It translates only historical hashes to pinned current hashes.
-The current side is never normalized: reverting production release gating, or
-changing any accepted module, is not automatically compatible. An arbitrary edit
-inside a recognized old module does not match its catalogue entry.
+On 2026-12-04 the operator accepted the recommendation that runs recorded before
+the Linux bridge restore only with the release that recorded them. The bridge
+changed the native layer, so no earlier source matches the current native
+manifest, and Restore and budget continuation refuse those runs with
+`RESTORE_SOURCE_INCOMPATIBLE`; the certified `68fe9fa` is one of them. Every
+upgrade group admitted only earlier sources, so all eight were retired with their
+tests: the original catalogue and its additions, funding controls, the frozen run
+configuration, the provider addition, workspace routing, the native run gate, the
+model tables and the named terminals.
 
-The named migrations are:
-
-- `service.py`, `service_execution.py`, `workbench/branches.py`,
-  `workbench/budget_continuation.py`, `evidence/certification.py` and
-  `evidence/release.py`: #57's single checked recovery, bounded ancestry replay,
-  explicit scripted release calibration, and production gating of resumed work.
-- `harness/context/freeze.py`, `harness/decision.py`, `harness/runtime.py`:
-  exact frozen-protocol compatibility guards, current executor binding,
-  continuation-hash requirement and child receipt persistence.
-- `evidence/provenance.py`: fingerprint the Restore policy.
-- `evidence/recovery.py`: accept a separately validated source receipt and bind
-  it to the checkpoint's game kind.
-- `harness/terminals.py`, `workbench/budget_ledger.py`,
-  `workbench/restore_ledger.py`, `workbench/restoration.py`: shared terminal
-  outcomes and ledger row validation, corrected lost-game refusal, game-kind
-  binding and public historical commit provenance.
-
-For the exact full-source fingerprints of the first two releases only, the
-catalogue permits the missing new Restore modules (`service_restore.py`,
-`workbench/restoration.py`, `workbench/restore_ledger.py`), and the missing
-#57 `evidence/recovery.py` on the first release. Their current AST hashes are
-pinned too. Missing files on arbitrary historical revisions are not allowed.
-These are explicit recovery-policy upgrades, not assertions that old and new
-admission behavior is identical. Other unchanged historical source can pass
-without a catalogue entry when all included identities already match.
-
-### Explicit funding-control upgrade
-
-The exact deployed 16× source `8807caf56828351c8a0ca12b5a59b2c944a4b7aa`
-has a separate, full-source-gated funding migration. It pins old and new ASTs
-for configuration, cap enforcement, frozen budget extensions, service admission,
-Restore preview/confirmation, budget continuation and source fingerprinting.
-Only that full historical fingerprint may add the new `cost_limits.py` module.
-No current module is normalized and unknown historical identities cannot use
-this addition. Tests compare actual immutable Git source and mutate every
-accepted target module independently. The target is the immutable funding release
-`14a32d0f95c62950203da4bda2d55be0318fb821`, not arbitrary later harness code.
-
-The `tools_v8` compact-integer model format is deliberately outside that migration.
-New protocols use co-located offer quotes and a same-request reference for an exact
-duplicate latest receipt. V7 is retired for new execution: its frozen interface
-fails with `AGENT_PROTOCOL_INTERFACE_RETIRED` under the v8 executor. Pre-compaction
-and v7 runs retain their original prompts, schemas and
-IDs and require their retained executor. Identical native bytes permit native
-evidence reuse, not silent adoption of a different agent request format.
-
-This is an explicit funding/admission-policy upgrade, not a claim that unlimited
-spending existed in the old release. Ordinary Restore preserves the original
-caps. A separately confirmed budget continuation changes only the dollar
-allowance in its child; the historical source hash and original protocol bytes
-remain intact. Private child receipts bind the exact current implementation.
-Budget receipts bind both the original protocol used for the initial replay and
-the exact funded protocol saved in later child checkpoints. A different cap,
-model or prompt cannot reuse that receipt, even with a rehashed checkpoint.
-The older 1× catalogue stays pinned to its original target; the native runtime
-comparison still prevents migrating those runs into the current 16× release.
-
-### Frozen run-configuration upgrade
-
-The full implementation fingerprint of the deployed #69 source
-`9dcd8bf5878338e090dc3363f5dd9d8d7bbd3893` has a separate one-way migration.
-It pins the exact old and accepted whole-module ASTs for
-`harness/context/freeze.py` and `harness/runtime.py`: new roots freeze their public
-deck/stake in the stable rules prefix, and continuation admission checks the pair
-**only when that original snapshot contains it**. No comparison file or method
-is omitted, no current-side normalization is added, and the native manifest is
-byte-identical. Unlisted historical fingerprints and changed/reverted target
-modules cannot inherit this approval.
-
-This preserves legacy execution inputs rather than adding missing information to
-them. A legacy snapshot's original rules prefix, absent `run_configuration` field,
-protocol hash and source hash survive Restore and subsequent branches unchanged.
-New snapshots retain their pair. A separately confirmed budget extension still
-changes only the dollar allowance, not either snapshot's prefix or pair. Saved
-defaults and dashboard drafts do not supply continuation context.
-
-Tests compare immutable Git source, reject mutations on both sides and exercise
-legacy/new Restore, branch and budget children with mock providers. These are
-offline compatibility checks, not new native certification or evidence of model
-quality. `tools_v8.5` is the only active interface; `tools_v8`, v7 and previously
-incompatible sources are not admitted by this migration.
-
-### Claude provider addition
-
-The Claude addition pins five exact module changes from deployed `d30b772`:
-configuration/cache-rate validation and public presets, Anthropic's count fields,
-provider-specific settings dispatch, the Anthropic adapter, and the new Claude
-catalogue. It also composes with the exact `9dcd8bf` deck/stake migration above.
-The native manifest, OpenAI adapter, shared transport, spending ledger, frozen
-protocol and decision/runtime paths remain unchanged.
-
-This mapping applies **only** when the frozen protocol uses OpenAI or a baseline
-without a provider model. The receipt records `preserved_provider`, rechecks the
-exact historical source and current target ASTs, and binds that scope to the
-original protocol at execution. It does not infer the provider from current
-dashboard settings, omit provider files, normalize current code, or admit
-unlisted historical sources. Mutation tests cover every changed target and the
-new module. Original prompts, models, efforts, prices, caps and source hashes stay frozen.
-
-Historical Anthropic runs refuse this migration: adaptive thinking and caching
-can change provider behavior, even with the same V8 game tools. They need their
-retained executor or a separately reviewed compatibility proof. New Claude runs
-can Restore under their matching source and frozen configuration as usual.
-
-### Anthropic workspace routing
-
-The exact deployed Claude source `3f953d9` may adopt the two authentication-only
-changes in `harness/input_limits.py` and `harness/transport/anthropic.py`: reuse
-the provider's header builder for counting, and optionally send the configured
-workspace ID on both count and generation requests. Request bodies, model
-settings, prompts, tools, signed thinking, budgets and native execution are
-unchanged. This mapping applies to all providers from that exact source and
-composes with the previously allowed OpenAI/baseline migrations above; it does
-not newly admit pre-Claude Anthropic runs.
-
-Both old and accepted whole-module AST hashes are pinned. Unknown historical
-fingerprints, missing modules, reverts and further target edits refuse admission.
-The original protocol and journals remain immutable.
-Workspace routing is backend authentication like the API key, not frozen
-model-facing configuration; the value is never written into the protocol.
+## Changes without a migration
 
 ### Validated deck and stake at freeze: no migration
 
@@ -203,79 +88,6 @@ snapshots are refused with `AGENT_PROTOCOL_CONTEXT_POLICY_CHANGED` and are never
 rewritten. No upgrade group admits them: no production checkpoint was recorded
 under `append_only_decision_v1` (the newest native run predates it), so a
 migration would have no consumer.
-
-### Native run gate
-
-The run gate binds a capability certificate to its native implementation
-hash, lock digest, deck/stake pair and passed status, and no longer to the
-whole-harness fingerprint. This edits one execution module,
-`evidence/provenance.py`, and changes nothing a run executes once admitted.
-Checkpoints recorded at `68fe9fa`, whose full fingerprint is `a0f8e2cc…`, may
-adopt it: the group pins that exact source and the old and accepted whole-module
-ASTs. The native manifest is byte-identical. A capability certificate was
-produced at `68fe9fa`, so runs started under it are this migration's consumer.
-Unlisted fingerprints, reverts and further edits of the target module refuse with
-`RESTORE_SOURCE_INCOMPATIBLE`.
-
-### Model tables and presets
-
-Each provider's model facts live in one table keyed by model ID, which the
-settings rules, display names and the one provider-labelled preset list all read.
-`claude-fable-5-2`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra` and `gpt-6.1-sol`
-are declared. This edits five execution modules (`config.py`,
-`harness/transport/__init__.py`, `anthropic.py`, `claude_models.py`, `openai.py`) and
-adds `harness/transport/openai_models.py`. The native manifest is byte-identical.
-
-Every previously declared model keeps its efforts, refusals, temperature rule,
-display name, request body and accounting, and tests pin that. So the group applies
-to every provider, like the workspace and native-gate groups, from exactly two
-sources: the certified `68fe9fa` (full fingerprint `a0f8e2cc…`, which also takes the
-native-gate group) and main at `6b95c0c` (`e9b5120a…`). Old and accepted
-whole-module ASTs are pinned, with the reviewed target at `640a198`. Unlisted
-fingerprints, reverts, missing modules and further edits refuse with
-`RESTORE_SOURCE_INCOMPATIBLE`.
-
-A run recorded at either source that named a newly declared model before it was
-declared keeps its frozen configuration. A setting the new rules refuse, such as a
-GPT-6.2 temperature or `none` effort, cannot be configured at the new source, so
-continuation refuses before any request: the saved model fails validation or no
-longer matches the frozen one (`AGENT_PROTOCOL_MODEL_CHANGED`). For the four new
-OpenAI models, every setting both sources accept builds a byte-identical request,
-compared offline at each source and pinned by a test, so those runs restore.
-
-`claude-fable-5-2` is different. Its earlier request omitted the thinking and effort
-fields, so the API defaults applied: adaptive thinking at `high` effort, with the
-thinking display omitted. The new request asks for adaptive thinking with a
-summarized display, so resumed responses and recorded history could change. The
-group lists that model as refused for both sources, and Restore and budget
-continuation refuse such a run with `RESTORE_MODEL_REQUEST_CHANGED` before any
-provider call; execution rechecks the frozen model against its receipt. Runs on
-every previously declared model, and baselines, restore exactly as before.
-
-### Named unexpected terminals
-
-A run, restored or not, that fails with an unclassified exception ends as
-`INFRASTRUCTURE_FAILURE` with the reason `HARNESS_UNEXPECTED_ERROR`, not the
-exception's class name. A failure before play keeps its raised message as the reason
-only when the whole message is a code (`[A-Z][A-Z0-9_]{0,79}`). Any other message
-ends the same way, and its class is written to the private failure diagnostic. This
-edits three execution modules, `harness/runtime_diagnostics.py`,
-`harness/terminals.py` and `service_execution.py`. Outcomes, named reasons and
-everything else a run executes are unchanged, and the native manifest is
-byte-identical.
-
-The group applies to every provider, like the model-table group, from exactly three
-sources: the certified `68fe9fa` (full fingerprint `a0f8e2cc…`, which also takes the
-native-gate and model-table groups), main at `6b95c0c` (`e9b5120a…`, which also takes
-the model-table group) and main at `239953f` (`4f4c2826…`, which takes this group
-only). Old and accepted whole-module ASTs are pinned, with the reviewed target at
-`9b7ff86`. A run has been recorded at the certified `68fe9fa`, so it is this
-migration's consumer. Unlisted fingerprints, reverts, missing modules and further
-edits refuse with `RESTORE_SOURCE_INCOMPATIBLE`. The model-table group's refused model
-still refuses at `68fe9fa` and `6b95c0c` with `RESTORE_MODEL_REQUEST_CHANGED`.
-
-The listed fingerprints are computed over LF source. A run recorded from a CRLF
-working tree has a different fingerprint, which is not listed, so it is refused.
 
 ## Receipt, branch scope and trust
 

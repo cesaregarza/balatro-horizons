@@ -22,6 +22,8 @@ VISIBLE_GAME_SPEED = 16
 DEFAULT_LAUNCH_HANDSHAKE_TIMEOUT_SECONDS = 45
 DEFAULT_HTTP_TIMEOUT_SECONDS = 90
 DEFAULT_RPC_RESPONSE_MARGIN_SECONDS = 5
+# The executable in the runtime directory that a lock pins and the Linux unit runs.
+GAME_EXECUTABLE = "Balatro.exe"
 _WSL_RUNTIME = re.compile(r"^/mnt/(?P<drive>[A-Za-z])(?:/(?P<path>.*))?$")
 
 
@@ -47,6 +49,8 @@ class Environment(BaseModel):
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
+    # Selects the bridge, the lock's file list and the certificate a run needs.
+    platform: Literal["windows", "linux"] = "windows"
     adapter: str = "balatrobot"
     deck: str = "RED"
     stake: str = "GOLD"
@@ -106,19 +110,28 @@ def _manifest_path(environment: Environment, manifest: str | Path | None) -> Pat
     return value if value.is_absolute() else ROOT / value
 
 
-def verify_files(environment: Environment, manifest: str | Path | None = None) -> dict:
-    """Verify the pinned runtime files and instrument hash."""
+def verify_files(
+    environment: Environment, manifest: str | Path | None = None, *, platform: str = "windows"
+) -> dict:
+    """Verify the pinned runtime files and instrument hash for the platform of the bridge
+    that runs them."""
 
     path = _manifest_path(environment, manifest)
     if not path.is_file():
         raise NativeFailure("NATIVE_RUNTIME_NOT_INSTALLED")
     lock = json.loads(path.read_text())
+    # A lock from before platforms existed was written for Windows.
+    if lock.get("platform", "windows") != platform:
+        raise NativeFailure("ENVIRONMENT_PLATFORM_MISMATCH")
     root = Path(environment.runtime)
     for name, key in (
-        ("Balatro.exe", "game_sha256"),
+        (GAME_EXECUTABLE, "game_sha256"),
         ("version.dll", "injector_sha256"),
         ("bridge.ps1", "bridge_sha256"),
     ):
+        # A Linux runtime has no bridge script: the harness sends its own requests.
+        if key == "bridge_sha256" and platform == "linux":
+            continue
         file = root / name
         if not file.is_file() or hashlib.sha256(file.read_bytes()).hexdigest() != lock[key]:
             raise NativeFailure("ENVIRONMENT_FILE_MISMATCH")
