@@ -48,15 +48,15 @@ function agentKey(agent: string) {
 
 // Each non-game outcome the harness records, in one plain clause that says whether it is valid.
 // Validity must agree with VALID in evaluation/batches.py and with the paragraph above the table.
-const OUTCOME_DESCRIPTIONS: Record<string, string> = {
-  AGENT_ABORT: "Valid: the agent chose to end the run.",
-  AGENT_PROTOCOL_FAILURE: "Valid: the agent gave too many invalid replies for one decision.",
-  BUDGET_EXHAUSTED: "Valid: the run reached its own limit on cost, game actions or provider calls.",
-  CAMPAIGN_INTERRUPTED: "Not valid: the batch ran out of budget during the run.",
-  INFRASTRUCTURE_FAILURE: "Not valid: the game, the model provider or the harness failed, and a slot whose first attempt ends this way is tried once more, unless the batch stops or its budget runs out.",
-  INVALID_EVALUATION: "Not valid: the game rejected an action the harness had checked as legal.",
-  OPERATOR_ABORT: "Not valid: the operator stopped the run.",
-};
+const OUTCOME_DESCRIPTIONS = new Map<string, string>([
+  ["AGENT_ABORT", "Valid: the agent chose to end the run."],
+  ["AGENT_PROTOCOL_FAILURE", "Valid: the agent gave too many invalid replies for one decision."],
+  ["BUDGET_EXHAUSTED", "Valid: the run reached its own limit on cost, game actions or provider calls."],
+  ["CAMPAIGN_INTERRUPTED", "Not valid: the batch ran out of budget during the run."],
+  ["INFRASTRUCTURE_FAILURE", "Not valid: the game, the model provider or the harness failed, and a slot whose first attempt ends this way is tried once more, unless the batch stops or its budget runs out."],
+  ["INVALID_EVALUATION", "Not valid: the game rejected an action the harness had checked as legal."],
+  ["OPERATOR_ABORT", "Not valid: the operator stopped the run."],
+]);
 
 function BatchReport({ report }: any) {
   const synthetic = report.evidence_kinds?.includes("SYNTHETIC_TEST");
@@ -82,7 +82,7 @@ function BatchReport({ report }: any) {
         <td>${value.all_attempt_cost_usd.toFixed(4)}</td>
       </tr>)}</tbody>
     </table></div>
-    {codes.length > 0 && <dl className="outcome-key" aria-label="Outcome codes">{codes.map((code) => <Fragment key={code}><dt>{code}</dt><dd>{OUTCOME_DESCRIPTIONS[code] ?? <span className="muted">No description</span>}</dd></Fragment>)}</dl>}
+    {codes.length > 0 && <dl className="outcome-key" aria-label="Outcome codes">{codes.map((code) => <Fragment key={code}><dt>{code}</dt><dd>{OUTCOME_DESCRIPTIONS.get(code) ?? <span className="muted">No description</span>}</dd></Fragment>)}</dl>}
     <details><summary>Full accounting and paired comparisons</summary><pre>{JSON.stringify(report, null, 2)}</pre></details>
   </section>;
 }
