@@ -65,11 +65,13 @@ function BatchReport({ report }: any) {
   return <section className="panel">
     <h2>{synthetic ? "Synthetic test outcomes" : "Autonomous outcomes"} · <span className="nowrap">{batchName(report.batch_id)}</span></h2>
     {synthetic && <p className="notice">Application accounting test only. These are not native benchmark results.</p>}
-    <p>Valid outcomes include protocol failure, agent abort, and budget exhaustion; these count in the denominator as non-game endings, never as game losses. A slot whose first attempt ends in infrastructure failure is tried once more, unless the batch stops or its budget runs out. A slot with no valid outcome is unresolved. The all-attempts column counts every finished attempt that was not a win or a game loss, including valid non-game endings and failures that were retried. Coverage includes unresolved slots.</p>
+    <p>Valid outcomes include protocol failure, agent abort, and budget exhaustion; these count in the denominator as non-game endings, never as game losses. A slot whose first attempt ends in infrastructure failure is tried once more, unless the batch stops or its budget runs out. A slot with no valid outcome is unresolved. The per-valid-slot column counts each slot whose valid outcome was not a win or a game loss. The per-attempt column counts every finished attempt that was not a win or a game loss, including valid non-game endings and failures that were retried. Coverage includes unresolved slots.</p>
     <div className="table-wrap batch-report-table"><table>
       <thead><tr>
-        <th>Agent</th><th>Wins / valid</th><th>Game losses</th><th>Non-game endings (valid slots)</th>
-        <th>Non-game terminals (all attempts)</th><th>Coverage</th><th>Missing-outcome bounds</th><th>All-attempt cost</th>
+        <th rowSpan={2}>Agent</th><th rowSpan={2}><span className="nowrap">Wins /</span> valid</th><th rowSpan={2}>Game losses</th>
+        <th colSpan={2}>Ended outside the game</th><th rowSpan={2}>Coverage</th><th rowSpan={2}>Missing-outcome bounds</th><th rowSpan={2}>All-attempt cost</th>
+      </tr><tr>
+        <th>Per valid slot</th><th>Per attempt</th>
       </tr></thead>
       <tbody>{Object.entries(report.agents).map(([agent, value]: any) => <tr key={agent}>
         <th scope="row">{agentKey(agent)}</th>

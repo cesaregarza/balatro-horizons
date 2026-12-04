@@ -65,6 +65,11 @@ shows, once and in alphabetical order, and says whether that outcome is valid: a
 outcome counts in the denominator as a non-game ending. A code the dashboard has no
 description for shows "No description" rather than a blank.
 
+The table groups two columns under **Ended outside the game**. **Per valid slot**
+counts each slot whose valid outcome was not a win or a game loss, and **Per attempt**
+counts every finished attempt that was not a win or a game loss, including valid
+non-game endings and failures that were retried.
+
 ## Cloud runs
 
 The Cloud runs tab shows the report `bh cloud status` prints, from the same
