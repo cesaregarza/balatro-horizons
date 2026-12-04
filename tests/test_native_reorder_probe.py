@@ -9,6 +9,7 @@ it does live. Only a certify run shows what the game itself does with the move.
 import copy
 import hashlib
 import json
+import os
 import stat
 
 import pytest
@@ -40,6 +41,13 @@ INTERNAL = "Mods/synthetic/src/lua/endpoints/rearrange.lua:142: attempt to index
 # The pinned server's number for each error name; any other name gets the internal one's.
 NUMBERS = {"INTERNAL_ERROR": -32000, "BAD_REQUEST": -32001, "INVALID_STATE": -32002,
            "NOT_ALLOWED": -32003}
+# A receipt write that fails is named, with no message text.
+WRITE_FAILED = "REORDER_PROBE_RECEIPT_WRITE_FAILED"
+# The OS error code's prefix with twenty digits, far more than any errno has.
+LONG_OS_CODE = "WINDOWS_BRIDGE_OS_ERROR_" + "1234567890" * 2
+# Synthetic unknown values inside two expected forms.
+LONG_INDEX = "1234567890" * 3
+UNKNOWN_STATE = "ZQ_SYNTHETIC_STATE"
 
 
 class Bridge:
@@ -47,7 +55,8 @@ class Bridge:
     the engine's error reply, or reorders the state, unless the game does not make the move,
     and may then fail in the bridge all the same; an inspect after it may fail too. The
     status call answers from the request ledger, or fails. Like the Linux bridge it adds the
-    token, but into the very params it is handed, so only a copy keeps the token out."""
+    token, but into the very params it is handed, so only a copy keeps the token out. It
+    keeps the error the classifier raised, so a test can ask for that very object."""
 
     calibration = True
 
@@ -55,7 +64,7 @@ class Bridge:
                  inspect_failure=None):
         self.raw, self.error, self.failure, self.status = raw, error, failure, status
         self.applies, self.inspect_failure = applies, inspect_failure
-        self.calls, self.after_move = [], False
+        self.calls, self.after_move, self.raised = [], False, None
 
     def rpc(self, method, params=None, request_id=None):
         self.calls.append((method, request_id))
@@ -65,7 +74,11 @@ class Bridge:
         elif method == "rearrange":
             params["_bh_token"] = TOKEN
             if self.error is not None:
-                raise_rpc_error(self.error)
+                try:
+                    raise_rpc_error(self.error)
+                except Exception as error:
+                    self.raised = error
+                    raise
             if self.applies:
                 jokers = self.raw["jokers"]
                 jokers["cards"] = [jokers["cards"][position] for position in params["jokers"]]
@@ -82,6 +95,25 @@ class Bridge:
 
     def verify_identity(self, state):
         """Only the real bridges check the process's identity."""
+
+
+class FailingRename:
+    """The probe module's os, whose rename into place fails on one receipt write, counted
+    from the write before the request, as a full or failing disk would fail it. Every other
+    call goes to the real os."""
+
+    def __init__(self, failing):
+        self.failing, self.renames, self.failure = failing, 0, None
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+    def replace(self, source, target):
+        self.renames += 1
+        if self.renames == self.failing:
+            self.failure = OSError("Zq9 synthetic rename failure")
+            raise self.failure
+        return os.replace(source, target)
 
 
 def game_state(phase):
@@ -152,6 +184,22 @@ def digested(field, value):
 def unknown(code):
     """The reply to a call that failed without a name, which leaves its outcome unknown."""
     return {"status": "unknown", "code": code, "name": None, "message": None}
+
+
+def fail_write(monkeypatch, failing):
+    renames = FailingRename(failing)
+    monkeypatch.setattr(reorder_probe, "os", renames)
+    return renames
+
+
+def outcome(call, *args, **keywords):
+    """What the call raised, caught broadly so that a test asserts on the object and its
+    type, or None."""
+    try:
+        call(*args, **keywords)
+    except Exception as error:
+        return error
+    return None
 
 
 def moved(phase, positions, request_id, **answer):
@@ -282,28 +330,133 @@ def test_any_other_failure_of_the_call_is_unknown_and_keeps_nothing_more(episode
     assert OPAQUE not in text_in(folder)
 
 
+def test_a_rejection_whose_reply_cannot_be_written_escapes_as_itself_with_a_note(
+        episode, tmp_path, monkeypatch):
+    bridge = Bridge(game_state("BLIND_SELECT"),
+                    error=reply_error("Can only rearrange one type at a time", "BAD_REQUEST"))
+    probe, folder = probe_on(bridge, episode, tmp_path)
+    renames = fail_write(monkeypatch, 2)
+    error = outcome(probe.move_negative_joker, "BLIND_SELECT", [], front=True)
+    assert error is bridge.raised and type(error) is NativeRejected
+    # The note names the failed write by its error's class alone, with no message text.
+    assert getattr(error, "__notes__", None) == [f"{WRITE_FAILED}: OSError"]
+    assert renames.failure is not None
+    (request_id,) = sent(bridge)
+    assert [path.suffix for path in folder.iterdir()] == [".json"]
+    assert receipt_in(folder)["probes"] == [moved("BLIND_SELECT", FRONT, request_id)]
+
+
+def test_an_accepted_reply_that_cannot_be_written_fails_by_name_before_the_game_settles(
+        episode, tmp_path, monkeypatch):
+    bridge = Bridge(game_state("BLIND_SELECT"))
+    probe, folder = probe_on(bridge, episode, tmp_path)
+    renames = fail_write(monkeypatch, 2)
+    error = outcome(probe.move_negative_joker, "BLIND_SELECT", [], front=True)
+    assert type(error) is AssertionError and error.args == (WRITE_FAILED,)
+    assert error.__cause__ is renames.failure
+    # The rearrange is the last call: no status call and no settling inspect.
+    assert bridge.calls[-1][0] == "rearrange"
+    (request_id,) = sent(bridge)
+    assert [path.suffix for path in folder.iterdir()] == [".json"]
+    assert receipt_in(folder)["probes"] == [moved("BLIND_SELECT", FRONT, request_id)]
+
+
+def test_a_request_that_cannot_be_written_first_is_never_sent(episode, tmp_path, monkeypatch):
+    bridge = Bridge(game_state("BLIND_SELECT"))
+    probe, folder = probe_on(bridge, episode, tmp_path)
+    renames = fail_write(monkeypatch, 1)
+    error = outcome(probe.move_negative_joker, "BLIND_SELECT", [], front=True)
+    assert type(error) is AssertionError and error.args == (WRITE_FAILED,)
+    assert error.__cause__ is renames.failure
+    assert sent(bridge) == [] and list(folder.glob("*")) == []
+
+
+def test_a_status_word_that_cannot_be_written_fails_by_name(episode, tmp_path, monkeypatch):
+    committed = {"status": "committed", "response": {"state": OPAQUE}, "intent": OPAQUE}
+    bridge = Bridge(game_state("BLIND_SELECT"), failure=NativeFailure("RPC_TRANSPORT_UNKNOWN"),
+                    status=committed)
+    probe, folder = probe_on(bridge, episode, tmp_path)
+    renames = fail_write(monkeypatch, 3)
+    error = outcome(probe.move_negative_joker, "BLIND_SELECT", [], front=True)
+    assert type(error) is AssertionError and error.args == (WRITE_FAILED,)
+    assert error.__cause__ is renames.failure
+    (request_id,) = sent(bridge)
+    assert receipt_in(folder)["probes"] == [moved(
+        "BLIND_SELECT", FRONT, request_id, reply=unknown("RPC_TRANSPORT_UNKNOWN"))]
+
+
+def test_an_observation_that_cannot_be_written_fails_by_name(episode, tmp_path, monkeypatch):
+    bridge = Bridge(game_state("BLIND_SELECT"))
+    (probe, folder), checks = probe_on(bridge, episode, tmp_path), []
+    renames = fail_write(monkeypatch, 3)
+    error = outcome(probe.move_negative_joker, "BLIND_SELECT", checks, front=True)
+    assert type(error) is AssertionError and error.args == (WRITE_FAILED,)
+    assert error.__cause__ is renames.failure
+    (request_id,) = sent(bridge)
+    assert receipt_in(folder)["probes"] == [
+        moved("BLIND_SELECT", FRONT, request_id, reply=ACCEPTED)]
+    assert checks == []
+
+
+def test_a_reply_that_cannot_be_written_rides_on_the_next_write_that_can(
+        episode, tmp_path, monkeypatch):
+    committed = {"status": "committed", "response": {"state": OPAQUE}, "intent": OPAQUE}
+    bridge = Bridge(game_state("BLIND_SELECT"), failure=NativeFailure("RPC_TRANSPORT_UNKNOWN"),
+                    status=committed)
+    (probe, folder), checks = probe_on(bridge, episode, tmp_path), []
+    fail_write(monkeypatch, 2)
+    assert outcome(probe.move_negative_joker, "BLIND_SELECT", checks, front=True) is None
+    (request_id,) = sent(bridge)
+    assert receipt_in(folder)["probes"] == [moved(
+        "BLIND_SELECT", FRONT, request_id, reply=unknown("RPC_TRANSPORT_UNKNOWN"),
+        request_status="committed", observed={"order_before": KEYS, "order_after": FRONTED})]
+    assert checks == ["BLIND_SELECT:negative_joker"]
+
+
+@pytest.mark.parametrize(("message", "name", "code"), [
+    ("Must provide exactly one of: hand, jokers, or consumables", "BAD_REQUEST",
+     "NATIVE_ACTION_REJECTED"),
+    ("Can only rearrange one type at a time", "BAD_REQUEST", "NATIVE_ACTION_REJECTED"),
+    ("No jokers available to rearrange", "NOT_ALLOWED", "NATIVE_ACTION_REJECTED"),
+    ("Arguments must be a table", "BAD_REQUEST", "NATIVE_ACTION_REJECTED"),
+    ("Field 'jokers' must be an array", "BAD_REQUEST", "NATIVE_ACTION_REJECTED"),
+    ("Validation failed", "BAD_REQUEST", "NATIVE_ACTION_REJECTED"),
+    ("Unknown method: rearrange", "BAD_REQUEST", "NATIVE_ACTION_REJECTED"),
+    # The project's dispatcher sends its code as the message.
+    ("NOT_READY", "INFRASTRUCTURE", "NOT_READY"),
+])
+def test_an_engine_error_with_a_fixed_message_or_a_kept_code_is_kept_as_it_is(
+        episode, tmp_path, message, name, code):
+    bridge = Bridge(game_state("BLIND_SELECT"), error=reply_error(message, name))
+    (probe, folder), checks = probe_on(bridge, episode, tmp_path), []
+    with pytest.raises((NativeRejected, NativeFailure)) as raised:
+        probe.move_negative_joker("BLIND_SELECT", checks, front=True)
+    assert (raised.value.code, raised.value.name) == (code, name)
+    status = "rejected" if isinstance(raised.value, NativeRejected) else "failed"
+    (request_id,) = sent(bridge)
+    assert receipt_in(folder)["probes"] == [moved("BLIND_SELECT", FRONT, request_id, reply={
+        "status": status, "code": code, "name": name, "message": message})]
+    assert checks == []
+
+
 @pytest.mark.parametrize(("message", "name"), [
-    ("Index out of range for jokers: 6", "BAD_REQUEST"),
-    ("Duplicate index in jokers: -2", "BAD_REQUEST"),
     ("Must provide exactly 5 indices for jokers", "BAD_REQUEST"),
+    ("Index out of range for jokers: 6", "BAD_REQUEST"),
+    ("Duplicate index in jokers: 2", "BAD_REQUEST"),
     ("Method 'rearrange' requires one of these states: "
      "BLIND_SELECT, SHOP, SMODS_BOOSTER_OPENED", "INVALID_STATE"),
     ("Field 'jokers' array item at index 2 must be of type integer", "BAD_REQUEST"),
-    ("Validation failed", "BAD_REQUEST"),
-    ("Unknown method: rearrange", "BAD_REQUEST"),
 ])
-def test_an_engine_rejection_in_a_known_form_is_kept_as_it_is(
+def test_an_engine_rejection_with_a_value_filled_in_is_kept_only_as_its_digest(
         episode, tmp_path, message, name):
     bridge = Bridge(game_state("BLIND_SELECT"), error=reply_error(message, name))
-    (probe, folder), checks = probe_on(bridge, episode, tmp_path), []
-    with pytest.raises(NativeRejected) as raised:
-        probe.move_negative_joker("BLIND_SELECT", checks, front=True)
-    assert (raised.value.code, raised.value.name) == ("NATIVE_ACTION_REJECTED", name)
+    probe, folder = probe_on(bridge, episode, tmp_path)
+    with pytest.raises(NativeRejected):
+        probe.move_negative_joker("BLIND_SELECT", [], front=True)
     (request_id,) = sent(bridge)
     assert receipt_in(folder)["probes"] == [moved("BLIND_SELECT", FRONT, request_id, reply={
         "status": "rejected", "code": "NATIVE_ACTION_REJECTED", "name": name,
-        "message": message})]
-    assert checks == []
+        **digested("message", message)})]
 
 
 @pytest.mark.parametrize(("code", "kept"), [
@@ -313,6 +466,8 @@ def test_an_engine_rejection_in_a_known_form_is_kept_as_it_is(
     ("WINDOWS_SESSION_EXPIRED", True),
     # A near miss: the errno form matches only whole.
     ("WINDOWS_BRIDGE_OS_ERROR_5X", False),
+    # Six digits, more than any errno has.
+    ("WINDOWS_BRIDGE_OS_ERROR_123456", False),
 ])
 def test_a_bridge_code_is_kept_whole_and_the_failed_status_call_escapes(
         episode, tmp_path, code, kept):
@@ -338,12 +493,16 @@ def test_a_bridge_code_is_kept_whole_and_the_failed_status_call_escapes(
     (OPAQUE_CODE, "INTERNAL_ERROR", {"status": "failed", **digested("code", OPAQUE_CODE),
                                      "name": "INTERNAL_ERROR",
                                      **digested("message", OPAQUE_CODE)}),
-    # A name on no list, with a message in a known form.
-    ("Index out of range for jokers: 6", OPAQUE_CODE, {
+    # A name on no list, with a fixed message.
+    ("No jokers available to rearrange", OPAQUE_CODE, {
         "status": "failed", "code": "RPC_ENDPOINT_FAILURE", **digested("name", OPAQUE_CODE),
-        "message": "Index out of range for jokers: 6"}),
+        "message": "No jokers available to rearrange"}),
     (INTERNAL, "INTERNAL_ERROR", {"status": "failed", "code": "RPC_ENDPOINT_FAILURE",
                                   "name": "INTERNAL_ERROR", **digested("message", INTERNAL)}),
+    # The OS error code's prefix with too many digits, which the classifier takes as the code.
+    (LONG_OS_CODE, "INTERNAL_ERROR", {"status": "failed", **digested("code", LONG_OS_CODE),
+                                      "name": "INTERNAL_ERROR",
+                                      **digested("message", LONG_OS_CODE)}),
 ])
 def test_an_engine_value_on_no_list_is_kept_only_as_its_digest(
         episode, tmp_path, message, name, reply):
@@ -355,7 +514,7 @@ def test_an_engine_value_on_no_list_is_kept_only_as_its_digest(
     assert receipt_in(folder)["probes"] == [
         moved("BLIND_SELECT", FRONT, request_id, reply=reply)]
     text = text_in(folder)
-    assert OPAQUE not in text and OPAQUE_CODE not in text and INTERNAL not in text
+    assert all(value not in text for value in (OPAQUE, OPAQUE_CODE, INTERNAL, LONG_OS_CODE))
 
 
 def test_a_joker_key_outside_the_fixture_is_kept_only_as_its_digest(episode, tmp_path):
@@ -374,19 +533,26 @@ def test_a_joker_key_outside_the_fixture_is_kept_only_as_its_digest(episode, tmp
     assert checks == ["BLIND_SELECT:negative_joker"]
 
 
-@pytest.mark.parametrize("error", [
-    None,
-    reply_error(INTERNAL, "INTERNAL_ERROR"),
-    reply_error("Z:\\runtime\\Mods\\synthetic\\rearrange.lua:142: attempt to index a nil value",
-                "INTERNAL_ERROR"),
+WINDOWS_TEXT = "Z:\\runtime\\Mods\\synthetic\\rearrange.lua:142: attempt to index a nil value"
+
+
+@pytest.mark.parametrize(("error", "hidden"), [
+    (None, None),
+    (reply_error(INTERNAL, "INTERNAL_ERROR"), INTERNAL),
+    (reply_error(WINDOWS_TEXT, "INTERNAL_ERROR"), WINDOWS_TEXT),
+    # A synthetic unknown value inside an expected form.
+    (reply_error(f"Index out of range for jokers: {LONG_INDEX}", "BAD_REQUEST"), LONG_INDEX),
+    (reply_error(f"Method 'rearrange' requires one of these states: {UNKNOWN_STATE}",
+                 "INVALID_STATE"), UNKNOWN_STATE),
 ])
-def test_the_receipt_is_owner_only_and_holds_no_token_or_path(episode, tmp_path, error):
+def test_the_receipt_is_owner_only_and_holds_no_token_path_or_unknown_value(
+        episode, tmp_path, error, hidden):
     bridge = Bridge(game_state("BLIND_SELECT"), error=error)
     probe, folder = probe_on(bridge, episode, tmp_path)
     if error is None:
         probe.move_negative_joker("BLIND_SELECT", [], front=True)
     else:
-        with pytest.raises(NativeFailure):
+        with pytest.raises((NativeRejected, NativeFailure)):
             probe.move_negative_joker("BLIND_SELECT", [], front=True)
     (path,) = folder.iterdir()
     text = path.read_text()
@@ -394,6 +560,7 @@ def test_the_receipt_is_owner_only_and_holds_no_token_or_path(episode, tmp_path,
     assert "_bh_token" not in text and TOKEN not in text
     # No path of any kind: the handler is a digest, and so is a message on no list.
     assert "/" not in text and "\\" not in text
+    assert hidden is None or hidden not in text
 
 
 def five_jokers(raw):
