@@ -50,6 +50,7 @@ export default function App() {
   priorExposure.current = priorSeedExposure;
   const workbenchReady = useRef(false);
   const viewOnlyReady = useRef(false);
+  const tabRow = useRef<HTMLElement>(null);
 
   async function run(task: () => Promise<void>) {
     setBusy(true); setError("");
@@ -180,6 +181,21 @@ export default function App() {
     };
   }, []);
   useEffect(() => { if (watched && watched !== episodes) setWatched(null); }, [watched, episodes]);
+  // On a phone the tabs form one row that scrolls sideways. When the active tab changes, scroll that
+  // row by the fewest whole pixels that bring the tab fully into view, or its start if it is wider
+  // than the row. Set scrollLeft only: scrollIntoView also scrolls the page, undoing the vertical
+  // position restoreScroll puts back. On a wide screen the tabs are a column that doesn't scroll.
+  useEffect(() => {
+    const row = tabRow.current;
+    const active = row?.querySelector<HTMLElement>("button.active");
+    if (!row || !active) return;
+    const left = row.getBoundingClientRect().left + row.clientLeft;
+    const bounds = active.getBoundingClientRect();
+    const shift = bounds.left < left || bounds.width > row.clientWidth
+      ? Math.floor(bounds.left - left)
+      : Math.max(0, Math.ceil(bounds.right - (left + row.clientWidth)));
+    if (shift) row.scrollLeft += shift;
+  }, [tab]);
   usePolling(watch, 2000, () => operatorStatus((watched ?? []).map((row) => row.episode_id)), setStatus, (caught) => setError(String(caught)));
   usePolling(tab === "human", 1000, humanStatus, setHuman, (caught) => setError(String(caught)));
 
@@ -189,7 +205,7 @@ export default function App() {
   const reviewSelected = Boolean(review && currentRoute.current.episodeId === review.view.episode_id);
   const nav: [DashboardTab, string][] = [["runs", "Runs"], ["explore", "Decision explorer"], ["batches", "Batches & reports"], ...(viewOnly ? [] : [["models", "Models & budgets"]] as [DashboardTab, string][]), ["cloud", "Cloud runs"], ...(workbench ? [["review", "Horizon review"], ["human", "Human control"]] as [DashboardTab, string][] : [])];
   return <div className="shell">
-    <aside><div className="brand"><span className="mark">♠</span><div><strong>BALATRO</strong><span>HORIZONS</span></div></div><p className="sidebar-label">{workbench ? "YOUR WORKBENCH" : "DASHBOARD"}</p><nav>{nav.map(([id, label]) => <button key={id} className={tab === id ? "active" : ""} onClick={() => selectTab(id)}>{label}</button>)}</nav><div className="sidebar-bottom"><span className="dot" /> LOCAL WORKSPACE<p>Native decisions.<br />Inspectable continuations.</p><small>Public run evidence</small></div></aside>
+    <aside><div className="brand"><span className="mark">♠</span><div><strong>BALATRO</strong><span>HORIZONS</span></div></div><p className="sidebar-label">{workbench ? "YOUR WORKBENCH" : "DASHBOARD"}</p><nav ref={tabRow}>{nav.map(([id, label]) => <button key={id} className={tab === id ? "active" : ""} onClick={() => selectTab(id)}>{label}</button>)}</nav><div className="sidebar-bottom"><span className="dot" /> LOCAL WORKSPACE<p>Native decisions.<br />Inspectable continuations.</p><small>Public run evidence</small></div></aside>
     <main><header><span>{tab === "review" ? "EXPERT ANALYSIS" : "RUN WORKBENCH"}</span><div className="header-right">{viewOnly && <span className="badge">View only</span>}<span className="badge">{!watch ? "Worker status hidden" : !status ? "Checking worker…" : status.running ? "Worker running" : "Worker idle"}</span><button title="Shows model identity and progress; records operator exposure" onClick={() => setWatch(!watch)}>{watch ? "Hide worker status" : "Show worker status"}</button>{watch && status?.active_episode && <button onClick={() => openRun(status.active_episode, true)}>Open active run</button>}{!viewOnly && <button disabled={busy} title="Stopping while idle is harmless; it records no exposure" onClick={() => run(async () => { await stopRun(); setNotice("Stop requested. Any in-flight action will be recorded."); })}>Stop worker</button>}<button onClick={() => run(refresh)}>Refresh</button></div></header>
       {error && <div role="alert" className="error">{error}</div>}{notice && <div className="notice"><span role="status">{notice}</span><button className="dismiss-notice" aria-label="Dismiss notification" onClick={() => setNotice("")}>×</button></div>}
       {opening && <p role="status">Opening the recorded run…</p>}
