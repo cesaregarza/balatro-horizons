@@ -259,6 +259,27 @@ def test_a_failed_battery_packs_its_evidence_before_its_final_status(machine, la
     assert status["evidence_archive"]["sha256"] == hashlib.sha256(archive.read_bytes()).hexdigest()
 
 
+def test_a_failed_collection_brings_back_its_reorder_probe_receipt(machine, layout):
+    receipt = f"reports/verification/native-reorder-probe-{'5e' * 16}.json"
+    watch = machine.watch
+
+    def with_a_receipt(argv, **arguments):
+        # The reorder episode writes its receipt owner-only before a rejection fails it.
+        if argv[-1] == "collect":
+            path = Path(arguments["cwd"]) / receipt
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('{"probes":[]}\n')
+            path.chmod(0o600)
+        return watch(argv, **arguments)
+
+    machine.watch = with_a_receipt
+    machine.battery_exits = {"collect": 1}
+    code, status, runner = certified(machine, layout)
+    assert (code, status["reason"]) == (1, "bh evidence collect exit 1")
+    assert receipt in runner.certify.evidence_files()
+    assert receipt in [member.name for member in archived(layout)]
+
+
 def test_no_evidence_is_packed_before_the_battery_begins(machine, layout):
     machine.exits = {"bh": 1}
     code, status, _ = certified(machine, layout)
