@@ -254,18 +254,21 @@ test("batch report describes every non-game outcome the harness records", async 
   }
 });
 
-test("batch report notes a code it has no description for, never leaving it blank", async ({ page }) => {
-  const unknown = "NOT_A_REAL_CODE";
-  await showReport(page, { [modelKey]: {
-    planned: 5, valid: 4, wins: 2, game_losses: 2, unresolved: 1,
-    non_game_endings: {}, non_game_attempts: { [unknown]: 1 },
-    missing_outcome_bounds: [0.4, 0.6], all_attempt_cost_usd: 0.25,
-  } });
-  const key = await outcomeKey(page);
-  const codes = ["AGENT_PROTOCOL_FAILURE", "BUDGET_EXHAUSTED", "INFRASTRUCTURE_FAILURE", unknown];
-  await expect(key.locator("dt")).toHaveText(codes);
-  await expect(key.locator("dd")).toHaveCount(codes.length);
-  const note = key.locator("dd").nth(codes.indexOf(unknown));
-  await expect(note).toBeVisible();
-  await expect(note).toContainText(/no description/i);
-});
+// A name every object inherits is an unknown code too: a lookup that finds it shows a function or breaks the report.
+for (const unknown of ["NOT_A_REAL_CODE", "constructor", "__proto__"]) {
+  test(`batch report notes a code it has no description for, never leaving it blank: ${unknown}`, async ({ page }) => {
+    // The computed key makes __proto__ an own key, which the served JSON keeps; a plain __proto__ key would set the prototype.
+    await showReport(page, { [modelKey]: {
+      planned: 5, valid: 4, wins: 2, game_losses: 2, unresolved: 1,
+      non_game_endings: {}, non_game_attempts: { [unknown]: 1 },
+      missing_outcome_bounds: [0.4, 0.6], all_attempt_cost_usd: 0.25,
+    } });
+    const key = await outcomeKey(page);
+    const codes = ["AGENT_PROTOCOL_FAILURE", "BUDGET_EXHAUSTED", "INFRASTRUCTURE_FAILURE", unknown].sort();
+    await expect(key.locator("dt")).toHaveText(codes);
+    await expect(key.locator("dd")).toHaveCount(codes.length);
+    const note = key.locator("dd").nth(codes.indexOf(unknown));
+    await expect(note).toBeVisible();
+    await expect(note).toContainText(/no description/i);
+  });
+}
