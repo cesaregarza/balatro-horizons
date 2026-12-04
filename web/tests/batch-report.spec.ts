@@ -32,16 +32,37 @@ async function showReport(page: Page, others = {}) {
   return page.getByRole("table");
 }
 
-// Reveal a report with a second agent beside heuristic: the long model key, with a cost whose fourth decimal shows.
+// A second agent beside heuristic: the long model key, with a cost whose fourth decimal shows.
+const wideAgents = { [modelKey]: {
+  planned: 5, valid: 5, wins: 2, game_losses: 1, unresolved: 0,
+  non_game_endings: { BUDGET_EXHAUSTED: 1, AGENT_PROTOCOL_FAILURE: 1 },
+  non_game_attempts: { BUDGET_EXHAUSTED: 1, AGENT_PROTOCOL_FAILURE: 1, INFRASTRUCTURE_FAILURE: 1 },
+  missing_outcome_bounds: [0.4, 0.4], all_attempt_cost_usd: 1.2346,
+} };
+
+// Heuristic's row, replacing the default one, and the long model key's, each with codes in both code columns. The model
+// key's one per-valid-slot code carries both parentheses, so that column is wider than in the wide report, and at
+// 1280 px the table needs more width than its wrapper has.
+const populatedAgents = {
+  heuristic: {
+    planned: 5, valid: 4, wins: 1, game_losses: 1, unresolved: 1,
+    non_game_endings: { BUDGET_EXHAUSTED: 1, AGENT_ABORT: 1 },
+    non_game_attempts: { OPERATOR_ABORT: 1, BUDGET_EXHAUSTED: 1, INFRASTRUCTURE_FAILURE: 2, AGENT_ABORT: 1 },
+    missing_outcome_bounds: [0.2, 0.4], all_attempt_cost_usd: 0,
+  },
+  [modelKey]: {
+    planned: 5, valid: 4, wins: 2, game_losses: 1, unresolved: 1,
+    non_game_endings: { AGENT_PROTOCOL_FAILURE: 1 },
+    non_game_attempts: { INVALID_EVALUATION: 1, AGENT_PROTOCOL_FAILURE: 1, CAMPAIGN_INTERRUPTED: 1 },
+    missing_outcome_bounds: [0.2, 0.4], all_attempt_cost_usd: 1.2346,
+  },
+};
+
+// Reveal a report with the long model key beside heuristic, by default with the wide report's agents.
 // Each element is checked before it is used, so a missing one fails on a matcher rather than at the test timeout.
-async function showWideReport(page: Page) {
+async function showWideReport(page: Page, agents: object = wideAgents) {
   expect(modelKey).toHaveLength(32);
-  await serveReport(page, { [modelKey]: {
-    planned: 5, valid: 5, wins: 2, game_losses: 1, unresolved: 0,
-    non_game_endings: { BUDGET_EXHAUSTED: 1, AGENT_PROTOCOL_FAILURE: 1 },
-    non_game_attempts: { BUDGET_EXHAUSTED: 1, AGENT_PROTOCOL_FAILURE: 1, INFRASTRUCTURE_FAILURE: 1 },
-    missing_outcome_bounds: [0.4, 0.4], all_attempt_cost_usd: 1.2346,
-  } });
+  await serveReport(page, agents);
   for (const name of ["Batches & reports", "Reveal report"]) {
     const button = page.getByRole("button", { name, exact: true });
     await expect(button).toBeVisible();
@@ -220,19 +241,24 @@ test("batch report explains how slots and attempts are counted", async ({ page }
   await expect(explanation).not.toContainText("leave the slot unresolved");
 });
 
-test("batch report shows the whole cost and its header at rest at 1280 px with a long agent key", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 1000 });
-  const table = await showWideReport(page);
-  const wrapper = table.locator("..");
-  const heading = table.getByRole("columnheader", { name: "All-attempt cost", exact: true });
-  const cost = rowCells(table.getByRole("row").filter({ hasText: modelKey })).last();
-  for (const element of [wrapper, heading, cost]) await expect(element).toBeVisible();
-  await expect(cost).toHaveText("$1.2346");
-  const visible = await scrollWrapper(wrapper, 0);
-  const widths = `scrollWidth ${visible.scrollWidth}, clientWidth ${visible.clientWidth}`;
-  expectInView(await textEdges(cost, { lastCharacter: true }), visible, `the cost's last digit is in view at rest (${widths})`);
-  expectInView(await textEdges(heading), visible, `the cost header is in view at rest (${widths})`);
-});
+for (const [state, agents] of [
+  ["with a long agent key", wideAgents],
+  ["with a long agent key and a wider code column", populatedAgents],
+] as const) {
+  test(`batch report shows the whole cost and its header at rest at 1280 px ${state}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    const table = await showWideReport(page, agents);
+    const wrapper = table.locator("..");
+    const heading = table.getByRole("columnheader", { name: "All-attempt cost", exact: true });
+    const cost = rowCells(table.getByRole("row").filter({ hasText: modelKey })).last();
+    for (const element of [wrapper, heading, cost]) await expect(element).toBeVisible();
+    await expect(cost).toHaveText("$1.2346");
+    const visible = await scrollWrapper(wrapper, 0);
+    const widths = `scrollWidth ${visible.scrollWidth}, clientWidth ${visible.clientWidth}`;
+    expectInView(await textEdges(cost, { lastCharacter: true }), visible, `the cost's last digit is in view at rest (${widths})`);
+    expectInView(await textEdges(heading), visible, `the cost header is in view at rest (${widths})`);
+  });
+}
 
 test("batch report keeps each agent in view beside its values at 430 px", async ({ page }) => {
   await page.setViewportSize({ width: 430, height: 932 });
