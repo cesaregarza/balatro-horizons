@@ -62,10 +62,11 @@ def batch_run(request: Request, batch_id: str, data: BatchRun):
 @router.get("/api/batches/{batch_id}/report", dependencies=[Depends(require_operator)])
 def report(request: Request, batch_id: str):
     state = request.app.state
-    for row in state.store.list_episodes():
-        if row["manifest"].get("batch_id") == batch_id:
-            state.review.expose(row["episode_id"], "batch_report", outcome_seen=True, model_identity_seen=True)
-    return report_batch(state.store, identifier(batch_id), state.output_root / "reports/generated" / batch_id)
+    batch_id = identifier(batch_id)
+    indexed = [row["episode_id"] for row in state.store.list_episodes()
+               if row["manifest"].get("batch_id") == batch_id]
+    output = state.output_root / "reports/generated" / batch_id
+    return report_batch(state.store, batch_id, output, indexed_episode_ids=indexed)
 
 
 @actions.post("/api/batches/{batch_id}/export", dependencies=[Depends(require_operator)])

@@ -1,10 +1,14 @@
 import csv
 import json
+import sqlite3
 import uuid
 
 import pytest
+from fastapi.testclient import TestClient
 from test_boundary import project
 
+from balatro_horizons.api import create_app
+from balatro_horizons.cli import main
 from balatro_horizons.config import Limits, ModelConfig
 from balatro_horizons.evaluation.batches import cluster_interval, plan_batch, summarize
 from balatro_horizons.evaluation.reports import report_batch, scan
@@ -207,6 +211,89 @@ def test_report_csv_counts_non_game_terminals_from_all_attempts(store, tmp_path,
     assert (row.get("valid"), row.get("non_game_endings"), row.get("non_game_attempts")) == (
         "0", "0", "1",
     )
+
+
+REPORT_EXPOSURE = {"kind": "batch_report", "outcome_seen": True, "model_identity_seen": True}
+
+
+def three_journal_batch(store, config):
+    """Plan two slots and record three readable journals that name the batch: a planned attempt
+    the index lists, an indexed episode in a slot the plan lacks, and a planned attempt the index
+    leaves out. Return the batch ID and each episode's last event index, in that order."""
+    plan = plan_batch(store, config, {"seeds": ["S0", "S1"]}, ["heuristic"], replicates=1)
+    first, second = plan["slots"]
+    unplanned = {**first, "slot_id": uuid.uuid4().hex}
+    last_event = {}
+    for slot, notes in ((first, 1), (unplanned, 2), (second, 3)):
+        eid = store.create({**slot, "batch_id": plan["batch_id"], "evidence_kind": "SYNTHETIC_TEST",
+                            "evaluation_eligible": True, "config": config.public()})
+        for note in range(notes):
+            store.append(eid, "run_note", {"note": note})
+        store.finish(eid, {"outcome": "WIN", "cost_usd": 0})
+        last_event[eid] = notes  # The terminal event follows the notes.
+    # The last episode stays on disk but leaves the index.
+    with sqlite3.connect(store.db) as db:
+        db.execute("DELETE FROM episodes WHERE id = ?", (eid,))
+    return plan["batch_id"], last_event
+
+
+def report_exposure(store, eid):
+    """The episode's exposure rows, keeping the fields a report view records."""
+    rows = ReviewService(store).exposure(eid)["records"]
+    return [{key: row.get(key) for key in (*REPORT_EXPOSURE, "max_event_seen")} for row in rows]
+
+
+def report_app(store, config, tmp_path):
+    app = create_app(store.root, config)
+    app.state.output_root = tmp_path  # Generated reports go under the test's directory.
+    return app
+
+
+def view_report(client, bid):
+    token = client.get("/api/bootstrap").json()["operator_token"]
+    return client.get(f"/api/batches/{bid}/report", headers={"X-BH-Operator": token})
+
+
+def test_each_report_view_records_one_exposure_per_batch_episode(store, config, tmp_path):
+    bid, last_event = three_journal_batch(store, config)
+    indexed, _, unindexed = last_event
+    with TestClient(report_app(store, config, tmp_path)) as client:
+        for views in (1, 2):
+            response = view_report(client, bid)
+            assert response.status_code == 200
+            agent = response.json()["agents"]["heuristic"]
+            assert agent["attempts"] == 2
+            assert {slot["episode_id"] for slot in agent["selected_slots"]} == {indexed, unindexed}
+            assert {eid: report_exposure(store, eid) for eid in last_event} == {
+                eid: [{**REPORT_EXPOSURE, "max_event_seen": last}] * views
+                for eid, last in last_event.items()
+            }
+
+
+def test_cli_report_records_exposure_for_plan_attempts_only(store, config, tmp_path, capsys):
+    bid, last_event = three_journal_batch(store, config)
+    indexed, unplanned, unindexed = last_event
+    argv = ["--data-dir", str(store.root), "report", "--batch-id", bid, "--output", str(tmp_path)]
+    assert main(argv) == 0
+    assert json.loads(capsys.readouterr().out)["agents"]["heuristic"]["attempts"] == 2
+    assert {eid: report_exposure(store, eid) for eid in last_event} == {
+        indexed: [{**REPORT_EXPOSURE, "max_event_seen": 1}],
+        unplanned: [],
+        unindexed: [{**REPORT_EXPOSURE, "max_event_seen": 3}],
+    }
+
+
+def test_failed_report_view_records_no_exposure(store, config, tmp_path):
+    bid = uuid.uuid4().hex  # This batch has no plan file.
+    listed = [
+        store.create({"batch_id": bid, "slot_id": uuid.uuid4().hex, "agent": "heuristic",
+                      "evidence_kind": "SYNTHETIC_TEST", "evaluation_eligible": True})
+        for _ in range(2)
+    ]
+    with TestClient(report_app(store, config, tmp_path)) as client:
+        response = view_report(client, bid)
+    assert (response.status_code, response.json()) == (404, {"error": "NOT_FOUND"})
+    assert [report_exposure(store, eid) for eid in listed] == [[], []]
 
 
 def test_AT20_bootstrap_uses_seed_clusters():
