@@ -21,7 +21,7 @@ compatibility is untouched.
 | Command | Provider calls | Purpose |
 | --- | --- | --- |
 | `bh cloud status` | none | Ledger, launch gate, budget, the last inventory read and active alerts. Exits 1 while an alert is active. |
-| `bh cloud launch RUN_ID --allow-provider-calls [--access-config FILE]` | yes | Start the controller, re-evaluate existing runs and the owned inventory, run the preflight, launch one run and supervise until every run is torn down. Exits nonzero if any alert is active at the end. |
+| `bh cloud launch RUN_ID --allow-provider-calls [--kind KIND] [--access-config FILE]` | yes | Start the controller, re-evaluate existing runs and the owned inventory, run the preflight, launch one run and supervise until every run is torn down. `KIND` is `play`, the default, or `certify`; see [Certification job](#certification-job). Exits nonzero if any alert is active at the end. |
 | `bh cloud cancel RUN_ID [--allow-provider-calls]` | only with the flag | Without the flag, record the request for the controller. With it, also tear down now. |
 | `bh cloud reconcile --allow-provider-calls` | yes | Tear down expired runs and orphans, look for the Droplets of unresolved creates, and verify each. Safe from a timer while the controller is down. |
 
@@ -68,16 +68,18 @@ unknown field, with `CLOUD_ACCESS_INVALID`.
    controller connects over SSH, pushes the worker program, its driver and its
    pins, pushes the bundle, and starts the worker detached with `systemd-run`, so
    no tick waits on the install. Each later tick reads the worker's status file
-   over SSH.
+   over SSH. A certify run also pushes its harness; see
+   [Certification job](#certification-job).
 5. **Play.** The run stays `provisioning` until the worker reports that play has
    started, or that it has already finished, then moves to `running`. A ready game
-   is not enough.
+   is not enough. A certify run moves once its battery has started.
 6. **Supervise.** Each tick re-reads the ledger, reads the worker's status, and
    tears the run down on the first reason that applies. See
    [Progress and the heartbeat](#progress-and-the-heartbeat).
 7. **Results.** Once a read finds the game finished, or finds that play failed, the
    controller copies the results back, then tears the run down in the same tick.
-   See [The results copy](#the-results-copy).
+   See [The results copy](#the-results-copy). A certify run copies its evidence
+   instead.
 8. **Tear down and settle.** Verified teardown settles the elapsed time against
    the infrastructure budget. The run record keeps the worker's latest report.
 
@@ -90,9 +92,12 @@ The preflight reports every check that fails, in this order:
 | `SIZE_NOT_OFFERED` | The size is unavailable, or not offered in the region. |
 | `PRICE_UNDERSTATED` | The size's hourly price is higher than `hourly_price_usd`, the price the budget reserves at. |
 | `BUNDLE_MISMATCH` | The bundle's file name, size or SHA256 differs from its descriptor. The size is checked first, then the SHA256, read in chunks. |
+| `HARNESS_TREE_DIRTY` | A certify launch only: git reports a change in the controller's checkout, tracked or untracked, so its commit would not name what runs. |
+| `HARNESS_UNAVAILABLE` | A certify launch only: git cannot read the checkout. Once the preflight passes, a harness that cannot be packed or written also refuses with this code, before anything is recorded. |
 
 A provider read that fails or is malformed refuses with `PREFLIGHT_UNVERIFIED`
-alone, since nothing was checked. A run's host key that cannot be made or pinned
+in place of the provider's checks, since none was made; a certify launch's
+checkout is still checked. A run's host key that cannot be made or pinned
 refuses with `HOST_KEY_UNAVAILABLE`, also before anything is recorded.
 
 ### The worker's stages
@@ -209,24 +214,28 @@ a refusal.
 
 | Field | Meaning |
 | --- | --- |
-| `stage` | The current stage, from `packages` to `play`. |
-| `state` | `running` until the worker ends, then `finished` once play ended normally, or `failed`. Only records kept from before play existed carry `ready`. |
+| `stage` | The current stage, from `packages` to `play`, or to `battery` in a certify run. |
+| `state` | `running` until the worker ends, then `finished` once play ended normally or every battery command exited 0, or `failed`. Only records kept from before play existed carry `ready`. |
 | `reason` | A failure's short reason. |
 | `actions` | Committed moves so far. |
+| `beats` | In a certify run, a count raised every 30 seconds while a battery command runs. |
 | `outcome` | Once finished: `game_over`, `won` or `action_cap`. |
 | `started_at`, `finished_at` | When each stage started, and when the worker ended. |
 | `observed` | What the run observed, listed above, including the seed. |
 | `observed.game_unit` | After a failure in the `game`, `ready` or `play` stage only: how the game's unit stood, in one line of closed values and numbers of at most 200 characters. It starts `running=yes`, `no` or `unavailable`. `no` means systemctl reported the unit not active or unknown, and a check that fails any other way reads `unavailable`. A running unit adds `memory.peak` and `memory.current`, then the `oom`, `oom_kill` and `max` counts from `memory.events`, read from the unit's cgroup through its `ControlGroup` property. Otherwise it adds `main=<how>/<status>`, where `<how>` is `exited`, `killed` or `dumped`, and the unit's `result`, such as `exit-code`, `signal`, `oom-kill` or `success`, both from the unit's journal records, since a transient unit is unloaded once it stops. At systemd's default log level the journal records how a main process ended only when it did not end cleanly, so after a clean end `main` reads `unavailable` though the journal was read. Last, `journal_oom=yes` or `no` says whether the journal records an out-of-memory kill for the unit, and either value shows the journal was read. A value that cannot be read or parsed is `unavailable`, and no journal or cgroup text is kept. |
+| `observed.game_units` | After a failure in a certify run's `battery` stage only. The battery's games run in the Linux bridge's own units, `bh-game-<instance>`, one per launch. For each such unit the journal names, in the journal's order, it gives `unit <n>: ` and the line `observed.game_unit` gives, which says how the unit ended and whether the journal records an out-of-memory kill. No instance ID is shown. It covers at most 32 units in 2,000 characters, and reads `none` when the journal names no such unit, or `unavailable` when it cannot be read. |
 | `evidence` | On failure only: the capped log tails. |
+| `evidence_archive` | Once a certify run's worker ends, if its battery began: the packed evidence's `bytes` and `sha256`. |
 
 ### Progress and the heartbeat
 
 Only the controller's clock decides. A time the worker writes never does, so the
 worker's report carries none: it is no news, a committed-move count, a finished
-game with its count, or a named failure. A read that fails or finds nothing is no
-news. The run record keeps the highest count a read has shown, and only a higher
-count restarts the heartbeat grace, from when that read returned. A read that
-succeeds with the same count is not progress.
+game with its count, or a named failure. A certify run's heartbeat count serves
+as its moves; see [The heartbeat](#the-heartbeat). A read that fails or finds
+nothing is no news. The run record keeps the highest count a read has shown, and
+only a higher count restarts the heartbeat grace, from when that read returned. A
+read that succeeds with the same count is not progress.
 
 Each tick of a running run, in order:
 
@@ -287,23 +296,25 @@ down with no copy, and its kept status holds the evidence tails as before.
 
 | Trigger | Teardown reason |
 | --- | --- |
-| A read before the run deadline finds the game finished; the results copy runs first | `succeeded` |
+| A read before the run deadline finds the game, or the battery, finished; the results or evidence copy runs first | `succeeded` |
 | Play not started within `boot_timeout_seconds`, or the Droplet gone during boot | `boot_failed` |
 | Play not started within `boot_timeout_seconds`, and the last SSH attempt met a host key other than the pinned one | `host_key_mismatch` |
 | The active Droplet has no public IPv4 address | `no_public_ipv4` |
-| The worker reports a failed stage, `play` included | `worker_failed:<stage>` |
-| During boot, an SSH call fails, or it times out with time still left before the boot and run deadlines. The step is `probe`, `push_worker`, `push_bundle`, `start` or `status`. A call that times out with no time left is named by the deadline instead: `deadline`, `boot_failed` or `host_key_mismatch`. The bundle push may take all the time left, so it never gets `ssh_timed_out` | `ssh_failed:<step>` or `ssh_timed_out:<step>` |
+| The worker reports a failed stage, `play` or `battery` included | `worker_failed:<stage>` |
+| During boot, an SSH call fails, or it times out with time still left before the boot and run deadlines. The step is `probe`, `push_worker`, `push_bundle`, `push_harness`, `start` or `status`. A call that times out with no time left is named by the deadline instead: `deadline`, `boot_failed` or `host_key_mismatch`. The bundle and harness pushes may take all the time left, so neither gets `ssh_timed_out` | `ssh_failed:<step>` or `ssh_timed_out:<step>` |
 | The worker's status file does not parse, during boot or play | `worker_status_malformed` |
 | The create call is rejected with a 4xx, or an ambiguous create resolves | `create_failed` |
 | The absolute deadline passes | `deadline` |
 | A cancel request | `cancelled` |
-| No higher committed-move count within `heartbeat_grace_seconds`, whether or not the reads succeed | `heartbeat_lost` |
+| No higher committed-move or heartbeat count within `heartbeat_grace_seconds`, whether or not the reads succeed | `heartbeat_lost` |
 | Any error or interrupt in the supervising loop | `controller_error` |
 | A run still provisioning when a controller starts | `restart_while_provisioning` |
 | An owner-tagged Droplet with no live ledger run | `orphan` |
 
 `boot_timeout_seconds` covers everything from the create until play starts,
-including the install. It is 1200 until a live run measures the real time.
+including the install. It is 1200 until a live run measures the real time. In a
+certify run it lasts until the battery starts, so it also covers the `harness` and
+`lock` stages.
 
 On a controller restart, every live run is re-evaluated. A provisioning run,
 including one whose worker is still installing, is torn down, never adopted; one
@@ -318,6 +329,136 @@ At startup, and again just before admitting each launch, the controller reads th
 whole owner-tag inventory, tears down orphans and records unmatched Droplets. If
 that read fails or is malformed, the launch is refused with
 `INVENTORY_UNVERIFIED`, and `status` shows the failed read.
+
+## Certification job
+
+A certify run, `bh cloud launch RUN_ID --kind certify`, runs the evidence battery on
+the Droplet in place of a scripted game: `bh evidence collect`, `certify` and
+`publish`, as [the evidence guide](evidence.md#linux) describes them on Linux. It
+certifies this checkout's commit with the pushed bundle, under Proton, and brings the
+certificate home. The run record keeps the kind, and a record without one reads as
+`play`. Everything else, from the launch gate to verified teardown, is the same for
+both kinds.
+
+**The job has not run live yet.** It is tested offline only, and no offline fake can
+play the battery's games, so its first live run is its end-to-end check. For
+`uv sync`, that run needs the Droplet to reach the package index and the host uv
+downloads Python from. If it cannot, `harness` fails with a named reason and the run
+tears down.
+
+### The harness and the stages
+
+At launch the controller packs its checkout's HEAD with `git archive`: the commit's
+whole tree, which has what `uv sync` and the battery need. The preflight refuses a
+checkout with any change, so the commit names exactly what runs. The archive is kept
+owner-only in `cloud/harness/`, named after the run. The run records the commit, the
+archive's size and SHA256, and the native fingerprint of the source files inside it,
+read from the archive itself. The install pushes the worker's certify stages,
+`certify.py`, beside its other files, and the archive after the bundle. The start
+passes the kind and the archive's size and SHA256.
+
+The worker's stages are `packages`, `dependencies`, `bundle`, `harness`, `user`,
+`display`, `lock` and `battery`. `dependencies` also downloads uv, pinned in
+`pins.toml` by version, URL, size and SHA256, and checks it with the other downloads
+before any is installed. The stages a play run shares are otherwise unchanged.
+
+- `harness`: check the archive's size and SHA256, unpack it root-only under the
+  worker's directory, then run `uv sync --frozen --no-dev` there, within 15 minutes.
+  That installs the Python version the archive names and its locked dependencies.
+  The package runs from there, so its root and both fingerprints read the archive's
+  files. A failure is named by its program, such as `uv exit 2`.
+- `lock`: write `private/machine.yaml` with the platform `linux`, the game's
+  directory as the runtime and the worker's 180-second startup cap as the launch
+  timeout. Write the runtime's token file afresh, owner-only, and its checkpoint
+  folder for the run user. Then run `bh native lock` with the pushed bundle's SHA256.
+- `battery`: `collect`, `certify` and `publish`, in order. Each is a child process
+  run in the unpacked archive with exactly the Linux bridge's four machine
+  variables, so no token reaches it. Their output is dropped; their evidence is the
+  files they write. A non-zero exit fails the stage with
+  `bh evidence <command> exit <code>`.
+
+### The heartbeat
+
+While a battery command runs, the worker raises `beats` in its status every 30
+seconds. The controller counts a higher `beats` as it counts committed moves: the run
+keeps the highest as `beats_seen`, and the heartbeat grace restarts. A worker or
+Droplet that dies stops the count, and the run ends as `heartbeat_lost`. The count
+comes from the worker's own wait, not from the battery's progress. So a battery
+command that hangs while its process stays alive never loses the heartbeat: that run
+ends at its run deadline.
+
+### The evidence copy
+
+Once the `battery` stage has begun, a worker that finishes or fails packs the
+evidence before its final status. The archive, `evidence.tar.gz` in the worker's
+directory, is owner-only. It holds only regular files from the unpacked archive,
+with no link followed: `private/environment.lock.json`,
+`private/capability-certificate.json`, each `private/capability-record-*.json`, and
+the files under `reports/verification/` and `data/`. Nothing comes from the runtime
+directory, the worker's environment file or the rest of `private/`. The final status
+carries the archive's size and SHA256 as `evidence_archive`. A finished battery whose
+archive cannot be written fails with `evidence not packed: <code>`, the code read as
+for results. A failed battery keeps its own reason.
+
+In the tick that ends the run, the controller streams the archive to an owner-only
+file beside `cloud/results/<run_id>.tar.gz`, renamed into place once it checks out.
+The copy may take 15 minutes or the time left before the run deadline, whichever is
+less, and reads at most 1 GiB. Its size, then its SHA256, must match the final
+status. `results_copy` names how it went, as for [results](#the-results-copy), with
+these in place of the `results_` outcomes: `evidence_missing`, `evidence_too_large`
+(over 1 GiB), `evidence_mismatch` (a size or SHA256 other than the final status
+gives) and `evidence_unwritable`. The teardown follows in the same tick whatever the
+outcome: `succeeded` for a finished battery, or `worker_failed:battery`. A cancelled,
+expired or heartbeat-lost run is torn down with no copy, as in a play run. A failed
+battery's status also says how each of its game units ended, in
+`observed.game_units`; see [The status file](#the-status-file).
+
+### The certificate store
+
+Once a finished battery's archive is copied, the controller reads three of its
+members by name, without unpacking it: the lock, the certificate and the
+certificate's record, `private/capability-record-<certificate_id>.json`. Each must be
+a JSON object of at most 1 MiB. They are stored only when all four checks hold, in
+this order:
+
+1. The certificate passed, and its platform is `linux`.
+2. Its `environment_hash` is the lock's digest.
+3. The lock's `bundle_sha256` is the SHA256 of the bundle the controller pushed.
+4. Its `native_implementation_hash` is the fingerprint recorded at launch.
+
+They go owner-only into `cloud/certified/<bundle sha256>/`, each through the ledger's
+durable write: the record, then the lock, then the certificate, which selects them,
+as `publish` writes them. A later pass for the same bundle replaces the selection,
+and older records stay. Nothing reads the store yet. The run's `certificate` names
+how the store went, and any outcome but `stored` stores nothing:
+
+| `certificate` | Meaning |
+| --- | --- |
+| `stored` | All four checks held. |
+| `not_passed_on_linux`, `environment_hash_mismatch`, `bundle_mismatch`, `native_hash_mismatch` | Check 1, 2, 3 or 4 failed. |
+| `evidence_unreadable` | The archive cannot be read, or a member is missing, repeated, not a regular file, over 1 MiB or not a JSON object. |
+| `certificate_unwritable` | The controller could not write the files. |
+
+A failed battery's evidence is copied but never stored.
+
+### What is bound, and what is only observed
+
+A stored certificate is bound to the platform, `linux`, to the harness's native
+fingerprint and, through its environment hash, to the lock: the game executable, the
+injector, the mod tree and the pushed bundle's SHA256. The worker checks the harness
+archive and uv by size and SHA256 before use, and `uv sync --frozen` installs only
+the locked dependencies. The Proton runner, steamrt4, the system packages, the
+kernel and the renderer are only observed: no lock or certificate names them. The
+worker's pins fix the runner, and its status records the rest on the run, as in a
+play run. The worker and the controller are outside the native fingerprint.
+
+### Compatibility
+
+A play run's record and status keep their earlier fields, so an earlier controller,
+reconciler or dashboard still reads them. A certify run's record adds `kind`,
+`harness`, `beats_seen` and `certificate`, and its status adds the certify stages,
+`beats` and `evidence_archive`, which an earlier release rejects. Update every
+controller and reconciler that shares the ledger before the first certify launch.
 
 ## SSH and the host key
 

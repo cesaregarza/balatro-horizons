@@ -5,12 +5,15 @@ the only state and a reconciler can interleave between ticks without racing.
 """
 
 import re
+import tarfile
 import time
 from datetime import timedelta
 
+from .certificates import store_certificate
 from .channel import SshChannel
 from .creation import CreateResolver, definite_rejection
 from .gate import launch_refusals
+from .harness import Checkout, HarnessRefused, harness_path
 from .hostkey import (
     HostKeyError,
     generate_host_key,
@@ -23,7 +26,7 @@ from .ledger import RUN_ID_PATTERN, RunRecord
 from .preflight import preflight_refusals
 from .provider import DropletSpec
 from .reconcile import reconcile_inventory
-from .results import copy_results
+from .results import copy_evidence, copy_results, evidence_path
 from .settings import droplet_name, run_tag, utc_now
 from .teardown import Teardown
 
@@ -39,12 +42,18 @@ def require_run_id(run_id):
     return run_id
 
 
+def grew(count, seen):
+    return count is not None and count > seen
+
+
 class Controller:
-    """Launching and booting need the access settings and an SSH transport; teardown never does."""
+    """Launching and booting need the access settings and an SSH transport; teardown never
+    does. A certify launch also packs `checkout`, this checkout unless a test gives one."""
 
     def __init__(self, ledger, provider, settings, *, access=None, transport=None,
-                 channel=None, clock=utc_now, sleep=time.sleep):
+                 channel=None, checkout=None, clock=utc_now, sleep=time.sleep):
         self.ledger = ledger
+        self.checkout = checkout or Checkout()
         self.provider = provider
         self.settings = settings
         self.access = access
@@ -57,18 +66,18 @@ class Controller:
         self.install = Install(ledger, provider, self.link, settings, clock)
         self.channel = channel or SshChannel(ledger, self.link)
 
-    def launch(self, run_id):
+    def launch(self, run_id, kind="play"):
         require_run_id(run_id)
         with self.ledger.lock(LOCK_WAIT_SECONDS):
             existing = self.ledger.get(run_id)
             if existing is not None:
                 return {"outcome": "duplicate", "run_id": run_id, "state": existing.state}
-            reasons = self.admission_refusals()
+            reasons = self.admission_refusals(kind)
             if reasons:
                 return {"outcome": "refused", "run_id": run_id, "reasons": reasons}
-            return self.create(run_id)
+            return self.create(run_id, kind)
 
-    def admission_refusals(self):
+    def admission_refusals(self, kind="play"):
         # Admit nothing until what we already own is accounted for.
         reconcile_inventory(self.ledger, self.provider, self.settings, self.teardown,
                             self.clock)
@@ -77,18 +86,29 @@ class Controller:
         now = self.clock()
         # The preflight only reads, and runs before the run is recorded, so its refusal
         # leaves no record. It runs only once the gate admits the launch.
+        # A certify run's checkout must be clean, so its commit names what runs.
         return (launch_refusals(self.ledger.read(), self.settings, now)
-                or preflight_refusals(self.provider, self.settings, self.access))
+                or preflight_refusals(self.provider, self.settings, self.access)
+                + (self.checkout.refusals() if kind == "certify" else []))
 
-    def create(self, run_id):
-        """Pin a fresh host key, persist the run, then create its Droplet."""
+    def create(self, run_id, kind="play"):
+        """Pack a certify run's harness, pin a fresh host key, persist the run, then create
+        its Droplet."""
+        harness = None
+        if kind == "certify":
+            try:
+                harness = self.checkout.pack(harness_path(self.ledger.root, run_id))
+            except (HarnessRefused, OSError, tarfile.TarError):
+                # Nothing is recorded or created yet, so this refuses like the preflight.
+                return {"outcome": "refused", "run_id": run_id,
+                        "reasons": ["HARNESS_UNAVAILABLE"]}
         try:
             host_key = generate_host_key(self.transport)
             pin_host_key(known_hosts_path(self.ledger.root, run_id), host_key)
         except (HostKeyError, OSError):
             # Nothing is recorded or created yet, so this refuses like the preflight.
             return {"outcome": "refused", "run_id": run_id, "reasons": ["HOST_KEY_UNAVAILABLE"]}
-        record = self.persist_new(run_id)
+        record = self.persist_new(run_id, kind, harness)
         try:
             droplet = self.provider.create_droplet(self.spec(run_id, host_key))
         except Exception as error:
@@ -107,11 +127,12 @@ class Controller:
         outcome = "create_unresolved" if record.state == "create_unresolved" else "create_failed"
         return {"outcome": outcome, "run_id": record.run_id, "state": record.state}
 
-    def persist_new(self, run_id):
-        """Write the run and its absolute deadline before the create."""
+    def persist_new(self, run_id, kind="play", harness=None):
+        """Write the run, its kind and absolute deadline, and a certify run's harness,
+        before the create."""
         now = self.clock()
         record = RunRecord(
-            run_id=run_id, state="provisioning", created_at=now,
+            run_id=run_id, kind=kind, harness=harness, state="provisioning", created_at=now,
             deadline=now + timedelta(hours=self.settings.max_run_hours),
             reserved_usd=self.settings.worst_case_usd, create_attempted_at=now,
         )
@@ -143,8 +164,8 @@ class Controller:
         return self.resolver.tear_down(record, reason) if reason else record
 
     def teardown_reason(self, record):
-        """Why a running run ends in this tick, if it does. Only a higher committed-move
-        count, read by this controller, restarts the heartbeat grace."""
+        """Why a running run ends in this tick, if it does. Only a higher committed-move or
+        heartbeat count, read by this controller, restarts the heartbeat grace."""
         now = self.clock()
         reason = stop_reason(record, self.settings, now)
         if reason:
@@ -162,14 +183,14 @@ class Controller:
         if reason:
             return reason
         if report.failure:
-            self.copy_failed_play(record, report.status)
+            self.copy_home(record, report.status)
             return report.failure
         if report.finished:
-            record.results_copy = copy_results(self.link, record, self.ledger.root,
-                                               self.clock)
+            self.copy_home(record, report.status, finished=True)
             return "succeeded"
-        if report.actions is not None and report.actions > record.actions_seen:
-            record.actions_seen = report.actions
+        if grew(report.actions, record.actions_seen) or grew(report.beats, record.beats_seen):
+            record.actions_seen = max(report.actions or 0, record.actions_seen)
+            record.beats_seen = max(report.beats or 0, record.beats_seen)
             record.grace_from = read_at
             self.ledger.save(record)
         if read_at - record.grace_from > timedelta(seconds=self.settings.heartbeat_grace_seconds):
@@ -177,7 +198,8 @@ class Controller:
         return None
 
     def check_boot(self, record):
-        """A run provisions from the create until its worker reports that play has started."""
+        """A run provisions from the create until its worker reports that play, or the
+        battery, has started."""
         reason = stop_reason(record, self.settings, self.clock())
         if reason:
             return self.resolver.tear_down(record, reason)
@@ -185,7 +207,7 @@ class Controller:
         if progress.status is not None:
             record.worker_status = progress.status
         if progress.failure:
-            self.copy_failed_play(record, progress.status)
+            self.copy_home(record, progress.status)
             return self.resolver.tear_down(record, progress.failure)
         # The step took time, so a stop reason that holds once it has returned comes first:
         # play is then too late, and no news is not waited on.
@@ -195,14 +217,26 @@ class Controller:
             return self.resolver.tear_down(record, reason)
         if progress.playing:
             record.actions_seen = progress.status.actions
+            record.beats_seen = progress.status.beats
             record.grace_from = returned_at
             record.move("running", returned_at)
             self.ledger.save(record)
         return record
 
-    def copy_failed_play(self, record, status):
-        """A worker that failed in play brings its moves so far home, before the teardown."""
-        if status is not None and status.stage == "play":
+    def copy_home(self, record, status, finished=False):
+        """Before the teardown, a play run brings its results home once its game finished or
+        failed in play. A certify run brings its evidence home once the worker packed it,
+        which it does once its battery began, and a passed battery's certificate is stored."""
+        if record.kind == "certify":
+            if status is None or status.evidence_archive is None:
+                return
+            record.results_copy = copy_evidence(self.link, record, status.evidence_archive,
+                                                self.ledger.root, self.clock)
+            if record.results_copy == "copied" and status.state == "finished":
+                record.certificate = store_certificate(
+                    evidence_path(self.ledger.root, record.run_id), record,
+                    self.link.access.bundle.sha256, self.ledger.root)
+        elif finished or (status is not None and status.stage == "play"):
             record.results_copy = copy_results(self.link, record, self.ledger.root,
                                                self.clock)
 

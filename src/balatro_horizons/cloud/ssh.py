@@ -6,6 +6,7 @@ host key and the login have verified, so a mismatch sends nothing.
 """
 
 import subprocess
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
@@ -27,24 +28,26 @@ RETRIED = ("unreachable", "host_key_mismatch")
 
 
 class Transport(Protocol):
-    """Runs one OpenSSH client program; tests substitute a fake."""
+    """Runs one OpenSSH client program; tests substitute a fake. `stdout`, when given, is
+    the file the program's output goes to."""
 
     def run(self, argv: list[str], *, stdin: bytes | Path | None = None,
-            timeout: float) -> subprocess.CompletedProcess: ...
+            stdout: Path | None = None, timeout: float) -> subprocess.CompletedProcess: ...
 
 
 class OpenSsh:
-    def run(self, argv, *, stdin=None, timeout):
-        """Run with a timeout; stdin streams from a file, so a large push is never in memory."""
-        if isinstance(stdin, Path):
-            with stdin.open("rb") as stream:
-                return subprocess.run(argv, stdin=stream, capture_output=True,
-                                      timeout=timeout, check=False)
-        if stdin is None:
-            return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True,
-                                  timeout=timeout, check=False)
-        return subprocess.run(argv, input=stdin, capture_output=True, timeout=timeout,
-                              check=False)
+    def run(self, argv, *, stdin=None, stdout=None, timeout):
+        """Run with a timeout. stdin streams from a file, and stdout to one when a path is
+        given, so neither a large push nor a large copy is ever in memory."""
+        with ExitStack() as files:
+            if isinstance(stdin, Path):
+                streams = {"stdin": files.enter_context(stdin.open("rb"))}
+            else:
+                streams = {"stdin": subprocess.DEVNULL} if stdin is None else {"input": stdin}
+            streams["stdout"] = (subprocess.PIPE if stdout is None
+                                 else files.enter_context(stdout.open("wb")))
+            return subprocess.run(argv, stderr=subprocess.PIPE, timeout=timeout, check=False,
+                                  **streams)
 
 
 @dataclass(frozen=True)
@@ -76,14 +79,17 @@ def ssh_options(key_path, known_hosts):
     ]
 
 
-def ssh(transport, key_path, known_hosts, address, command, *, stdin=None, timeout):
-    """Run one remote command as root; the address follows `--`, so it is never an option."""
+def ssh(transport, key_path, known_hosts, address, command, *, stdin=None, stdout=None,
+        timeout):
+    """Run one remote command as root; the address follows `--`, so it is never an option.
+    Output streamed to `stdout` is in that file, not in the reply."""
     argv = ["ssh", *ssh_options(key_path, known_hosts), "--", f"root@{address}", command]
+    streams = {"stdin": stdin} if stdout is None else {"stdin": stdin, "stdout": stdout}
     try:
-        completed = transport.run(argv, stdin=stdin, timeout=timeout)
+        completed = transport.run(argv, **streams, timeout=timeout)
     except subprocess.TimeoutExpired:
         return Reply("timed_out")
-    return Reply(classify(completed), completed.stdout)
+    return Reply(classify(completed), completed.stdout or b"")
 
 
 def classify(completed):

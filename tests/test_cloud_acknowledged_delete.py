@@ -85,9 +85,9 @@ def test_known_id_that_reads_404_before_any_delete_leaves_the_run_unsettled(clou
     assert "CLEANUP_UNVERIFIED" in cloud.alert_codes()
 
 
-def http_cloud(tmp_path):
+def http_cloud(tmp_path, kind):
     stub = DigitalOceanStub()
-    cloud = Cloud(tmp_path / "cloud")
+    cloud = Cloud(tmp_path / "cloud", kind=kind)
     cloud.provider = DigitalOceanClient("test-token", transport=httpx.MockTransport(stub),
                                         sleep=cloud.clock.advance)
     return cloud, cloud.controller(), stub
@@ -98,9 +98,9 @@ def methods(stub, method):
 
 
 def test_name_sighting_then_404s_then_visible_again_holds_until_an_acknowledged_delete(
-    tmp_path,
+    tmp_path, job_kind,
 ):
-    cloud, controller, stub = http_cloud(tmp_path)
+    cloud, controller, stub = http_cloud(tmp_path, job_kind)
     ours = {"id": 7777, "name": "bh-r1", "status": "active",
             "created_at": "2026-11-24T12:00:00Z", "tags": ["bh-owner:test-ctl", "bh-run:r1"]}
     stub.droplets = {7777: ours}
@@ -121,8 +121,8 @@ def test_name_sighting_then_404s_then_visible_again_holds_until_an_acknowledged_
     assert controller.launch("r2")["outcome"] == "launched"
 
 
-def test_delete_answered_404_is_not_an_acknowledgment(tmp_path):
-    cloud, controller, stub = http_cloud(tmp_path)
+def test_delete_answered_404_is_not_an_acknowledgment(tmp_path, job_kind):
+    cloud, controller, stub = http_cloud(tmp_path, job_kind)
     cloud.launched(controller=controller)
     stub.delete_status = 404
     controller.cancel("r1", now=True)

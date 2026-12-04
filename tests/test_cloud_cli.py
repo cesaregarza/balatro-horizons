@@ -136,10 +136,11 @@ def test_second_controller_is_refused_while_one_is_alive(paths, access_flags, ca
     assert provider.calls == []
 
 
-def test_cancel_without_the_flag_only_records_the_request(paths, capsys):
+def test_cancel_without_the_flag_only_records_the_request(paths, capsys, job_kind):
     flags, ledger, provider = paths
     provider.boot = False
-    Cloud(ledger.root, settings=cloud_settings(), provider=provider).controller().launch("r1")
+    Cloud(ledger.root, settings=cloud_settings(), provider=provider,
+          kind=job_kind).controller().launch("r1")
     # The commands below run on real time, which the fake provider's DELETE check, keyed
     # to the fake clock, cannot match.
     provider.ledger_root = None
@@ -177,13 +178,14 @@ def test_launch_exits_nonzero_when_cleanup_is_left_unverified(paths, access_flag
     assert ledger.get("r1").state == "cleanup_unverified"
 
 
-def unseen_create(ledger, provider):
+def unseen_create(ledger, provider, kind):
     """The create was accepted, then the controller died before recording the ID."""
     provider.listing_lag = 10**9
     provider.pending_creates = True
     provider.crash_at.add("after_create")
     with pytest.raises(SimulatedCrash):
-        Cloud(ledger.root, settings=cloud_settings(), provider=provider).controller().launch("r1")
+        Cloud(ledger.root, settings=cloud_settings(), provider=provider,
+              kind=kind).controller().launch("r1")
 
 
 def assert_held(ledger, provider, flags, capsys):
@@ -199,16 +201,16 @@ def assert_held(ledger, provider, flags, capsys):
     assert provider.deleted() == []
 
 
-def test_cancel_request_then_reconcile_holds_an_unseen_create(paths, capsys):
+def test_cancel_request_then_reconcile_holds_an_unseen_create(paths, capsys, job_kind):
     flags, ledger, provider = paths
-    unseen_create(ledger, provider)
+    unseen_create(ledger, provider, job_kind)
     assert main(["cloud", "cancel", "r1", *flags]) == 0
     assert main(["cloud", "reconcile", "--allow-provider-calls", *flags]) == 1
     assert_held(ledger, provider, flags, capsys)
 
 
-def test_cancel_with_provider_calls_holds_an_unseen_create(paths, capsys):
+def test_cancel_with_provider_calls_holds_an_unseen_create(paths, capsys, job_kind):
     flags, ledger, provider = paths
-    unseen_create(ledger, provider)
+    unseen_create(ledger, provider, job_kind)
     assert main(["cloud", "cancel", "r1", "--allow-provider-calls", *flags]) == 0
     assert_held(ledger, provider, flags, capsys)

@@ -654,7 +654,7 @@ def test_bad_arguments_are_reported_in_the_status_file_not_by_a_bare_exit(machin
     assert machine.commands == [["dpkg-query", "-W", "-f", "${binary:Package}=${Version}\\n"]]
 
 
-@pytest.mark.parametrize("name", ["worker.py", "driver.py"])
+@pytest.mark.parametrize("name", ["worker.py", "driver.py", "certify.py"])
 def test_the_worker_and_its_driver_import_only_the_standard_library(name):
     path = Path(worker.__file__).with_name(name)
     assert path.is_file()

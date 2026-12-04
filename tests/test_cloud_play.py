@@ -11,7 +11,7 @@ import stat
 from datetime import timedelta
 
 import pytest
-from cloud_support import RESULTS, worker_status
+from cloud_support import RESULTS, play_only, worker_status
 
 from balatro_horizons.cloud.ledger import Ledger
 from balatro_horizons.cloud.status import status_report
@@ -122,6 +122,7 @@ def failed_play(cloud):
     cloud.transport.results = json.dumps(FAILED_RESULTS).encode()
 
 
+@play_only
 def test_a_failed_play_is_copied_then_torn_down_in_the_same_tick(cloud):
     controller = running(cloud)
     failed_play(cloud)
@@ -137,6 +138,7 @@ def test_a_failed_play_is_copied_then_torn_down_in_the_same_tick(cloud):
     assert (record.worker_status.reason, record.worker_status.actions) == (REFUSED, 2)
 
 
+@play_only
 @pytest.mark.parametrize(("failure", "results", "named"), [
     ("failed", None, "ssh_failed"),
     (None, b"", "results_missing"),
@@ -179,6 +181,7 @@ def test_a_malformed_status_during_play_tears_down_in_that_tick(cloud, status):
     cloud.assert_torn_down("r1", "worker_status_malformed")
 
 
+@play_only
 def test_a_finished_game_is_copied_then_torn_down_in_the_same_tick(cloud):
     controller = running(cloud)
     cloud.transport.statuses = [worker_status("finished", "play", actions=5)]
@@ -194,6 +197,7 @@ def test_a_finished_game_is_copied_then_torn_down_in_the_same_tick(cloud):
     assert (record.worker_status.state, record.worker_status.outcome) == ("finished", "game_over")
 
 
+@play_only
 def test_the_copy_reads_at_most_one_byte_past_its_cap_with_the_time_left(cloud):
     controller = running(cloud)
     cloud.transport.statuses = [worker_status("finished", "play", actions=5)]
@@ -205,6 +209,7 @@ def test_the_copy_reads_at_most_one_byte_past_its_cap_with_the_time_left(cloud):
     cloud.assert_torn_down("r1", "succeeded")
 
 
+@play_only
 @pytest.mark.parametrize(("failure", "results", "named"), [
     ("failed", None, "ssh_failed"),
     ("unreachable", None, "ssh_unreachable"),
@@ -229,6 +234,7 @@ def test_each_failed_copy_is_named_and_the_teardown_follows_in_that_tick(cloud, 
     assert not copied(cloud).exists()
 
 
+@play_only
 def test_a_copy_cut_off_by_the_run_deadline_is_named_for_it(cloud):
     # The read returns five seconds before the deadline, so the copy may take five seconds,
     # and it times out at that cap.
@@ -252,6 +258,7 @@ def supervised(controller):
     return None
 
 
+@play_only
 def test_a_copy_the_controller_cannot_write_is_named_and_the_run_still_succeeds(cloud):
     # A file where the results directory belongs stops the write, as a full disk would.
     controller = running(cloud)
@@ -265,6 +272,7 @@ def test_a_copy_the_controller_cannot_write_is_named_and_the_run_still_succeeds(
     cloud.assert_torn_down("r1", "succeeded")
 
 
+@play_only
 def test_a_results_file_nested_too_deeply_to_parse_is_malformed(cloud):
     # Well within the size cap, and far deeper than the parser goes.
     controller = running(cloud)
@@ -298,6 +306,7 @@ def test_the_running_read_may_take_only_the_time_left(cloud):
     assert cloud.ledger.get("r1").state == "running"
 
 
+@play_only
 def test_status_shows_how_the_copy_went(cloud):
     controller = running(cloud)
     cloud.transport.statuses = [worker_status("finished", "play", actions=5)]

@@ -204,9 +204,9 @@ def test_each_delete_attempt_is_recorded_before_it_is_sent(cloud):
     assert getattr(resource, "delete_requested_at", None) == resource.acknowledged_at
 
 
-def test_a_delete_answered_with_a_server_error_clears_on_the_logged_destroy(tmp_path):
+def test_a_delete_answered_with_a_server_error_clears_on_the_logged_destroy(tmp_path, job_kind):
     stub = DigitalOceanStub()
-    cloud = Cloud(tmp_path / "cloud")
+    cloud = Cloud(tmp_path / "cloud", kind=job_kind)
     stub.clock = cloud.clock
     cloud.provider = DigitalOceanClient("test-token", transport=httpx.MockTransport(stub),
                                         sleep=cloud.clock.advance)
@@ -220,9 +220,9 @@ def test_a_delete_answered_with_a_server_error_clears_on_the_logged_destroy(tmp_
     assert record.resources[0].acknowledged_at is None
 
 
-def test_a_lost_answer_whose_destroy_sits_past_a_page_crossing_the_cutoff_stays_held(tmp_path):
+def test_a_lost_answer_whose_destroy_sits_past_a_page_crossing_the_cutoff_stays_held(tmp_path, job_kind):
     stub = DigitalOceanStub()
-    cloud = Cloud(tmp_path / "cloud")
+    cloud = Cloud(tmp_path / "cloud", kind=job_kind)
     stub.clock = cloud.clock
     cloud.provider = DigitalOceanClient("test-token", transport=httpx.MockTransport(stub),
                                         sleep=cloud.clock.advance)
@@ -332,10 +332,10 @@ class DecodedSlowly(httpx.Response):
     (1, ("cleanup_unverified", "timed_out", None)),
     (-1, ("torn_down", "found", "completed")),
 ], ids=["late", "on_time"])
-def test_a_held_run_clears_only_on_a_log_page_decoded_in_time(tmp_path, past_the_window,
+def test_a_held_run_clears_only_on_a_log_page_decoded_in_time(tmp_path, job_kind, past_the_window,
                                                               expected):
     stub = DigitalOceanStub()
-    cloud = Cloud(tmp_path / "cloud")
+    cloud = Cloud(tmp_path / "cloud", kind=job_kind)
     stub.clock = cloud.clock
     log = {"shown": True, "decoding": 0}
 

@@ -5,9 +5,16 @@ import stat
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_serializer,
+)
 
 from .durable import durable_json, ensure_directory
 
@@ -15,9 +22,12 @@ LIVE_STATES = (
     "provisioning", "create_unresolved", "running", "tearing_down", "cleanup_unverified",
 )
 RUN_ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,62}$"
-# The worker's stages, in the order it runs them.
-Stage = Literal["packages", "dependencies", "bundle", "user", "display", "game", "ready",
-                "play"]
+SHA256_PATTERN = r"^[0-9a-f]{64}$"
+# The worker's stages. A play job runs packages, dependencies, bundle, user, display, game,
+# ready and play; a certify job runs packages, dependencies, bundle, harness, user, display,
+# lock and battery.
+Stage = Literal["packages", "dependencies", "bundle", "harness", "user", "display", "lock",
+                "battery", "game", "ready", "play"]
 # Text the worker reports is capped, so a run record stays small.
 Bounded = Annotated[str, Field(max_length=4000)]
 
@@ -65,6 +75,41 @@ class Resource(BaseModel):
         return "unknown" if value == "not_found" else value
 
 
+class LaterFields(BaseModel):
+    """A model whose later fields stay out of its file while they hold their defaults.
+
+    An earlier release rejects any key it does not know, so a play run, which never sets
+    the certify job's fields, writes a file that release still reads.
+    """
+
+    LATER: ClassVar[tuple[str, ...]] = ()
+
+    @model_serializer(mode="wrap")
+    def without_unset_later_fields(self, handler):
+        data = handler(self)
+        for name in self.LATER:
+            if getattr(self, name) == type(self).model_fields[name].default:
+                data.pop(name, None)
+        return data
+
+
+class Archive(BaseModel):
+    """An archive's size and SHA256."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    bytes: int = Field(ge=0)
+    sha256: str = Field(pattern=SHA256_PATTERN)
+
+
+class Harness(Archive):
+    """The harness archive a certify run pushes: the commit it packs, and the native
+    fingerprint of the source files inside it."""
+
+    commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+    native_fingerprint: str = Field(pattern=SHA256_PATTERN)
+
+
 class Transition(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -73,31 +118,43 @@ class Transition(BaseModel):
     reason: str | None = None
 
 
-class WorkerStatus(BaseModel):
-    """The worker's status file: its stage, its committed moves, and on the way out, what
-    it saw and how play ended."""
+class WorkerStatus(LaterFields):
+    """The worker's status file: its stage, its committed moves or battery heartbeats, and
+    on the way out, what it saw, how play ended and the evidence it packed."""
 
     model_config = ConfigDict(extra="forbid")
+    LATER = ("beats", "evidence_archive")
 
     stage: Stage
     # Only records kept from before play existed carry "ready".
     state: Literal["running", "finished", "failed", "ready"]
     reason: str | None = Field(default=None, max_length=200)
     actions: int = Field(default=0, ge=0)
+    # While a battery command runs, a count that only grows.
+    beats: int = Field(default=0, ge=0)
     outcome: Literal["game_over", "won", "action_cap"] | None = None
     started_at: dict[Stage, AwareDatetime] = {}
     finished_at: AwareDatetime | None = None
     observed: dict[Literal["kernel", "packages_sha256", "steamrt4", "game_version",
-                           "renderer", "cloud_init", "seed", "game_unit"], Bounded] = {}
+                           "renderer", "cloud_init", "seed", "game_unit", "game_units"],
+                   Bounded] = {}
     # Capped log tails, written only on failure.
     evidence: dict[Literal["stage_log", "display_stderr", "game_stderr"], Bounded] = {}
+    # The evidence a certify job packed once its battery began.
+    evidence_archive: Archive | None = None
 
 
-class RunRecord(BaseModel):
+class RunRecord(LaterFields):
     # Times must carry a zone and amounts must be finite: the gate subtracts and sums them.
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    LATER = ("kind", "harness", "beats_seen", "certificate")
 
     run_id: str
+    # What the worker does: play one scripted game, or certify the runtime. A record written
+    # before kinds existed reads as play.
+    kind: Literal["play", "certify"] = "play"
+    # A certify run's harness archive.
+    harness: Harness | None = None
     state: Literal["provisioning", "create_unresolved", "running", "tearing_down", "torn_down",
                    "cleanup_unverified"]
     created_at: AwareDatetime
@@ -118,9 +175,14 @@ class RunRecord(BaseModel):
     worker_status: WorkerStatus | None = None
     # The most committed moves a read has shown; only a higher count restarts the grace.
     actions_seen: int = Field(default=0, ge=0)
+    # Likewise for a certify run's heartbeat count.
+    beats_seen: int = Field(default=0, ge=0)
     grace_from: AwareDatetime | None = None
-    # How the results copy went: "copied", or why not. Unset when none was tried.
+    # How the copy of the results, or of a certify run's evidence, went: "copied", or why
+    # not. Unset when none was tried.
     results_copy: str | None = None
+    # A certify run's certificate store: "stored", or the check that failed.
+    certificate: str | None = None
     cancel_requested: bool = False
     teardown_reason: str | None = None
     teardown_started_at: AwareDatetime | None = None

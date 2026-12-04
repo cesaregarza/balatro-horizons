@@ -25,6 +25,8 @@ def configure_parser(parser):
     operations = parser.add_subparsers(dest="cloud_operation", required=True)
     launch = operations.add_parser("launch", help="Start the controller and launch one run")
     launch.add_argument("run_id")
+    launch.add_argument("--kind", choices=("play", "certify"), default="play",
+                        help="Play one scripted game, or certify the Linux runtime")
     # Only launch reads the private values, so every teardown path works without them.
     launch.add_argument("--access-config", type=Path, default=ACCESS_PATH,
                         help="The private SSH key, firewall and bundle settings")
@@ -64,7 +66,7 @@ def launch_command(args, ledger, settings, provider):
     controller = Controller(ledger, provider, settings, access=access, transport=OpenSsh())
     with ledger.controller_lock():
         controller.recover()
-        result = controller.launch(args.run_id)
+        result = controller.launch(args.run_id, args.kind)
         print(json.dumps(result, sort_keys=True), flush=True)
         controller.supervise()
     # Any cleanup left unverified, or any other active alert, makes the launch a failure.

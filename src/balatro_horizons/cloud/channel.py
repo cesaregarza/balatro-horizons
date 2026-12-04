@@ -1,7 +1,8 @@
 """The worker channel over SSH: each tick reads the running worker's status file.
 
 A read that fails or finds nothing is no news, so the heartbeat grace applies. A status
-reports how many moves have committed, that play finished, or the stage that failed.
+reports how many moves have committed, a certify job's heartbeat count, that the worker
+finished, or the stage that failed.
 """
 
 from .provider import WorkerReport
@@ -21,5 +22,5 @@ class SshChannel:
             return WorkerReport()
         if status.state == "failed":
             return WorkerReport(failure=f"worker_failed:{status.stage}", status=status)
-        return WorkerReport(actions=status.actions, finished=status.state == "finished",
-                            status=status)
+        return WorkerReport(actions=status.actions, beats=status.beats,
+                            finished=status.state == "finished", status=status)

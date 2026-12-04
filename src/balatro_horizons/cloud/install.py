@@ -2,10 +2,11 @@
 
 The order is fixed: wait for SSH with the pinned host key, push the worker, its driver
 and its pins, push the bundle, then start the worker detached, so no tick waits on the
-install. Each later tick reads the worker's status file. The boot timeout covers all of
-it, from the create until the worker reports that play has started. Each step starts
-only while time is left before the earlier of the boot and run deadlines, read from the
-clock as it starts, and may take no more than that time.
+install. A certify run also pushes the worker's certify stages, and its harness archive
+after the bundle. Each later tick reads the worker's status file. The boot timeout covers
+all of it, from the create until the worker reports that play, or the battery, has
+started. Each step starts only while time is left before the earlier of the boot and run
+deadlines, read from the clock as it starts, and may take no more than that time.
 """
 
 import math
@@ -17,6 +18,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from .durable import durable_json
+from .harness import harness_path
 from .hostkey import known_hosts_path
 from .ledger import WorkerStatus
 from .ssh import RETRIED, Reply, ssh
@@ -26,6 +28,12 @@ WORKER_DIR = "/var/lib/bh-worker"
 STATUS_COMMAND = f"cat {WORKER_DIR}/status.json 2>/dev/null || true"
 WORKER_SOURCE = Path(__file__).parent / "worker"
 WORKER_FILES = ("worker.py", "driver.py", "pins.toml")
+# A certify run's worker also loads these, by their paths, as it loads the driver.
+CERTIFY_FILES = ("certify.py",)
+# Where a certify run's harness archive lands, beside the worker.
+HARNESS_NAME = "harness.tar.gz"
+# The worker reports one of these once play, or the battery, has started.
+STARTED = (("play", "running"), ("battery", "running"))
 CALL_SECONDS = 60
 # The bundle push may take all the time left, and no more.
 BUNDLE_SECONDS = math.inf
@@ -37,7 +45,7 @@ class Progress:
     """One boot step's result. With neither failure nor playing set, the run waits."""
 
     failure: str | None = None
-    # Play has started, or has already finished.
+    # Play, or the battery, has started, or has already finished.
     playing: bool = False
     # The worker's report, kept on the run.
     status: WorkerStatus | None = None
@@ -80,10 +88,10 @@ class WorkerLink:
         self.access = access
         self.ledger_root = ledger_root
 
-    def call(self, record, command, *, stdin=None, timeout=CALL_SECONDS):
+    def call(self, record, command, *, stdin=None, stdout=None, timeout=CALL_SECONDS):
         return ssh(self.transport, self.access.ssh_key_path,
                    known_hosts_path(self.ledger_root, record.run_id), record.address, command,
-                   stdin=stdin, timeout=timeout)
+                   stdin=stdin, stdout=stdout, timeout=timeout)
 
     def read_status(self, record, timeout=CALL_SECONDS):
         reply = self.call(record, STATUS_COMMAND, timeout=timeout)
@@ -150,14 +158,20 @@ class Install:
         return Progress()
 
     def install_calls(self, record):
-        """The pinned probe, the worker's files, the bundle, then the detached start."""
+        """The pinned probe, the worker's files, the bundle and a certify run's harness,
+        then the detached start."""
         bundle = self.link.access.bundle
+        certify = record.kind == "certify"
         yield "probe", "true", None, CALL_SECONDS
-        for name in WORKER_FILES:
+        for name in WORKER_FILES + (CERTIFY_FILES if certify else ()):
             source = (WORKER_SOURCE / name).read_bytes()
             yield "push_worker", push_command(name), source, CALL_SECONDS
         yield "push_bundle", push_command(bundle.name), bundle.path, BUNDLE_SECONDS
-        yield "start", start_command(bundle, record.deadline), None, CALL_SECONDS
+        if certify:
+            yield ("push_harness", push_command(HARNESS_NAME),
+                   harness_path(self.ledger.root, record.run_id), BUNDLE_SECONDS)
+        command = start_command(bundle, record.deadline, record.kind, record.harness)
+        yield "start", command, None, CALL_SECONDS
 
     def check_worker(self, record):
         stop, left = self.time_left(record)
@@ -174,7 +188,7 @@ class Install:
             return Progress()
         if status.state == "failed":
             return Progress(failure=f"worker_failed:{status.stage}", status=status)
-        if status.state == "finished" or (status.stage, status.state) == ("play", "running"):
+        if status.state == "finished" or (status.stage, status.state) in STARTED:
             return Progress(playing=True, status=status)
         return Progress()
 
@@ -219,12 +233,16 @@ def push_command(name):
     return f"umask 077 && mkdir -p {WORKER_DIR} && cat > {partial} && mv {partial} {target}"
 
 
-def start_command(bundle, deadline):
+def start_command(bundle, deadline, kind="play", harness=None):
+    """The worker's start, with the job's kind and, for a certify job, the harness
+    archive's descriptor."""
     log = f"{WORKER_DIR}/worker.log"
+    described = [] if harness is None else [
+        "--harness-bytes", str(harness.bytes), "--harness-sha256", harness.sha256]
     return shlex.join([
         "systemd-run", "--unit=bh-worker", "--collect", "--property=UMask=0077",
         f"--property=StandardOutput=append:{log}", f"--property=StandardError=append:{log}",
-        "/usr/bin/python3", "-I", f"{WORKER_DIR}/worker.py",
+        "/usr/bin/python3", "-I", f"{WORKER_DIR}/worker.py", "--kind", kind, *described,
         "--bundle-name", bundle.name, "--bundle-bytes", str(bundle.bytes),
         "--bundle-sha256", bundle.sha256, "--deadline", deadline.isoformat(),
     ])

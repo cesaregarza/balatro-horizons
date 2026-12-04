@@ -27,8 +27,8 @@ def position(events, kind, path):
     return matches[0]
 
 
-def test_record_is_synced_renamed_then_its_directory_synced(tmp_path, monkeypatch):
-    cloud = Cloud(tmp_path / "cloud")
+def test_record_is_synced_renamed_then_its_directory_synced(tmp_path, job_kind, monkeypatch):
+    cloud = Cloud(tmp_path / "cloud", kind=job_kind)
     cloud.controller().launch("r1")
     events = []
     instrument(monkeypatch, events)
@@ -42,10 +42,10 @@ def test_record_is_synced_renamed_then_its_directory_synced(tmp_path, monkeypatc
     assert position(events, "fsync", runs) > renamed
 
 
-def test_new_directories_are_synced_into_their_parents(tmp_path, monkeypatch):
+def test_new_directories_are_synced_into_their_parents(tmp_path, job_kind, monkeypatch):
     events = []
     instrument(monkeypatch, events)
-    cloud = Cloud(tmp_path / "data" / "cloud")
+    cloud = Cloud(tmp_path / "data" / "cloud", kind=job_kind)
     cloud.provider.crash_at.add("before_create")
     with pytest.raises(BaseException, match="before_create"):
         cloud.controller().launch("r1")
@@ -56,10 +56,10 @@ def test_new_directories_are_synced_into_their_parents(tmp_path, monkeypatch):
     assert position(events, "fsync", runs) > renamed
 
 
-def test_intent_record_is_durable_before_the_create_call(tmp_path, monkeypatch):
+def test_intent_record_is_durable_before_the_create_call(tmp_path, job_kind, monkeypatch):
     events = []
     instrument(monkeypatch, events)
-    cloud = Cloud(tmp_path / "cloud")
+    cloud = Cloud(tmp_path / "cloud", kind=job_kind)
     create = cloud.provider.create_droplet
 
     def recorded_create(spec):
