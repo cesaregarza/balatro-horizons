@@ -61,6 +61,14 @@ def run_evidence_command(args):
     return inspect_artifact(args.artifact, args.limit)
 
 
+def windows_only(config):
+    """The diagnostics need the Windows interop session or the bridge script, so on a Linux
+    environment each one refuses before any launch."""
+    if config.environment.platform == "linux":
+        raise ValueError("DIAGNOSTIC_WINDOWS_ONLY")
+    return config
+
+
 def collect_configurations(args):
     from balatro_horizons.config import ROOT, load_config
     from balatro_horizons.evidence.collect.configurations import collect
@@ -69,7 +77,7 @@ def collect_configurations(args):
             or args.from_stage or args.episode_id or args.fixture_report or args.gameplay_only
             or args.continuation_only or args.interruption_only or args.session_expiry_only):
         raise ValueError("CONFIGURATION_COLLECTION_REQUIRES_BASELINE_REPORT_AND_OFFLINE_ONLY")
-    result = collect(load_config(ROOT / "configs/pilot.yaml"), args.baseline_root,
+    result = collect(windows_only(load_config(ROOT / "configs/pilot.yaml")), args.baseline_root,
                      args.offline_report, args.report,
                      on_progress=lambda completed, total: print(
                          json.dumps({"configurations_checked": completed, "total": total}),
@@ -87,7 +95,8 @@ def collect_session_expiry(args):
     if (args.report is None or args.fixture_report is None or args.from_stage or args.episode_id
             or args.gameplay_only or args.continuation_only or args.interruption_only):
         raise ValueError("SESSION_EXPIRY_REQUIRES_TWO_REPORTS_AND_NO_OTHER_MODE")
-    result = collect(load_config(ROOT / "configs/smoke.yaml"), args.report, args.fixture_report)
+    config = windows_only(load_config(ROOT / "configs/smoke.yaml"))
+    result = collect(config, args.report, args.fixture_report)
     if result["status"] != "passed":
         raise ValueError(result["reason"])
     return result
@@ -99,7 +108,7 @@ def collect_continuation(args):
 
     if args.report is None or args.from_stage or args.episode_id or args.gameplay_only:
         raise ValueError("CONTINUATION_REQUIRES_REPORT_AND_NO_RESUME_MODE")
-    result = collect(load_config(ROOT / "configs/smoke.yaml"), args.report)
+    result = collect(windows_only(load_config(ROOT / "configs/smoke.yaml")), args.report)
     if result["status"] != "passed":
         raise ValueError(result["reason"])
     return result
@@ -111,7 +120,7 @@ def collect_interruption(args):
 
     if args.report is None or args.from_stage or args.episode_id or args.gameplay_only or args.continuation_only:
         raise ValueError("INTERRUPTION_REQUIRES_REPORT_AND_NO_RESUME_MODE")
-    result = collect(load_config(ROOT / "configs/smoke.yaml"), args.report)
+    result = collect(windows_only(load_config(ROOT / "configs/smoke.yaml")), args.report)
     if result["status"] != "passed":
         raise ValueError(result["reason"])
     return result

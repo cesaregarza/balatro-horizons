@@ -93,7 +93,7 @@ is not exposed by the ordinary branch API and cannot run a paid or human policy.
 
 Every non-calibration launch needs a passed certificate matching the native
 implementation hash, the environment lock (game executable, injector, bridge, full
-mod tree and pins), and the deck and stake, from the environment's platform. A
+mod tree and pins), the deck and stake, and the environment's platform. A
 certificate without a platform counts as Windows, and a Linux lock has no bridge. The native implementation hash covers
 `contracts.py`, `game/` (except `fake.py`), `observations/`, `actions/`, `storage/`
 and `evidence/continuation_probe.py`, so a change to the layer that talks to the
@@ -135,7 +135,8 @@ the exact identity coverage, the restore cut, branch scope and trust boundary.
 This is not a native pass or permission to rewrite any historical record.
 
 Explicit replay certification checks the registered Windows connection at admission
-and again under the native lock before each repetition. A recognized session
+and again under the native lock before each repetition. On Linux there is no
+interop session, so it makes neither check; see [Linux](#linux). A recognized session
 configuration/expiry error aborts without writing a failed certificate or
 changing the selected checkpoint certificate. It is not replay evidence.
 Other mid-replay transport failures remain conservatively failed evidence and
@@ -280,6 +281,67 @@ The accepted native gate in [PR #25](https://github.com/cesaregarza/balatro-hori
 covers that source-bound fixture only, not changed native implementations or a
 paid root. Further native execution remains operator-gated; offline doubles
 demonstrate control flow only, not Windows restoration fidelity.
+
+## Linux
+
+The battery's three commands also run on Linux, where the
+[Linux bridge](game-interface.md#linux-bridge) starts the game under Proton as an
+unprivileged user. The battery has not run on Linux yet.
+
+**The machine file.** `private/machine.yaml` sets where this machine's game runs:
+`platform`, `runtime` and `launch_timeout_seconds`, and nothing else. `load_config`
+merges it into every config's environment, so the battery's fixed configs and the
+config each episode records carry the merged values. With no file, as on the
+Windows laptop, nothing changes. A Droplet's file reads:
+
+```yaml
+platform: linux
+runtime: /srv/player/game
+launch_timeout_seconds: 180
+```
+
+| Code | Meaning |
+| --- | --- |
+| `MACHINE_FILE_INVALID` | The file is not a YAML mapping. |
+| `MACHINE_FILE_UNKNOWN_FIELD` | The file sets a field other than those three. |
+| `MACHINE_FILE_CONFLICT` | The file exists and the config sets one of those three fields itself. Neither value silently wins. |
+
+**The lock.** On Windows the bootstrap script writes the lock. On Linux,
+`bh native lock --bundle-sha256 SHA` writes it, as root, from the runtime's files.
+
+- It binds the game executable, the injector and the mod tree, the files Linux
+  `verify_files` checks, and the SHA256 of the bundle they came in. It adds
+  `schema_version`, `"platform": "linux"` and `identity`.
+- It writes `private/environment.lock.json` and refuses if that file exists. It
+  then replaces the runtime's copy, which the game loads, with a file the run user
+  owns.
+- It only observes the Proton runner, steamrt4, the system packages, the kernel
+  and the renderer. None of them is in the lock. The cloud worker's pins fix the
+  runner, and its status records the rest.
+- Its refusals are in [the Linux refusals](game-interface.md#linux-bridge).
+
+**What does not apply.** Two Windows checks have no Linux counterpart. A Linux
+certificate records each under `not_applicable`, with its reason:
+
+| Check | Reason |
+| --- | --- |
+| `interop_session` | No interop session: the harness and the game run on one machine, and the bridge reaches the game on its loopback port. |
+| `bridge_script` | No bridge script: the Linux bridge is harness code, and the native fingerprint covers it. |
+
+So on Linux the checkpoint replay skips its interop-session reads, and `publish`
+exports only the provenance keys the Linux lock has, with no bridge key.
+
+**The certificate's platform.** `publish` checks the lock with the platform's own
+bridge and records the environment's `platform`, `windows` or `linux`, in each new
+certificate. `headless`, `fast` and `gamespeed` stay, since the Linux bridge sets
+them as constants. Reuse and configuration acceptance build the new certificate
+from the old one, so the platform carries over.
+
+**Windows-only diagnostics.** The connection diagnostic and the
+`--continuation-only`, `--interruption-only`, `--session-expiry-only` and
+`--configurations-only` collectors need the Windows interop session or the bridge
+script. On a Linux environment each one refuses with `DIAGNOSTIC_WINDOWS_ONLY`
+before any launch.
 
 ## Acceptance map
 

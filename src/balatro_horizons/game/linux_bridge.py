@@ -11,6 +11,7 @@ ID, the run user's account and file ownership.
 from __future__ import annotations
 
 import errno
+import hashlib
 import http.client
 import json
 import os
@@ -27,6 +28,8 @@ from balatro_horizons.game.environment import (
     GAME_EXECUTABLE,
     ROOT,
     Environment,
+    _manifest_path,
+    instrument_hash,
     verify_files,
     verify_identity,
 )
@@ -79,6 +82,12 @@ ENVIRONMENT_FILE_MODE = 0o600
 # The commands get a fixed search path and nothing else from the harness's environment.
 COMMAND_ENVIRONMENT = {"PATH": os.defpath}
 INSTANCE = re.compile(r"[a-f0-9]{32}")
+# A Linux lock pins these files by the key holding each one's SHA256, and the mod tree as a
+# whole. It has no bridge script, as the harness sends its own requests.
+LOCKED_FILES = {GAME_EXECUTABLE: "game_sha256", "version.dll": "injector_sha256"}
+LOCK_NAME = "environment.lock.json"
+LOCK_SCHEMA_VERSION = 1
+SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def wine_path(path) -> str:
@@ -290,6 +299,56 @@ class LinuxBridge:
     def verify_files(self) -> dict:
         self.lock = verify_files(self.env, platform="linux")
         return self.lock
+
+    def write_lock(self, bundle_sha256: str) -> dict:
+        """The runtime's lock, from its files: the game executable, the injector and the mod
+        tree, and the SHA256 of the bundle they came in. The private lock must not exist
+        yet. The runtime's copy, which the game loads, replaces any the bundle carried."""
+        if self.effective_user() != 0:
+            raise NativeFailure("LINUX_BRIDGE_REQUIRES_ROOT")
+        if not SHA256.fullmatch(bundle_sha256):
+            raise NativeFailure("LINUX_LOCK_BUNDLE_INVALID")
+        try:
+            account = self.account(RUN_USER)
+        except KeyError:
+            raise NativeFailure("LINUX_RUN_USER_MISSING") from None
+        lock = {"schema_version": LOCK_SCHEMA_VERSION, "platform": "linux",
+                "identity": "BalatroHorizons"}
+        for name, key in LOCKED_FILES.items():
+            try:
+                data = read_regular(self.root / name, "LINUX_LOCK_RUNTIME_INCOMPLETE")
+            except OSError:
+                raise NativeFailure("LINUX_LOCK_RUNTIME_INCOMPLETE") from None
+            lock[key] = hashlib.sha256(data).hexdigest()
+        if not (self.root / MOD_DIRECTORY).is_dir():
+            raise NativeFailure("LINUX_LOCK_RUNTIME_INCOMPLETE")
+        lock["mods_sha256"] = instrument_hash(self.root / MOD_DIRECTORY)
+        lock["bundle_sha256"] = bundle_sha256
+        text = json.dumps(lock, indent=2) + "\n"
+        self._write_private_lock(text)
+        self._write_runtime_lock(text, account)
+        return {"locked": True}
+
+    def _write_private_lock(self, text: str) -> None:
+        path = _manifest_path(self.env, None)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+        try:
+            descriptor = os.open(path, flags, 0o600)
+        except FileExistsError:
+            raise NativeFailure("LINUX_LOCK_EXISTS") from None
+        with os.fdopen(descriptor, "w", encoding="utf8") as stream:
+            stream.write(text)
+
+    def _write_runtime_lock(self, text: str, account) -> None:
+        """Written beside the copy as a new file, handed to the run user, then renamed over
+        the copy, so the game never reads half of it and a link in its place is replaced."""
+        partial = self.root / f".{LOCK_NAME}.{uuid.uuid4().hex}"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+        with os.fdopen(os.open(partial, flags, 0o600), "w", encoding="utf8") as stream:
+            self.chown(stream.fileno(), account.pw_uid, account.pw_gid)
+            stream.write(text)
+        os.replace(partial, self.root / LOCK_NAME)
 
     def verify_identity(self, state: dict) -> None:
         verify_identity(

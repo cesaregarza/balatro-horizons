@@ -17,6 +17,10 @@ from balatro_horizons.cost_limits import DollarCap, require_capped_defaults
 from balatro_horizons.game.environment import Environment
 
 ROOT = Path(__file__).resolve().parents[2]
+# Where this machine's game runs. git ignores private/, and a machine without the file,
+# such as the Windows laptop, keeps each config's own values.
+MACHINE_FILE = ROOT / "private/machine.yaml"
+MACHINE_FIELDS = ("platform", "runtime", "launch_timeout_seconds")
 
 # Transport bytes, model tokens, and dollar reservations have independent units.
 DEFAULT_INPUT_TOKEN_LIMIT = 32_768
@@ -185,9 +189,31 @@ class Config(Options):
         }
 
 
-def load_config(path=None):
-    config = Config.model_validate(
-        yaml.safe_load(Path(path or ROOT / "configs/pilot.yaml").read_text())
-    )
+def load_config(path=None, *, machine=None):
+    """The config at `path`, with the machine file's environment fields merged in."""
+    raw = yaml.safe_load(Path(path or ROOT / "configs/pilot.yaml").read_text())
+    machine = MACHINE_FILE if machine is None else machine
+    config = Config.model_validate(_merge_machine(raw, machine))
     require_capped_defaults(config.budgets.max_episode_cost_usd, config.budgets.max_batch_cost_usd)
     return config
+
+
+def _merge_machine(raw, path):
+    """The machine file sets where this machine's game runs, for every config. A config that
+    sets one of those fields itself while the file exists refuses, so neither value silently
+    wins. With no file, the config is unchanged."""
+    if not Path(path).is_file():
+        return raw
+    values = yaml.safe_load(Path(path).read_text())
+    if not isinstance(values, dict):
+        raise ValueError("MACHINE_FILE_INVALID")
+    if set(values) - set(MACHINE_FIELDS):
+        raise ValueError("MACHINE_FILE_UNKNOWN_FIELD")
+    if not isinstance(raw, dict):
+        return raw
+    environment = raw.get("environment") or {}
+    if not isinstance(environment, dict):
+        return raw
+    if set(environment) & set(MACHINE_FIELDS):
+        raise ValueError("MACHINE_FILE_CONFLICT")
+    return {**raw, "environment": {**environment, **values}}

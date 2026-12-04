@@ -131,10 +131,11 @@ def run(args):
     if args.connection:
         if args.report is None:
             args.operation_parser.error("--connection requires --report")
+        from balatro_horizons.cli.evidence import windows_only
         from balatro_horizons.evidence.collect.connection import collect
 
         try:
-            result = collect(load_config(args.config).environment, args.report)
+            result = collect(windows_only(load_config(args.config)).environment, args.report)
         except (OSError, ValueError, RuntimeError) as error:
             result = {"status": "failed", "reason": str(error) if str(error).isupper() else type(error).__name__}
         print(json.dumps(result, sort_keys=True), flush=True)

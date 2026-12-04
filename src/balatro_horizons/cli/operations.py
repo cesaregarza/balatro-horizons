@@ -48,4 +48,6 @@ def add_operational_commands(sub):
     native = sub.choices["native"].add_subparsers(dest="operation", required=True)
     for name in ("launch", "stop", "status"):
         native.add_parser(name)
+    lock = native.add_parser("lock", help="Write a Linux runtime's lock from its files")
+    lock.add_argument("--bundle-sha256", required=True, help="The SHA256 of the game bundle")
     diagnose_native.configure_parser(native.add_parser("diagnose"))
