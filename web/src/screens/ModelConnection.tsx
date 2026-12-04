@@ -62,7 +62,7 @@ export function ModelConnection({ config, setConfig, run, setNotice, credentials
       </select></label>
       <p className="muted">Prefills standard API pricing and a reasoning effort; nothing changes until you save. Review the pricing date. Claude Haiku presets cover inputs up to 100k tokens; OpenAI presets cover inputs up to 272K tokens.</p>
     </>}
-    <form onSubmit={(e) => { e.preventDefault(); run(save); }}>
+    <form className="model-form" onSubmit={(e) => { e.preventDefault(); run(save); }}>
       <label>Provider<select aria-label="Provider" value={draft.provider} onChange={(e) => update("provider", e.target.value)}><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option></select></label>
       <label>Exact model identifier<input value={draft.model} onChange={(e) => update("model", e.target.value)} placeholder="Provider model ID" /></label>
       <PriceFields draft={draft} update={update} />

@@ -248,6 +248,10 @@ header > span {
   margin-bottom: 24px;
   min-width: 0;
 }
+/* Headings have no top margin, so the model form keeps its save button clear of the heading below. */
+.model-form {
+  margin-bottom: 20px;
+}
 .split {
   display: grid;
   grid-template-columns: 1.35fr 1fr;
