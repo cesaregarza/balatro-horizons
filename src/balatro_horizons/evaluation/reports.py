@@ -10,7 +10,7 @@ from balatro_horizons.evaluation.export import episode_export as episode_export
 from balatro_horizons.evaluation.privacy import public_provider_payload as public_provider_payload
 from balatro_horizons.evaluation.privacy import scan
 from balatro_horizons.harness.money import batch_attempts, reconcile_stop
-from balatro_horizons.storage.journal import atomic_json, digest, identifier
+from balatro_horizons.storage.journal import atomic_json, digest, identifier, locked
 
 
 def report_batch(store, bid, output, *, indexed_episode_ids=()):
@@ -22,8 +22,12 @@ def report_batch(store, bid, output, *, indexed_episode_ids=()):
     review = ReviewService(store)
     episodes = [row["episode_id"] for row in attempts if row["manifest"].get("batch_id") == bid]
     episodes += [eid for eid in indexed_episode_ids if eid not in episodes]
-    # Read every journal before the first append, so a failed read records nothing.
-    last_events = [(eid, len(store.events(eid)) - 1) for eid in episodes]
+    # Read every journal under its writer lock, as batch_attempts does, before the first
+    # append: a run still writing is never read mid-line, and a failed read records nothing.
+    last_events = []
+    for eid in episodes:
+        with locked(store.episode_path(eid) / ".writer.lock"):
+            last_events.append((eid, len(store.events(eid)) - 1))
     for eid, last in last_events:
         review.expose(
             eid, "batch_report", outcome_seen=True, model_identity_seen=True, max_event_seen=last

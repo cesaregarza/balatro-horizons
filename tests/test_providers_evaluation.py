@@ -1,4 +1,5 @@
 import csv
+import fcntl
 import json
 import sqlite3
 import uuid
@@ -294,6 +295,45 @@ def test_failed_report_view_records_no_exposure(store, config, tmp_path):
         response = view_report(client, bid)
     assert (response.status_code, response.json()) == (404, {"error": "NOT_FOUND"})
     assert [report_exposure(store, eid) for eid in listed] == [[], []]
+
+
+def test_report_view_fails_on_unreadable_indexed_only_journal(store, config, tmp_path):
+    bid, last_event = three_journal_batch(store, config)
+    _, unplanned, _ = last_event
+    # A last line cut off before its newline: no reader can verify this journal.
+    with (store.episode_path(unplanned) / "events.jsonl").open("a") as stream:
+        stream.write('{"schema_version": "1.0"')
+    with TestClient(report_app(store, config, tmp_path)) as client:
+        response = view_report(client, bid)
+    assert (response.status_code, response.json()) == (400, {"error": "TORN_JOURNAL"})
+    # The view reads the episode outside the plan after both plan attempts, so a row
+    # appended before every read finished would show up here.
+    assert {eid: report_exposure(store, eid) for eid in last_event} == dict.fromkeys(last_event, [])
+
+
+def test_report_view_reads_indexed_only_journal_under_writer_lock(store, config, tmp_path):
+    bid, last_event = three_journal_batch(store, config)
+    _, unplanned, _ = last_event
+    app = report_app(store, config, tmp_path)
+    events, held = app.state.store.events, []
+
+    def probed_events(eid):
+        if eid == unplanned:
+            # flock locks belong to an open file, so a second open in this process can't
+            # take the writer lock while the view holds it.
+            with (store.episode_path(eid) / ".writer.lock").open("a") as stream:
+                try:
+                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    held.append(True)
+                else:
+                    held.append(False)  # Closing the file releases the probe's lock.
+        return events(eid)
+
+    app.state.store.events = probed_events
+    with TestClient(app) as client:
+        assert view_report(client, bid).status_code == 200
+    assert held == [True]
 
 
 def test_AT20_bootstrap_uses_seed_clusters():
