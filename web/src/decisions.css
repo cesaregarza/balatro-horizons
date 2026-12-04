@@ -246,6 +246,11 @@
   .decision-detail {
     padding: 16px;
   }
+  /* The detail board's 90px tile floor becomes a basis; as on every board, a tile is never narrower than its longest word. */
+  .decision-detail .stats > div {
+    flex-basis: 90px;
+    min-width: auto;
+  }
   .decision-toolbar {
     gap: 4px 10px;
   }
@@ -255,10 +260,18 @@
   .decision-toolbar label {
     min-width: 120px;
   }
+  /* Chips past the right edge fade out, so a row that scrolls shows it at rest. */
   .ante-navigation {
     flex-wrap: nowrap;
     overflow-x: auto;
     padding-bottom: 6px;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
+  }
+  /* Room after the last chip, wider than the fade, so it reads in full at the end of the scroll. */
+  .ante-navigation::after {
+    content: "";
+    flex: 0 0 40px;
   }
   .ante-navigation button {
     white-space: nowrap;

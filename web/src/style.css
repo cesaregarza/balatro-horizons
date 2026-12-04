@@ -856,8 +856,10 @@ footer {
   .panel {
     padding: 20px;
   }
+  /* Stacked, the badge is the header's last line, so the header keeps space below it. */
   .review-top {
     display: block;
+    margin-bottom: 12px;
   }
   .stages {
     gap: 4px;
@@ -866,8 +868,13 @@ footer {
     font-size: 10px;
     padding: 10px 5px;
   }
+  /* A tile is at least as wide as its longest word, up to the full row; only a longer word breaks. */
   .stats > div {
-    min-width: 80px;
+    min-width: auto;
+    max-width: 100%;
+  }
+  .stats strong {
+    overflow-wrap: break-word;
   }
   .playing-card {
     width: 118px;
