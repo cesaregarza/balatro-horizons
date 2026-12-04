@@ -2,19 +2,21 @@ import type { Page } from "@playwright/test";
 import type { DecisionLedger, Observation, RestorePreview, View } from "../src/api/client";
 
 export const explorerEpisode = "e".repeat(32);
-export async function mockExplorer(page: Page, options: { live?: boolean; outcome?: string; restore?: RestorePreview; providerReporting?: boolean } = {}) {
+export async function mockExplorer(page: Page, options: { live?: boolean; outcome?: string; restore?: RestorePreview; providerReporting?: boolean; antes?: number } = {}) {
   const writes: { path: string; body: any }[] = [];
   let polls = 0;
   let previews = 0;
   let annotations: any[] = [];
+  // Spreads the 31 recorded decisions, in order, over this many antes; without the option, all are in ante 1.
+  const anteOf = (decision: number) => 1 + Math.floor(decision * (options.antes ?? 1) / 31);
   const ledger: DecisionLedger = {
     source_journal_head: "fixture-head",
     manifest: { episode_id: explorerEpisode, agent: "heuristic", evidence_kind: "SYNTHETIC_TEST", evaluation_eligible: false, config: { deck: "Red", stake: "White", models: {} } },
     summary: options.live ? null : { outcome: options.outcome || "INFRASTRUCTURE_FAILURE", reason: options.outcome === "WIN" ? undefined : "PROVIDER_RESPONSE_INVALID" },
     spend: { accounted_usd: 0.42, response_usd: 0.42, reserved_usd: 0 },
-    actions: Array.from({ length: 30 }, (_, decision) => ({ event_id: `action-${decision}`, decision, action_number: decision + 1, ante: 1, phase: "SHOP", type: "leave_shop", note: `Recorded note ${decision + 1}` })),
+    actions: Array.from({ length: 30 }, (_, decision) => ({ event_id: `action-${decision}`, decision, action_number: decision + 1, ante: anteOf(decision), phase: "SHOP", type: "leave_shop", note: `Recorded note ${decision + 1}` })),
     uncommitted_actions: [], rounds: [],
-    pending_decisions: options.outcome === "WIN" ? [] : [{ event_id: "attempt-30", decision: 30, ante: 1, phase: "SHOP", type: "model_turn", status: "no_game_action", note: null }],
+    pending_decisions: options.outcome === "WIN" ? [] : [{ event_id: "attempt-30", decision: 30, ante: anteOf(30), phase: "SHOP", type: "model_turn", status: "no_game_action", note: null }],
   };
   const observation = (decision: number, after = false): Observation => ({
     episode_id: explorerEpisode, observation_id: decision, phase: "SHOP", memory: "",
