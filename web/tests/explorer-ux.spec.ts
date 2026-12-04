@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import { explorerEpisode, mockExplorer } from "./explorerFixture";
 
 test("returned provider summaries and frozen policies have honest display labels", async ({ page }) => {
@@ -146,4 +146,64 @@ test("busy recovery explains the wait and allows a new read-only check", async (
   await page.getByRole("button", { name: "Check again", exact: true }).click();
   await expect.poll(fixture.previews).toBe(2);
   expect(fixture.writes).toEqual([]);
+});
+
+// At 430 px, the chips of eight antes overflow the ante row, so its edge fades once the page settles.
+async function openPhoneAnteRow(page: Page) {
+  await page.setViewportSize({ width: 430, height: 932 });
+  await mockExplorer(page, { antes: 8 });
+  await page.goto(`/#explore/${explorerEpisode}`);
+  const row = page.locator(".ante-navigation");
+  const chips = row.locator("button");
+  await expect(chips).toHaveCount(9);
+  await expect(row).toBeVisible();
+  await expect(chips.first()).toBeVisible();
+  await expect(chips.last()).toBeVisible();
+  await expect.poll(() => mask(row)).toContain("linear-gradient");
+  return row;
+}
+
+// The row's computed mask: a gradient while its edge fades, "none" otherwise.
+function mask(row: Locator) {
+  return row.evaluate((node) => getComputedStyle(node).getPropertyValue("mask-image"));
+}
+
+// From the first chip's left edge to the last chip's right edge.
+function chipExtent(row: Locator) {
+  return row.evaluate((node) => node.lastElementChild!.getBoundingClientRect().right - node.firstElementChild!.getBoundingClientRect().left);
+}
+
+// Sets the row's width, waits two animation frames, then reads its mask and how far it scrolls.
+function resize(row: Locator, width: number) {
+  return row.evaluate(async (node, width) => {
+    node.style.width = `${width}px`;
+    await new Promise((frame) => requestAnimationFrame(() => requestAnimationFrame(frame)));
+    return { mask: getComputedStyle(node).getPropertyValue("mask-image"), scrollWidth: node.scrollWidth, clientWidth: node.clientWidth };
+  }, width);
+}
+
+test("a phone ante row whose chips overflow fades at rest and shows its last chip clear of the fade", async ({ page }) => {
+  const row = await openPhoneAnteRow(page);
+  const clearance = await row.evaluate(async (node) => {
+    node.scrollLeft = node.scrollWidth;
+    await new Promise((frame) => requestAnimationFrame(frame));
+    const visibleRight = node.getBoundingClientRect().left + node.clientLeft + node.clientWidth;
+    return visibleRight - node.lastElementChild!.getBoundingClientRect().right;
+  });
+  expect(clearance, "space between the last chip and the row's visible right edge at the end of the scroll").toBeGreaterThanOrEqual(40);
+});
+
+test("a phone ante row whose chips fit with little to spare neither fades nor scrolls", async ({ page }) => {
+  const row = await openPhoneAnteRow(page);
+  const fitting = await resize(row, (await chipExtent(row)) + 20);
+  expect(fitting.mask, "the mask of a row whose chips fit").toBe("none");
+  expect(fitting.scrollWidth, "the scroll width of a row whose chips fit").toBe(fitting.clientWidth);
+});
+
+test("a phone ante row measures again and fades once its chips stop fitting", async ({ page }) => {
+  const row = await openPhoneAnteRow(page);
+  const extent = await chipExtent(row);
+  await resize(row, extent + 20);
+  const overflowing = await resize(row, extent - 20);
+  expect(overflowing.mask, "the mask of a row whose chips overflow").toContain("linear-gradient");
 });
