@@ -18,6 +18,9 @@
   needs a certificate from its own platform; one without a platform counts as
   Windows. See [game interface](docs/game-interface.md#linux-bridge). Every test
   uses fakes; the first real launch is the Linux certificate's live run.
+- Batch plans frozen before this change refuse with
+  `BATCH_CONFIGURATION_CHANGED` because the configuration now includes the
+  platform; freeze a new plan.
 
 ## 2026-12-01 — Retire the original design records, the test-server helper's own tests, and `bh doctor --json`
 
