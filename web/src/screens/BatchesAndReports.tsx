@@ -35,19 +35,25 @@ function outcomeCounts(counts: Record<string, number>) {
   return <>{total} ({entries.map(([outcome, count], index) => <Fragment key={outcome}>{index > 0 && ", "}<span className="nowrap">{outcome} {count}</span></Fragment>)})</>;
 }
 
+// An agent key wraps after a colon and nowhere else: each part keeps its colon and stays whole, so the text is still the key.
+function agentKey(agent: string) {
+  const parts = agent.split(":");
+  return parts.map((part, index) => <Fragment key={index}>{index > 0 && <wbr />}<span className="nowrap">{index < parts.length - 1 ? part + ":" : part}</span></Fragment>);
+}
+
 function BatchReport({ report }: any) {
   const synthetic = report.evidence_kinds?.includes("SYNTHETIC_TEST");
   return <section className="panel">
     <h2>{synthetic ? "Synthetic test outcomes" : "Autonomous outcomes"}</h2>
     {synthetic && <p className="notice">Application accounting test only. These are not native benchmark results.</p>}
     <p>Valid outcomes include protocol failure, agent abort, and budget exhaustion; these count in the denominator as non-game endings, never as game losses. A slot whose first attempt ends in infrastructure failure is tried once more, unless the batch stops or its budget runs out. A slot with no valid outcome is unresolved. The all-attempts column counts every finished attempt that was not a win or a game loss, including valid non-game endings and failures that were retried. Coverage includes unresolved slots.</p>
-    <div className="table-wrap"><table>
+    <div className="table-wrap batch-report-table"><table>
       <thead><tr>
         <th>Agent</th><th>Wins / valid</th><th>Game losses</th><th>Non-game endings (valid slots)</th>
         <th>Non-game terminals (all attempts)</th><th>Coverage</th><th>Missing-outcome bounds</th><th>All-attempt cost</th>
       </tr></thead>
       <tbody>{Object.entries(report.agents).map(([agent, value]: any) => <tr key={agent}>
-        <td>{agent}</td>
+        <th scope="row">{agentKey(agent)}</th>
         <td className="nowrap">{value.wins} / {value.valid}</td>
         <td>{value.game_losses}</td>
         <td>{outcomeCounts(value.non_game_endings)}</td>

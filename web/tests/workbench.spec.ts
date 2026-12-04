@@ -198,3 +198,90 @@ test("skill access persists for new runs", async ({ page }) => {
     "Skill access saved for new runs.",
   );
 });
+
+test("phone review keeps stat words whole and the badge clear of Explore full run", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 430, height: 932 });
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Runs and experiments" }),
+  ).toBeVisible();
+  await awaitIdleWorker(page);
+  const created = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/runs") &&
+      response.request().method() === "POST",
+  );
+  const start = page.getByRole("button", { name: /Start test episode/ });
+  await expect(start).toBeVisible();
+  await start.click();
+  const response = await created;
+  expect(response.ok(), await response.text()).toBe(true);
+  const { episode_id } = await response.json();
+  const newRun = page.locator(".episode-card").filter({ hasText: episode_id.slice(0, 10) });
+  await expect(newRun).toBeVisible();
+  const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+  const openReview = newRun.getByRole("button", { name: "Review", exact: true });
+  await expect(async () => {
+    await expect(refresh).toBeVisible();
+    await refresh.click();
+    await expect(openReview).toBeVisible();
+    await openReview.click();
+    await expect(
+      page.getByRole("heading", { name: "What was knowable here?" }),
+    ).toBeVisible();
+  }).toPass({ timeout: 10000 });
+  const review = page.getByRole("region", { name: "Research review workspace" });
+  const values = review.locator(".stats strong");
+  const badge = review.locator(".review-top .badge");
+  const explore = review.getByRole("button", { name: "Explore full run", exact: true });
+  // At the current stage, each word of each stat-tile value renders on one line,
+  // and the header badge stays at least 8 px from the Explore full run button.
+  async function expectPhoneLayout(tiles: number) {
+    await expect(values).toHaveCount(tiles);
+    for (const value of await values.all()) await expect(value).toBeVisible();
+    const splitWords = await values.evaluateAll((nodes) =>
+      nodes.flatMap((node) => {
+        const split: string[] = [];
+        const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+        for (let text = texts.nextNode(); text; text = texts.nextNode()) {
+          for (const word of text.textContent!.matchAll(/\S+/g)) {
+            const range = document.createRange();
+            range.setStart(text, word.index!);
+            range.setEnd(text, word.index! + word[0].length);
+            const rects = range.getClientRects().length;
+            if (rects !== 1) split.push(`${word[0]} (${rects} rects) in "${node.textContent}"`);
+          }
+        }
+        return split;
+      }),
+    );
+    expect(splitWords).toEqual([]);
+    await expect(badge).toBeVisible();
+    await expect(explore).toBeVisible();
+    const badgeBox = (await badge.boundingBox())!;
+    const buttonBox = (await explore.boundingBox())!;
+    // Separation along whichever axis parts the boxes; below zero, they intersect.
+    const gap = Math.max(
+      buttonBox.y - (badgeBox.y + badgeBox.height),
+      badgeBox.y - (buttonBox.y + buttonBox.height),
+      buttonBox.x - (badgeBox.x + badgeBox.width),
+      badgeBox.x - (buttonBox.x + buttonBox.width),
+    );
+    expect(gap, "the badge and the button intersect").toBeGreaterThanOrEqual(0);
+    expect(gap, "space between the badge and the button").toBeGreaterThanOrEqual(8);
+  }
+  await expectPhoneLayout(7);
+  const revealAction = review.getByRole("button", { name: "Reveal agent action" });
+  await expect(revealAction).toBeVisible();
+  await revealAction.click();
+  await expect(review.getByRole("heading", { name: "Recorded decision" })).toBeVisible();
+  await expectPhoneLayout(7);
+  const revealConsequences = review.getByRole("button", { name: "Reveal consequences" });
+  await expect(revealConsequences).toBeVisible();
+  await revealConsequences.click();
+  await expect(review.getByRole("heading", { name: "After the action" })).toBeVisible();
+  // The observation board, the four "After the action" tiles and the board after the action.
+  await expectPhoneLayout(18);
+});

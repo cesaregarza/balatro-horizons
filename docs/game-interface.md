@@ -57,6 +57,7 @@ these descriptive metrics are not horizon judgments or spending targets.
 
 ## Windows connection
 
+This section applies to an environment whose `platform` is `windows`, the default.
 From a Windows-connected WSL terminal, preview `uv run bh review session`,
 then explicitly register with `uv run bh review session --apply`. Check the
 registration with `uv run bh review session --check`. Even an interactive shell
@@ -71,8 +72,72 @@ proxy settings, and arbitrary `WSLENV` entries are excluded. A backend can keep
 running after its registered terminal expires. Register again from a current
 terminal; no service restart or replay of an uncertain action is needed.
 
-Native run, branch, batch, and replay admission fail closed on a missing or
-expired registration. A batch freezes its evidence kind before that check, so
+On Windows, native run, branch, batch, and replay admission fail closed on a
+missing or expired registration. A batch freezes its evidence kind before that check, so
 an interrupted native attempt cannot become synthetic. Expiry after episode
 creation remains an infrastructure failure. Registration/socket readiness is
 not game readiness or native certification.
+
+## Linux bridge
+
+An environment whose `platform` is `linux` uses `game/linux_bridge.py`, for a game
+that runs under Proton on a throwaway Linux machine. `make_bridge` in
+`game/session.py` makes the choice for native games and sessions, `bh doctor`,
+`bh native` and the native diagnostics.
+
+- **Who runs what.** The harness runs as root and refuses to launch otherwise. The
+  game runs as the unprivileged run user in a transient system unit,
+  `bh-game-<instance>`, with the cloud worker's CPU and memory limits, so the
+  game's mod code cannot read the files the harness keeps private.
+- **Launch.** The game's variables go in an environment file with mode 0600, in
+  `private/linux-game/`, a directory only root can enter, so the token never
+  appears in a command's arguments. The unit runs `umu-run` on the runtime's
+  executable. The bridge then polls `bh_inspect` until the instance, the loaded
+  lock and the runtime policy verify, within `launch_timeout_seconds`.
+- **Settings.** The settings that change how the game behaves are constants in
+  the bridge, copied from the cloud worker, so the native fingerprint pins them.
+  The machine's display and paths come from the harness's environment:
+  `BH_LINUX_DISPLAY`, `BH_LINUX_PROTON_RUNNER`, `BH_LINUX_WINE_PREFIX` and
+  `BH_LINUX_RUN_HOME`. The game listens on the port those settings give it, so
+  the configured `port` applies on Windows only.
+- **Requests.** Each request is JSON-RPC over HTTP to the loopback port, with the
+  runtime's `token.txt` added as `_bh_token`, as the Windows bridge script adds
+  it. The method allow-list, the response ID check and the error classification
+  are the Windows bridge's. A failure once a request may have gone out is
+  `RPC_TRANSPORT_UNKNOWN`, so request-status recovery works unchanged. A reply
+  over 16 MB is `NATIVE_RESPONSE_TOO_LARGE`.
+- **Stop.** The bridge stops the instance's unit and confirms it is no longer
+  active before it removes the environment file. With no instance, as for
+  `bh native stop`, it stops each unit whose environment file remains.
+- **Files.** A Linux lock records `"platform": "linux"` and has no bridge script:
+  `verify_files` checks the executable, the injector and the mod tree. Each
+  platform's bridge refuses the other's lock, and a lock without a platform counts
+  as Windows.
+- **Checkpoints.** The game sees a checkpoint at its Wine path, `Z:` followed by
+  the runtime path. The harness reads the file the game saved without following
+  a link in its place, and hands each file it writes for `load` to the run user.
+- **Admission.** A Linux run needs a certificate from Linux; one without a
+  platform counts as Windows. Run, branch, budget continuation and batch
+  admission skip the Windows registration on Linux. Restore replay and the
+  evidence collectors stay Windows-only for now.
+
+The Linux refusals:
+
+| Code | Meaning |
+| --- | --- |
+| `LINUX_BRIDGE_REQUIRES_ROOT` | The harness is not running as root. |
+| `LINUX_MACHINE_VARIABLE_MISSING` | A machine variable is unset or empty. |
+| `LINUX_RUNTIME_TOKEN_UNAVAILABLE` | `token.txt` is missing, empty, too long or not a regular file. |
+| `LINUX_ENVIRONMENT_FILE_UNSAFE` | Others can enter the file's directory, a value cannot be quoted, or the file exists. |
+| `LINUX_GAME_START_FAILED` | `systemd-run` did not start the unit. |
+| `LINUX_GAME_STOP_UNCONFIRMED` | The unit is still active after the stop, or the check failed. |
+| `LINUX_BRIDGE_TIMEOUT` | A unit command ran past `launch_timeout_seconds`. |
+| `LINUX_BRIDGE_OS_ERROR_<n>` | A unit command could not run, with error number `<n>`. |
+| `LINUX_CHECKPOINT_UNSAFE` | A link or something other than a regular file is at a checkpoint's path, or a file the harness writes already exists. |
+| `LINUX_RUN_USER_MISSING` | The run user does not exist. |
+| `ENVIRONMENT_PLATFORM_MISMATCH` | The lock's platform is not the bridge's. |
+| `NATIVE_CAPABILITY_CERTIFICATE_PLATFORM_MISMATCH` | The certificate's platform is not the environment's. |
+
+All tests use a fake command runner and a fake loopback server; no real game has
+been launched this way yet. The first real launch is the Linux certificate's live
+run.

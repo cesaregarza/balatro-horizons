@@ -82,10 +82,11 @@ interface: tools, IDs, observations and provider serialization are unchanged. Th
 snapshot identity changes for new runs. Restore, funded continuations and branches
 inherit the original pair and prefix; a conflicting pair is refused for snapshots
 that contain it, including human continuations. Legacy snapshots without the field
-remain without it and are never backfilled from current settings. The exact deployed
-#69 source has a [reviewed source-compatibility rule](restore-compatibility.md#frozen-run-configuration-upgrade)
-requiring the ordinary explicit Restore acceptance. Start a new root run to receive
-the added context; older runs keep their original model inputs.
+remain without it and are never backfilled from current settings. Runs recorded
+before the Linux bridge restore only with their own release; see
+[restore compatibility](restore-compatibility.md#runs-recorded-before-the-linux-bridge).
+Start a new root run to receive the added context; older runs keep their original
+model inputs.
 
 The defaults below come from `config.py`; bytes and provider tokens are separate
 units. Overrides are recorded and cannot silently widen a frozen episode.
@@ -330,8 +331,8 @@ Sources: [model IDs/defaults](https://platform.claude.com/docs/en/models/overvie
 [input counting](https://platform.claude.com/docs/en/api/messages/count_tokens).
 Offline tests use mocked HTTP and synthetic games; they do not establish live
 Anthropic compatibility or model quality. Native behavior is unchanged and uses
-existing evidence. [Older-run compatibility](restore-compatibility.md#claude-provider-addition)
-preserves eligible OpenAI runs without silently upgrading historical Claude runs.
+existing evidence. Runs recorded before the Linux bridge restore only with their own
+release; see [restore compatibility](restore-compatibility.md#runs-recorded-before-the-linux-bridge).
 
 ## Money
 

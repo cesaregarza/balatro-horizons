@@ -3,9 +3,9 @@
 
 def run_native_command(args):
     from balatro_horizons.config import load_config
-    from balatro_horizons.game.session import WindowsBridge
+    from balatro_horizons.game.session import make_bridge
 
-    bridge = WindowsBridge(load_config().environment)
+    bridge = make_bridge(load_config().environment)
     if args.operation == "stop":
         bridge.stop()
         return {"stopped": True}

@@ -1,8 +1,11 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
 
 const batchId = "b".repeat(32);
+// A 32-character key shaped like a model agent key; it names no real vendor or model.
+const modelKey = "model:example:benchmark-run-2026";
 
-async function showReport(page: Page) {
+// Serve one batch whose report has the heuristic agent and any others given, then open the dashboard.
+async function serveReport(page: Page, others = {}) {
   await page.route("**/api/batches", (route) => route.fulfill({ json: [{
     batch_id: batchId, slots: [{}, {}, {}, {}, {}], config: { deck: "RED", stake: "GOLD" }, split: "development",
   }] }));
@@ -13,12 +16,36 @@ async function showReport(page: Page) {
       non_game_endings: { BUDGET_EXHAUSTED: 1, AGENT_PROTOCOL_FAILURE: 1 },
       non_game_attempts: { BUDGET_EXHAUSTED: 1, AGENT_PROTOCOL_FAILURE: 1, INFRASTRUCTURE_FAILURE: 2 },
       missing_outcome_bounds: [0.2, 0.4], all_attempt_cost_usd: 0,
-    } },
+    }, ...others },
   } }));
   await page.goto("/");
+}
+
+async function showReport(page: Page) {
+  await serveReport(page);
   await page.getByRole("button", { name: "Batches & reports", exact: true }).click();
   await page.getByRole("button", { name: "Reveal report", exact: true }).click();
   return page.getByRole("table");
+}
+
+// Reveal a report with a second agent beside heuristic: the long model key, with a cost whose fourth decimal shows.
+// Each element is checked before it is used, so a missing one fails on a matcher rather than at the test timeout.
+async function showWideReport(page: Page) {
+  expect(modelKey).toHaveLength(32);
+  await serveReport(page, { [modelKey]: {
+    planned: 5, valid: 5, wins: 2, game_losses: 1, unresolved: 0,
+    non_game_endings: { BUDGET_EXHAUSTED: 1, AGENT_PROTOCOL_FAILURE: 1 },
+    non_game_attempts: { BUDGET_EXHAUSTED: 1, AGENT_PROTOCOL_FAILURE: 1, INFRASTRUCTURE_FAILURE: 1 },
+    missing_outcome_bounds: [0.4, 0.4], all_attempt_cost_usd: 1.2346,
+  } });
+  for (const name of ["Batches & reports", "Reveal report"]) {
+    const button = page.getByRole("button", { name, exact: true });
+    await expect(button).toBeVisible();
+    await button.click();
+  }
+  const table = page.getByRole("table");
+  await expect(table).toBeVisible();
+  return table;
 }
 
 // Fix every column at zero width, so text wraps wherever it is allowed to.
@@ -38,13 +65,54 @@ function lines(element: Locator) {
   });
 }
 
+// A row's cells in document order: the agent's cell, then its values.
+function rowCells(row: Locator) {
+  return row.locator("th, td");
+}
+
+type Edges = { left: number; right: number };
+
+// Scroll the table's wrapper, wait a frame, and return its widths and visible edges: its box less borders and any scrollbar.
+function scrollWrapper(wrapper: Locator, left: number) {
+  return wrapper.evaluate(async (node, left) => {
+    node.scrollLeft = left;
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    const start = node.getBoundingClientRect().left + node.clientLeft;
+    return { left: start, right: start + node.clientWidth, scrollWidth: node.scrollWidth, clientWidth: node.clientWidth };
+  }, left);
+}
+
+// The edges of each line of an element's text, or of its last character only.
+function textEdges(element: Locator, { lastCharacter = false } = {}) {
+  return element.evaluate((node, lastCharacter) => {
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    const texts: Text[] = [];
+    while (walker.nextNode()) texts.push(walker.currentNode as Text);
+    const range = document.createRange();
+    return (lastCharacter ? texts.slice(-1) : texts).flatMap((text) => {
+      range.selectNodeContents(text);
+      if (lastCharacter) range.setStart(text, text.length - 1);
+      return Array.from(range.getClientRects(), ({ left, right }) => ({ left, right }));
+    });
+  }, lastCharacter);
+}
+
+// Every piece lies between the wrapper's visible edges. The wrapper grows with the table, so only its sides can hide text.
+function expectInView(pieces: Edges[], visible: Edges, message: string) {
+  expect(pieces.length, message).toBeGreaterThan(0);
+  for (const { left, right } of pieces) {
+    expect(left, message).toBeGreaterThanOrEqual(visible.left);
+    expect(right, message).toBeLessThanOrEqual(visible.right);
+  }
+}
+
 test("batch report separates game losses, valid non-game endings and all-attempt terminals", async ({ page }) => {
   const table = await showReport(page);
   const headers = ["Agent", "Wins / valid", "Game losses", "Non-game endings (valid slots)",
     "Non-game terminals (all attempts)", "Coverage"];
   await expect(table.getByRole("columnheader")).toContainText(headers);
   const row = table.getByRole("row").filter({ hasText: "heuristic" });
-  await expect(row.getByRole("cell")).toContainText([
+  await expect(rowCells(row)).toContainText([
     "heuristic", "1 / 4", "1", "2 (BUDGET_EXHAUSTED 1, AGENT_PROTOCOL_FAILURE 1)",
     "4 (BUDGET_EXHAUSTED 1, AGENT_PROTOCOL_FAILURE 1, INFRASTRUCTURE_FAILURE 2)", "4 / 5",
   ]);
@@ -52,7 +120,7 @@ test("batch report separates game losses, valid non-game endings and all-attempt
 
 test("batch report never splits an outcome code from its count", async ({ page }) => {
   const table = await showReport(page);
-  const cells = table.getByRole("row").filter({ hasText: "heuristic" }).getByRole("cell");
+  const cells = rowCells(table.getByRole("row").filter({ hasText: "heuristic" }));
   await squeeze(table);
   for (const [column, pairs] of [
     [3, ["BUDGET_EXHAUSTED 1", "AGENT_PROTOCOL_FAILURE 1"]],
@@ -68,7 +136,7 @@ test("batch report never splits an outcome code from its count", async ({ page }
 
 test("batch report keeps every ratio and the missing-outcome bounds on one line", async ({ page }) => {
   const table = await showReport(page);
-  const cells = table.getByRole("row").filter({ hasText: "heuristic" }).getByRole("cell");
+  const cells = rowCells(table.getByRole("row").filter({ hasText: "heuristic" }));
   await expect(cells.nth(1)).toHaveText("1 / 4");
   await expect(cells.nth(5)).toHaveText("4 / 5");
   await expect(cells.nth(6)).toHaveText("20.0% – 40.0%");
@@ -86,4 +154,59 @@ test("batch report explains how slots and attempts are counted", async ({ page }
     "every finished attempt that was not a win or a game loss, including valid non-game endings and failures that were retried",
   );
   await expect(explanation).not.toContainText("leave the slot unresolved");
+});
+
+test("batch report shows the whole cost and its header at rest at 1280 px with a long agent key", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  const table = await showWideReport(page);
+  const wrapper = table.locator("..");
+  const heading = table.getByRole("columnheader", { name: "All-attempt cost", exact: true });
+  const cost = rowCells(table.getByRole("row").filter({ hasText: modelKey })).last();
+  for (const element of [wrapper, heading, cost]) await expect(element).toBeVisible();
+  await expect(cost).toHaveText("$1.2346");
+  const visible = await scrollWrapper(wrapper, 0);
+  const widths = `scrollWidth ${visible.scrollWidth}, clientWidth ${visible.clientWidth}`;
+  expectInView(await textEdges(cost, { lastCharacter: true }), visible, `the cost's last digit is in view at rest (${widths})`);
+  expectInView(await textEdges(heading), visible, `the cost header is in view at rest (${widths})`);
+});
+
+test("batch report keeps each agent in view beside its values at 430 px", async ({ page }) => {
+  await page.setViewportSize({ width: 430, height: 932 });
+  const table = await showWideReport(page);
+  const agent = table.getByRole("rowheader", { name: modelKey, exact: true });
+  await expect(agent).toBeVisible();
+  expect(await agent.evaluate((node) => getComputedStyle(node).backgroundColor),
+    "the agent's cell is opaque, so values scrolling under it stay hidden").toMatch(/^rgb\(\d+, \d+, \d+\)$/);
+  const wrapper = table.locator("..");
+  await expect(wrapper).toBeVisible();
+  await expect(table.getByRole("row")).toHaveCount(3);
+  const rows = await table.getByRole("row").all();
+  for (const row of rows) {
+    await expect(rowCells(row)).toHaveCount(8);
+    await expect(rowCells(row).first()).toBeVisible();
+  }
+  const { scrollWidth, clientWidth } = await scrollWrapper(wrapper, 0);
+  const end = scrollWidth - clientWidth;
+  expect(end, "the table scrolls at 430 px").toBeGreaterThan(0);
+  for (const left of [0, end / 2, end]) {
+    const visible = await scrollWrapper(wrapper, left);
+    for (const [index, row] of rows.entries()) {
+      const where = `row ${index} at scrollLeft ${left} of ${end}`;
+      expectInView(await textEdges(rowCells(row).first()), visible, `${where}: its agent is in view`);
+      const cells: Edges[] = await rowCells(row).evaluateAll((nodes) => nodes.map((node) => {
+        const { left, right } = node.getBoundingClientRect();
+        return { left, right };
+      }));
+      const [agentCell, firstValue, lastValue] = [cells[0], cells[1], cells[cells.length - 1]];
+      if (left === 0) {
+        expect(agentCell.right, `${where}: the agent's cell leaves the first value clear`).toBeLessThanOrEqual(firstValue.left);
+      }
+      if (left === end) {
+        expect(lastValue.left, `${where}: the last value is clear of the agent's cell`).toBeGreaterThanOrEqual(agentCell.right);
+        expect(lastValue.left, `${where}: the last value is in view`).toBeGreaterThanOrEqual(visible.left);
+        // The scroll range rounds the table's width to whole pixels, so the last value may overhang by under a pixel.
+        expect(lastValue.right, `${where}: the last value is in view`).toBeLessThanOrEqual(visible.right + 1);
+      }
+    }
+  }
 });
