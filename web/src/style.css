@@ -248,6 +248,10 @@ header > span {
   margin-bottom: 24px;
   min-width: 0;
 }
+/* Headings have no top margin, so the model form keeps its save button clear of the heading below. */
+.model-form {
+  margin-bottom: 20px;
+}
 .split {
   display: grid;
   grid-template-columns: 1.35fr 1fr;
@@ -345,6 +349,38 @@ td code {
 td button {
   background: none;
   padding: 6px 10px;
+}
+/* The batch report keeps each agent beside its values: the Agent column stays at the left edge while the table scrolls. */
+.batch-report-table table {
+  /* Separate borders let each sticky cell draw its own bottom border; with no spacing they look like collapsed ones. */
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.batch-report-table th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  /* Opaque, in the panel's color, so values scrolling under the column stay hidden. */
+  background: #141f2d;
+  /* The column's edge is a shadow, so it moves with the column and adds no width. */
+  box-shadow: inset -1px 0 #334155;
+}
+.batch-report-table thead th:first-child {
+  z-index: 2;
+}
+/* An agent's row header reads like the values beside it. */
+.batch-report-table tbody th {
+  font-size: 12px;
+  letter-spacing: inherit;
+  color: inherit;
+  font-weight: inherit;
+  text-transform: inherit;
+  padding: 16px 8px;
+  border-bottom: 1px solid #243246;
+}
+/* An agent key wraps after a colon and nowhere else. */
+.batch-report-table th .nowrap {
+  white-space: nowrap;
 }
 .empty {
   padding: 50px;
@@ -856,8 +892,10 @@ footer {
   .panel {
     padding: 20px;
   }
+  /* Stacked, the badge is the header's last line, so the header keeps space below it. */
   .review-top {
     display: block;
+    margin-bottom: 12px;
   }
   .stages {
     gap: 4px;
@@ -866,8 +904,13 @@ footer {
     font-size: 10px;
     padding: 10px 5px;
   }
+  /* A tile is at least as wide as its longest word, up to the full row; only a longer word breaks. */
   .stats > div {
-    min-width: 80px;
+    min-width: auto;
+    max-width: 100%;
+  }
+  .stats strong {
+    overflow-wrap: break-word;
   }
   .playing-card {
     width: 118px;

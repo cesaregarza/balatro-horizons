@@ -314,9 +314,9 @@ down with no copy, and its kept status holds the evidence tails as before.
 | An owner-tagged Droplet with no live ledger run | `orphan` |
 
 `boot_timeout_seconds` covers everything from the create until play starts,
-including the install. It is 1200 until a live run measures the real time. In a
-certify run it lasts until the battery starts, so it also covers the `harness` and
-`lock` stages.
+including the install. It is 1200. Run 2's boot fit within it. It stays at 1200
+until a decision changes it. In a certify run it lasts until the battery starts, so
+it also covers the `harness` and `lock` stages.
 
 On a controller restart, every live run is re-evaluated. A provisioning run,
 including one whose worker is still installing, is torn down, never adopted; one

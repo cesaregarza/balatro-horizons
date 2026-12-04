@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import { providerName, type ModelConfig } from "../src/modelSelection";
 import { awaitIdleWorker } from "./runHelpers";
 
@@ -93,6 +93,16 @@ async function enterDraft(page: Page) {
   await page.getByLabel("Private seed").fill(DRAFT.seed);
 }
 
+// How far a tab sticks out of the tab row's visible box, measured as navigation-ux.spec.ts does.
+function overhang(tab: Locator) {
+  return tab.evaluate((button) => {
+    const row = button.closest("nav")!;
+    const left = row.getBoundingClientRect().left + row.clientLeft;
+    const { left: start, right: end } = button.getBoundingClientRect();
+    return Math.max(0, left - start, end - (left + row.clientWidth));
+  });
+}
+
 test("with no provider model, the run screen says so and still offers the baselines", async ({ page }) => {
   await withoutModels(page, async () => {
     await expect(page.getByText(EMPTY_STATE)).toBeVisible();
@@ -113,6 +123,20 @@ test("the empty state links to the model form, scrolled into view with Preset fo
     await expect(page).toHaveURL(/#models\/connection$/);
     await expect(page.getByRole("heading", { name: "Model connection & pricing" })).toBeInViewport();
     await expect(page.getByLabel("Preset", { exact: true })).toBeFocused();
+  });
+});
+
+test("that link shows the whole Models & budgets tab in the phone tab row", async ({ page }) => {
+  await withoutModels(page, async () => {
+    await enterDraft(page);
+    const link = page.getByRole("link", { name: "Add a model", exact: true });
+    await expect(link).toBeVisible();
+    await link.click();
+    await expect(page).toHaveURL(/#models\/connection$/);
+    const tab = page.getByRole("navigation").getByRole("button", { name: "Models & budgets", exact: true });
+    await expect(tab).toBeAttached();
+    await expect(tab).toHaveClass(/\bactive\b/);
+    await expect.poll(() => overhang(tab)).toBeLessThan(1);
   });
 });
 
