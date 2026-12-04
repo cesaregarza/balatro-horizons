@@ -27,6 +27,7 @@ export function RunLibrary({ viewOnly, workbench, config, setConfig, episodes, s
   const capabilities = config.model_capabilities ?? EMPTY_CAPABILITIES;
   const selectedModel = options[agent]?.model;
   const reservedAliases = Object.keys(config.models ?? {}).filter((key) => BUILT_IN_AGENTS.includes(key));
+  const hasModels = Object.keys(options).length > 0;
   const selectedModelSupported = !selectedModel || selectedModel.provider !== "openai" || supportsCachedHarness(selectedModel, capabilities);
   const action = useRunAction(run);
   const { connection, refresh: refreshConnection } = useRuntimeConnection(!offline);
@@ -67,10 +68,11 @@ export function RunLibrary({ viewOnly, workbench, config, setConfig, episodes, s
         <div className="form-row">
           <label>Model<select aria-label="Model" value={agent} onChange={(e) => { setAgent(e.target.value); setCostOverride(null); }} disabled={busy}>
             {!selectedModel && !BUILT_IN_AGENTS.includes(agent) && <option value={agent} disabled>Choose a model</option>}
-            <optgroup label="Models">{Object.entries(options).map(([key, option]) => <option key={key} value={key}>{modelLabel(option.model, capabilities)}</option>)}</optgroup>
+            {hasModels && <optgroup label="Models">{Object.entries(options).map(([key, option]) => <option key={key} value={key}>{modelLabel(option.model, capabilities)}</option>)}</optgroup>}
             <optgroup label="Baselines & human control"><option value="heuristic">Heuristic baseline</option><option value="random_legal">Random legal baseline</option>{workbench && <option value="human">Human player</option>}</optgroup>
           </select></label>
         </div>
+        {!hasModels && reservedAliases.length === 0 && <p className="muted">No provider model is configured. <a href="#models/connection">Add a model</a> in Models & budgets.</p>}
         {reservedAliases.length > 0 && <p className="error">Model alias {reservedAliases.join(", ")} uses a built-in player name, so it is not offered. Rename or remove it under Models & budgets.</p>}
         <RunConfiguration deck={deck} stake={stake} onDeck={setDeck} onStake={setStake} disabled={busy} />
         {selectedModel && <>

@@ -134,7 +134,10 @@ from text search. Phone deep links open the requested detail. Unsaved assessment
 are guarded before replacing their editor/run and are not silently retargeted by
 history navigation. Seed drafts remain only in memory, never local storage.
 
-**Start a run** jumps to a preserved launch draft. The confirmation summary shows
+**Start a run** jumps to a preserved launch draft. A fresh install has no provider
+model, so the run screen says so and links to Model connection & pricing, where
+choosing a preset, checking its pricing date and saving adds the first one.
+The confirmation summary shows
 model/effort, real versus synthetic mode, deck/stake and both effective dollar
 ceilings. Per-run model settings are validated against the configured model and
 applied to a copy; only **Save model defaults** writes persistent defaults. A launch
