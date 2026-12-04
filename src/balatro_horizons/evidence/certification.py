@@ -28,6 +28,9 @@ def require_environment_certificate(lock, environment):
     if not path.is_file():
         raise NativeFailure("NATIVE_CAPABILITY_CERTIFICATION_REQUIRED")
     cert = json.loads(path.read_text())
+    # A certificate from before platforms existed was produced on Windows.
+    if cert.get("platform", "windows") != environment.platform:
+        raise NativeFailure("NATIVE_CAPABILITY_CERTIFICATE_PLATFORM_MISMATCH")
     if (
         cert.get("environment_hash") != digest(lock)
         or not accepted_source_matches(cert)

@@ -1,0 +1,525 @@
+"""The Linux bridge, offline: a fake loopback server stands in for the game and a fake
+command runner for systemd. Nothing here runs a command, a unit or the game."""
+
+import ast
+import hashlib
+import http.client
+import json
+import os
+import stat
+import subprocess
+import threading
+from copy import deepcopy
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from test_native_speed import identity
+
+from balatro_horizons.game import linux_bridge, transport
+from balatro_horizons.game.contract import NativeFailure, NativeRejected
+from balatro_horizons.game.environment import GAME_EXECUTABLE, Environment, instrument_hash
+
+TOKEN = "runtime-token"
+MACHINE = {
+    "BH_LINUX_DISPLAY": ":99",
+    "BH_LINUX_PROTON_RUNNER": "/srv/game/runners/proton",
+    "BH_LINUX_RUN_HOME": "/srv/game/home",
+    "BH_LINUX_WINE_PREFIX": "/srv/game/prefix",
+}
+RUN_ACCOUNT = SimpleNamespace(pw_uid=1001, pw_gid=1002)
+
+
+@pytest.fixture(autouse=True)
+def no_commands(monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("an offline test tried to run a command")
+
+    monkeypatch.setattr(subprocess, "run", forbidden)
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
+
+
+class Server:
+    """The game's API on a loopback port. `reply(request)` gives a dict to send as JSON,
+    bytes to send as they are, an int for an empty reply with that status, "close" to
+    close without a reply, or "hold" to wait until the test ends."""
+
+    def __init__(self):
+        self.requests, self.addresses = [], []
+        self.game = None
+        self.reply = self.answer
+        self.release = threading.Event()
+        server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                server.requests.append(request)
+                reply = server.reply(request)
+                if reply == "hold":
+                    server.release.wait(30)
+                if reply in ("hold", "close"):
+                    return
+                if isinstance(reply, int):
+                    self.send_response(reply)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                body = reply if isinstance(reply, bytes) else json.dumps(reply).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        class Quiet(ThreadingHTTPServer):
+            def handle_error(self, request, client_address):
+                pass
+
+        self.httpd = Quiet(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.httpd.serve_forever, args=(0.05,), daemon=True).start()
+
+    def answer(self, request):
+        if request["method"] == "bh_inspect" and self.game is not None:
+            return {"jsonrpc": "2.0", "id": request["id"], "result": self.game}
+        return {"jsonrpc": "2.0", "id": request["id"], "result": {}}
+
+    def connect(self, host, port, timeout):
+        self.addresses.append((host, port, timeout))
+        return http.client.HTTPConnection("127.0.0.1", self.httpd.server_address[1], timeout=timeout)
+
+    def close(self):
+        self.release.set()
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+class Machine:
+    """The commands the bridge runs, faked. Starting a unit reads its environment file back
+    as the game gets it, so the fake game answers as the instance the bridge launched."""
+
+    def __init__(self, server, lock):
+        self.server, self.lock = server, lock
+        self.commands, self.options = [], []
+        self.start_exit, self.active_exit = 0, 3
+        self.variables = None
+
+    def __call__(self, command, **options):
+        self.commands.append(command)
+        self.options.append(options)
+        exit_code = 0
+        if command[0] == "systemd-run":
+            prefix = "--property=EnvironmentFile="
+            self.variables = read_environment_file(
+                next(part.removeprefix(prefix) for part in command if part.startswith(prefix))
+            )
+            self.server.game = game_state(
+                self.variables["BH_INSTANCE_ID"], self.lock, self.variables["BH_CALIBRATION"] == "1"
+            )
+            exit_code = self.start_exit
+        elif command[:2] == ["systemctl", "is-active"]:
+            exit_code = self.active_exit
+        return subprocess.CompletedProcess(command, exit_code, b"", b"")
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def read_environment_file(path):
+    lines = Path(path).read_text().splitlines()
+    return {name: value[1:-1] for name, value in (line.split("=", 1) for line in lines)}
+
+
+def game_state(instance_id, lock, calibration=False):
+    state = identity(instance_id=instance_id, loaded_manifest=lock, calibration=calibration,
+                     ready=True, busy=False)
+    return {**state, "state": "MENU"}
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def linux_runtime(root):
+    runtime = root / "runtime"
+    (runtime / "Mods" / "bot").mkdir(parents=True)
+    (runtime / "Mods" / "bot" / "instrument.lua").write_text("-- instrument\n")
+    (runtime / "checkpoints").mkdir()
+    (runtime / GAME_EXECUTABLE).write_bytes(b"game")
+    (runtime / "version.dll").write_bytes(b"injector")
+    (runtime / "token.txt").write_text(TOKEN + "\n")
+    lock = {
+        "platform": "linux", "game_version": "test", "game_sha256": sha256(b"game"),
+        "injector_sha256": sha256(b"injector"), "mods_sha256": instrument_hash(runtime / "Mods"),
+    }
+    path = root / "environment.lock.json"
+    path.write_text(json.dumps(lock))
+    return Environment(platform="linux", runtime=str(runtime), resolved_manifest=str(path)), lock
+
+
+@pytest.fixture
+def server():
+    server = Server()
+    yield server
+    server.close()
+
+
+@pytest.fixture
+def bridge(tmp_path, server):
+    environment, lock = linux_runtime(tmp_path)
+    bridge = linux_bridge.LinuxBridge(environment)
+    bridge.private = tmp_path / "private" / "linux-game"
+    bridge.run = Machine(server, lock)
+    bridge.connect = server.connect
+    bridge.effective_user = lambda: 0
+    bridge.account = {linux_bridge.RUN_USER: RUN_ACCOUNT}.__getitem__
+    bridge.chowned = []
+    bridge.chown = lambda descriptor, uid, gid: bridge.chowned.append(
+        (os.fstat(descriptor).st_ino, uid, gid)
+    )
+    bridge.variables = dict(MACHINE)
+    bridge.clock = Clock()
+    bridge.sleep = bridge.clock.sleep
+    return bridge
+
+
+def test_request_carries_the_runtime_token_without_changing_the_callers_params(bridge, server):
+    params = {"request_id": "move-1"}
+    assert bridge.rpc("bh_request_status", params, "request-1") == {}
+    assert server.requests == [{
+        "jsonrpc": "2.0", "id": "request-1", "method": "bh_request_status",
+        "params": {"request_id": "move-1", "_bh_token": TOKEN},
+    }]
+    assert params == {"request_id": "move-1"}
+    assert server.addresses == [("127.0.0.1", 12346, bridge.env.http_timeout_seconds)]
+
+
+def test_method_outside_the_allow_list_never_reaches_the_game(bridge, server):
+    with pytest.raises(NativeFailure) as raised:
+        bridge.rpc("eval", {"code": "os.exit()"})
+    assert (raised.value.code, raised.value.name) == ("METHOD_FORBIDDEN", "HARNESS_FAULT")
+    assert server.requests == []
+
+
+REPLIES = [
+    {"result": {"state": "MENU"}},
+    {"error": {"message": "UNAFFORDABLE", "data": {"name": "NOT_ALLOWED"}}},
+    {"error": {"message": "BUSY", "data": {"name": "INFRASTRUCTURE"}}},
+    {"error": {"message": "BUSY", "data": {"name": "NOT_ALLOWED"}}},
+    {"error": {"message": "raw secret"}},
+    {"error": {"data": {"name": "INVALID_STATE", "message": "INVALID_BLIND"}}},
+    {"error": {"message": "ANYTHING", "name": "NOT_ALLOWED"}},
+    {},
+    {"id": "another", "result": {}},
+    {"id": None, "result": {}},
+]
+
+
+def outcome(call):
+    try:
+        return "result", call()
+    except (NativeFailure, NativeRejected) as error:
+        return type(error).__name__, error.code, error.name, error.raw_message
+
+
+@pytest.mark.parametrize("reply", REPLIES)
+def test_replies_are_classified_as_the_windows_bridge_classifies_them(bridge, server, reply):
+    reply = {"jsonrpc": "2.0", "id": "request-1", **reply}
+    windows = transport.WindowsBridge(Environment())
+    windows._exchange = lambda line: deepcopy(reply)
+    server.reply = lambda request: reply
+    expected = outcome(lambda: windows.rpc("bh_inspect", {}, "request-1"))
+    assert outcome(lambda: bridge.rpc("bh_inspect", {}, "request-1")) == expected
+
+
+@pytest.mark.parametrize("reply", ["hold", "close", 500, b"not json"])
+def test_a_lost_or_unreadable_reply_leaves_the_request_unknown(bridge, server, reply):
+    bridge.env = bridge.env.model_copy(update={"http_timeout_seconds": 1})
+    server.reply = lambda request: reply
+    with pytest.raises(NativeFailure, match="^RPC_TRANSPORT_UNKNOWN$") as raised:
+        bridge.rpc("bh_action", {"action": "play"}, "request-1")
+    # With no name, the harness asks the game for the request's status.
+    assert raised.value.name is None
+    assert len(server.requests) == 1
+
+
+def test_a_reply_that_is_not_an_object_is_invalid(bridge, server):
+    server.reply = lambda request: b"[1, 2]"
+    with pytest.raises(NativeFailure, match="^RPC_RESPONSE_INVALID$"):
+        bridge.rpc("bh_inspect")
+
+
+@pytest.mark.parametrize("size", [16_000_000, 16_000_001])
+def test_replies_are_capped_at_16_mb(bridge, server, size):
+    body = json.dumps({"jsonrpc": "2.0", "id": "request-1", "result": {}}).encode()
+    server.reply = lambda request: body + b" " * (size - len(body))
+    if size > 16_000_000:
+        with pytest.raises(NativeFailure, match="^NATIVE_RESPONSE_TOO_LARGE$"):
+            bridge.rpc("bh_inspect", {}, "request-1")
+    else:
+        assert bridge.rpc("bh_inspect", {}, "request-1") == {}
+
+
+@pytest.mark.parametrize("token", ["missing", "empty", "link", "long"])
+def test_a_token_that_cannot_be_read_safely_stops_the_request(bridge, server, tmp_path, token):
+    path = bridge.root / "token.txt"
+    path.unlink()
+    if token == "empty":
+        path.write_text(" \n")
+    elif token == "link":
+        (tmp_path / "private-key").write_text("not the token")
+        path.symlink_to(tmp_path / "private-key")
+    elif token == "long":
+        path.write_text("t" * (linux_bridge.TOKEN_LIMIT + 1))
+    with pytest.raises(NativeFailure, match="^LINUX_RUNTIME_TOKEN_UNAVAILABLE$"):
+        bridge.rpc("bh_inspect")
+    assert server.requests == []
+
+
+@pytest.mark.parametrize("calibration", [False, True])
+def test_launch_starts_the_workers_unit_with_the_token_only_in_a_private_file(bridge, calibration):
+    bridge.calibration = calibration
+    state = bridge.launch()
+    instance = bridge.instance_id
+    environment_file = bridge.private / f"{instance}.env"
+    assert state["bh"]["instance_id"] == instance
+    assert bridge.run.commands == [[
+        "systemd-run", f"--unit=bh-game-{instance}", "--collect", "--property=User=player",
+        f"--property=WorkingDirectory={bridge.root}", "--property=UMask=0077",
+        "--property=CPUQuota=200%", "--property=MemoryMax=6656M",
+        f"--property=EnvironmentFile={environment_file}",
+        "umu-run", f"{bridge.root}/{GAME_EXECUTABLE}",
+    ]]
+    assert not any(TOKEN in part for part in bridge.run.commands[0])
+    assert bridge.run.options == [{
+        "stdin": subprocess.DEVNULL, "capture_output": True, "check": False,
+        "timeout": bridge.env.launch_timeout_seconds, "env": {"PATH": os.defpath},
+    }]
+    assert stat.S_IMODE(environment_file.stat().st_mode) == 0o600
+    assert stat.S_IMODE(bridge.private.stat().st_mode) == 0o700
+    runtime = "Z:" + str(bridge.root).replace("/", "\\")
+    assert read_environment_file(environment_file) == {
+        **linux_bridge.MOD_SETTINGS, **linux_bridge.RUNTIME_SETTINGS,
+        "BH_CALIBRATION": "1" if calibration else "0",
+        "BH_INSTANCE_ID": instance, "BH_RUNTIME": runtime, "BH_TOKEN": TOKEN,
+        "DISPLAY": ":99", "HOME": "/srv/game/home", "LOVELY_MOD_DIR": runtime + "\\Mods",
+        "PROTONPATH": "/srv/game/runners/proton", "WINEPREFIX": "/srv/game/prefix",
+    }
+
+
+def test_launch_refuses_unless_the_harness_runs_as_root(bridge, server):
+    bridge.effective_user = lambda: 1000
+    with pytest.raises(NativeFailure, match="^LINUX_BRIDGE_REQUIRES_ROOT$"):
+        bridge.launch()
+    assert bridge.run.commands == [] and server.requests == []
+    assert bridge.instance_id is None and not bridge.private.exists()
+
+
+@pytest.mark.parametrize("variable", sorted(MACHINE))
+@pytest.mark.parametrize("value", [None, ""])
+def test_launch_refuses_a_missing_machine_variable(bridge, variable, value):
+    if value is None:
+        del bridge.variables[variable]
+    else:
+        bridge.variables[variable] = value
+    with pytest.raises(NativeFailure, match="^LINUX_MACHINE_VARIABLE_MISSING$"):
+        bridge.launch()
+    assert bridge.run.commands == [] and bridge.instance_id is None
+
+
+@pytest.mark.parametrize("answer", ["another_instance", "another_lock", "no_answer"])
+def test_launch_times_out_unless_the_launched_instance_answers(bridge, server, answer):
+    bridge.env = bridge.env.model_copy(update={"launch_timeout_seconds": 2})
+    launched = bridge.run
+
+    def start(command, **options):
+        result = launched(command, **options)
+        if answer == "another_instance":
+            server.game["bh"]["instance_id"] = "0" * 32
+        elif answer == "another_lock":
+            server.game["bh"]["loaded_manifest"] = {**bridge.lock, "mods_sha256": "changed"}
+        else:
+            server.reply = lambda request: "close"
+        return result
+
+    bridge.run = start
+    with pytest.raises(NativeFailure, match="^NATIVE_STARTUP_HANDSHAKE_TIMEOUT$"):
+        bridge.launch()
+    assert len(server.requests) == 4
+    # The owner stops what it launched, as it does after a Windows handshake timeout.
+    assert bridge.instance_id is not None
+
+
+def test_a_unit_that_does_not_start_is_named(bridge, server):
+    bridge.run.start_exit = 1
+    with pytest.raises(NativeFailure, match="^LINUX_GAME_START_FAILED$"):
+        bridge.launch()
+    assert server.requests == []
+
+
+@pytest.mark.parametrize(
+    "error,code",
+    [(OSError(2, "missing"), "LINUX_BRIDGE_OS_ERROR_2"),
+     (subprocess.TimeoutExpired("systemd-run", 45), "LINUX_BRIDGE_TIMEOUT")],
+)
+def test_a_command_that_cannot_finish_is_named(bridge, error, code):
+    def fail(command, **options):
+        raise error
+
+    bridge.run = fail
+    with pytest.raises(NativeFailure, match=f"^{code}$"):
+        bridge.launch()
+
+
+def test_environment_file_refuses_a_directory_others_can_enter(bridge):
+    bridge.private.mkdir(parents=True, mode=0o700)
+    bridge.private.chmod(0o750)
+    with pytest.raises(NativeFailure, match="^LINUX_ENVIRONMENT_FILE_UNSAFE$"):
+        bridge.launch()
+    assert bridge.run.commands == []
+
+
+def test_environment_file_refuses_a_value_it_cannot_quote(bridge):
+    bridge.variables["BH_LINUX_RUN_HOME"] = "/srv/it's"
+    with pytest.raises(NativeFailure, match="^LINUX_ENVIRONMENT_FILE_UNSAFE$"):
+        bridge.launch()
+    assert bridge.run.commands == []
+
+
+def test_stop_stops_the_unit_and_removes_its_file_once_it_is_no_longer_active(bridge):
+    bridge.launch()
+    unit = f"bh-game-{bridge.instance_id}"
+    environment_file = bridge.private / f"{bridge.instance_id}.env"
+    assert bridge.stop() == {"stopped": True}
+    assert bridge.run.commands[1:] == [
+        ["systemctl", "stop", unit], ["systemctl", "is-active", "--quiet", unit],
+    ]
+    assert not environment_file.exists() and bridge.instance_id is None
+
+
+@pytest.mark.parametrize("active_exit", [0, 1])
+def test_stop_is_unconfirmed_while_the_unit_runs_or_its_check_fails(bridge, active_exit):
+    bridge.launch()
+    environment_file = bridge.private / f"{bridge.instance_id}.env"
+    bridge.run.active_exit = active_exit
+    with pytest.raises(NativeFailure, match="^LINUX_GAME_STOP_UNCONFIRMED$"):
+        bridge.stop()
+    assert environment_file.exists() and bridge.instance_id is None
+
+
+def test_stop_without_a_launch_stops_each_recorded_unit(bridge):
+    bridge.private.mkdir(parents=True, mode=0o700)
+    instances = ["a" * 32, "b" * 32]
+    for name in [*instances, "notes"]:
+        (bridge.private / f"{name}.env").write_text("")
+    assert bridge.stop() == {"stopped": True}
+    assert bridge.run.commands == [
+        command for instance in instances for command in (
+            ["systemctl", "stop", f"bh-game-{instance}"],
+            ["systemctl", "is-active", "--quiet", f"bh-game-{instance}"],
+        )
+    ]
+    assert [path.name for path in bridge.private.iterdir()] == ["notes.env"]
+
+
+def test_linux_lock_pins_the_executable_injector_and_mods_without_a_bridge_script(bridge):
+    assert not (bridge.root / "bridge.ps1").exists()
+    assert bridge.verify_files() == bridge.lock
+    (bridge.root / "Mods" / "bot" / "instrument.lua").write_text("-- changed\n")
+    with pytest.raises(NativeFailure, match="^MOD_ENVIRONMENT_MISMATCH$"):
+        bridge.verify_files()
+    (bridge.root / "version.dll").write_bytes(b"changed")
+    with pytest.raises(NativeFailure, match="^ENVIRONMENT_FILE_MISMATCH$"):
+        bridge.verify_files()
+
+
+def test_each_platform_refuses_the_other_platforms_lock(bridge):
+    lock_path = Path(bridge.env.resolved_manifest)
+    windows = bridge.env.model_copy(update={"platform": "windows"})
+    with pytest.raises(NativeFailure, match="^ENVIRONMENT_PLATFORM_MISMATCH$"):
+        transport.WindowsBridge(windows).verify_files()
+    lock = json.loads(lock_path.read_text())
+    del lock["platform"]
+    lock_path.write_text(json.dumps(lock))
+    with pytest.raises(NativeFailure, match="^ENVIRONMENT_PLATFORM_MISMATCH$"):
+        bridge.verify_files()
+
+
+def test_checkpoint_for_the_game_is_a_new_file_handed_to_the_run_user(bridge, tmp_path):
+    path = bridge.root / "checkpoints" / "ab12.jkr"
+    bridge.write_checkpoint(path, b"checkpoint")
+    assert path.read_bytes() == b"checkpoint"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert bridge.chowned == [(path.stat().st_ino, 1001, 1002)]
+    with pytest.raises(NativeFailure, match="^LINUX_CHECKPOINT_UNSAFE$"):
+        bridge.write_checkpoint(path, b"again")
+    link = bridge.root / "checkpoints" / "cd34.jkr"
+    link.symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(NativeFailure, match="^LINUX_CHECKPOINT_UNSAFE$"):
+        bridge.write_checkpoint(link, b"checkpoint")
+    assert not (tmp_path / "elsewhere").exists()
+    bridge.account = {}.__getitem__
+    with pytest.raises(NativeFailure, match="^LINUX_RUN_USER_MISSING$"):
+        bridge.write_checkpoint(bridge.root / "checkpoints" / "ef56.jkr", b"checkpoint")
+
+
+def test_checkpoint_the_game_saved_is_read_without_following_a_link(bridge, tmp_path):
+    saved = bridge.root / "checkpoints" / "ab12.jkr"
+    saved.write_bytes(b"saved")
+    assert bridge.read_checkpoint(saved) == b"saved"
+    (tmp_path / "private-key").write_text("secret")
+    link = bridge.root / "checkpoints" / "cd34.jkr"
+    link.symlink_to(tmp_path / "private-key")
+    pipe = bridge.root / "checkpoints" / "ef56.jkr"
+    os.mkfifo(pipe)
+    for path in (link, pipe):
+        with pytest.raises(NativeFailure, match="^LINUX_CHECKPOINT_UNSAFE$"):
+            bridge.read_checkpoint(path)
+
+
+WORKER = Path(linux_bridge.__file__).parents[1] / "cloud" / "worker" / "worker.py"
+
+
+def worker_constants():
+    """The worker's top-level constants, read from its source, as it is never imported here."""
+    values = {}
+
+    def value(node):
+        if isinstance(node, ast.Name):
+            return values[node.id]
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "str":
+            return str(value(node.args[0]))
+        if isinstance(node, ast.Dict):
+            return {value(key): value(item) for key, item in zip(node.keys, node.values, strict=True)}
+        if isinstance(node, ast.Tuple):
+            return tuple(value(item) for item in node.elts)
+        return ast.literal_eval(node)
+
+    for node in ast.parse(WORKER.read_text()).body:
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            try:
+                values[node.targets[0].id] = value(node.value)
+            except (KeyError, ValueError):
+                continue
+    return values
+
+
+def test_the_game_runs_as_the_cloud_worker_runs_it():
+    worker = worker_constants()
+    for name in ("RUN_USER", "GAME_LIMITS", "STOPPED_EXITS", "LOOPBACK", "API_PORT",
+                 "MOD_DIRECTORY", "MOD_SETTINGS"):
+        assert getattr(linux_bridge, name) == worker[name], name
+    del worker["RUNTIME_SETTINGS"]["DISPLAY"]
+    assert linux_bridge.RUNTIME_SETTINGS == worker["RUNTIME_SETTINGS"]
+    assert GAME_EXECUTABLE == worker["GAME_EXECUTABLE"]

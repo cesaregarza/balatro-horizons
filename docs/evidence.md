@@ -93,7 +93,8 @@ is not exposed by the ordinary branch API and cannot run a paid or human policy.
 
 Every non-calibration launch needs a passed certificate matching the native
 implementation hash, the environment lock (game executable, injector, bridge, full
-mod tree and pins), and the deck and stake. The native implementation hash covers
+mod tree and pins), and the deck and stake, from the environment's platform. A
+certificate without a platform counts as Windows, and a Linux lock has no bridge. The native implementation hash covers
 `contracts.py`, `game/` (except `fake.py`), `observations/`, `actions/`, `storage/`
 and `evidence/continuation_probe.py`, so a change to the layer that talks to the
 game still needs new evidence. A certificate does not bind the rest of the

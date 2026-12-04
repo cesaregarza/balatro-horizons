@@ -35,6 +35,13 @@ from balatro_horizons.workbench.policies import (
 )
 
 
+def require_session(platform):
+    """The Windows interop-session check, which a Linux game does without. It looks up this
+    module's `load_session` each time it runs."""
+    if platform != "linux":
+        load_session()
+
+
 class RunService:
     def __init__(self, store, review):
         self.store, self.review = store, review
@@ -146,7 +153,7 @@ class RunService:
         policy = self.policy(request.config, request.agent)
         prompt_bytes = None if request.resume else load_prompt(ROOT)
         if not request.offline and request.eid is None:
-            load_session()
+            require_session(request.config.environment.platform)
         return self._decorate_policy(policy, operations, human_steps), prompt_bytes
 
     def start(self, config, agent, seed, *, offline=False, calibration=False):
@@ -161,7 +168,7 @@ class RunService:
 
             load_prompt(ROOT)
             if not offline:
-                load_session()
+                require_session(config.environment.platform)
             eid = self.store.create(
                 {
                     "evidence_kind": "SYNTHETIC_TEST" if offline else "NATIVE",
@@ -211,7 +218,7 @@ class RunService:
                 raise ValueError("PROTOCOL_CHANGE_INTERVENTION_NOT_SUPPORTED")
             self.validate_policy(config, chosen)  # Validate before immutable child records.
             if manifest["evidence_kind"] != "SYNTHETIC_TEST":
-                load_session()
+                require_session(config.environment.platform)
             eid, checkpoint, prefix = prepare_branch(
                 self.store, config, parent, decision, mode, calibration=calibration,
             )
@@ -260,7 +267,9 @@ class RunService:
                         if combined_cap != offer["accounted_usd"] + 10:
                             raise ValueError("BUDGET_INCREMENT_MISMATCH")
                 if self.store.manifest(parent)["evidence_kind"] != "SYNTHETIC_TEST":
-                    load_session()
+                    # The continuation runs with the parent's recorded configuration.
+                    recorded = self.store.manifest(parent, True).get("config", {})
+                    require_session(recorded.get("environment", {}).get("platform", "windows"))
                 plan = prepare_budget_continuation(
                     self.store, parent, combined_cap, expected_head=expected_head
                 )
@@ -301,7 +310,7 @@ class RunService:
         with locked(self.store.root / "batches" / identifier(bid) / "scheduling.lock"):
             self._freeze_batch(config, bid, offline=offline)
             if not offline:
-                load_session()
+                require_session(config.environment.platform)
 
     def _freeze_batch(self, config, bid, *, offline):
         require_capped_defaults(config.budgets.max_episode_cost_usd, config.budgets.max_batch_cost_usd)
@@ -359,7 +368,7 @@ class RunService:
                 if not self._slot_affordable(config, plan, slot, spending):
                     return bid
                 if not offline:
-                    load_session()
+                    require_session(config.environment.platform)
                 try:
                     self.execute(
                         config,
