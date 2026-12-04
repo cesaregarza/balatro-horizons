@@ -13,9 +13,7 @@ dashboard always mounts the run library, live status, decision exploration,
 cost/model-budget settings, batches, reports, and cheap append-only
 retrospective annotations under the `/api/explore...` and core namespaces.
 These surfaces remain usable when the flag is off; workbench-only routes are
-registered separately, including budget-continuation and restore admission. There are 27
-mounted routes flag-off, 48 flag-on, and 21 workbench-only routes. Twelve of the
-flag-off routes are not GET routes.
+registered separately, including budget-continuation and restore admission.
 
 The workbench owns staged reveal/review, branching and comparison, human
 takeover, budget continuation, and verification. Its `/api/review*`,
@@ -33,8 +31,8 @@ does not mount the routes that start a run (`POST /api/runs`), stop the worker
 (`POST /api/stop`), save settings (`PUT /api/settings`), make a seed panel or plan,
 run or export a batch (`POST /api/panels`, `POST /api/batches`,
 `POST /api/batches/{id}/run`, `POST /api/batches/{id}/export`), or write an
-annotation (`POST /api/explore/annotations`). Each answers 404 or 405, and 19
-routes are mounted. Combining `--view-only` with `--workbench` is refused at
+annotation (`POST /api/explore/annotations`). Each answers 404 or 405.
+Combining `--view-only` with `--workbench` is refused at
 startup with `VIEW_ONLY_EXCLUDES_WORKBENCH`.
 
 `/api/bootstrap` reports `view_only`, and the browser reads it as it reads the
