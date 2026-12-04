@@ -361,13 +361,20 @@ or stochastic interaction. Unsupported availability fails closed.
 
 **Reorder probe.** The reorder acceptance episode also moves its Negative joker at blind
 selection and with a Buffoon pack open, and keeps each move in the owner-only receipt
-`reports/verification/native-reorder-probe-<episode>.json`, written before the request
-and again with the answer: the installed `rearrange.lua` handler's SHA256, the lock's
-digest, and per move the harness phase, engine state, joker count, the moved joker's key
-and edition, the method, positions and request ID, and either the order before and after
-or the engine's code, name and message (a message of 200 characters or more, or one with
-a path separator, as its SHA256 and length). A rejection fails the episode and the
-collection, and the failed battery's evidence archive still carries the receipt home.
+`reports/verification/native-reorder-probe-<episode>.json`. The receipt holds the
+installed `rearrange.lua` handler's SHA256 and the lock's digest, and per move the harness
+phase, engine state, joker count, the moved joker's key and edition, and the method,
+positions and request ID, written before the request is sent. The call's reply is kept the
+moment the call returns or raises, before the session settles: `accepted`; `rejected`, or
+`failed` for a failure with a name such as `BUSY`, with the error's code, name and
+message; or `unknown` for a failure without a name, which the session then asks the
+request ledger about, and only that status word is kept. Once the move settles, the
+receipt keeps the order before and after. Engine text is kept as it is only when it is on
+a named list: the contract's and the bridges' codes, the error names, the ledger's status
+words, and the message forms the pinned handler and dispatcher send for this request. A
+joker key is kept only when it is one of the fixture's six. Anything else is kept as its
+SHA256 and length. Any failure fails the episode and the collection, and the failed
+battery's evidence archive still carries the receipt home.
 
 ## Reuse and publication
 
