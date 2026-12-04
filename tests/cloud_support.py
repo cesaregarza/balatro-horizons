@@ -86,18 +86,19 @@ LOCK = {"schema_version": 1, "platform": "linux", "identity": "BalatroHorizons",
         "bundle_sha256": BUNDLE_SHA256}
 
 
-def evidence_files(certificate=(), lock=()):
+def evidence_files(certificate=(), lock=(), record=()):
     """A battery's evidence as the worker packs it, its certificate and lock changed by
     `certificate` and `lock`. The certificate's environment hash is the digest of the lock
-    as changed, unless `certificate` names one."""
+    as changed, unless `certificate` names one. The record holds the certificate's bytes,
+    as publish writes both from one object, unless `record` changes its fields."""
     locked = LOCK | dict(lock)
     issued = {"status": "passed", "platform": "linux", "certificate_id": CERTIFICATE_ID,
               "environment_hash": digest(locked),
               "native_implementation_hash": NATIVE_FINGERPRINT} | dict(certificate)
-    text = json.dumps(issued, indent=2).encode()
     return {"private/environment.lock.json": json.dumps(locked, indent=2).encode(),
-            "private/capability-certificate.json": text,
-            f"private/capability-record-{issued['certificate_id']}.json": text,
+            "private/capability-certificate.json": json.dumps(issued, indent=2).encode(),
+            f"private/capability-record-{issued['certificate_id']}.json":
+                json.dumps(issued | dict(record), indent=2).encode(),
             "reports/verification/native-evidence.json": b"{}\n"}
 
 
@@ -327,6 +328,12 @@ class Cloud:
             self.provider.seed(FOREIGN_OWNER),
             self.provider.seed(run_tag("r1")),
         ]
+
+    @property
+    def finished_reason(self):
+        """How a run is torn down once the fake channel reports its worker finished. That
+        report has no evidence archive, so a certify run has no certificate to store."""
+        return "certificate_not_stored" if self.kind == "certify" else "succeeded"
 
     def access_file(self):
         """The access settings as operations writes them."""

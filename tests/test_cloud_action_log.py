@@ -177,7 +177,7 @@ def test_every_teardown_records_what_the_action_log_showed(cloud):
     controller = cloud.launched()
     cloud.channel.finish("r1")
     controller.tick()
-    resource = cloud.assert_torn_down("r1", "succeeded").resources[0]
+    resource = cloud.assert_torn_down("r1", cloud.finished_reason).resources[0]
     assert getattr(resource, "destroy_checked_at", None) is not None
     assert resource.delete_requested_at <= resource.acknowledged_at
     assert resource.destroy_evidence.status == "completed"
@@ -188,7 +188,7 @@ def test_a_failed_action_log_read_never_delays_settling(cloud):
     cloud.provider.action_failures = 10
     cloud.channel.finish("r1")
     controller.tick()
-    resource = cloud.assert_torn_down("r1", "succeeded").resources[0]
+    resource = cloud.assert_torn_down("r1", cloud.finished_reason).resources[0]
     assert "destroys" in [call[0] for call in cloud.provider.calls]
     assert resource.destroy_evidence is None
 

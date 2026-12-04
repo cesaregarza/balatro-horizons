@@ -296,7 +296,8 @@ down with no copy, and its kept status holds the evidence tails as before.
 
 | Trigger | Teardown reason |
 | --- | --- |
-| A read before the run deadline finds the game, or the battery, finished; the results or evidence copy runs first | `succeeded` |
+| A read before the run deadline finds the game finished, or the battery finished with its certificate stored; the results or evidence copy runs first | `succeeded` |
+| A read before the run deadline finds the battery finished, but its certificate is not stored: the final status has no archive, the copy failed, or the store refused or failed. `results_copy` and `certificate` name the cause | `certificate_not_stored` |
 | Play not started within `boot_timeout_seconds`, or the Droplet gone during boot | `boot_failed` |
 | Play not started within `boot_timeout_seconds`, and the last SSH attempt met a host key other than the pinned one | `host_key_mismatch` |
 | The active Droplet has no public IPv4 address | `no_public_ipv4` |
@@ -408,9 +409,10 @@ status. `results_copy` names how it went, as for [results](#the-results-copy), w
 these in place of the `results_` outcomes: `evidence_missing`, `evidence_too_large`
 (over 1 GiB), `evidence_mismatch` (a size or SHA256 other than the final status
 gives) and `evidence_unwritable`. The teardown follows in the same tick whatever the
-outcome: `succeeded` for a finished battery, or `worker_failed:battery`. A cancelled,
-expired or heartbeat-lost run is torn down with no copy, as in a play run. A failed
-battery's status also says how each of its game units ended, in
+outcome: `succeeded` for a finished battery whose certificate is stored,
+`certificate_not_stored` for any other finished battery, or `worker_failed:battery`.
+A cancelled, expired or heartbeat-lost run is torn down with no copy, as in a play
+run. A failed battery's status also says how each of its game units ended, in
 `observed.game_units`; see [The status file](#the-status-file).
 
 ### The certificate store
@@ -418,26 +420,38 @@ battery's status also says how each of its game units ended, in
 Once a finished battery's archive is copied, the controller reads three of its
 members by name, without unpacking it: the lock, the certificate and the
 certificate's record, `private/capability-record-<certificate_id>.json`. Each must be
-a JSON object of at most 1 MiB. They are stored only when all four checks hold, in
+a JSON object of at most 1 MiB. They are stored only when all five checks hold, in
 this order:
 
-1. The certificate passed, and its platform is `linux`.
-2. Its `environment_hash` is the lock's digest.
-3. The lock's `bundle_sha256` is the SHA256 of the bundle the controller pushed.
-4. Its `native_implementation_hash` is the fingerprint recorded at launch.
+1. The record's bytes are the certificate's: `publish` writes both as canonical JSON
+   from one object.
+2. The certificate passed, and its platform is `linux`.
+3. Its `environment_hash` is the lock's digest.
+4. The lock's `bundle_sha256` is the SHA256 of the bundle the controller pushed.
+5. Its `native_implementation_hash` is the fingerprint recorded at launch.
 
-They go owner-only into `cloud/certified/<bundle sha256>/`, each through the ledger's
-durable write: the record, then the lock, then the certificate, which selects them,
-as `publish` writes them. A later pass for the same bundle replaces the selection,
-and older records stay. Nothing reads the store yet. The run's `certificate` names
-how the store went, and any outcome but `stored` stores nothing:
+Each store makes a new generation: an owner-only directory under
+`cloud/certified/<bundle sha256>/generations/`, its name starting with the run's ID.
+The record, the lock and the certificate go into it exactly as read, each through the
+ledger's durable write, and nothing writes to the generation again. Only then does
+the store replace the pointer, `selected.json` beside `generations/`, to name the new
+generation, through the same durable write. The pointer is the only file a store
+replaces, so a later pass for the same bundle switches the selection in one step, and
+earlier generations stay. A store that fails before the pointer is written leaves
+the previous selection whole, and its own partial generation stays, named by nothing.
+
+A reader reads `selected.json`, then only the files of the generation it names. A
+generation the pointer doesn't name may be incomplete. Nothing reads the store yet.
+The run's `certificate` names how the store went, and any outcome but `stored` leaves
+the selection as it was:
 
 | `certificate` | Meaning |
 | --- | --- |
-| `stored` | All four checks held. |
-| `not_passed_on_linux`, `environment_hash_mismatch`, `bundle_mismatch`, `native_hash_mismatch` | Check 1, 2, 3 or 4 failed. |
+| `stored` | All five checks held, and the pointer names the new generation. |
+| `record_mismatch` | Check 1 failed: the record is not the certificate. |
+| `not_passed_on_linux`, `environment_hash_mismatch`, `bundle_mismatch`, `native_hash_mismatch` | Check 2, 3, 4 or 5 failed. |
 | `evidence_unreadable` | The archive cannot be read, or a member is missing, repeated, not a regular file, over 1 MiB or not a JSON object. |
-| `certificate_unwritable` | The controller could not write the files. |
+| `certificate_unwritable` | The controller could not write the generation or the pointer. |
 
 A failed battery's evidence is copied but never stored.
 

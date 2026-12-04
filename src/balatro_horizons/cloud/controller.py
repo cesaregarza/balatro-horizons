@@ -187,6 +187,10 @@ class Controller:
             return report.failure
         if report.finished:
             self.copy_home(record, report.status, finished=True)
+            # A certify run succeeds only with its checked certificate stored; its
+            # `results_copy` and `certificate` name what stopped that. The teardown follows.
+            if record.kind == "certify" and record.certificate != "stored":
+                return "certificate_not_stored"
             return "succeeded"
         if grew(report.actions, record.actions_seen) or grew(report.beats, record.beats_seen):
             record.actions_seen = max(report.actions or 0, record.actions_seen)

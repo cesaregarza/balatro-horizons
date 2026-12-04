@@ -32,7 +32,7 @@ def test_success_tears_down_and_settles_elapsed_time(cloud):
     cloud.clock.advance(1800)
     cloud.channel.finish("r1")
     controller.tick()
-    record = cloud.assert_torn_down("r1", "succeeded")
+    record = cloud.assert_torn_down("r1", cloud.finished_reason)
     assert record.settled_usd == pytest.approx(0.05)
 
 

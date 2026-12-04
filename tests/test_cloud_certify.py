@@ -10,6 +10,7 @@ import shlex
 import stat
 import subprocess
 import tarfile
+from types import SimpleNamespace
 
 import pytest
 from cloud_support import (
@@ -181,9 +182,37 @@ def finishes(cloud, evidence=EVIDENCE_ARCHIVE, state="finished", reason=None):
     controller.tick()
 
 
+def folder(cloud):
+    return cloud.root / "certified" / BUNDLE_SHA256
+
+
+def files_in(directory):
+    return {path.name: path.read_bytes() for path in directory.iterdir()}
+
+
+def selected(cloud):
+    """The generation the pointer names, or None before any store."""
+    pointer = folder(cloud) / "selected.json"
+    return json.loads(pointer.read_bytes())["generation"] if pointer.exists() else None
+
+
 def stored(cloud):
-    folder = cloud.root / "certified" / BUNDLE_SHA256
-    return {path.name: path.read_bytes() for path in folder.iterdir()} if folder.is_dir() else {}
+    """The selected generation's files, read as a reader must: the pointer, then only the
+    generation it names."""
+    name = selected(cloud)
+    return files_in(folder(cloud) / "generations" / name) if name else {}
+
+
+def generations(cloud):
+    """Every generation's files, by its directory's name."""
+    root = folder(cloud) / "generations"
+    return {path.name: files_in(path) for path in root.iterdir()} if root.is_dir() else {}
+
+
+def kept(files):
+    """What a store keeps of a battery's evidence files: the private ones, by file name."""
+    return {name.removeprefix("private/"): data for name, data in files.items()
+            if name.startswith("private/")}
 
 
 def test_a_passed_battery_is_copied_checked_and_stored_before_its_verified_teardown(cloud):
@@ -191,7 +220,7 @@ def test_a_passed_battery_is_copied_checked_and_stored_before_its_verified_teard
     delete = cloud.provider.delete_droplet
 
     def deleting(droplet_id):
-        deletes.append(dict(stored(cloud)))
+        deletes.append(stored(cloud))
         return delete(droplet_id)
 
     cloud.provider.delete_droplet = deleting
@@ -206,59 +235,131 @@ def test_a_passed_battery_is_copied_checked_and_stored_before_its_verified_teard
     assert copy[3] == 900 and len(cloud.transport.streamed) == 1
     assert cloud.transport.streamed[0].parent == copied.parent
     assert shlex.split(copy[1][-1])[:3] == ["head", "-c", str((1 << 30) + 1)]
-    files = evidence_files()
-    kept = {"environment.lock.json": files["private/environment.lock.json"],
-            "capability-certificate.json": files["private/capability-certificate.json"],
-            f"capability-record-{CERTIFICATE_ID}.json":
-                files[f"private/capability-record-{CERTIFICATE_ID}.json"]}
-    assert stored(cloud) == kept
+    name = selected(cloud)
+    assert name.startswith("r1.") and stored(cloud) == kept(evidence_files())
+    assert generations(cloud) == {name: kept(evidence_files())}
+    assert mode(folder(cloud) / "generations" / name) == 0o700
     assert all(mode(path) == 0o600 for path in (cloud.root / "certified").rglob("*.json"))
     # Every copy and store came before the teardown's first delete.
-    assert deletes and deletes[0] == kept
+    assert deletes and deletes[0] == kept(evidence_files())
 
 
-def test_the_store_writes_the_record_then_the_lock_then_the_certificate(cloud, monkeypatch):
+def test_the_pointer_is_written_last_once_its_generation_is_whole(cloud, monkeypatch):
     written = []
-    write = certificates.durable_bytes
+    write_bytes, write_json = certificates.durable_bytes, certificates.durable_json
 
-    def recording(path, data, **options):
-        written.append(path.name)
-        write(path, data, **options)
+    def recording_bytes(path, data, **options):
+        written.append(path)
+        write_bytes(path, data, **options)
 
-    monkeypatch.setattr(certificates, "durable_bytes", recording)
+    def recording_json(path, value, **options):
+        written.append(path)
+        write_json(path, value, **options)
+
+    monkeypatch.setattr(certificates, "durable_bytes", recording_bytes)
+    monkeypatch.setattr(certificates, "durable_json", recording_json)
     finishes(cloud)
-    assert written == [f"capability-record-{CERTIFICATE_ID}.json", "environment.lock.json",
-                       "capability-certificate.json"]
+    generation = folder(cloud) / "generations" / selected(cloud)
+    assert written[-1] == folder(cloud) / "selected.json"
+    assert sorted(written[:-1]) == sorted(generation / name for name in kept(evidence_files()))
 
 
-def test_a_later_pass_for_the_bundle_replaces_the_selection_and_keeps_older_records(cloud):
+# A second valid certification of the same bundle, with a lock of its own.
+SECOND = "d4" * 16
+RECERTIFIED = evidence_files({"certificate_id": SECOND}, {"game_sha256": "4" * 64})
+
+
+def certified_once(cloud):
+    """A first run stores its certificate: the generation it selects, by name and files."""
     finishes(cloud)
     cloud.assert_torn_down("r1", "succeeded")
-    later = packed(evidence_files({"certificate_id": "d4" * 16}))
+    return selected(cloud), stored(cloud)
+
+
+def recertifies(cloud, files=RECERTIFIED):
+    """A second run of the same bundle finishes with `files` packed."""
     cloud.transport.statuses = [worker_status("running", "battery", beats=1)]
     controller = cloud.launched("r2", controller=cloud.controller(channel=None))
-    cloud.transport.evidence = later
-    cloud.transport.statuses = [worker_status("finished", "battery", beats=2, evidence=later)]
+    evidence = packed(files)
+    cloud.transport.evidence = evidence
+    cloud.transport.statuses = [worker_status("finished", "battery", beats=2, evidence=evidence)]
     controller.tick()
+
+
+def refuse(*arguments, **options):
+    raise OSError("refused")
+
+
+def failing_at(monkeypatch, write):
+    """The store's `write` fails: its generation's directory, its record, lock or
+    certificate, or the pointer."""
+    if write == "generation":
+        monkeypatch.setattr(certificates, "tempfile", SimpleNamespace(mkdtemp=refuse))
+    elif write == "pointer":
+        monkeypatch.setattr(certificates, "durable_json", refuse)
+    else:
+        name = {"record": f"capability-record-{SECOND}.json", "lock": "environment.lock.json",
+                "certificate": "capability-certificate.json"}[write]
+        write_bytes = certificates.durable_bytes
+
+        def failing(path, data, **options):
+            if path.name == name:
+                raise OSError("refused")
+            write_bytes(path, data, **options)
+
+        monkeypatch.setattr(certificates, "durable_bytes", failing)
+
+
+@pytest.mark.parametrize("write", ["generation", "record", "lock", "certificate", "pointer"])
+def test_a_recertification_that_fails_before_it_selects_leaves_the_last_selection_usable(
+        cloud, monkeypatch, write):
+    first = certified_once(cloud)
+    failing_at(monkeypatch, write)
+    recertifies(cloud)
+    record = cloud.assert_torn_down("r2", "certificate_not_stored")
+    assert (record.results_copy, record.certificate) == ("copied", "certificate_unwritable")
+    # The pointer still names the first generation, whose files are as they were.
+    assert (selected(cloud), stored(cloud)) == first
+    lock, certificate = (json.loads(stored(cloud)[name]) for name in
+                         ("environment.lock.json", "capability-certificate.json"))
+    assert certificate["environment_hash"] == certificates.digest(lock)
+    # A partly written generation stays where it is, named by nothing.
+    assert len(generations(cloud)) == (1 if write == "generation" else 2)
+
+
+def test_a_second_certification_selects_a_generation_of_its_own_and_keeps_the_first(cloud):
+    first_name, first_files = certified_once(cloud)
+    recertifies(cloud)
     assert cloud.assert_torn_down("r2", "succeeded").certificate == "stored"
-    kept = stored(cloud)
-    assert set(kept) == {"environment.lock.json", "capability-certificate.json",
-                         f"capability-record-{CERTIFICATE_ID}.json",
-                         f"capability-record-{'d4' * 16}.json"}
-    assert json.loads(kept["capability-certificate.json"])["certificate_id"] == "d4" * 16
+    name = selected(cloud)
+    assert name.startswith("r2.") and stored(cloud) == kept(RECERTIFIED)
+    # Two stores for one bundle leave two generations, the first unchanged.
+    assert generations(cloud) == {first_name: first_files, name: kept(RECERTIFIED)}
 
 
-@pytest.mark.parametrize(("certificate", "lock", "named"), [
-    ({"status": "failed"}, {}, "not_passed_on_linux"),
-    ({"platform": "windows"}, {}, "not_passed_on_linux"),
-    ({"environment_hash": "0" * 64}, {}, "environment_hash_mismatch"),
-    ({}, {"bundle_sha256": "f" * 64}, "bundle_mismatch"),
-    ({"native_implementation_hash": "e" * 64}, {}, "native_hash_mismatch"),
-], ids=["not_passed", "not_linux", "environment", "bundle", "native"])
+def test_a_record_that_is_not_its_certificate_stores_nothing(cloud):
+    first_name, first_files = certified_once(cloud)
+    pointer = (folder(cloud) / "selected.json").read_bytes()
+    # The record has the certificate's file name, but one field differs.
+    recertifies(cloud, evidence_files({"certificate_id": SECOND}, record={"status": "failed"}))
+    record = cloud.assert_torn_down("r2", "certificate_not_stored")
+    assert (record.results_copy, record.certificate) == ("copied", "record_mismatch")
+    assert (folder(cloud) / "selected.json").read_bytes() == pointer
+    assert generations(cloud) == {first_name: first_files}
+
+
+@pytest.mark.parametrize(("certificate", "lock", "record_fields", "named"), [
+    ({}, {}, {"status": "failed"}, "record_mismatch"),
+    ({"status": "failed"}, {}, {}, "not_passed_on_linux"),
+    ({"platform": "windows"}, {}, {}, "not_passed_on_linux"),
+    ({"environment_hash": "0" * 64}, {}, {}, "environment_hash_mismatch"),
+    ({}, {"bundle_sha256": "f" * 64}, {}, "bundle_mismatch"),
+    ({"native_implementation_hash": "e" * 64}, {}, {}, "native_hash_mismatch"),
+], ids=["record", "not_passed", "not_linux", "environment", "bundle", "native"])
 def test_each_check_that_fails_alone_stores_nothing_and_is_named(cloud, certificate, lock,
-                                                                  named):
-    finishes(cloud, packed(evidence_files(certificate, lock)))
-    record = cloud.assert_torn_down("r1", "succeeded")
+                                                                  record_fields, named):
+    finishes(cloud, packed(evidence_files(certificate, lock, record_fields)))
+    record = cloud.assert_torn_down("r1", "certificate_not_stored")
     assert (record.results_copy, record.certificate) == ("copied", named)
     assert not (cloud.root / "certified").exists()
 
@@ -275,19 +376,22 @@ def packed_with(files, *extra):
 
 
 RECORD = f"private/capability-record-{CERTIFICATE_ID}.json"
+CERTIFICATE = "private/capability-certificate.json"
 
 
 @pytest.mark.parametrize("evidence", [
     b"not an archive",
     packed({name: data for name, data in evidence_files().items() if name != RECORD}),
+    packed({name: data for name, data in evidence_files().items() if name != CERTIFICATE}),
     packed(evidence_files() | {"private/environment.lock.json": b"[1, 2]"}),
     packed(evidence_files() | {"private/capability-certificate.json": b"{not json"}),
     packed_with(evidence_files(), ("private/environment.lock.json", b"{}")),
     packed(evidence_files({"certificate_id": "../../escape"})),
-], ids=["not_an_archive", "no_record", "lock_not_an_object", "garbled", "repeated", "bad_id"])
+], ids=["not_an_archive", "no_record", "no_certificate", "lock_not_an_object", "garbled",
+        "repeated", "bad_id"])
 def test_evidence_the_store_cannot_read_stores_nothing_and_is_named(cloud, evidence):
     finishes(cloud, evidence)
-    record = cloud.assert_torn_down("r1", "succeeded")
+    record = cloud.assert_torn_down("r1", "certificate_not_stored")
     assert (record.results_copy, record.certificate) == ("copied", "evidence_unreadable")
     assert not (cloud.root / "certified").exists()
 
@@ -295,7 +399,8 @@ def test_evidence_the_store_cannot_read_stores_nothing_and_is_named(cloud, evide
 def test_a_member_over_its_cap_is_never_read(cloud, monkeypatch):
     monkeypatch.setattr(certificates, "MEMBER_BYTES", 64)
     finishes(cloud)
-    assert cloud.assert_torn_down("r1", "succeeded").certificate == "evidence_unreadable"
+    record = cloud.assert_torn_down("r1", "certificate_not_stored")
+    assert record.certificate == "evidence_unreadable"
 
 
 def test_a_store_that_cannot_be_written_is_named_and_the_teardown_follows(cloud):
@@ -304,7 +409,7 @@ def test_a_store_that_cannot_be_written_is_named_and_the_teardown_follows(cloud)
     cloud.transport.statuses = [worker_status("finished", "battery", beats=2,
                                               evidence=EVIDENCE_ARCHIVE)]
     controller.tick()
-    record = cloud.assert_torn_down("r1", "succeeded")
+    record = cloud.assert_torn_down("r1", "certificate_not_stored")
     assert (record.results_copy, record.certificate) == ("copied", "certificate_unwritable")
 
 
@@ -325,7 +430,7 @@ def test_each_failed_copy_is_named_and_the_teardown_follows(cloud, serve, failur
     cloud.transport.statuses = [worker_status("finished", "battery", beats=2,
                                               evidence=EVIDENCE_ARCHIVE)]
     controller.tick()
-    record = cloud.assert_torn_down("r1", "succeeded")
+    record = cloud.assert_torn_down("r1", "certificate_not_stored")
     assert (record.results_copy, record.certificate) == (named, None)
     assert not (cloud.root / "results").exists() or not list((cloud.root / "results").iterdir())
     assert not (cloud.root / "certified").exists()
@@ -336,7 +441,7 @@ def test_an_archive_over_its_cap_is_named_too_large(cloud, monkeypatch):
     finishes(cloud)
     (copy,) = calls_for(cloud, "evidence")
     assert shlex.split(copy[1][-1])[:3] == ["head", "-c", "101"]
-    record = cloud.assert_torn_down("r1", "succeeded")
+    record = cloud.assert_torn_down("r1", "certificate_not_stored")
     assert (record.results_copy, record.certificate) == ("evidence_too_large", None)
 
 
@@ -351,8 +456,8 @@ def test_a_copy_cut_off_by_the_run_deadline_is_named_for_it(cloud):
     controller.tick()
     (copy,) = calls_for(cloud, "evidence")
     assert copy[3] == 5
-    record = cloud.assert_torn_down("r1", "succeeded")
-    assert record.results_copy == "no_time_left"
+    record = cloud.assert_torn_down("r1", "certificate_not_stored")
+    assert (record.results_copy, record.certificate) == ("no_time_left", None)
 
 
 def test_a_copy_the_controller_cannot_write_is_named_and_the_teardown_follows(cloud):
@@ -361,8 +466,18 @@ def test_a_copy_the_controller_cannot_write_is_named_and_the_teardown_follows(cl
     cloud.transport.statuses = [worker_status("finished", "battery", beats=2,
                                               evidence=EVIDENCE_ARCHIVE)]
     controller.tick()
-    record = cloud.assert_torn_down("r1", "succeeded")
+    record = cloud.assert_torn_down("r1", "certificate_not_stored")
     assert (record.results_copy, record.certificate) == ("evidence_unwritable", None)
+
+
+def test_a_finished_battery_with_no_archive_stores_nothing_and_the_teardown_follows(cloud):
+    controller = running(cloud)
+    cloud.transport.statuses = [worker_status("finished", "battery", beats=2)]
+    controller.tick()
+    record = cloud.assert_torn_down("r1", "certificate_not_stored")
+    assert (record.results_copy, record.certificate) == (None, None)
+    assert calls_for(cloud, "evidence") == []
+    assert not (cloud.root / "certified").exists()
 
 
 def test_a_failed_battery_brings_its_evidence_home_and_stores_no_certificate(cloud):

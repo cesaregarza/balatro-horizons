@@ -3,28 +3,37 @@ the bundle it certifies.
 
 Once a passed battery's evidence is copied, the controller reads exactly three members
 of the archive by name: the lock, the certificate and the certificate's record. Each read
-is capped, and the archive is never unpacked. They are stored only when all four checks
-hold, in this order: the certificate passed on Linux; its environment hash is the lock's
+is capped, and the archive is never unpacked. They are stored only when all five checks
+hold, in this order: the record's bytes are the certificate's, as publish writes both
+from one object; the certificate passed on Linux; its environment hash is the lock's
 digest; the lock binds the bundle the controller pushed; and its native hash is the
-fingerprint recorded at launch. They are stored owner-only under
-`certified/<bundle sha256>/`: the record first, then the lock, then the certificate,
-which selects them, as publish writes them. A later pass for the same bundle replaces
-the selection, and the older records stay.
+fingerprint recorded at launch.
+
+Each store makes a new generation under `certified/<bundle sha256>/generations/`, an
+owner-only directory holding the record, the lock and the certificate exactly as read.
+Nothing writes to a generation once its store is done. Only once the generation's files
+are durable does the store replace the pointer, `selected.json`, to name it: the one
+file a store replaces. A store that fails before then leaves the previous selection
+whole, and any partly written generation stays where it is, named by nothing. A reader
+reads the pointer, then only the generation it names.
 """
 
 import json
 import re
 import tarfile
+import tempfile
 from pathlib import Path
 
 from balatro_horizons.storage.journal import digest
 
-from .durable import durable_bytes
+from .durable import durable_bytes, durable_json, ensure_directory, sync_directory
 
 MEMBER_BYTES = 1 << 20
 LOCK = "private/environment.lock.json"
 CERTIFICATE = "private/capability-certificate.json"
 RECORD = re.compile(r"private/capability-record-[0-9a-f]{32}\.json")
+# The pointer naming the selected generation, beside the generations' directory.
+SELECTED = "selected.json"
 
 
 def certified_path(ledger_root, bundle_sha256):
@@ -32,14 +41,18 @@ def certified_path(ledger_root, bundle_sha256):
 
 
 def store_certificate(archive_path, record, bundle_sha256, ledger_root):
-    """Store a passed battery's certificate from its evidence archive: "stored", or the
-    name of the check that failed, in which case nothing is stored."""
+    """Store a passed battery's certificate from its evidence archive as a new generation,
+    then select it: "stored", or the name of the check that failed, in which case nothing
+    is stored and any previous selection stands."""
     try:
         (lock_data, lock), (certificate_data, certificate), record_member = read_members(
             archive_path)
         lock_digest = digest(lock)
     except (OSError, tarfile.TarError, ValueError, RecursionError):
         return "evidence_unreadable"
+    record_name, record_data = record_member
+    if record_data != certificate_data:
+        return "record_mismatch"
     if certificate.get("status") != "passed" or certificate.get("platform") != "linux":
         return "not_passed_on_linux"
     if certificate.get("environment_hash") != lock_digest:
@@ -49,11 +62,16 @@ def store_certificate(archive_path, record, bundle_sha256, ledger_root):
     if certificate.get("native_implementation_hash") != record.harness.native_fingerprint:
         return "native_hash_mismatch"
     directory = certified_path(ledger_root, bundle_sha256)
-    name, data = record_member
+    generations = directory / "generations"
     try:
-        durable_bytes(directory / Path(name).name, data, private=True)
-        durable_bytes(directory / Path(LOCK).name, lock_data, private=True)
-        durable_bytes(directory / Path(CERTIFICATE).name, certificate_data, private=True)
+        ensure_directory(generations)
+        # Fresh and owner-only; its entry is durable before any file goes in.
+        generation = Path(tempfile.mkdtemp(prefix=f"{record.run_id}.", dir=generations))
+        sync_directory(generations)
+        durable_bytes(generation / Path(record_name).name, record_data, private=True)
+        durable_bytes(generation / Path(LOCK).name, lock_data, private=True)
+        durable_bytes(generation / Path(CERTIFICATE).name, certificate_data, private=True)
+        durable_json(directory / SELECTED, {"generation": generation.name}, private=True)
     except OSError:
         return "certificate_unwritable"
     return "stored"
