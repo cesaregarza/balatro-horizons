@@ -56,6 +56,15 @@ The only boundary is network reach, which is why the supported bind is loopback
 behind a tailnet-only proxy. `bh --data-dir DIR review` serves DIR; the review
 command's own `--data-dir` still works and takes precedence.
 
+## Batch reports
+
+A batch report's heading names its batch the way the batch list does: "Batch" and the
+first 10 characters of its ID. The full ID stays in the JSON under **Full accounting
+and paired comparisons**. A key under the table explains each outcome code the table
+shows, once and in alphabetical order, and says whether that outcome is valid: a valid
+outcome counts in the denominator as a non-game ending. A code the dashboard has no
+description for shows "No description" rather than a blank.
+
 ## Cloud runs
 
 The Cloud runs tab shows the report `bh cloud status` prints, from the same

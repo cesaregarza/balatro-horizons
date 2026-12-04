@@ -382,6 +382,23 @@ td button {
 .batch-report-table th .nowrap {
   white-space: nowrap;
 }
+/* A heading's batch name never breaks between "Batch" and its ID. */
+h2 .nowrap {
+  white-space: nowrap;
+}
+/* The batch report's outcome key sets each code beside its description, or above it on a phone. */
+.outcome-key {
+  grid-template-columns: auto 1fr;
+}
+@media (max-width: 700px) {
+  .outcome-key {
+    grid-template-columns: 1fr;
+    row-gap: 4px;
+  }
+  .outcome-key dd + dt {
+    margin-top: 10px;
+  }
+}
 .empty {
   padding: 50px;
   text-align: center;

@@ -3,6 +3,10 @@ import { test, expect, type Locator, type Page } from "@playwright/test";
 const batchId = "b".repeat(32);
 // A 32-character key shaped like a model agent key; it names no real vendor or model.
 const modelKey = "model:example:benchmark-run-2026";
+// Every non-game outcome the harness records, copied from where it is recorded rather than from the
+// screen's descriptions, so a code that loses its description fails a test. The first list holds the valid ones.
+const validOutcomes = ["AGENT_ABORT", "AGENT_PROTOCOL_FAILURE", "BUDGET_EXHAUSTED"];
+const otherOutcomes = ["CAMPAIGN_INTERRUPTED", "INFRASTRUCTURE_FAILURE", "INVALID_EVALUATION", "OPERATOR_ABORT"];
 
 // Serve one batch whose report has the heuristic agent and any others given, then open the dashboard.
 async function serveReport(page: Page, others = {}) {
@@ -10,7 +14,7 @@ async function serveReport(page: Page, others = {}) {
     batch_id: batchId, slots: [{}, {}, {}, {}, {}], config: { deck: "RED", stake: "GOLD" }, split: "development",
   }] }));
   await page.route(`**/api/batches/${batchId}/report`, (route) => route.fulfill({ json: {
-    evidence_kinds: ["SYNTHETIC_TEST"],
+    batch_id: batchId, evidence_kinds: ["SYNTHETIC_TEST"],
     agents: { heuristic: {
       planned: 5, valid: 4, wins: 1, game_losses: 1, unresolved: 1,
       non_game_endings: { BUDGET_EXHAUSTED: 1, AGENT_PROTOCOL_FAILURE: 1 },
@@ -21,8 +25,8 @@ async function serveReport(page: Page, others = {}) {
   await page.goto("/");
 }
 
-async function showReport(page: Page) {
-  await serveReport(page);
+async function showReport(page: Page, others = {}) {
+  await serveReport(page, others);
   await page.getByRole("button", { name: "Batches & reports", exact: true }).click();
   await page.getByRole("button", { name: "Reveal report", exact: true }).click();
   return page.getByRole("table");
@@ -46,6 +50,13 @@ async function showWideReport(page: Page) {
   const table = page.getByRole("table");
   await expect(table).toBeVisible();
   return table;
+}
+
+// The key under the report's table, checked first so a missing key fails on a matcher rather than at the test timeout.
+async function outcomeKey(page: Page) {
+  const key = page.getByLabel("Outcome codes", { exact: true });
+  await expect(key).toBeVisible();
+  return key;
 }
 
 // Fix every column at zero width, so text wraps wherever it is allowed to.
@@ -210,3 +221,54 @@ test("batch report keeps each agent in view beside its values at 430 px", async 
     }
   }
 });
+
+test("batch report names its batch in its heading", async ({ page }) => {
+  await showReport(page);
+  const heading = page.getByRole("heading", { name: "Synthetic test outcomes" });
+  await expect(heading).toContainText(`Batch ${batchId.slice(0, 10)}`);
+});
+
+test("batch report lists each code its table shows in a key, once and in alphabetical order", async ({ page }) => {
+  await showReport(page);
+  const key = await outcomeKey(page);
+  await expect(key.locator("dt")).toHaveText(["AGENT_PROTOCOL_FAILURE", "BUDGET_EXHAUSTED", "INFRASTRUCTURE_FAILURE"]);
+  await expect(key.locator("dd")).toHaveCount(3);
+});
+
+test("batch report describes every non-game outcome the harness records", async ({ page }) => {
+  const codes = [...validOutcomes, ...otherOutcomes].sort();
+  // Valid outcomes end slots; every outcome appears among the attempts.
+  await showReport(page, { [modelKey]: {
+    planned: 10, valid: 6, wins: 1, game_losses: 2, unresolved: 4,
+    non_game_endings: Object.fromEntries(validOutcomes.map((code) => [code, 1])),
+    non_game_attempts: Object.fromEntries(codes.map((code) => [code, 1])),
+    missing_outcome_bounds: [0.1, 0.5], all_attempt_cost_usd: 0.5,
+  } });
+  const key = await outcomeKey(page);
+  await expect(key.locator("dt")).toHaveText(codes);
+  await expect(key.locator("dd")).toHaveCount(codes.length);
+  for (const [index, code] of codes.entries()) {
+    const description = key.locator("dd").nth(index);
+    await expect(description, `${code} has a description`).toHaveText(/\S/);
+    await expect(description, `${code} has a description`).not.toContainText(/no description/i);
+  }
+});
+
+// A name every object inherits is an unknown code too: a lookup that finds it shows a function or breaks the report.
+for (const unknown of ["NOT_A_REAL_CODE", "constructor", "__proto__"]) {
+  test(`batch report notes a code it has no description for, never leaving it blank: ${unknown}`, async ({ page }) => {
+    // The computed key makes __proto__ an own key, which the served JSON keeps; a plain __proto__ key would set the prototype.
+    await showReport(page, { [modelKey]: {
+      planned: 5, valid: 4, wins: 2, game_losses: 2, unresolved: 1,
+      non_game_endings: {}, non_game_attempts: { [unknown]: 1 },
+      missing_outcome_bounds: [0.4, 0.6], all_attempt_cost_usd: 0.25,
+    } });
+    const key = await outcomeKey(page);
+    const codes = ["AGENT_PROTOCOL_FAILURE", "BUDGET_EXHAUSTED", "INFRASTRUCTURE_FAILURE", unknown].sort();
+    await expect(key.locator("dt")).toHaveText(codes);
+    await expect(key.locator("dd")).toHaveCount(codes.length);
+    const note = key.locator("dd").nth(codes.indexOf(unknown));
+    await expect(note).toBeVisible();
+    await expect(note).toContainText(/no description/i);
+  });
+}
