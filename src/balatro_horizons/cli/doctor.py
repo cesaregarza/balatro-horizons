@@ -8,6 +8,10 @@ from balatro_horizons.game.windows_context import connection_status
 def doctor(config, live=False):
     checks = base_checks(config)
     add_skills(checks, config)
+    if config.environment.platform == "linux":
+        # The Linux bridge reaches the game directly, with no Windows connection to check.
+        add_native(checks, config, live)
+        return checks
     connection = connection_status()
     checks["windows_connection"] = connection
     if not connection["ready"]:
@@ -45,10 +49,10 @@ def add_skills(checks, config):
 
 
 def add_native(checks, config, live):
-    from balatro_horizons.game.session import NativeFailure, WindowsBridge
+    from balatro_horizons.game.session import NativeFailure, make_bridge
 
     try:
-        bridge = WindowsBridge(config.environment)
+        bridge = make_bridge(config.environment)
         lock = bridge.verify_files()
         checks["native_runtime"] = "installed"
         checks["game_version"] = lock["game_version"]

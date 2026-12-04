@@ -1,11 +1,16 @@
 # Cloud runner
 
-The cloud runner runs each game on a throwaway DigitalOcean Droplet, one per run,
-and guarantees the Droplet is deleted and verified gone afterwards, including
-after an error, a crash or a lost worker. In this slice the controller checks its
+The cloud runner runs each game on a throwaway DigitalOcean Droplet, one per
+admitted run. In this slice the controller checks its
 access, creates the Droplet with a host key it pinned in advance, and installs and
 starts the game over SSH. The worker plays one scripted game, with no model, and the
 controller copies its results back before it tears the Droplet down.
+
+During teardown, the controller confirms that the provider no longer has the Droplet
+before it marks the run torn down. If it cannot confirm that, the ledger keeps the
+run flagged, and the open cases listed under [Cases that hold](#cases-that-hold)
+hold new launches. Recovery while the controller is down needs the reconciler, which
+must run separately.
 
 The laptop and desktop native path is unchanged. The package lives in
 `src/balatro_horizons/cloud/`, outside the execution manifest, so restore
@@ -600,19 +605,45 @@ with `no_public_ipv4`, the file shows what the provider sent.
 
 ## Limits
 
-- The driver and its policy have never played a real game. The shapes of its
-  requests and replies, the request-status record and the readiness fields follow
-  the pilot's record, and the first live run is their first real check.
-- The host-key bootstrap has never run on a real Droplet; the pilot set its
-  Droplet up by hand. The first live run is its first real check.
-- The shapes of the destroy action, the Droplet's network fields and the size
-  listing follow the API documentation. The first live run records the real ones,
-  and the action-log path is unproven until it shows a destroy in the expected
-  shape.
+Two live runs have been made. This section separates what they showed from what is
+still unproven.
+
+### What has run live
+
+- **Run 1 (2026-11-27).** It made real provider calls, ran the host-key bootstrap on
+  a real Droplet, connected over SSH with the pinned host key, and ran the worker
+  and the game. It then failed during play, so it is not a completed run.
+- **Run 2.** It played one unattended scripted game to a normal game over and copied
+  the results back. It then verified teardown: the provider acknowledged the DELETE,
+  the controller verified the Droplet gone, and the account action log held a
+  completed destroy action that matched the Droplet.
+- **Address extraction and SSH.** In run 2 the controller took a valid public IPv4
+  address from the provider's reply and connected over SSH.
+- **The size check.** In run 2 the preflight's size check ran against the real
+  provider. The size it selected was available in its region and priced under
+  `hourly_price_usd`. The row kept for that size has the field types the controller
+  reads. That row is a command-line view of the listing, not the raw API reply.
+
+### What is still unproven
+
+- **The network shape.** The controller now records the shape of the provider's
+  `networks` object (see [Ledger](#ledger)). No live run has recorded one yet.
+  Address extraction worked, but that is functional evidence, not an inspection of
+  the shape. No mismatch was seen.
+- **Two recovery paths.** A lost DELETE acknowledgment, and a Droplet deleted
+  outside the controller. Both can clear on the action log (see
+  [Cases that hold](#cases-that-hold)), and both are tested offline only. Run 2's
+  destroy entry shows that a matching entry is real. It does not show that these
+  cases work live.
+- **Everything beyond one scripted run.** The reconciler on its own timer, recovery
+  after a crash, model-driven play and parallel runs have never run live. The only
+  completed live run is one scripted game, with the controller in the foreground.
+
+### Other limits
+
 - Xvfb runs in its own unit, outside the game's memory limit.
 - Only Droplets are created. The ledger records each resource's kind so firewalls
   and SSH keys can join later.
 - All tests use a fake provider or a fake HTTP transport, a fake SSH transport, a
   fake machine for the worker, and an in-process fake of the game's local API for
-  the driver. No real provider call, SSH connection, worker run or game has been
-  made.
+  the driver. The two live runs are the only real checks.

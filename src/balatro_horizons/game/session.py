@@ -13,6 +13,15 @@ from balatro_horizons.game.state.normalize import normalize
 from balatro_horizons.game.transport import WindowsBridge, raise_rpc_error
 
 
+def make_bridge(environment):
+    """The bridge for the environment's platform. The Linux bridge loads only for Linux."""
+    if environment.platform == "linux":
+        from balatro_horizons.game.linux_bridge import LinuxBridge
+
+        return LinuxBridge(environment)
+    return WindowsBridge(environment)
+
+
 class NativeGame:
     evidence_kind = "NATIVE"
 
@@ -22,7 +31,7 @@ class NativeGame:
             launch or not calibration or not bridge.calibration or not bridge.instance_id
         ):
             raise NativeFailure("INVALID_BORROWED_NATIVE_BRIDGE")
-        self.bridge = bridge if bridge is not None else WindowsBridge(environment)
+        self.bridge = bridge if bridge is not None else make_bridge(environment)
         self._owns_process = bridge is None
         self._closed = False
         self.bridge.calibration = calibration
@@ -143,7 +152,8 @@ class NativeGame:
         self._require_open()
         cid = uuid.uuid4().hex
         self.bridge.rpc("save", {"path": self._checkpoint_rpc_path(cid + ".jkr")})
-        data = (self.bridge.root / "checkpoints" / f"{cid}.jkr").read_bytes()
+        path = self.bridge.root / "checkpoints" / f"{cid}.jkr"
+        data = self.bridge.read_checkpoint(path) if self._linux() else path.read_bytes()
         return {
             "kind": "native",
             "blob": base64.b64encode(data).decode(),
@@ -166,12 +176,26 @@ class NativeGame:
         if hashlib.sha256(data).hexdigest() != snapshot["sha256"]:
             raise NativeFailure("CHECKPOINT_HASH_MISMATCH")
         name = uuid.uuid4().hex + ".jkr"
-        (self.bridge.root / "checkpoints" / name).write_bytes(data)
+        path = self.bridge.root / "checkpoints" / name
+        if self._linux():
+            # The game runs as the run user, so the file the harness writes is handed over.
+            self.bridge.write_checkpoint(path, data)
+        else:
+            path.write_bytes(data)
         self.bridge.rpc("load", {"path": self._checkpoint_rpc_path(name)})
         self.wait_ready()
 
+    def _linux(self):
+        return self.environment.platform == "linux"
+
     def _checkpoint_rpc_path(self, name):
-        runtime = windows_runtime_path(self.environment.runtime).replace("\\", "/")
+        """The checkpoint's path as the game sees it, with forward slashes, as the mod's
+        path check compares it."""
+        if self._linux():
+            # Wine shows the Linux filesystem as drive Z:.
+            runtime = "Z:" + self.environment.runtime
+        else:
+            runtime = windows_runtime_path(self.environment.runtime).replace("\\", "/")
         return runtime.rstrip("/") + "/checkpoints/" + name
 
     def close(self):
@@ -229,7 +253,7 @@ class NativeSession:
             raise ValueError("INVALID_NATIVE_LAUNCH_REASON")
         self.environment = environment.model_copy(deep=True)
         self.reason = reason
-        self.bridge = WindowsBridge(self.environment)
+        self.bridge = make_bridge(self.environment)
         self.bridge.calibration = True
         self._active = None
         self._started = False
@@ -259,7 +283,7 @@ class NativeSession:
             raise NativeFailure("NATIVE_SESSION_ENVIRONMENT_CHANGED")
         # Each lease gets its own transport, so fault-injection wrappers and
         # closed pipes cannot leak into the next game. The process nonce stays.
-        channel = WindowsBridge(environment)
+        channel = make_bridge(environment)
         channel.calibration = True
         channel.instance_id = self.bridge.instance_id
         try:

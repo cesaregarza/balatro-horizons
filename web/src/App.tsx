@@ -60,7 +60,13 @@ export default function App() {
     setEpisodes(nextEpisodes); setPanels(nextPanels); setBatches(nextBatches);
   }
   function restoreScroll(route: DashboardRoute) {
-    requestAnimationFrame(() => window.scrollTo(0, positions.current.get(routeKey(route)) ?? 0));
+    requestAnimationFrame(() => {
+      // The model form's route shows the form with its first control focused, not the saved position.
+      const form = route.section === "connection" ? document.getElementById("model-connection") : null;
+      if (!form) { window.scrollTo(0, positions.current.get(routeKey(route)) ?? 0); return; }
+      form.scrollIntoView({ block: "start" });
+      form.querySelector("select")?.focus({ preventScroll: true });
+    });
   }
   async function applyRoute(route: DashboardRoute) {
     const request = ++navigationRequest.current;

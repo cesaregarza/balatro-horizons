@@ -620,6 +620,7 @@ test("a model configured only under a built-in player name is not offered", asyn
   const picker = page.getByLabel("Model", { exact: true });
   await expect(picker.locator("optgroup[label='Models'] option")).toHaveCount(0);
   await expect(page.getByText(/built-in player name/)).toBeVisible();
+  await expect(page.getByText("No provider model is configured.")).toHaveCount(0);
 });
 
 // A validated legacy config from before reserved names were refused: one Luna model under
