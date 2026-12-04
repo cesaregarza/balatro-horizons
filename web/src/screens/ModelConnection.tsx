@@ -53,7 +53,7 @@ export function ModelConnection({ config, setConfig, run, setNotice, credentials
   const cacheIncomplete = (draft.cachedRate === "") !== (draft.writeRate === "");
   const disabled = busy || !draft.model || draft.inputRate === "" || draft.outputRate === "" ||
     cacheIncomplete || (draft.provider === "openai" && draft.cachedRate === "");
-  return <section className="panel">
+  return <section className="panel" id="model-connection">
     <h2>Model connection & pricing</h2>
     {Object.keys(presets).length > 0 && <>
       <label>Preset<select aria-label="Preset" value="" onChange={(e) => edit(presets[e.target.value])}>

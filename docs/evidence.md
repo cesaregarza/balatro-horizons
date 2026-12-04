@@ -93,7 +93,8 @@ is not exposed by the ordinary branch API and cannot run a paid or human policy.
 
 Every non-calibration launch needs a passed certificate matching the native
 implementation hash, the environment lock (game executable, injector, bridge, full
-mod tree and pins), and the deck and stake. The native implementation hash covers
+mod tree and pins), and the deck and stake, from the environment's platform. A
+certificate without a platform counts as Windows, and a Linux lock has no bridge. The native implementation hash covers
 `contracts.py`, `game/` (except `fake.py`), `observations/`, `actions/`, `storage/`
 and `evidence/continuation_probe.py`, so a change to the layer that talks to the
 game still needs new evidence. A certificate does not bind the rest of the
@@ -130,7 +131,7 @@ edits. Use the bootstrap workflow for those changes.
 
 Run-level Restore requires an immutable child-only `restore-source-v1` receipt
 for older source. See [the compatibility contract](restore-compatibility.md) for
-the exact identity coverage, one-way migrations, branch scope and trust boundary.
+the exact identity coverage, the restore cut, branch scope and trust boundary.
 This is not a native pass or permission to rewrite any historical record.
 
 Explicit replay certification checks the registered Windows connection at admission

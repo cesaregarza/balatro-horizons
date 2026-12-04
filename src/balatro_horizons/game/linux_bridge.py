@@ -1,0 +1,345 @@
+"""The bridge to a game that runs under Proton on a Linux machine.
+
+There the harness runs as root and starts the game in a transient system unit as an
+unprivileged run user, so the game's mod code cannot read the files the harness keeps
+private. Requests go to the game's loopback port over HTTP, with the runtime's token added
+the way the Windows bridge script adds it. Each effect outside this process goes through an
+attribute that tests replace: the command runner, the HTTP connection, the effective user
+ID, the run user's account and file ownership.
+"""
+
+from __future__ import annotations
+
+import errno
+import http.client
+import json
+import os
+import pwd
+import re
+import stat
+import subprocess
+import time
+import uuid
+from pathlib import Path
+
+from balatro_horizons.game.contract import RPC_METHODS, NativeFailure, NativeRejected
+from balatro_horizons.game.environment import (
+    GAME_EXECUTABLE,
+    ROOT,
+    Environment,
+    verify_files,
+    verify_identity,
+)
+from balatro_horizons.game.transport import raise_rpc_error
+
+# The run user, the unit's limits and the loopback address, as the cloud worker has them.
+RUN_USER = "player"
+GAME_LIMITS = ("CPUQuota=200%", "MemoryMax=6656M")
+# The exits of `systemctl is-active` that report a unit stopped: 3 for one that is not
+# active, and 4 for one it does not know, as a stopped transient unit is unloaded.
+STOPPED_EXITS = (3, 4)
+LOOPBACK = "127.0.0.1"
+API_PORT = 12346
+MOD_DIRECTORY = "Mods"
+# The settings that change how the game behaves, copied from the cloud worker. The native
+# fingerprint covers this file, so a change here needs new evidence. The game listens on
+# the port these settings give it, so the configured port applies on Windows only.
+MOD_SETTINGS = {
+    "BALATROBOT_ANIMATION_FPS": "60",
+    "BALATROBOT_DEBUG": "0",
+    "BALATROBOT_FAST": "0",
+    "BALATROBOT_GAMESPEED": "16",
+    "BALATROBOT_HEADLESS": "0",
+    "BALATROBOT_HOST": LOOPBACK,
+    "BALATROBOT_PORT": str(API_PORT),
+    "BALATROBOT_RENDER_ON_API": "1",
+}
+# The worker's runtime settings, apart from the display, which is the machine's.
+RUNTIME_SETTINGS = {
+    "BH_CALIBRATION": "0",
+    "BH_ISOLATED_RUNTIME": "1",
+    "GALLIUM_DRIVER": "llvmpipe",
+    "GAMEID": "umu-default",
+    "LIBGL_ALWAYS_SOFTWARE": "1",
+    "LP_NUM_THREADS": "2",
+    "SDL_AUDIODRIVER": "dummy",
+    "STORE": "none",
+    "WINEDLLOVERRIDES": "version=n,b",
+}
+# For each game variable that depends on the machine, the harness variable that gives it.
+MACHINE_VARIABLES = {
+    "DISPLAY": "BH_LINUX_DISPLAY",
+    "HOME": "BH_LINUX_RUN_HOME",
+    "PROTONPATH": "BH_LINUX_PROTON_RUNNER",
+    "WINEPREFIX": "BH_LINUX_WINE_PREFIX",
+}
+RESPONSE_LIMIT = 16_000_000
+TOKEN_LIMIT = 4096
+ENVIRONMENT_FILE_MODE = 0o600
+# The commands get a fixed search path and nothing else from the harness's environment.
+COMMAND_ENVIRONMENT = {"PATH": os.defpath}
+INSTANCE = re.compile(r"[a-f0-9]{32}")
+
+
+def wine_path(path) -> str:
+    """A Linux path as the game sees it under Wine, written as the cloud worker writes it."""
+    return "Z:" + str(path).replace("/", "\\")
+
+
+def unit_name(instance_id: str) -> str:
+    return f"bh-game-{instance_id}"
+
+
+def read_regular(path, code: str, limit: int | None = None) -> bytes:
+    """A regular file's bytes. A link in its place is refused, not followed, and a pipe in
+    its place cannot block the open."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise NativeFailure(code) from None
+        raise
+    with os.fdopen(descriptor, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise NativeFailure(code)
+        data = stream.read() if limit is None else stream.read(limit + 1)
+    if limit is not None and len(data) > limit:
+        raise NativeFailure(code)
+    return data
+
+
+class LinuxBridge:
+    """JSON-RPC over HTTP to a game in its own system unit, with an isolated launch identity."""
+
+    def __init__(self, environment: Environment):
+        self.env = environment
+        self.root = Path(environment.runtime)
+        self.calibration = False
+        self.lock: dict | None = None
+        self.instance_id: str | None = None
+        # The game's environment files hold the token, so their directory is root's alone.
+        self.private = ROOT / "private" / "linux-game"
+        self.run = subprocess.run
+        self.connect = http.client.HTTPConnection
+        self.effective_user = os.geteuid
+        self.account = pwd.getpwnam
+        self.chown = os.fchown
+        self.variables = os.environ
+        self.clock = time.monotonic
+        self.sleep = time.sleep
+
+    def launch(self) -> dict:
+        if self.effective_user() != 0:
+            raise NativeFailure("LINUX_BRIDGE_REQUIRES_ROOT")
+        machine = self._machine()
+        self.lock = self.verify_files()
+        token = self._token()
+        self.instance_id = uuid.uuid4().hex
+        settings = MOD_SETTINGS | RUNTIME_SETTINGS | machine | {
+            "BH_CALIBRATION": "1" if self.calibration else "0",
+            "BH_INSTANCE_ID": self.instance_id,
+            "BH_RUNTIME": wine_path(self.root),
+            "BH_TOKEN": token,
+            "LOVELY_MOD_DIR": wine_path(self.root / MOD_DIRECTORY),
+        }
+        if self._command(self._unit_command(self._write_environment(settings))).returncode:
+            raise NativeFailure("LINUX_GAME_START_FAILED")
+        # Each readiness call gets only the startup budget left, so a stalled reply cannot
+        # hold the launch past its deadline, and the pause between calls stops there too.
+        deadline = self.clock() + self.env.launch_timeout_seconds
+        while (left := deadline - self.clock()) > 0:
+            try:
+                state = self.rpc("bh_inspect", timeout=left)
+                self.verify_identity(state)
+            except (NativeFailure, NativeRejected):
+                self.sleep(min(0.5, max(0.0, deadline - self.clock())))
+            else:
+                # A reply that verifies only once the deadline has passed is late, so it
+                # is refused rather than accepted.
+                if self.clock() < deadline:
+                    return state
+                break
+        raise NativeFailure("NATIVE_STARTUP_HANDSHAKE_TIMEOUT")
+
+    def _machine(self) -> dict[str, str]:
+        values = {name: self.variables.get(source, "") for name, source in MACHINE_VARIABLES.items()}
+        if not all(values.values()):
+            raise NativeFailure("LINUX_MACHINE_VARIABLE_MISSING")
+        return values
+
+    def _token(self) -> str:
+        """The runtime's token, read as the Windows bridge script reads it."""
+        try:
+            token = read_regular(self.root / "token.txt", "LINUX_RUNTIME_TOKEN_UNAVAILABLE",
+                                 TOKEN_LIMIT).decode("utf8").strip()
+        except (OSError, ValueError):
+            token = ""
+        if not token:
+            raise NativeFailure("LINUX_RUNTIME_TOKEN_UNAVAILABLE")
+        return token
+
+    def _write_environment(self, settings: dict[str, str]) -> Path:
+        """The game's variables, in a file that systemd reads as root for the unit, so the
+        token never appears in a command's arguments. Values are single-quoted, which systemd
+        reads verbatim, so Wine paths keep their backslashes."""
+        if any("'" in value or "\n" in value for value in settings.values()):
+            raise NativeFailure("LINUX_ENVIRONMENT_FILE_UNSAFE")
+        text = "".join(f"{name}='{value}'\n" for name, value in sorted(settings.items()))
+        path = self._private_directory() / f"{self.instance_id}.env"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+        try:
+            descriptor = os.open(path, flags, ENVIRONMENT_FILE_MODE)
+        except OSError:
+            raise NativeFailure("LINUX_ENVIRONMENT_FILE_UNSAFE") from None
+        with os.fdopen(descriptor, "w", encoding="utf8") as stream:
+            os.fchmod(stream.fileno(), ENVIRONMENT_FILE_MODE)
+            stream.write(text)
+        return path
+
+    def _private_directory(self) -> Path:
+        try:
+            self.private.mkdir(mode=0o700, parents=True, exist_ok=True)
+            status = os.lstat(self.private)
+        except OSError:
+            raise NativeFailure("LINUX_ENVIRONMENT_FILE_UNSAFE") from None
+        if not stat.S_ISDIR(status.st_mode) or status.st_mode & 0o077:
+            raise NativeFailure("LINUX_ENVIRONMENT_FILE_UNSAFE")
+        return self.private
+
+    def _unit_command(self, environment_file: Path) -> list[str]:
+        """The cloud worker's unit for the game, without its output files and deadline."""
+        return [
+            "systemd-run",
+            f"--unit={unit_name(self.instance_id)}",
+            "--collect",
+            f"--property=User={RUN_USER}",
+            f"--property=WorkingDirectory={self.root}",
+            "--property=UMask=0077",
+            *(f"--property={limit}" for limit in GAME_LIMITS),
+            f"--property=EnvironmentFile={environment_file}",
+            "umu-run",
+            str(self.root / GAME_EXECUTABLE),
+        ]
+
+    def _command(self, command: list[str]) -> subprocess.CompletedProcess:
+        try:
+            return self.run(
+                command,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=self.env.launch_timeout_seconds,
+                check=False,
+                env=COMMAND_ENVIRONMENT,
+            )
+        except OSError as error:
+            raise NativeFailure(f"LINUX_BRIDGE_OS_ERROR_{error.errno or 0}") from None
+        except subprocess.TimeoutExpired:
+            raise NativeFailure("LINUX_BRIDGE_TIMEOUT") from None
+
+    def rpc(self, method: str, params: dict | None = None, request_id: str | None = None, *,
+            timeout: float | None = None):
+        if method not in RPC_METHODS:
+            raise NativeFailure("METHOD_FORBIDDEN", name="HARNESS_FAULT")
+        request = {
+            "jsonrpc": "2.0",
+            "id": request_id or uuid.uuid4().hex,
+            "method": method,
+            "params": params or {},
+        }
+        body = {**request, "params": {**request["params"], "_bh_token": self._token()}}
+        response = self._post(json.dumps(body).encode("utf8"), timeout=timeout)
+        if not isinstance(response, dict):
+            raise NativeFailure("RPC_RESPONSE_INVALID")
+        if response.get("id") != request["id"]:
+            raise NativeFailure("RPC_RESPONSE_ID_MISMATCH")
+        if "error" in response:
+            raise_rpc_error(response["error"])
+        if "result" not in response:
+            raise NativeFailure("RPC_RESPONSE_INVALID")
+        return response["result"]
+
+    def _post(self, body: bytes, *, timeout: float | None = None):
+        """One request and its decoded reply, within the HTTP timeout or the caller's own
+        timeout when it gives one. A failure once the request may have gone out leaves its
+        outcome unknown, so the harness's request-status recovery decides it."""
+        timeout = self.env.http_timeout_seconds if timeout is None else timeout
+        deadline = self.clock() + timeout
+        connection = self.connect(LOOPBACK, API_PORT, timeout=timeout)
+        try:
+            connection.request("POST", "/", body=body, headers={"Content-Type": "application/json"})
+            response = connection.getresponse()
+            if not 200 <= response.status < 300:
+                raise NativeFailure("RPC_TRANSPORT_UNKNOWN")
+            data = bytearray()
+            while chunk := response.read1(65536):
+                data.extend(chunk)
+                if len(data) > RESPONSE_LIMIT:
+                    raise NativeFailure("NATIVE_RESPONSE_TOO_LARGE")
+                if self.clock() > deadline:
+                    raise NativeFailure("RPC_TRANSPORT_UNKNOWN")
+            return json.loads(data.decode("utf8").lstrip("﻿"))
+        except (OSError, http.client.HTTPException, ValueError):
+            raise NativeFailure("RPC_TRANSPORT_UNKNOWN") from None
+        finally:
+            connection.close()
+
+    def _close_rpc(self):
+        """Each request has its own connection, so there is nothing to close."""
+
+    def verify_files(self) -> dict:
+        self.lock = verify_files(self.env, platform="linux")
+        return self.lock
+
+    def verify_identity(self, state: dict) -> None:
+        verify_identity(
+            state,
+            instance_id=self.instance_id,
+            lock=self.lock,
+            calibration=self.calibration,
+        )
+
+    def read_checkpoint(self, path: Path) -> bytes:
+        """A checkpoint the game saved. The run user can write in its directory, so a link
+        in the file's place is refused rather than followed as root."""
+        return read_regular(path, "LINUX_CHECKPOINT_UNSAFE")
+
+    def write_checkpoint(self, path: Path, data: bytes) -> None:
+        """A checkpoint for the game to load: a new file, handed to the run user."""
+        try:
+            account = self.account(RUN_USER)
+        except KeyError:
+            raise NativeFailure("LINUX_RUN_USER_MISSING") from None
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+        try:
+            descriptor = os.open(path, flags, 0o600)
+        except FileExistsError:
+            raise NativeFailure("LINUX_CHECKPOINT_UNSAFE") from None
+        with os.fdopen(descriptor, "wb") as stream:
+            self.chown(stream.fileno(), account.pw_uid, account.pw_gid)
+            stream.write(data)
+
+    def stop(self) -> dict:
+        """Stops this launch's unit or, with none, each unit whose environment file remains,
+        so a later process can stop a game it did not launch. A unit's file goes only once
+        the unit is confirmed stopped."""
+        try:
+            for instance_id in [self.instance_id] if self.instance_id else self._recorded():
+                unit = unit_name(instance_id)
+                # Its exit is not read: stopping a unit that is already gone fails, and the
+                # check after it decides. A check that fails never reads as stopped.
+                self._command(["systemctl", "stop", unit])
+                active = self._command(["systemctl", "is-active", "--quiet", unit]).returncode
+                if active not in STOPPED_EXITS:
+                    raise NativeFailure("LINUX_GAME_STOP_UNCONFIRMED")
+                (self.private / f"{instance_id}.env").unlink(missing_ok=True)
+            return {"stopped": True}
+        finally:
+            self.instance_id = None
+
+    def _recorded(self) -> list[str]:
+        if not self.private.is_dir():
+            return []
+        return sorted(
+            path.stem for path in self.private.glob("*.env") if INSTANCE.fullmatch(path.stem)
+        )
