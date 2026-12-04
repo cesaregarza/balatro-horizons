@@ -308,23 +308,29 @@ def test_a_journal_that_is_not_the_episodes_own_whole_record_is_unverified(tmp_p
 
 def test_the_import_stops_between_members_once_the_run_deadline_passes(tmp_path, monkeypatch):
     clock = FakeClock()
+    started = []
     write = stores.write_member
 
-    def slow(*arguments):
-        write(*arguments)
+    def slow(archive, member, *arguments):
+        started.append(member.name)
+        write(archive, member, *arguments)
         clock.advance(61)
 
     monkeypatch.setattr(stores, "write_member", slow)
     deadline = clock() + timedelta(seconds=60)
     assert imported(tmp_path, clock=clock, deadline=deadline) == ("no_time_left", None)
+    # No member starts once the deadline has passed.
+    assert len(started) == 1
     assert stores_in(tmp_path) == []
 
 
 def test_a_member_still_being_written_at_the_deadline_is_cut_off(tmp_path, monkeypatch):
     clock = FakeClock()
+    reads = []
 
     class Slow(tarfile.ExFileObject):
         def read(self, size=-1):
+            reads.append(size)
             clock.advance(25)
             return super().read(size)
 
@@ -340,8 +346,8 @@ def test_a_member_still_being_written_at_the_deadline_is_cut_off(tmp_path, monke
     monkeypatch.setattr(stores, "write_member", recording)
     deadline = clock() + timedelta(seconds=60)
     assert imported(tmp_path, clock=clock, deadline=deadline) == ("no_time_left", None)
-    # The third chunk of the first member is read past the deadline.
-    assert written == [EVENTS] and len(MEMBERS[EVENTS]) > 3 * 16
+    # The third chunk of the first member is read past the deadline, and nothing after it.
+    assert written == [EVENTS] and len(reads) == 3 and len(MEMBERS[EVENTS]) > 3 * 16
     assert stores_in(tmp_path) == []
 
 
