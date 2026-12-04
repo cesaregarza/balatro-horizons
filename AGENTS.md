@@ -48,8 +48,7 @@
   rerun the entire suite or replace a failed same-process reset with a relaunch.
 - Harness-only changes (prompts, context, notebooks, provider handling) do not
   require repeating native certification when the native interface and runtime
-  are unchanged. Run relevant offline checks and explicitly reuse the existing
-  evidence with `bh evidence reuse`; see `docs/evidence.md`. Do not rewrite
+  are unchanged. Run relevant offline checks; see `docs/evidence.md`. Do not rewrite
   historical source hashes or migrate checkpoint certificates. Changes to native
   execution sequencing still require relevant native checks, even in a harness file.
 - When changing research measures or annotation/navigation semantics, keep user decisions distinct from assistant proposals.
