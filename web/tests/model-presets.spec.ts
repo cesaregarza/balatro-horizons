@@ -1,4 +1,5 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
+import { providerName, type ModelConfig } from "../src/modelSelection";
 import { awaitIdleWorker } from "./runHelpers";
 
 const PRESETS = [
@@ -53,4 +54,91 @@ test("one preset list offers every model, and a saved GPT-6.2 Sol preset is laun
     });
     expect(response.ok()).toBe(true);
   }
+});
+
+const EMPTY_STATE = "No provider model is configured.";
+const DRAFT = { deck: "BLUE", stake: "PURPLE", seed: "draft-seed" };
+
+// Runs a check on a phone-sized screen with no provider model configured, then restores the
+// original settings. Any launch is refused and recorded.
+async function withoutModels(page: Page, check: (presets: Record<string, ModelConfig>, launches: unknown[]) => Promise<void>) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const bootstrap = await (await page.request.get("/api/bootstrap")).json();
+  await awaitIdleWorker(page, bootstrap.operator_token);
+  const headers = { "X-BH-Operator": bootstrap.operator_token };
+  const original = bootstrap.config;
+  const put = async (models: Record<string, ModelConfig>) => {
+    const response = await page.request.put("/api/settings", {
+      headers, data: { models, budgets: original.budgets, skills: original.skills },
+    });
+    expect(response.ok()).toBe(true);
+  };
+  const launches: unknown[] = [];
+  await page.route("**/api/runs", async (route) => {
+    launches.push(route.request().postDataJSON());
+    await route.fulfill({ status: 409, json: { detail: "UNEXPECTED_RUN" } });
+  });
+  try {
+    await put({});
+    await page.goto("/");
+    await check(original.model_presets, launches);
+  } finally {
+    await put(original.models);
+  }
+}
+
+async function enterDraft(page: Page) {
+  await page.getByLabel("Deck", { exact: true }).selectOption(DRAFT.deck);
+  await page.getByLabel("Stake (difficulty)").selectOption(DRAFT.stake);
+  await page.getByLabel("Private seed").fill(DRAFT.seed);
+}
+
+test("with no provider model, the run screen says so and still offers the baselines", async ({ page }) => {
+  await withoutModels(page, async () => {
+    await expect(page.getByText(EMPTY_STATE)).toBeVisible();
+    const picker = page.getByLabel("Model", { exact: true });
+    await expect(picker.locator("optgroup[label='Models']")).toHaveCount(0);
+    // toBeEnabled() on an option inside a labelled select checks the select, so match :enabled.
+    for (const baseline of ["heuristic", "random_legal"])
+      await expect(picker.locator(`option[value='${baseline}']:enabled`)).toHaveCount(1);
+  });
+});
+
+test("the empty state links to the model form, scrolled into view with Preset focused", async ({ page }) => {
+  await withoutModels(page, async () => {
+    await enterDraft(page);
+    const link = page.getByRole("link", { name: "Add a model", exact: true });
+    await expect(link).toBeVisible();
+    await link.click();
+    await expect(page).toHaveURL(/#models\/connection$/);
+    await expect(page.getByRole("heading", { name: "Model connection & pricing" })).toBeInViewport();
+    await expect(page.getByLabel("Preset", { exact: true })).toBeFocused();
+  });
+});
+
+test("a preset saved through that link replaces the empty state and keeps the launch draft", async ({ page }) => {
+  await withoutModels(page, async (presets, launches) => {
+    const [name, preset] = Object.entries(presets)[0];
+    const emptyState = page.getByText(EMPTY_STATE);
+    await expect(emptyState).toBeVisible();
+    await enterDraft(page);
+    const link = page.getByRole("link", { name: "Add a model", exact: true });
+    await expect(link).toBeVisible();
+    await link.click();
+    await page.getByLabel("Preset", { exact: true }).selectOption(name);
+    await expect(page.getByLabel("Input $ / million tokens", { exact: true })).toHaveValue(String(preset.input_usd_per_million));
+    await expect(page.getByLabel("Price verified on")).toHaveValue(preset.pricing_date);
+    await page.getByRole("button", { name: "Save model", exact: true }).click();
+    await expect(page.getByText("Model configuration saved.", { exact: true })).toBeVisible();
+
+    await page.getByRole("button", { name: "Runs", exact: true }).click();
+    const picker = page.getByLabel("Model", { exact: true });
+    await expect(picker.locator("optgroup[label='Models'] option")).toHaveText([`${name} · ${providerName(preset.provider)}`]);
+    await expect(emptyState).toHaveCount(0);
+    await expect(page.getByLabel("Deck", { exact: true })).toHaveValue(DRAFT.deck);
+    await expect(page.getByLabel("Stake (difficulty)")).toHaveValue(DRAFT.stake);
+    await expect(page.getByLabel("Private seed")).toHaveValue(DRAFT.seed);
+    await expect(picker).toHaveValue("heuristic");
+    expect(launches).toHaveLength(0);
+  });
 });
