@@ -145,14 +145,21 @@ class LinuxBridge:
         }
         if self._command(self._unit_command(self._write_environment(settings))).returncode:
             raise NativeFailure("LINUX_GAME_START_FAILED")
+        # Each readiness call gets only the startup budget left, so a stalled reply cannot
+        # hold the launch past its deadline, and the pause between calls stops there too.
         deadline = self.clock() + self.env.launch_timeout_seconds
-        while self.clock() < deadline:
+        while (left := deadline - self.clock()) > 0:
             try:
-                state = self.rpc("bh_inspect")
+                state = self.rpc("bh_inspect", timeout=left)
                 self.verify_identity(state)
-                return state
             except (NativeFailure, NativeRejected):
-                self.sleep(0.5)
+                self.sleep(min(0.5, max(0.0, deadline - self.clock())))
+            else:
+                # A reply that verifies only once the deadline has passed is late, so it
+                # is refused rather than accepted.
+                if self.clock() < deadline:
+                    return state
+                break
         raise NativeFailure("NATIVE_STARTUP_HANDSHAKE_TIMEOUT")
 
     def _machine(self) -> dict[str, str]:
@@ -230,7 +237,8 @@ class LinuxBridge:
         except subprocess.TimeoutExpired:
             raise NativeFailure("LINUX_BRIDGE_TIMEOUT") from None
 
-    def rpc(self, method: str, params: dict | None = None, request_id: str | None = None):
+    def rpc(self, method: str, params: dict | None = None, request_id: str | None = None, *,
+            timeout: float | None = None):
         if method not in RPC_METHODS:
             raise NativeFailure("METHOD_FORBIDDEN", name="HARNESS_FAULT")
         request = {
@@ -240,7 +248,7 @@ class LinuxBridge:
             "params": params or {},
         }
         body = {**request, "params": {**request["params"], "_bh_token": self._token()}}
-        response = self._post(json.dumps(body).encode("utf8"))
+        response = self._post(json.dumps(body).encode("utf8"), timeout=timeout)
         if not isinstance(response, dict):
             raise NativeFailure("RPC_RESPONSE_INVALID")
         if response.get("id") != request["id"]:
@@ -251,11 +259,13 @@ class LinuxBridge:
             raise NativeFailure("RPC_RESPONSE_INVALID")
         return response["result"]
 
-    def _post(self, body: bytes):
-        """One request and its decoded reply. A failure once the request may have gone out
-        leaves its outcome unknown, so the harness's request-status recovery decides it."""
-        deadline = self.clock() + self.env.http_timeout_seconds
-        connection = self.connect(LOOPBACK, API_PORT, timeout=self.env.http_timeout_seconds)
+    def _post(self, body: bytes, *, timeout: float | None = None):
+        """One request and its decoded reply, within the HTTP timeout or the caller's own
+        timeout when it gives one. A failure once the request may have gone out leaves its
+        outcome unknown, so the harness's request-status recovery decides it."""
+        timeout = self.env.http_timeout_seconds if timeout is None else timeout
+        deadline = self.clock() + timeout
+        connection = self.connect(LOOPBACK, API_PORT, timeout=timeout)
         try:
             connection.request("POST", "/", body=body, headers={"Content-Type": "application/json"})
             response = connection.getresponse()

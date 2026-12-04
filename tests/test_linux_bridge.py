@@ -361,6 +361,93 @@ def test_launch_times_out_unless_the_launched_instance_answers(bridge, server, a
     assert bridge.instance_id is not None
 
 
+class Stalled:
+    """A connection the game accepts but never answers: the reply stalls until the
+    connection's own timeout, on the fake clock."""
+
+    def __init__(self, clock, timeout):
+        self.clock, self.timeout = clock, timeout
+
+    def request(self, *args, **kwargs):
+        pass
+
+    def getresponse(self):
+        self.clock.now += self.timeout
+        raise TimeoutError("timed out")
+
+    def close(self):
+        pass
+
+
+class LateEnd:
+    """A connection whose reply carries the game's state, but the read that ends the reply
+    returns at `end` on the fake clock."""
+
+    status = 200
+
+    def __init__(self, clock, game, end):
+        self.clock, self.game, self.end = clock, game, end
+        self.body = b""
+
+    def request(self, method, url, body, headers):
+        reply = {"jsonrpc": "2.0", "id": json.loads(body)["id"], "result": self.game}
+        self.body = json.dumps(reply).encode()
+
+    def getresponse(self):
+        return self
+
+    def read1(self, size):
+        if self.body:
+            chunk, self.body = self.body, b""
+            return chunk
+        self.clock.now = self.end
+        return b""
+
+    def close(self):
+        pass
+
+
+def test_a_stalled_readiness_reply_ends_the_launch_by_its_deadline(bridge):
+    assert bridge.env.http_timeout_seconds > bridge.env.launch_timeout_seconds
+    deadline = bridge.clock.now + bridge.env.launch_timeout_seconds
+    handed = []
+
+    def connect(host, port, timeout):
+        # The timeout each readiness call gets, and the startup budget left as it starts.
+        handed.append((timeout, deadline - bridge.clock.now))
+        return Stalled(bridge.clock, timeout)
+
+    bridge.connect = connect
+    with pytest.raises(NativeFailure, match="^NATIVE_STARTUP_HANDSHAKE_TIMEOUT$"):
+        bridge.launch()
+    assert handed and all(timeout <= left for timeout, left in handed)
+    assert bridge.clock.now <= deadline
+
+
+def test_a_valid_readiness_reply_after_the_deadline_is_refused(bridge, server):
+    deadline = bridge.clock.now + bridge.env.launch_timeout_seconds
+    bridge.connect = lambda host, port, timeout: LateEnd(bridge.clock, server.game, deadline + 1)
+    failed = ("NativeFailure", "NATIVE_STARTUP_HANDSHAKE_TIMEOUT", None, None)
+    assert outcome(bridge.launch) == failed
+
+
+def test_ordinary_calls_after_a_launch_keep_the_full_http_timeout(bridge, server):
+    full = bridge.env.http_timeout_seconds
+    bridge.launch()
+    handed = []
+
+    def connect(host, port, timeout):
+        handed.append(timeout)
+        return Stalled(bridge.clock, timeout)
+
+    bridge.connect = connect
+    with pytest.raises(NativeFailure, match="^RPC_TRANSPORT_UNKNOWN$") as raised:
+        bridge.rpc("bh_action", {"action": "play"}, "request-1")
+    # With no name, the harness asks the game for the request's status.
+    assert raised.value.name is None
+    assert handed == [full]
+
+
 def test_a_unit_that_does_not_start_is_named(bridge, server):
     bridge.run.start_exit = 1
     with pytest.raises(NativeFailure, match="^LINUX_GAME_START_FAILED$"):
