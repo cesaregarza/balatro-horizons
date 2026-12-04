@@ -131,7 +131,7 @@ edits. Use the bootstrap workflow for those changes.
 
 Run-level Restore requires an immutable child-only `restore-source-v1` receipt
 for older source. See [the compatibility contract](restore-compatibility.md) for
-the exact identity coverage, one-way migrations, branch scope and trust boundary.
+the exact identity coverage, the restore cut, branch scope and trust boundary.
 This is not a native pass or permission to rewrite any historical record.
 
 Explicit replay certification checks the registered Windows connection at admission

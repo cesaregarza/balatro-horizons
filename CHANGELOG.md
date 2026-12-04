@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-04 — Runs recorded before the Linux bridge restore only with their own release
+
+- The operator accepted the recommendation that runs recorded before the Linux
+  bridge restore only with the release that recorded them. The bridge changed the
+  native layer, so Restore and budget continuation refuse them with
+  `RESTORE_SOURCE_INCOMPATIBLE`. The eight upgrade groups that admitted earlier
+  sources are retired with their tests and sections. See
+  [restore compatibility](docs/restore-compatibility.md#runs-recorded-before-the-linux-bridge).
+
 ## 2026-12-04 — A Linux bridge to the game
 
 - An environment now names its `platform`: `windows`, the default, or `linux`. On

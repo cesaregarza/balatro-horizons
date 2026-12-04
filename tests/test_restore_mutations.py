@@ -46,14 +46,6 @@ def test_inventory_test_detects_removed_file_set(monkeypatch):
         identity_checks.test_every_fingerprinted_file_has_an_explicit_comparison_or_exclusion()
 
 
-def test_directionality_test_detects_symmetric_normalization(monkeypatch):
-    original = identity_checks.execution_manifest
-    monkeypatch.setattr(identity_checks, "execution_manifest",
-                        lambda sources, **kwargs: original(sources, historical=True))
-    with pytest.raises(AssertionError):
-        identity_checks.test_calibration_migration_is_one_way_and_never_normalizes_current_regression()
-
-
 @pytest.mark.parametrize("child", [False, True], ids=["lost_root", "lost_restore_child"])
 def test_terminal_regressions_detect_the_wrong_loss_name(harness, monkeypatch, child):
     for module in (restoration, restore_ledger):
