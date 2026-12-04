@@ -5,7 +5,9 @@ keeps what only a native run can show about that move: the installed handler's d
 the lock's digest, the game's own state just before the request, the request itself, the
 reply to it, and the order the game shows after it. The reply is kept the moment the call
 returns or raises, before the session settles, so no later failure can hide it. The
-receipt is written before the request is sent and again at each step after it.
+receipt is written before the request is sent and again at each step after it. A failed
+write never hides the call's own outcome: after the call raises, its error goes on with a
+note, and any other failed write fails the move by name.
 
 Engine text is kept as it is only when it is on one of the lists below. Any other value
 is kept as its sha256 and length, since it may carry a path or other private text.
@@ -51,6 +53,9 @@ JOKER_KEYS = frozenset(
     {"j_dusk", "j_green_joker", "j_half", "j_supernova", "j_order", "j_abstract"}
 )
 RECEIPT_MODE = 0o600
+# A failed receipt write, by name. It is raised as an AssertionError, as the probe's other
+# checks are, and never as a NativeFailure, so the session never asks after the request.
+RECEIPT_WRITE_FAILED = "REORDER_PROBE_RECEIPT_WRITE_FAILED"
 
 # Codes kept as they are: the contract's, its code-less fallbacks, and those either bridge's
 # rpc raises itself. Any other code is a digest, such as a bare capital word that the
@@ -62,30 +67,26 @@ CODES = frozenset({
     "WINDOWS_BRIDGE_TIMEOUT", "WINDOWS_BRIDGE_CLOSED", *SESSION_ERROR_CODES,
 })
 # The Windows bridge's code for a process it could not start carries the errno, which may
-# be None. It is kept only when it matches whole.
-OS_ERROR_CODE = re.compile(r"WINDOWS_BRIDGE_OS_ERROR_(?:[0-9]+|None)")
+# be None. It is kept only as None or one to five digits, enough for any errno, matched
+# whole. It is the one pattern; every other list is a fixed set.
+OS_ERROR_CODE = re.compile(r"WINDOWS_BRIDGE_OS_ERROR_(?:None|[0-9]{1,5})")
 # Names kept as they are: the contract's three, and the pinned server's four error names.
 NAMES = frozenset({
     *ERROR_NAMES.values(), "INTERNAL_ERROR", "BAD_REQUEST", "INVALID_STATE", "NOT_ALLOWED",
 })
-# Messages kept as they are, matched whole: each form that the pinned dispatcher, its
-# validator and the handler send in reply to a rearrange request with jokers, with only
-# numbers or state names filled in. The dispatcher's internal error carries the Lua error's
-# text, which may hold a path, so it matches no form.
-MESSAGES = tuple(re.compile(form) for form in (
-    r"Must provide exactly one of: hand, jokers, or consumables",
-    r"Can only rearrange one type at a time",
-    r"No jokers available to rearrange",
-    r"Must provide exactly [0-9]+ indices for jokers",
-    r"Index out of range for jokers: -?[0-9]+",
-    r"Duplicate index in jokers: -?[0-9]+",
-    r"Method 'rearrange' requires one of these states: [A-Z_]+(?:, [A-Z_]+)*",
-    r"Arguments must be a table",
-    r"Field 'jokers' must be an array",
-    r"Field 'jokers' array item at index [0-9]+ must be of type integer",
-    r"Validation failed",
-    r"Unknown method: rearrange",
-))
+# Messages kept as they are: the seven fixed strings, with nothing filled in, that the
+# pinned dispatcher, its validator and the handler send in reply to a rearrange request
+# with jokers. A message with a number or state names filled in is digested like any other
+# text, as is the dispatcher's internal error, whose Lua error text may hold a path.
+MESSAGES = frozenset({
+    "Must provide exactly one of: hand, jokers, or consumables",
+    "Can only rearrange one type at a time",
+    "No jokers available to rearrange",
+    "Arguments must be a table",
+    "Field 'jokers' must be an array",
+    "Validation failed",
+    "Unknown method: rearrange",
+})
 # The request ledger's status words, as the project's dispatcher keeps them.
 STATUSES = frozenset({"pending", "committed", "rejected", "unknown"})
 
@@ -141,7 +142,7 @@ class ReorderProbe:
             "order_before": [_joker(key) for key in keys],
             "order_after": [_joker(key) for key in after],
         }
-        self._write()
+        self._record()
         expected = [keys[position] for position in positions]
         require(after == expected, "REORDER_PROBE_ORDER_NOT_APPLIED")
         checks.append(phase + ":negative_joker")
@@ -151,7 +152,11 @@ class ReorderProbe:
         request in the entry, from an allowlist, and writes the receipt before sending it,
         then again with the reply the moment the call returns or raises, and with the status
         word when the session asks after that request. Every call, the settling inspects
-        included, passes through unchanged, and every failure is raised again as it is."""
+        included, passes through unchanged, and every failure is raised again as it is.
+
+        After the call raises, building and writing its reply is one step, and a failure of
+        that step goes on the call's error as a note, so the session still sees the call's
+        own outcome. A reply that wasn't written stays in the entry for the next write."""
 
         def wrap(rpc: Callable) -> Callable:
             def recording(*args: Any, **keywords: Any) -> Any:
@@ -163,22 +168,27 @@ class ReorderProbe:
                         "params": {"jokers": list(params["jokers"])},
                         "request_id": request_id,
                     }
-                    self._write()
+                    self._record()
                     try:
                         result = rpc(*args, **keywords)
                     except BaseException as error:
-                        entry["reply"] = _failed_reply(error)
-                        self._write()
+                        try:
+                            entry["reply"] = _failed_reply(error)
+                            self._write()
+                        except Exception as failure:
+                            # By the failure's class alone: no message text, the engine's
+                            # or the filesystem's, rides on the note.
+                            error.add_note(f"{RECEIPT_WRITE_FAILED}: {type(failure).__name__}")
                         raise
                     entry["reply"] = {"status": "accepted"}
-                    self._write()
+                    self._record()
                     return result
                 if method == "bh_request_status" and _asks_after(params, entry):
                     status = rpc(*args, **keywords)
                     # The status word alone: the record's response and intent stay out.
                     word = status.get("status") if isinstance(status, dict) else None
                     entry.update(_kept("request_status", word, STATUSES.__contains__))
-                    self._write()
+                    self._record()
                     return status
                 return rpc(*args, **keywords)
 
@@ -186,8 +196,17 @@ class ReorderProbe:
 
         return wrap
 
+    def _record(self) -> None:
+        """Write the receipt, or fail the move by name, with the write's error as the cause.
+        An AssertionError is never read as the game's answer."""
+        try:
+            self._write()
+        except Exception as error:
+            raise AssertionError(RECEIPT_WRITE_FAILED) from error
+
     def _write(self) -> None:
-        """Replace the receipt with a new owner-only file, renamed into place."""
+        """Replace the receipt with a new owner-only file, renamed into place. A failed write
+        leaves the previous file as it was, and no partial file beside it."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         partial = self.path.with_name(f"{self.path.name}.{uuid.uuid4().hex}.tmp")
         descriptor = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, RECEIPT_MODE)
@@ -252,7 +271,7 @@ def _known_code(code: str) -> bool:
 
 def _known_message(message: str) -> bool:
     # The project's dispatcher sends its code as the message.
-    return _known_code(message) or any(form.fullmatch(message) for form in MESSAGES)
+    return _known_code(message) or message in MESSAGES
 
 
 def _joker(key: Any) -> Any:
