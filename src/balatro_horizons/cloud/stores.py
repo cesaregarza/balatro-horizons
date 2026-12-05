@@ -5,10 +5,11 @@ The archive is the worker's pack of one episode: the files of `public_runs/<eid>
 import writes them to `<ledger root>/stores/<run_id>/`, a store `bh review --view-only`
 reads. Each run's store is its own.
 
-Before a fresh import writes anything, it opens the copied archive once and reads it
-through: its size and SHA256 must be the ones the run's record keeps, or it is
-`archive_mismatch`, and a missing or unreadable archive is `archive_unreadable`. It then
-reads the members from that same open file, so what it checked is what it imports.
+Before a fresh import writes anything, it opens the copied archive once and reads it, at
+most one byte past its recorded size: its size and SHA256 must be the ones the run's
+record keeps, or it is `archive_mismatch`, and a missing or unreadable archive is
+`archive_unreadable`. It then reads the members from that same open file, so what it
+checked is what it imports.
 
 Every member is checked before it is written: a regular file with a name from that list,
 one episode across the archive, no repeats, at most 8192 members and 4 GiB in all, and
@@ -25,10 +26,11 @@ the check; the copied archive stays where it is. The stores directory is synced 
 that fails, the store is in place but its rename may not survive a power loss, so the
 import ends `directory_sync_failed`, never `imported`, and a later import finishes it.
 
-The import's own cap, 900 seconds from its start, bounds the commit. It is checked before
-each member, before each chunk it writes, before the reindex, and a last time after the
-directory's sync, just before the rename. It is cooperative: it never interrupts a call
-that blocks. The run's deadline does not apply, since the run is torn down.
+The import's own cap, 900 seconds from its start, bounds the archive's check and the
+commit. It is checked before each of the check's reads, before each member, before each
+chunk it writes, before the reindex, and a last time after the directory's sync, just
+before the rename. It is cooperative: it never interrupts a call that blocks. The run's
+deadline does not apply, since the run is torn down.
 
 A store already in place is never overwritten. If its `cloud-import.json` names this run,
 this archive and the store's one episode, an earlier attempt of this run committed it. It
@@ -61,7 +63,7 @@ from .ledger import EpisodeSummary
 
 STORE_MEMBERS = 8192
 STORE_BYTES = 4 << 30
-# The import's own cap, from its start; it bounds the commit.
+# The import's own cap, from its start; it bounds the archive's check and the commit.
 IMPORT_SECONDS = 900
 EPISODE = r"[0-9a-f]{32}"
 # A file name in an episode's folders, as the worker's pack allows it.
@@ -101,18 +103,23 @@ def import_store(archive_path, ledger_root, run_id, archive, clock, kept=None):
         except OSError:
             raise ImportRefused("archive_unreadable") from None
         with source:
-            checked_archive(source, archive)
+            checked_archive(source, archive, store_import.check_time)
             return store_import.fresh(source)
     except ImportRefused as refused:
         return str(refused), None
 
 
-def checked_archive(source, archive):
-    """Read the open archive through in chunks and refuse it unless its size and SHA256
-    are `archive`'s; then rewind it, so the import reads the very bytes it checked."""
-    digest, size = hashlib.sha256(), 0
+def checked_archive(source, archive, check_time):
+    """Read the open archive in chunks, at most one byte past its recorded size and with
+    `check_time` before each read, and refuse it unless its size and SHA256 are
+    `archive`'s; then rewind it, so the import reads the very bytes it checked."""
+    digest, size, bound = hashlib.sha256(), 0, archive.bytes + 1
     try:
-        while chunk := source.read(CHUNK_BYTES):
+        while size < bound:
+            check_time()
+            chunk = source.read(min(CHUNK_BYTES, bound - size))
+            if not chunk:
+                break
             digest.update(chunk)
             size += len(chunk)
         source.seek(0)

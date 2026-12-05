@@ -407,15 +407,16 @@ summary verified before the rename.
 
 **Its limits.** The copy's 1 GiB cap on the compressed archive and the import's caps
 on the files it writes are separate: at most 8192 members and 4 GiB in all. The
-run's deadline does not apply, since nothing bills once the run is torn down. The
-import's own cap, 900 seconds from its start, bounds the commit. It reads the clock
-before each member, before each chunk of up to 1 MiB that it writes, before the
-reindex, and a last time after the hidden directory's sync, just before the rename.
-So a reindex, summary check or sync that runs past the cap commits nothing: the
-import ends `import_timed_out` and removes what it wrote. The cap is cooperative. It
-is checked between steps and never interrupts a call that blocks, such as a stalled
-disk. An import that never finishes leaves its run `torn_down`, with its settled
-cost, and `import_pending`.
+import's check reads the archive at most one byte past its recorded size. The run's
+deadline does not apply, since nothing bills once the run is torn down. The import's
+own cap, 900 seconds from its start, bounds the check and the commit. It reads the
+clock before each of the check's reads, before each member, before each chunk of up
+to 1 MiB that it writes, before the reindex, and a last time after the hidden
+directory's sync, just before the rename. So a check, reindex, summary check or sync
+that runs past the cap commits nothing: the import ends `import_timed_out` and
+removes what it wrote. The cap is cooperative. It is checked between steps and never
+interrupts a call that blocks, such as a stalled disk. An import that never finishes
+leaves its run `torn_down`, with its settled cost, and `import_pending`.
 
 **A restart.** A store already in place is never overwritten. If the controller
 stopped after the store's rename but before the run was saved, the next pass reads
