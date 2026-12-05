@@ -1,4 +1,4 @@
-"""Importing a play run's episode, once its archive is copied home, into a store of its own.
+"""Importing a play run's episode into a store of its own, once the run is torn down.
 
 The archive is the worker's pack of one episode: the files of `public_runs/<eid>/` and
 `private_runs/<eid>/`, and `review/<eid>-exposure.jsonl` when the episode has one. The
@@ -11,26 +11,30 @@ bytes that end at the member's declared size. The controller writes each file it
 owner-only, never through tarfile's extraction, into a hidden directory beside the target.
 The store's own code then rebuilds the index, which checks the journal's hash chain;
 nothing recovers or repairs the journal. The import then checks that the journal and the
-manifest are the episode's own, that at most one terminal event ends the journal, and that
-`summary.json` is there exactly when that event is and agrees with it. Only then does it
-write `cloud-import.json`, naming the run, the archive's SHA256 and the episode, and sync
-and rename the directory into place. Any failure removes what was written and names the
-check; the copied archive stays where it is.
+public manifest are the episode's own, that the private manifest is a JSON object, that at
+most one terminal event ends the journal, and that `summary.json` is there exactly when
+that event is, an object equal to its summary. Only then does it write `cloud-import.json`,
+naming the run, the archive's SHA256 and the episode, sync the directory, and commit it by
+renaming it into place. Any failure before the commit removes what was written and names
+the check; the copied archive stays where it is. The stores directory is synced last: if
+that fails, the store is in place but its rename may not survive a power loss, so the
+import ends `directory_sync_failed`, never `imported`, and a later import finishes it.
 
-The import stops at the earlier of the run's deadline and its own cap of 900 seconds from
-its start, checked before each member, before each chunk it writes and before the reindex,
-so the teardown never waits on it past the deadline. A reindex that starts in time runs to
-its end: it reads one episode's journal and writes one index row.
+The import's own cap, 900 seconds from its start, bounds the commit. It is checked before
+each member, before each chunk it writes, before the reindex, and a last time after the
+directory's sync, just before the rename. It is cooperative: it never interrupts a call
+that blocks. The run's deadline does not apply, since the run is torn down.
 
 A store already in place is never overwritten. If its `cloud-import.json` names this run,
-this archive and the store's one episode, an earlier attempt of this run imported it and
-stopped before the run was saved: it is verified again as a fresh import would be, writing
-nothing but its index. Any other store is refused as `store_exists`. First, the import
-removes any hidden directory an earlier attempt of this run left.
+this archive and the store's one episode, an earlier attempt of this run committed it. It
+is verified again as a fresh import would be, writing nothing but its index, however long
+that takes; or, when the run kept the summary of an attempt whose last sync failed, it is
+taken with that summary and never opened. Either way the stores directory is synced before
+it counts. Any other store is refused as `store_exists`. First, the import removes any
+hidden directory an earlier attempt of this run left.
 """
 
 import gzip
-import json
 import os
 import re
 import shutil
@@ -51,7 +55,7 @@ from .ledger import EpisodeSummary
 
 STORE_MEMBERS = 8192
 STORE_BYTES = 4 << 30
-# The import's own cap, from its start; the run's deadline may come first.
+# The import's own cap, from its start; it bounds the commit.
 IMPORT_SECONDS = 900
 EPISODE = r"[0-9a-f]{32}"
 # A file name in an episode's folders, as the worker's pack allows it.
@@ -75,34 +79,34 @@ def stores_path(ledger_root):
     return Path(ledger_root) / "stores"
 
 
-def import_store(archive_path, ledger_root, run_id, archive_sha256, deadline, clock):
+def import_store(archive_path, ledger_root, run_id, archive_sha256, clock, kept=None):
     """Import the archive, whose SHA256 the copy checked, as the run's store: ("imported",
-    the episode's summary), or the check that failed and None."""
-    store_import = StoreImport(ledger_root, run_id, archive_sha256, deadline, clock)
+    the episode's summary); ("directory_sync_failed", that summary) when the store is in
+    place but the sync of its rename failed; or the check that failed and None. `kept` is
+    the summary a run kept when its last attempt ended directory_sync_failed."""
+    store_import = StoreImport(ledger_root, run_id, archive_sha256, clock)
     try:
         store_import.remove_leftovers()
         if os.path.lexists(store_import.target):
-            return "imported", store_import.recognized()
-        return "imported", store_import.fresh(archive_path)
+            return store_import.recognized(kept)
+        return store_import.fresh(archive_path)
     except ImportRefused as refused:
         return str(refused), None
 
 
 class StoreImport:
-    def __init__(self, ledger_root, run_id, archive_sha256, deadline, clock):
+    def __init__(self, ledger_root, run_id, archive_sha256, clock):
         self.stores = stores_path(ledger_root)
         self.target = self.stores / run_id
         self.run_id = run_id
         self.archive_sha256 = archive_sha256
         self.clock = clock
-        self.deadline = deadline
         self.cap = clock() + timedelta(seconds=IMPORT_SECONDS)
 
     def check_time(self):
-        """Stop once the earlier limit passes, named for that limit."""
-        if self.clock() >= min(self.deadline, self.cap):
-            raise ImportRefused("no_time_left" if self.deadline <= self.cap
-                                else "import_timed_out")
+        """Stop once the import's own cap has passed."""
+        if self.clock() >= self.cap:
+            raise ImportRefused("import_timed_out")
 
     def remove_leftovers(self):
         """Remove the hidden directories an earlier attempt of this run left: only those
@@ -119,44 +123,55 @@ class StoreImport:
 
     def fresh(self, archive_path):
         """Write and verify the store in a hidden directory, with what it imported, then
-        rename it into place. Any failure removes it."""
-        placed = False
+        commit it by renaming it into place. Any failure before the commit removes it."""
         try:
             hidden = Path(tempfile.mkdtemp(prefix=f".{self.run_id}.", dir=self.stores))
         except OSError:
             raise ImportRefused("store_unwritable") from None
         try:
             episode = write_members(archive_path, hidden, self.check_time)
-            summary = verified(hidden, episode, self.check_time)
+            self.check_time()
+            summary = verified(hidden, episode)
             durable_json(hidden / MARKER, {"run_id": self.run_id, "episode_id": episode,
                                            "archive_sha256": self.archive_sha256},
                          private=True)
             sync_tree(hidden)
+            # The last check, after the sync: a late import is never committed.
+            self.check_time()
             os.rename(hidden, self.target)
-            placed = True
-            sync_directory(self.stores)
         except ImportRefused:
             shutil.rmtree(hidden, ignore_errors=True)
             raise
         except OSError:
-            shutil.rmtree(self.target if placed else hidden, ignore_errors=True)
+            shutil.rmtree(hidden, ignore_errors=True)
             raise ImportRefused("store_unwritable") from None
-        return summary
+        return self.synced(summary)
 
-    def recognized(self):
-        """The store in place, if an earlier attempt of this run imported it from this
-        archive, verified again writing nothing but its index. Any other is left as it is."""
+    def recognized(self, kept):
+        """The store in place, if an earlier attempt of this run committed it from this
+        archive: verified again, writing nothing but its index, or taken with the summary
+        the run `kept` and never opened. Any other is left as it is."""
         try:
             marker = json_object(read_capped(self.stores, (self.run_id, MARKER)))
             episode = marker.get("episode_id")
             mine = (marker.get("run_id") == self.run_id
                     and marker.get("archive_sha256") == self.archive_sha256
-                    and episodes_in(self.target) == [episode])
+                    and episodes_in(self.target) == [episode]
+                    and (kept is None or kept.episode_id == episode))
         except (OSError, ValueError, RecursionError):
             mine = False
         if not mine:
             raise ImportRefused("store_exists")
-        return verified(self.target, episode, self.check_time)
+        return self.synced(kept or verified(self.target, episode))
+
+    def synced(self, summary):
+        """Sync the stores directory, so the store's rename survives a power loss; until
+        then the store is not imported."""
+        try:
+            sync_directory(self.stores)
+        except OSError:
+            return "directory_sync_failed", summary
+        return "imported", summary
 
 
 def write_members(archive_path, hidden, check_time):
@@ -230,10 +245,9 @@ def episodes_in(store):
     return sorted(found)
 
 
-def verified(root, episode, check_time):
+def verified(root, episode):
     """Rebuild the store's index for the episode, which checks the journal's hash chain,
     then check the journal is the episode's own; its summary as the run keeps it."""
-    check_time()
     try:
         store = Store(root)
     except (OSError, sqlite3.Error):
@@ -251,17 +265,21 @@ def verified(root, episode, check_time):
 
 def checked_summary(store, episode):
     """The summary the store builds from the journal's terminal event, once every event
-    and the manifest name the episode, at most one terminal event ends the journal, and
-    `summary.json` is there exactly when that event is, equal to that summary."""
+    and the public manifest name the episode, the private manifest is a JSON object, at
+    most one terminal event ends the journal, and `summary.json` is there exactly when that
+    event is, an object equal to that summary."""
     events = store.events(episode)
     terminals = [number for number, event in enumerate(events) if event["type"] == "terminal"]
     summary = store.summary(episode)
     names = ("public_runs", episode, "summary.json")
-    written = (json.loads(read_capped(store.root, names))
-               if os.path.lexists(store.root.joinpath(*names)) else None)
+    present = os.path.lexists(store.root.joinpath(*names))
     if (any(event["episode_id"] != episode for event in events)
             or store.manifest(episode)["episode_id"] != episode
-            or terminals not in ([], [len(events) - 1]) or written != summary):
+            # The store names the episode in the public manifest only.
+            or not isinstance(store.manifest(episode, private=True), dict)
+            or terminals not in ([], [len(events) - 1])
+            or present != bool(terminals)
+            or (present and json_object(read_capped(store.root, names)) != summary)):
         raise ValueError("journal_unverified")
     return summary
 

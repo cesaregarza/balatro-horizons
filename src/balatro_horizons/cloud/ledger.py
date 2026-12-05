@@ -210,9 +210,11 @@ class RunRecord(LaterFields):
     results_copy: str | None = None
     # A certify run's certificate store: "stored", or the check that failed.
     certificate: str | None = None
-    # A play run's store import: "imported", or the check that failed.
+    # A play run's store import: "imported", "directory_sync_failed" while the store is in
+    # place but its rename is not yet durable, or the check that failed.
     store_import: str | None = None
-    # The episode a play run imported.
+    # The episode a play run imported, kept from its verification while its import is
+    # directory_sync_failed.
     episode_summary: EpisodeSummary | None = None
     cancel_requested: bool = False
     teardown_reason: str | None = None
@@ -224,6 +226,16 @@ class RunRecord(LaterFields):
     @property
     def live(self):
         return self.state in LIVE_STATES
+
+    @property
+    def import_pending(self):
+        """A play run's copied archive awaits its import: the record keeps the archive's
+        descriptor, and its import has not ended, or ended with the sync of its rename
+        failed. A certify run, or a record kept from the scripted driver, never has one."""
+        status = self.worker_status
+        return (self.kind == "play" and self.results_copy == "copied"
+                and status is not None and status.evidence_archive is not None
+                and self.store_import in (None, "directory_sync_failed"))
 
     def resource_ids(self):
         return {resource.id for resource in self.resources}
@@ -323,6 +335,13 @@ class Ledger:
     def lock(self, wait_seconds=0.0):
         """Serialize every ledger mutation between the controller and the reconciler."""
         with exclusive(self.root / "ledger.lock", wait_seconds, "LEDGER_BUSY"):
+            yield
+
+    @contextmanager
+    def import_lock(self):
+        """Held through an import pass, so one pass at a time imports a ledger's stores. It
+        never waits: LedgerBusy("IMPORT_BUSY") while another pass holds it."""
+        with exclusive(self.root / "import.lock", 0.0, "IMPORT_BUSY"):
             yield
 
     @contextmanager

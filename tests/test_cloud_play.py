@@ -1,16 +1,18 @@
 """A running run, read over the SSH channel: the heartbeat and failures for either kind,
-then a play run's copy of its episode, the import into a store of its own and the
-teardown that follows. The fake transport answers every call, so nothing connects.
+then a play run's copy of its episode, the teardown that follows, and after it the import
+into a store of its own. The fake transport answers every call, so nothing connects.
 
 Each test starts from a run its boot has just moved to running; the boot's own rule is
 tested with the boot. The heartbeat grace is 120 seconds and the run deadline falls two
 hours after the create.
 """
 
+import gc
 import hashlib
 import json
 import os
 import shlex
+import shutil
 from datetime import timedelta
 
 import pytest
@@ -20,6 +22,7 @@ from cloud_support import (
     episode_members,
     packed,
     play_only,
+    run_tag,
     snapshot,
     worker_status,
 )
@@ -32,6 +35,11 @@ from balatro_horizons.storage.journal import Store
 
 WON = EpisodeSummary(episode_id=EPISODE_ID, outcome="WIN", reason="VERIFIED_ENGINE_TERMINAL")
 UNITS = "unit 1: running=no main=killed/9 result=oom-kill journal_oom=yes"
+SHA256 = hashlib.sha256(EPISODE_ARCHIVE).hexdigest()
+
+
+class Stopped(BaseException):
+    """The controller's process stops here, as a kill or a power loss would stop it."""
 
 
 def stage_of(cloud):
@@ -158,13 +166,15 @@ def test_the_running_read_may_take_only_the_time_left(cloud):
 
 
 def finishes(cloud, archive=EPISODE_ARCHIVE, state="finished", reason=None):
-    """The episode ends with `archive` packed, and the tick that reads it ends the run."""
+    """The episode ends with `archive` packed, and the tick that reads it ends the run; the
+    controller that ticked."""
     controller = running(cloud)
     cloud.transport.evidence = archive
     cloud.transport.statuses = [worker_status(state, "episode", reason, beats=9,
                                               evidence=archive)]
     cloud.clock.advance(10)
     controller.tick()
+    return controller
 
 
 def watch_the_delete(cloud):
@@ -174,7 +184,7 @@ def watch_the_delete(cloud):
 
     def delete_droplet(droplet_id):
         kept = json.loads((cloud.root / "runs" / "r1.json").read_text())
-        seen.append((store(cloud).is_dir(), kept.get("store_import")))
+        seen.append((store(cloud).is_dir(), kept.get("store_import"), kept["teardown_reason"]))
         return delete(droplet_id)
 
     cloud.provider.delete_droplet = delete_droplet
@@ -182,21 +192,24 @@ def watch_the_delete(cloud):
 
 
 @play_only
-def test_a_finished_episode_is_copied_and_imported_before_its_verified_teardown(cloud):
+def test_a_finished_episode_is_copied_before_its_verified_teardown_and_imported_after(cloud):
     seen = watch_the_delete(cloud)
-    finishes(cloud)
-    record = cloud.assert_torn_down("r1", "succeeded")
-    assert (record.results_copy, record.store_import, record.episode_summary) == (
-        "copied", "imported", WON)
-    assert cloud.transport.steps() == ["status", "evidence"]
+    controller = finishes(cloud)
+    torn = cloud.assert_torn_down("r1", "import_pending")
+    assert (torn.results_copy, torn.store_import) == ("copied", None)
     # The copy streams as a battery's does: capped at 1 GiB and 15 minutes.
     (copy,) = calls_for(cloud, "evidence")
     assert shlex.split(copy[1][-1])[:3] == ["head", "-c", str((1 << 30) + 1)] and copy[3] == 900
     assert (cloud.root / "results" / "r1.tar.gz").read_bytes() == EPISODE_ARCHIVE
+    # No store was in place at the teardown's first delete, and the run said why.
+    assert seen[:1] == [(False, None, "import_pending")]
+    controller.supervise()
+    record = cloud.assert_torn_down("r1", "succeeded")
+    assert (record.results_copy, record.store_import, record.episode_summary) == (
+        "copied", "imported", WON)
+    assert cloud.transport.steps() == ["status", "evidence"]
     (listed,) = Store(store(cloud)).list_episodes()
     assert (listed["episode_id"], listed["summary"]["outcome"]) == (EPISODE_ID, "WIN")
-    # The store was in place, and the run said so, before the teardown's first delete.
-    assert seen[:1] == [(True, "imported")]
 
 
 @play_only
@@ -206,7 +219,7 @@ def test_a_finished_episode_is_copied_and_imported_before_its_verified_teardown(
     ("INFRASTRUCTURE_FAILURE", "BRIDGE_LOST", "episode_incomplete"),
 ], ids=["loss", "budget", "infrastructure"])
 def test_only_an_episode_that_reached_a_game_terminal_succeeds(cloud, outcome, reason, ended):
-    finishes(cloud, packed(episode_members(outcome, reason)))
+    finishes(cloud, packed(episode_members(outcome, reason))).supervise()
     record = cloud.assert_torn_down("r1", ended)
     assert (record.store_import, record.episode_summary) == ("imported", EpisodeSummary(
         episode_id=EPISODE_ID, outcome=outcome, reason=reason))
@@ -214,7 +227,7 @@ def test_only_an_episode_that_reached_a_game_terminal_succeeds(cloud, outcome, r
 
 @play_only
 def test_an_episode_with_no_terminal_event_is_imported_but_incomplete(cloud):
-    finishes(cloud, packed(episode_members(finished=False)))
+    finishes(cloud, packed(episode_members(finished=False))).supervise()
     record = cloud.assert_torn_down("r1", "episode_incomplete")
     assert (record.store_import, record.episode_summary) == (
         "imported", EpisodeSummary(episode_id=EPISODE_ID))
@@ -222,11 +235,16 @@ def test_an_episode_with_no_terminal_event_is_imported_but_incomplete(cloud):
 
 
 @play_only
-def test_a_failed_episode_is_still_imported_and_torn_down_as_failed(cloud):
-    finishes(cloud, packed(episode_members(finished=False)), "failed", "bh run exit 1")
+def test_a_failed_episode_is_torn_down_as_failed_and_still_imported(cloud):
+    controller = finishes(cloud, packed(episode_members(finished=False)), "failed",
+                          "bh run exit 1")
+    torn = cloud.assert_torn_down("r1", "worker_failed:episode")
+    controller.supervise()
     record = cloud.assert_torn_down("r1", "worker_failed:episode")
     assert (record.results_copy, record.store_import, record.episode_summary) == (
         "copied", "imported", EpisodeSummary(episode_id=EPISODE_ID))
+    # The reason was final at the teardown, so the import adds no history.
+    assert record.history == torn.history
     assert store(cloud).is_dir()
 
 
@@ -286,49 +304,45 @@ def test_a_failed_copy_imports_nothing_and_the_teardown_follows(cloud, serve, fa
     ("finished", None, "store_not_imported"),
     ("failed", "bh run exit 1", "worker_failed:episode"),
 ], ids=["finished", "failed"])
-def test_an_import_that_fails_is_named_and_the_teardown_follows(cloud, state, reason, ended):
+def test_an_import_that_fails_is_named_after_the_teardown(cloud, state, reason, ended):
     finishes(cloud, packed(episode_members() | {"index.sqlite3": b"not a member"}), state,
-             reason)
+             reason).supervise()
     record = cloud.assert_torn_down("r1", ended)
     assert (record.results_copy, record.store_import, record.episode_summary) == (
         "copied", "bad_member_name", None)
     assert os.listdir(cloud.root / "stores") == []
 
 
-def slowed(cloud, monkeypatch, name):
-    """The import's `name` step takes a minute, run with half a minute left."""
-    step = getattr(stores, name)
-
-    def slow(*arguments):
-        done = step(*arguments)
-        cloud.clock.advance(60)
-        return done
-
-    monkeypatch.setattr(stores, name, slow)
-    cloud.clock.now = cloud.ledger.get("r1").deadline - timedelta(seconds=30)
+# Each step the import's cap may pass in, after the check before the reindex.
+SLOW_STEPS = {"reindex": (Store, "reindex"), "summary": (stores, "checked_summary"),
+              "sync": (stores, "sync_tree")}
 
 
 @play_only
-@pytest.mark.parametrize("name", ["write_member", "write_members"],
-                         ids=["between-members", "before-the-reindex"])
-def test_an_import_the_deadline_cuts_off_leaves_nothing_and_the_teardown_follows(
-        cloud, monkeypatch, name):
-    controller = running(cloud)
-    slowed(cloud, monkeypatch, name)
-    cloud.transport.statuses = [worker_status("finished", "episode", beats=2,
-                                              evidence=EPISODE_ARCHIVE)]
-    controller.tick()
+@pytest.mark.parametrize("step", SLOW_STEPS)
+def test_an_import_whose_cap_passes_before_its_rename_commits_nothing(cloud, monkeypatch,
+                                                                      step):
+    owner, name = SLOW_STEPS[step]
+    run = getattr(owner, name)
+
+    def slow(*arguments):
+        done = run(*arguments)
+        cloud.clock.advance(stores.IMPORT_SECONDS + 1)
+        return done
+
+    monkeypatch.setattr(owner, name, slow)
+    finishes(cloud).supervise()
     record = cloud.assert_torn_down("r1", "store_not_imported")
-    assert (record.results_copy, record.store_import) == ("copied", "no_time_left")
+    assert (record.results_copy, record.store_import, record.episode_summary) == (
+        "copied", "import_timed_out", None)
+    # Nothing was renamed into place, and the hidden directory is gone.
     assert os.listdir(cloud.root / "stores") == []
 
 
 @play_only
 def test_a_restart_after_the_stores_rename_imports_it_again_with_the_same_summary(
         cloud, monkeypatch):
-    controller = running(cloud)
-    cloud.transport.statuses = [worker_status("finished", "episode", beats=2,
-                                              evidence=EPISODE_ARCHIVE)]
+    controller = finishes(cloud)
     returned = []
     import_store = controller_module.import_store
 
@@ -340,18 +354,17 @@ def test_a_restart_after_the_stores_rename_imports_it_again_with_the_same_summar
         return returned[-1]
 
     monkeypatch.setattr(controller_module, "import_store", stopping)
-    cloud.clock.advance(10)
     with pytest.raises(RuntimeError):
-        controller.tick()
-    kept = cloud.ledger.get("r1")
-    assert (kept.state, kept.results_copy, kept.store_import) == ("running", None, None)
+        controller.supervise()
+    kept = cloud.assert_torn_down("r1", "import_pending")
+    assert (kept.results_copy, kept.store_import) == ("copied", None)
     placed = snapshot(store(cloud))
-    cloud.restarted(channel=None).tick()
+    cloud.restarted(channel=None).recover()
     record = cloud.assert_torn_down("r1", "succeeded")
     assert returned == [("imported", WON), ("imported", WON)]
     assert (record.results_copy, record.store_import, record.episode_summary) == (
         "copied", "imported", WON)
-    assert len(calls_for(cloud, "evidence")) == 2
+    assert len(calls_for(cloud, "evidence")) == 1
     # Only the index was written again.
     assert {name: kept for name, kept in snapshot(store(cloud)).items()
             if not name.startswith("index.sqlite3")} == {
@@ -360,31 +373,37 @@ def test_a_restart_after_the_stores_rename_imports_it_again_with_the_same_summar
 
 @play_only
 @pytest.mark.parametrize("other", ["run", "archive"])
-def test_a_store_from_another_run_or_archive_is_left_as_it_was_and_the_teardown_follows(
-        cloud, tmp_path, other):
+def test_a_store_from_another_run_or_archive_is_left_as_it_was(cloud, tmp_path, other):
     # Imported before this run's copy, then left where this run's store belongs.
     archive = EPISODE_ARCHIVE if other == "run" else packed(episode_members())
     path = tmp_path / "earlier.tar.gz"
     path.write_bytes(archive)
     run_id = "r0" if other == "run" else "r1"
     assert stores.import_store(path, cloud.root, run_id, hashlib.sha256(archive).hexdigest(),
-                               cloud.clock() + timedelta(hours=1), cloud.clock)[0] == "imported"
+                               cloud.clock)[0] == "imported"
     (cloud.root / "stores" / run_id).rename(store(cloud))
     before = snapshot(cloud.root / "stores")
-    finishes(cloud)
+    finishes(cloud).supervise()
     record = cloud.assert_torn_down("r1", "store_not_imported")
     assert (record.results_copy, record.store_import, record.episode_summary) == (
         "copied", "store_exists", None)
     assert snapshot(cloud.root / "stores") == before
 
 
+def shown(cloud):
+    """Each run's reason, copy, import and episode, as status shows them."""
+    report = status_report(Ledger(cloud.root), cloud.settings, cloud.clock())
+    return [(run["teardown_reason"], run["results_copy"], run["store_import"], run["episode"])
+            for run in report["runs"]]
+
+
 @play_only
 def test_status_shows_the_store_import_and_the_episode(cloud):
-    finishes(cloud)
-    report = status_report(Ledger(cloud.root), cloud.settings, cloud.clock())
-    assert [(run["results_copy"], run["store_import"], run["episode"])
-            for run in report["runs"]] == [
-        ("copied", "imported", {"episode_id": EPISODE_ID, "outcome": "WIN"})]
+    controller = finishes(cloud)
+    assert shown(cloud) == [("import_pending", "copied", None, None)]
+    controller.supervise()
+    assert shown(cloud) == [("succeeded", "copied", "imported",
+                             {"episode_id": EPISODE_ID, "outcome": "WIN"})]
 
 
 def kept_from_main(created_at, worker_status, **fields):
@@ -430,3 +449,285 @@ def test_a_run_kept_by_earlier_code_still_loads_and_shows(cloud, status, fields)
     report = status_report(Ledger(cloud.root), cloud.settings, cloud.clock())
     assert [(run["run_id"], run["results_copy"], run["store_import"], run["episode"])
             for run in report["runs"]] == [("r0", fields.get("results_copy"), None, None)]
+
+
+def starts(cloud, monkeypatch):
+    """At each import's start: its run's state, whether the run is settled and none of its
+    Droplets is left, every run's state, and the SHA256 it imports under."""
+    seen = []
+    import_store = controller_module.import_store
+
+    def starting(archive, root, run_id, archive_sha256, *arguments):
+        record = cloud.ledger.get(run_id)
+        seen.append((record.state, record.settled_usd is not None,
+                     not record.resource_ids() & set(cloud.provider.inventory),
+                     [run.state for run in cloud.ledger.runs()], archive_sha256))
+        return import_store(archive, root, run_id, archive_sha256, *arguments)
+
+    monkeypatch.setattr(controller_module, "import_store", starting)
+    return seen
+
+
+# An import's start as every path must see it: its run torn down, settled and gone, no other
+# run live, and the SHA256 its copy checked.
+STARTED = ("torn_down", True, True, ["torn_down"], SHA256)
+
+
+@play_only
+@pytest.mark.parametrize(("finished", "ended"), [(True, "succeeded"),
+                                                 (False, "episode_incomplete")],
+                         ids=["won", "never-ended"])
+def test_a_finished_runs_reason_reads_import_pending_until_its_import_ends(
+        cloud, monkeypatch, finished, ended):
+    controller = finishes(cloud, packed(episode_members(finished=finished)))
+    torn = cloud.assert_torn_down("r1", "import_pending")
+    import_store = controller_module.import_store
+    ended_at = []
+
+    def taking_a_minute(*arguments):
+        done = import_store(*arguments)
+        cloud.clock.advance(60)
+        ended_at.append(cloud.clock())
+        return done
+
+    monkeypatch.setattr(controller_module, "import_store", taking_a_minute)
+    controller.supervise()
+    record = cloud.assert_torn_down("r1", ended)
+    assert [(entry.state, entry.reason, entry.at) for entry in record.history[2:]] == [
+        ("tearing_down", "import_pending", torn.teardown_started_at),
+        ("torn_down", "import_pending", torn.verified_at), ("torn_down", ended, *ended_at)]
+    assert record.settled_usd == torn.settled_usd
+
+
+# How the worker ended, and the reason its run ends with. On the restart path, a restarted
+# controller imports the finished run's store.
+IMPORT_PATHS = {"finished": ("finished", None, "succeeded"),
+                "failed": ("failed", "bh run exit 1", "worker_failed:episode"),
+                "restart": ("finished", None, "succeeded")}
+
+
+@play_only
+@pytest.mark.parametrize("path", IMPORT_PATHS)
+def test_each_import_starts_once_its_run_is_verified_gone_and_settled(cloud, monkeypatch,
+                                                                      path):
+    state, reason, ended = IMPORT_PATHS[path]
+    seen = starts(cloud, monkeypatch)
+    controller = finishes(cloud, state=state, reason=reason)
+    assert seen == []
+    if path == "restart":
+        cloud.restarted(channel=None).recover()
+    else:
+        controller.supervise()
+    record = cloud.assert_torn_down("r1", ended)
+    assert (record.store_import, record.episode_summary) == ("imported", WON)
+    assert seen == [STARTED]
+
+
+@play_only
+def test_a_run_torn_down_past_its_deadline_still_imports(cloud):
+    controller = running(cloud)
+    # The deleted Droplet reads back three more times, so its teardown takes seconds.
+    cloud.provider.destroy_reads = 3
+    deadline = cloud.ledger.get("r1").deadline
+    cloud.clock.now = deadline - timedelta(seconds=1)
+    cloud.transport.statuses = [worker_status("finished", "episode", beats=2,
+                                              evidence=EPISODE_ARCHIVE)]
+    controller.tick()
+    assert cloud.assert_torn_down("r1", "import_pending").verified_at > deadline
+    controller.supervise()
+    record = cloud.assert_torn_down("r1", "succeeded")
+    assert (record.store_import, record.episode_summary) == ("imported", WON)
+
+
+def seed_run(cloud, run_id, state, reason=None, droplet=None, **fields):
+    """A second run in `state`, as a controller left it, with `droplet` as its Droplet if a
+    test gives one."""
+    record = cloud.controller().persist_new(run_id)
+    if droplet is not None:
+        record.remember(droplet)
+    for name, value in fields.items():
+        setattr(record, name, value)
+    record.teardown_reason = reason
+    record.teardown_started_at = cloud.clock() if reason else None
+    record.move(state, cloud.clock(), reason)
+    cloud.ledger.save(record)
+
+
+@play_only
+def test_no_import_starts_while_another_run_is_still_running(cloud):
+    finishes(cloud)
+    droplet = cloud.provider.seed(cloud.settings.owner_tag, run_tag("r2"))
+    seed_run(cloud, "r2", "running", droplet=droplet.id, address="192.0.2.9",
+             worker_started_at=cloud.clock(), grace_from=cloud.clock())
+    cloud.transport.statuses = [worker_status(beats=1), worker_status("finished", beats=2)]
+    controller = cloud.restarted(channel=None)
+    controller.recover()
+    assert cloud.ledger.get("r2").state == "running"
+    assert cloud.assert_torn_down("r1", "import_pending").store_import is None
+    assert not (cloud.root / "stores").exists()
+    controller.supervise()
+    cloud.assert_torn_down("r2", "store_not_imported")
+    assert cloud.assert_torn_down("r1", "succeeded").store_import == "imported"
+
+
+@play_only
+@pytest.mark.parametrize("state", ["tearing_down", "create_unresolved", "cleanup_unverified"])
+def test_a_second_run_still_cleaning_up_holds_every_import_back(cloud, state):
+    controller = finishes(cloud)
+    # A Droplet gone with no DELETE of ours acknowledged, whose cleanup only the action log
+    # can verify; an unresolved create has none to find yet.
+    droplet = None if state == "create_unresolved" else cloud.provider.allocate()
+    reason = "create_failed" if droplet is None else "cancelled"
+    seed_run(cloud, "r2", state, reason, droplet)
+    controller.supervise()
+    # Its cleanup was tried, and the import waits.
+    assert cloud.ledger.get("r2").live and ("list", run_tag("r2")) in cloud.provider.calls
+    assert cloud.assert_torn_down("r1", "import_pending").store_import is None
+    if droplet is None:
+        cloud.provider.seed(cloud.settings.owner_tag, run_tag("r2"))
+    else:
+        cloud.provider.log_destroy(droplet)
+    controller.supervise()
+    cloud.assert_torn_down("r2", reason)
+    assert cloud.assert_torn_down("r1", "succeeded").store_import == "imported"
+
+
+@play_only
+def test_an_import_that_never_finishes_leaves_its_run_torn_down_settled_and_pending(
+        cloud, monkeypatch):
+    controller = finishes(cloud)
+    settled = cloud.assert_torn_down("r1", "import_pending").settled_usd
+    stalled = []
+
+    def stalling(*arguments):
+        record = cloud.ledger.get("r1")
+        stalled.append((record.state, record.settled_usd, cloud.owned_ids("r1")))
+        raise Stopped
+
+    monkeypatch.setattr(stores, "write_member", stalling)
+    with pytest.raises(Stopped):
+        controller.supervise()
+    assert stalled == [("torn_down", settled, [])]
+    record = cloud.assert_torn_down("r1", "import_pending")
+    assert (record.settled_usd, record.store_import) == (settled, None)
+    monkeypatch.undo()
+    cloud.restarted(channel=None).recover()
+    assert cloud.assert_torn_down("r1", "succeeded").store_import == "imported"
+    # The next attempt removed the hidden directory the stalled one left.
+    assert os.listdir(cloud.root / "stores") == ["r1"]
+
+
+@play_only
+def test_a_crash_just_after_the_teardown_begins_recovers_then_imports_from_the_record(
+        cloud, monkeypatch):
+    delete = cloud.provider.delete_droplet
+
+    def crashing(droplet_id):
+        cloud.provider.delete_droplet = delete
+        raise Stopped
+
+    cloud.provider.delete_droplet = crashing
+    with pytest.raises(Stopped):
+        finishes(cloud)
+    kept = cloud.ledger.get("r1")
+    # The save that began the teardown kept the copy, its SHA256 and the reason.
+    assert (kept.state, kept.teardown_reason, kept.results_copy, kept.store_import) == (
+        "tearing_down", "import_pending", "copied", None)
+    assert kept.worker_status.evidence_archive.sha256 == SHA256
+    cloud.transport.calls.clear()
+    seen = starts(cloud, monkeypatch)
+    cloud.restarted(channel=None).recover()
+    record = cloud.assert_torn_down("r1", "succeeded")
+    assert (record.store_import, record.episode_summary) == ("imported", WON)
+    assert seen == [STARTED]
+    # Nothing was asked of the worker.
+    assert cloud.transport.calls == []
+
+
+@play_only
+@pytest.mark.parametrize("gone", [False, True], ids=["store-in-place", "store-gone"])
+def test_a_failed_sync_after_the_rename_keeps_the_import_pending_until_a_later_sync(
+        cloud, monkeypatch, gone):
+    controller = finishes(cloud)
+    sync = stores.sync_directory
+
+    def failing(path):
+        if path == cloud.root / "stores":
+            raise OSError("not synced")
+        sync(path)
+
+    monkeypatch.setattr(stores, "sync_directory", failing)
+    controller.supervise()
+    record = cloud.assert_torn_down("r1", "import_pending")
+    assert (record.store_import, record.episode_summary) == ("directory_sync_failed", WON)
+    # The store's own connections close only when the cyclic collector runs.
+    gc.collect()
+    placed = snapshot(store(cloud))
+    opened = []
+    open_store = stores.Store
+
+    def opening(root):
+        opened.append(root)
+        return open_store(root)
+
+    monkeypatch.setattr(stores, "Store", opening)
+    controller.supervise()
+    assert cloud.ledger.get("r1").store_import == "directory_sync_failed"
+    if gone:
+        # A power loss undid the rename.
+        shutil.rmtree(store(cloud))
+    monkeypatch.setattr(stores, "sync_directory", sync)
+    cloud.restarted(channel=None).recover()
+    record = cloud.assert_torn_down("r1", "succeeded")
+    assert (record.store_import, record.episode_summary) == ("imported", WON)
+    assert [(entry.state, entry.reason) for entry in record.history[-2:]] == [
+        ("torn_down", "import_pending"), ("torn_down", "succeeded")]
+    if gone:
+        # Imported afresh from the archive, through a hidden directory of its own.
+        assert [root.name.startswith(".r1.") for root in opened] == [True]
+    else:
+        # Neither later pass opened the store, and no file in it changed.
+        assert opened == [] and snapshot(store(cloud)) == placed
+
+
+@play_only
+def test_a_pass_that_finds_the_import_lock_held_skips_and_changes_nothing(cloud):
+    finishes(cloud)
+    before = snapshot(cloud.root / "runs")
+    with Ledger(cloud.root).import_lock():
+        cloud.restarted(channel=None).recover()
+    assert snapshot(cloud.root / "runs") == before
+    assert not (cloud.root / "stores").exists()
+    cloud.restarted(channel=None).recover()
+    assert cloud.assert_torn_down("r1", "succeeded").store_import == "imported"
+
+
+@play_only
+def test_a_record_kept_from_the_scripted_driver_is_never_imported(cloud, monkeypatch):
+    status, fields = KEPT["scripted"]
+    path = cloud.root / "runs" / "r0.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(kept_from_main(cloud.clock(), status, **fields)))
+    before = path.read_bytes()
+    seen = starts(cloud, monkeypatch)
+    controller = cloud.controller(channel=None)
+    controller.recover()
+    controller.supervise()
+    assert seen == [] and path.read_bytes() == before
+    assert not (cloud.root / "stores").exists()
+
+
+@pytest.mark.parametrize("job_kind", ["certify"])
+def test_a_certify_run_with_a_copied_archive_is_never_imported(cloud, monkeypatch):
+    controller = running(cloud)
+    cloud.transport.statuses = [worker_status("finished", "battery", beats=9,
+                                              evidence=cloud.transport.evidence)]
+    controller.tick()
+    record = cloud.assert_torn_down("r1", "succeeded")
+    assert (record.results_copy, record.certificate) == ("copied", "stored")
+    before = (cloud.root / "runs" / "r1.json").read_bytes()
+    seen = starts(cloud, monkeypatch)
+    controller.supervise()
+    cloud.restarted(channel=None).recover()
+    assert seen == [] and (cloud.root / "runs" / "r1.json").read_bytes() == before
+    assert not (cloud.root / "stores").exists()

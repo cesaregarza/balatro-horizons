@@ -80,6 +80,8 @@ def test_an_episode_that_finished_by_the_first_read_runs_then_succeeds(cloud):
     controller = launched_and_ticked(cloud, 2, channel=None)
     assert cloud.ledger.get("r1").state == "running"
     controller.tick()
+    cloud.assert_torn_down("r1", "import_pending")
+    controller.supervise()
     record = cloud.assert_torn_down("r1", "succeeded")
     assert (record.results_copy, record.store_import) == ("copied", "imported")
     assert cloud.transport.steps() == [*cloud.install_steps(), "status", "status", "evidence"]
@@ -144,7 +146,7 @@ def test_while_a_run_boots_only_a_failed_episode_has_its_store_copied(tmp_path):
         packed = EPISODE_ARCHIVE if stage == "episode" else None
         cloud.transport.statuses = [worker_status("failed", stage, "a failure",
                                                   evidence=packed)]
-        launched_and_ticked(cloud, 2)
+        launched_and_ticked(cloud, 2).supervise()
         record = cloud.assert_torn_down("r1", f"worker_failed:{stage}")
         seen[stage] = (record.results_copy, record.store_import,
                        cloud.transport.steps()[len(cloud.install_steps()):])

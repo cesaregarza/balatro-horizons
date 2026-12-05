@@ -3,6 +3,7 @@ here, most from an episode the store's own code wrote, and one from a real offli
 the worker's pack packed. Nothing connects.
 """
 
+import gc
 import gzip
 import hashlib
 import io
@@ -10,7 +11,6 @@ import json
 import os
 import stat
 import tarfile
-from datetime import timedelta
 
 import pytest
 from cloud_support import (
@@ -50,15 +50,13 @@ def mode(path):
 
 
 def imported(tmp_path, archive=ARCHIVE, run_id="r1", archive_sha256=None, clock=None,
-             deadline=None):
-    """Import `archive`, copied under `tmp_path`, as the run's store, with a deadline two
-    hours off unless a test gives one; what the import returns."""
+             kept=None):
+    """Import `archive`, copied under `tmp_path`, as the run's store, with the summary a
+    run `kept` if a test gives one; what the import returns."""
     path = tmp_path / "copied.tar.gz"
     path.write_bytes(archive)
-    clock = clock or FakeClock()
     return stores.import_store(path, tmp_path / "ledger", run_id,
-                               archive_sha256 or sha256(archive),
-                               deadline or clock() + timedelta(hours=2), clock)
+                               archive_sha256 or sha256(archive), clock or FakeClock(), kept)
 
 
 def stores_in(tmp_path):
@@ -252,6 +250,10 @@ def summary_without_a_terminal(members):
     return episode_members(finished=False) | {SUMMARY: members[SUMMARY]}
 
 
+def null_summary_without_a_terminal(members):
+    return episode_members(finished=False) | {SUMMARY: b"null"}
+
+
 def terminal_without_a_summary(members):
     return {name: data for name, data in members.items() if name != SUMMARY}
 
@@ -296,17 +298,26 @@ def garbled_manifest(members):
     return members | {PUBLIC_MANIFEST: b"{not json"}
 
 
+def garbled_private_manifest(members):
+    return members | {PRIVATE_MANIFEST: b"{not json"}
+
+
+def private_manifest_not_an_object(members):
+    return members | {PRIVATE_MANIFEST: b"[1, 2]"}
+
+
 @pytest.mark.parametrize("tamper", [
-    contradicting_summary, summary_without_a_terminal, terminal_without_a_summary,
-    chain_from_another_episode, manifest_naming_another_episode, event_after_the_terminal,
-    two_terminals, torn_journal, broken_chain, garbled_manifest,
+    contradicting_summary, summary_without_a_terminal, null_summary_without_a_terminal,
+    terminal_without_a_summary, chain_from_another_episode, manifest_naming_another_episode,
+    event_after_the_terminal, two_terminals, torn_journal, broken_chain, garbled_manifest,
+    garbled_private_manifest, private_manifest_not_an_object,
 ])
 def test_a_journal_that_is_not_the_episodes_own_whole_record_is_unverified(tmp_path, tamper):
     assert imported(tmp_path, packed(tamper(MEMBERS))) == ("journal_unverified", None)
     assert stores_in(tmp_path) == []
 
 
-def test_the_import_stops_between_members_once_the_run_deadline_passes(tmp_path, monkeypatch):
+def test_the_import_stops_between_members_once_its_cap_passes(tmp_path, monkeypatch):
     clock = FakeClock()
     started = []
     write = stores.write_member
@@ -317,14 +328,14 @@ def test_the_import_stops_between_members_once_the_run_deadline_passes(tmp_path,
         clock.advance(61)
 
     monkeypatch.setattr(stores, "write_member", slow)
-    deadline = clock() + timedelta(seconds=60)
-    assert imported(tmp_path, clock=clock, deadline=deadline) == ("no_time_left", None)
-    # No member starts once the deadline has passed.
+    monkeypatch.setattr(stores, "IMPORT_SECONDS", 60)
+    assert imported(tmp_path, clock=clock) == ("import_timed_out", None)
+    # No member starts once the cap has passed.
     assert len(started) == 1
     assert stores_in(tmp_path) == []
 
 
-def test_a_member_still_being_written_at_the_deadline_is_cut_off(tmp_path, monkeypatch):
+def test_a_member_still_being_written_at_the_cap_is_cut_off(tmp_path, monkeypatch):
     clock = FakeClock()
     reads = []
 
@@ -344,16 +355,17 @@ def test_a_member_still_being_written_at_the_deadline_is_cut_off(tmp_path, monke
     monkeypatch.setattr(tarfile.TarFile, "fileobject", Slow)
     monkeypatch.setattr(stores, "CHUNK_BYTES", 16)
     monkeypatch.setattr(stores, "write_member", recording)
-    deadline = clock() + timedelta(seconds=60)
-    assert imported(tmp_path, clock=clock, deadline=deadline) == ("no_time_left", None)
-    # The third chunk of the first member is read past the deadline, and nothing after it.
+    monkeypatch.setattr(stores, "IMPORT_SECONDS", 60)
+    assert imported(tmp_path, clock=clock) == ("import_timed_out", None)
+    # The third chunk of the first member is read past the cap, and nothing after it.
     assert written == [EVENTS] and len(reads) == 3 and len(MEMBERS[EVENTS]) > 3 * 16
     assert stores_in(tmp_path) == []
 
 
-def test_the_import_checks_the_deadline_again_just_before_the_reindex(tmp_path, monkeypatch):
+def test_the_import_checks_its_cap_again_just_before_the_reindex(tmp_path, monkeypatch):
     clock = FakeClock()
     write = stores.write_members
+    opened = []
 
     def slow(*arguments):
         episode_id = write(*arguments)
@@ -361,35 +373,10 @@ def test_the_import_checks_the_deadline_again_just_before_the_reindex(tmp_path, 
         return episode_id
 
     monkeypatch.setattr(stores, "write_members", slow)
-    deadline = clock() + timedelta(seconds=60)
-    assert imported(tmp_path, clock=clock, deadline=deadline) == ("no_time_left", None)
-    assert stores_in(tmp_path) == []
-
-
-def test_the_imports_own_cap_stops_it_well_before_a_later_deadline(tmp_path, monkeypatch):
-    clock = FakeClock()
-    write = stores.write_member
-
-    def slow(*arguments):
-        write(*arguments)
-        clock.advance(stores.IMPORT_SECONDS + 1)
-
-    monkeypatch.setattr(stores, "write_member", slow)
+    monkeypatch.setattr(stores, "Store", opened.append)
+    monkeypatch.setattr(stores, "IMPORT_SECONDS", 60)
     assert imported(tmp_path, clock=clock) == ("import_timed_out", None)
-    assert stores_in(tmp_path) == []
-
-
-def test_a_reindex_that_starts_in_time_runs_to_its_end(tmp_path, monkeypatch):
-    clock = FakeClock()
-
-    class SlowStore(Store):
-        def reindex(self, eid):
-            super().reindex(eid)
-            clock.advance(stores.IMPORT_SECONDS + 1)
-
-    monkeypatch.setattr(stores, "Store", SlowStore)
-    assert imported(tmp_path, clock=clock) == ("imported", WON)
-    assert stores_in(tmp_path) == ["r1"]
+    assert opened == [] and stores_in(tmp_path) == []
 
 
 def test_a_store_this_run_imported_from_this_archive_is_verified_again_writing_its_index_alone(
@@ -455,6 +442,42 @@ def test_any_other_store_in_place_is_refused_as_existing_and_left_as_it_was(tmp_
     before = snapshot(tmp_path / "ledger")
     assert imported(tmp_path) == ("store_exists", None)
     assert snapshot(tmp_path / "ledger") == before
+
+
+def failing_sync_of(folder, monkeypatch):
+    """Every sync of `folder` fails; other directories sync as they do."""
+    sync = stores.sync_directory
+
+    def sync_directory(path):
+        if path == folder:
+            raise OSError("not synced")
+        sync(path)
+
+    monkeypatch.setattr(stores, "sync_directory", sync_directory)
+
+
+@pytest.mark.parametrize("attempt", ["fresh", "restart"])
+def test_a_store_in_place_whose_stores_directory_sync_fails_is_not_yet_imported(
+        tmp_path, monkeypatch, attempt):
+    if attempt == "restart":
+        assert imported(tmp_path) == ("imported", WON)
+    failing_sync_of(tmp_path / "ledger" / "stores", monkeypatch)
+    assert imported(tmp_path) == ("directory_sync_failed", WON)
+    assert stores_in(tmp_path) == ["r1"]
+
+
+def test_a_retry_after_a_failed_sync_takes_the_summary_kept_and_never_opens_the_store(
+        tmp_path, monkeypatch):
+    assert imported(tmp_path) == ("imported", WON)
+    # The store's own connections close only when the cyclic collector runs.
+    gc.collect()
+    before = snapshot(tmp_path / "ledger")
+    opened = []
+    monkeypatch.setattr(stores, "Store", opened.append)
+    assert imported(tmp_path, kept=WON) == ("imported", WON)
+    kept_elsewhere = EpisodeSummary(episode_id=OTHER)
+    assert imported(tmp_path, kept=kept_elsewhere) == ("store_exists", None)
+    assert opened == [] and snapshot(tmp_path / "ledger") == before
 
 
 def test_a_store_imported_from_another_archive_is_refused_as_existing_and_left_as_it_was(
@@ -524,6 +547,7 @@ def test_a_real_offline_episode_packed_by_the_worker_is_imported_by_the_controll
                                 worker_status("finished", beats=2, evidence=archive)]
     controller = cloud.launched(controller=cloud.controller(channel=None))
     controller.tick()
+    controller.supervise()
     record = cloud.assert_torn_down("r1", "succeeded")
     assert (record.store_import, record.episode_summary) == ("imported", EpisodeSummary(
         episode_id=result["episode_id"], outcome=result["outcome"], reason=result["reason"]))

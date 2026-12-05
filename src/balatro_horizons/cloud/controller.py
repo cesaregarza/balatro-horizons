@@ -1,12 +1,14 @@
-"""The run lifecycle: persist, create, supervise, and always tear down.
+"""The run lifecycle: persist, create, supervise, always tear down, then import.
 
 Every operation reads the ledger from disk under the ledger lock, so the ledger is
-the only state and a reconciler can interleave between ticks without racing.
+the only state and a reconciler can interleave between ticks without racing. A play
+run's import is local work, so it runs once the run is torn down, outside that lock.
 """
 
 import re
 import tarfile
 import time
+from contextlib import ExitStack
 from datetime import timedelta
 
 from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES
@@ -24,7 +26,7 @@ from .hostkey import (
     user_data,
 )
 from .install import CALL_SECONDS, Install, WorkerLink, stop_reason
-from .ledger import RUN_ID_PATTERN, RunRecord
+from .ledger import RUN_ID_PATTERN, LedgerBusy, RunRecord
 from .preflight import preflight_refusals
 from .provider import DropletSpec
 from .reconcile import reconcile_inventory
@@ -34,6 +36,8 @@ from .stores import import_store
 from .teardown import Teardown
 
 SUPERVISED_STATES = ("provisioning", "running")
+# A finished play run's reason from its teardown until its import ends.
+IMPORT_PENDING = "import_pending"
 # The reconciler holds the ledger lock while it verifies cleanup, up to the cleanup
 # bound for each run it tears down, so the controller waits rather than failing.
 LOCK_WAIT_SECONDS = 1800
@@ -56,9 +60,9 @@ def refused(run_id, reason):
 
 def finished_reason(record):
     """How a run whose worker finished ends. It succeeds only with what it brought home in
-    place: a certify run's checked certificate stored, or a play run's store imported with
-    an episode that reached a game terminal. Otherwise the reason names what is missing,
-    and the record's fields name why."""
+    place: a certify run's checked certificate stored, or, once its import has ended, a play
+    run's store imported with an episode that reached a game terminal. Otherwise the reason
+    names what is missing, and the record's fields name why."""
     if record.kind == "certify":
         if record.certificate == "stored":
             return "succeeded"
@@ -217,9 +221,10 @@ class Controller:
             self.copy_home(record, report.status)
             return report.failure
         if report.finished:
-            # The teardown follows whatever the copy and its import or store bring.
+            # The teardown follows the copy and a certify run's store. A copied play run's
+            # import follows the teardown, and its result then replaces this reason.
             self.copy_home(record, report.status)
-            return finished_reason(record)
+            return IMPORT_PENDING if record.import_pending else finished_reason(record)
         if grew(report.actions, record.actions_seen) or grew(report.beats, record.beats_seen):
             record.actions_seen = max(report.actions or 0, record.actions_seen)
             record.beats_seen = max(report.beats or 0, record.beats_seen)
@@ -258,20 +263,17 @@ class Controller:
     def copy_home(self, record, status):
         """Before the teardown, a run brings its archive home once the worker packed it: a
         certify run's evidence, once its battery began, or a play run's episode, once it
-        began. A passed battery's certificate is then stored, and a copied episode imported
-        whether the worker finished or failed."""
+        began. A passed battery's certificate is then stored. A copied episode is imported
+        after the teardown, whether the worker finished or failed, under the SHA256 the
+        copy checked, which the record keeps in the worker's status."""
         if status is None or status.evidence_archive is None:
             return
         record.results_copy = copy_evidence(self.link, record, status.evidence_archive,
                                             self.ledger.root, self.clock)
-        if record.results_copy != "copied":
+        if record.results_copy != "copied" or record.kind == "play":
             return
         archive = evidence_path(self.ledger.root, record.run_id)
-        if record.kind == "play":
-            record.store_import, record.episode_summary = import_store(
-                archive, self.ledger.root, record.run_id, status.evidence_archive.sha256,
-                record.deadline, self.clock)
-        elif status.state == "finished":
+        if status.state == "finished":
             record.certificate = store_certificate(archive, record,
                                                    self.link.access.bundle.sha256,
                                                    self.ledger.root)
@@ -291,7 +293,8 @@ class Controller:
             return {"run_id": run_id, "state": record.state, "cancel_requested": True}
 
     def recover(self):
-        """Re-evaluate every live run after a controller restart."""
+        """Re-evaluate every live run after a controller restart, then import what is
+        pending."""
         with self.ledger.lock(LOCK_WAIT_SECONDS):
             for record in self.ledger.runs():
                 if not record.live:
@@ -305,22 +308,69 @@ class Controller:
                 self.evaluate(record)
             reconcile_inventory(self.ledger, self.provider, self.settings, self.teardown,
                                 self.clock)
+        self.import_stores()
 
     def abandon_provisioning(self, record):
         """Never adopt a half-made worker: its boot was not observed."""
         return self.resolver.tear_down(record, "restart_while_provisioning")
 
     def supervise(self):
-        """Tick until no run needs supervision; any error tears live runs down first."""
+        """Tick until no run needs supervision, then import what is pending; any error in a
+        tick tears live runs down first."""
         try:
             while self.tick():
                 self.sleep(self.settings.poll_seconds)
         except BaseException:
             self.abandon()
             raise
+        self.import_stores()
 
     def abandon(self):
         with self.ledger.lock(LOCK_WAIT_SECONDS):
             for record in self.ledger.runs():
                 if record.state in SUPERVISED_STATES:
                     self.resolver.tear_down(record, "controller_error")
+
+    def import_stores(self):
+        """Import each pending store outside the ledger lock, so local work never holds up a
+        teardown or a run. An import starts only once its run is torn down, verified gone
+        and settled, and no run is live: a run still cleaning up may still bill, so it holds
+        every import back. One pass at a time imports a ledger's stores; a pass that finds
+        another holding the import lock changes nothing."""
+        with ExitStack() as held:
+            try:
+                held.enter_context(self.ledger.import_lock())
+            except LedgerBusy:
+                return
+            # An import that ends directory_sync_failed stays pending, so one try a pass.
+            tried = set()
+            while (record := self.next_import(tried)) is not None:
+                tried.add(record.run_id)
+                self.import_run(record)
+
+    def next_import(self, tried):
+        """Read under the ledger lock: a torn-down run not yet tried whose import is pending,
+        or None once there is none or while any run is live."""
+        with self.ledger.lock(LOCK_WAIT_SECONDS):
+            runs = self.ledger.runs()
+            if any(record.live for record in runs):
+                return None
+            return next((record for record in runs if record.state == "torn_down"
+                         and record.import_pending and record.run_id not in tried), None)
+
+    def import_run(self, record):
+        """Import the run's copied archive under the SHA256 its record keeps, then save how
+        it went over the record as it reads now. An import_pending reason becomes the run's
+        result, in a history entry of its own; any other reason stands."""
+        kept = record.episode_summary if record.store_import == "directory_sync_failed" else None
+        outcome = import_store(evidence_path(self.ledger.root, record.run_id), self.ledger.root,
+                               record.run_id, record.worker_status.evidence_archive.sha256,
+                               self.clock, kept)
+        ended_at = self.clock()
+        with self.ledger.lock(LOCK_WAIT_SECONDS):
+            record = self.ledger.get(record.run_id)
+            record.store_import, record.episode_summary = outcome
+            if record.teardown_reason == IMPORT_PENDING and not record.import_pending:
+                record.teardown_reason = finished_reason(record)
+                record.move(record.state, ended_at, record.teardown_reason)
+            self.ledger.save(record)
