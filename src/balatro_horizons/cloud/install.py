@@ -1,12 +1,13 @@
 """Install and start the worker on an active Droplet, then read its status file.
 
 The order is fixed: wait for SSH with the pinned host key, push the worker, the stages
-both jobs share, the job's own stages and the pins, push the bundle, the harness archive
-and a play run's certificate, then start the worker detached, so no tick waits on the
-install. Each later tick reads the worker's status file. The boot timeout covers all of
-it, from the create until the worker reports that the episode, or the battery, has
-started. Each step starts only while time is left before the earlier of the boot and run
-deadlines, read from the clock as it starts, and may take no more than that time.
+both jobs share, the job's own stages and the pins, push the bundle, the harness archive,
+a play run's certificate and a model run's token, open a model run's link to its proxy,
+then start the worker detached, so no tick waits on the install. Each later tick reads
+the worker's status file. The boot timeout covers all of it, from the create until the
+worker reports that the episode, or the battery, has started. Each step starts only while
+time is left before the earlier of the boot and run deadlines, read from the clock as it
+starts, and may take no more than that time.
 """
 
 import math
@@ -35,6 +36,9 @@ KIND_FILES = {"play": "episode.py", "certify": "certify.py"}
 # Where the harness archive, and a play run's certificate, land beside the worker.
 HARNESS_NAME = "harness.tar.gz"
 CERTIFICATE_NAME = "certificate.json"
+# A model run's token, and the socket its tunnel forwards to the proxy, beside the worker.
+TOKEN_NAME = "model-token"
+MODEL_SOCKET = f"{WORKER_DIR}/model.sock"
 # The worker reports one of these once the episode, or the battery, has started.
 STARTED = (("episode", "running"), ("battery", "running"))
 CALL_SECONDS = 60
@@ -111,12 +115,14 @@ class WorkerLink:
 class Install:
     """Boot steps for one provisioning run, from an active Droplet to the start of its job."""
 
-    def __init__(self, ledger, provider, link, settings, clock):
+    def __init__(self, ledger, provider, link, settings, clock, models=None):
         self.ledger = ledger
         self.provider = provider
         self.link = link
         self.settings = settings
         self.clock = clock
+        # The model runs' links, which only the launch's process holds.
+        self.models = models
 
     def step(self, record):
         if record.worker_started_at is not None:
@@ -149,10 +155,18 @@ class Install:
         return droplet, droplet is None
 
     def start_worker(self, record):
+        if record.model_run is not None and (self.models is None
+                                             or not self.models.ready(record)):
+            # Only the process that recorded a model run holds its key and token.
+            return Progress(failure="model_link_unavailable")
         for step, command, stdin, timeout in self.install_calls(record):
             stop, left = self.time_left(record)
             if stop:
                 return Progress(failure=stop)
+            if step == "start" and record.model_run is not None:
+                failure = self.models.open(record)
+                if failure:
+                    return Progress(failure=failure)
             reply = self.call(record, command, stdin=stdin, timeout=min(timeout, left))
             if not reply.ok:
                 return self.failed_call(record, step, reply)
@@ -161,8 +175,9 @@ class Install:
         return Progress()
 
     def install_calls(self, record):
-        """The pinned probe, the worker's files, the bundle, the harness and a play run's
-        certificate, then the detached start."""
+        """The pinned probe, the worker's files, the bundle, the harness, a play run's
+        certificate and a model run's token, then the detached start. A model run's link
+        opens just before the start."""
         bundle = self.link.access.bundle
         yield "probe", "true", None, CALL_SECONDS
         for name in (*WORKER_FILES, KIND_FILES[record.kind]):
@@ -176,8 +191,12 @@ class Install:
             yield ("push_certificate", push_command(CERTIFICATE_NAME),
                    generation_file(self.ledger.root, bundle.sha256, certificate.generation,
                                    CERTIFICATE), CALL_SECONDS)
+        if record.model_run is not None:
+            # On stdin, so the token is in no argument list.
+            yield ("push_token", push_command(TOKEN_NAME),
+                   self.models.token(record.run_id).encode(), CALL_SECONDS)
         command = start_command(bundle, record.deadline, record.kind, record.harness,
-                                certificate)
+                                certificate, record.config, record.model_run)
         yield "start", command, None, CALL_SECONDS
 
     def check_worker(self, record):
@@ -240,14 +259,22 @@ def push_command(name):
     return f"umask 077 && mkdir -p {WORKER_DIR} && cat > {partial} && mv {partial} {target}"
 
 
-def start_command(bundle, deadline, kind, harness, certificate=None):
+def start_command(bundle, deadline, kind, harness, certificate=None, config=None,
+                  model_run=None):
     """The worker's start, with the job's kind, the harness archive's descriptor and, for a
-    play job, the certificate's."""
+    play job, the certificate's, then a config other than the smoke config, and a model
+    run's agent and caps."""
     log = f"{WORKER_DIR}/worker.log"
     described = ["--harness-bytes", str(harness.bytes), "--harness-sha256", harness.sha256]
     if certificate is not None:
         described += ["--certificate-bytes", str(certificate.bytes),
                       "--certificate-sha256", certificate.sha256]
+    if config is not None:
+        described += ["--config", config]
+    if model_run is not None:
+        described += ["--agent", model_run.agent,
+                      "--max-episode-cost-usd", repr(model_run.max_episode_cost_usd),
+                      "--max-batch-cost-usd", repr(model_run.max_batch_cost_usd)]
     return shlex.join([
         "systemd-run", "--unit=bh-worker", "--collect", "--property=UMask=0077",
         f"--property=StandardOutput=append:{log}", f"--property=StandardError=append:{log}",

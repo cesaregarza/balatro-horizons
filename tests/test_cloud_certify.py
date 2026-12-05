@@ -41,6 +41,7 @@ from balatro_horizons.cloud import controller as controller_module
 from balatro_horizons.cloud.harness import Checkout
 from balatro_horizons.cloud.install import KIND_FILES, WORKER_FILES, WORKER_SOURCE
 from balatro_horizons.cloud.ledger import Ledger, RunRecord
+from balatro_horizons.cloud.model_run import EpisodeChoice
 from balatro_horizons.cloud.worker import worker
 
 
@@ -606,8 +607,8 @@ def test_the_launch_command_passes_its_kind_and_play_is_the_default(tmp_path, mo
     cloud = Cloud(tmp_path / "cloud")
     launched = []
 
-    def launch(self, run_id, kind="play"):
-        launched.append((run_id, kind))
+    def launch(self, run_id, kind="play", choice=None):
+        launched.append((run_id, kind, choice))
         return {"outcome": "refused", "run_id": run_id, "reasons": ["STAND_IN"]}
 
     monkeypatch.setattr(controller_module.Controller, "launch", launch)
@@ -620,7 +621,8 @@ def test_the_launch_command_passes_its_kind_and_play_is_the_default(tmp_path, mo
              "--access-config", str(access), "--allow-provider-calls"]
     main(["cloud", "launch", "r1", "--kind", "certify", *flags])
     main(["cloud", "launch", "r2", *flags])
-    assert launched == [("r1", "certify"), ("r2", "play")]
+    # Without episode options, each launch takes the heuristic on the smoke config.
+    assert launched == [("r1", "certify", EpisodeChoice()), ("r2", "play", EpisodeChoice())]
 
 
 def git(repository, *arguments):

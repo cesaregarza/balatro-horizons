@@ -5,10 +5,16 @@ import json
 from pathlib import Path
 
 from balatro_horizons.cloud.access import load_access
-from balatro_horizons.cloud.controller import Controller, utc_now
+from balatro_horizons.cloud.controller import Controller, seal_spend, utc_now
 from balatro_horizons.cloud.digitalocean import client_from_environment
 from balatro_horizons.cloud.ledger import Ledger, LedgerBusy
-from balatro_horizons.cloud.reconcile import reconcile
+from balatro_horizons.cloud.model_run import (
+    DEFAULT_AGENT,
+    DEFAULT_CONFIG,
+    EpisodeChoice,
+    ModelLinks,
+)
+from balatro_horizons.cloud.reconcile import RECONCILE_LOCK_WAIT_SECONDS, reconcile
 from balatro_horizons.cloud.settings import ACCESS_PATH, DEFAULT_PATH, load_settings
 from balatro_horizons.cloud.ssh import OpenSsh
 from balatro_horizons.cloud.status import status_report
@@ -20,13 +26,24 @@ def configure_parser(parser):
     parser.description = (
         "Run each game on a throwaway Droplet that is always deleted and verified gone. "
         "Only status works without --allow-provider-calls; the token is read from "
-        "DIGITALOCEAN_TOKEN and is never printed or stored."
+        "DIGITALOCEAN_TOKEN and is never printed or stored. A model run's key is read "
+        "from OPENAI_API_KEY, kept on this machine, and never printed or stored."
     )
     operations = parser.add_subparsers(dest="cloud_operation", required=True)
     launch = operations.add_parser("launch", help="Start the controller and launch one run")
     launch.add_argument("run_id")
     launch.add_argument("--kind", choices=("play", "certify"), default="play",
                         help="Run one harness episode, or certify the Linux runtime")
+    launch.add_argument("--agent", default=DEFAULT_AGENT,
+                        help="The episode's agent; any but the heuristic makes a model run")
+    launch.add_argument("--config", default=DEFAULT_CONFIG,
+                        help="The episode's config, a path inside the harness")
+    launch.add_argument("--allow-paid", action="store_true",
+                        help="Required for a model run, with both caps")
+    launch.add_argument("--max-episode-cost-usd", type=float,
+                        help="A model run's episode cap, which its proxy holds it to")
+    launch.add_argument("--max-batch-cost-usd", type=float,
+                        help="A model run's batch cap, at least the episode cap")
     # Only launch reads the private values, so every teardown path works without them.
     launch.add_argument("--access-config", type=Path, default=ACCESS_PATH,
                         help="The private SSH key, firewall and bundle settings")
@@ -57,16 +74,24 @@ def run(args):
             return emit({"error": "PROVIDER_CALLS_NOT_ALLOWED"}, 2)
         return OPERATIONS[operation](args, ledger, settings, client_from_environment())
     except (ValueError, OSError, LedgerBusy) as error:
-        code = str(error)
-        return emit({"error": code if code.isupper() and len(code) < 100 else type(error).__name__}, 1)
+        return emit({"error": error_code(error)}, 1)
+
+
+def error_code(error):
+    code = str(error)
+    return code if code.isupper() and len(code) < 100 else type(error).__name__
 
 
 def launch_command(args, ledger, settings, provider):
     access = load_access(args.access_config)
-    controller = Controller(ledger, provider, settings, access=access, transport=OpenSsh())
+    transport = OpenSsh()
+    controller = Controller(ledger, provider, settings, access=access, transport=transport,
+                            models=ModelLinks(ledger.root, transport, access))
+    choice = EpisodeChoice(args.agent, args.config, args.allow_paid,
+                           args.max_episode_cost_usd, args.max_batch_cost_usd)
     with ledger.controller_lock():
         controller.recover()
-        result = controller.launch(args.run_id, args.kind)
+        result = controller.launch(args.run_id, args.kind, choice)
         print(json.dumps(result, sort_keys=True), flush=True)
         controller.supervise()
     # Any cleanup left unverified, or any other active alert, makes the launch a failure.
@@ -75,7 +100,8 @@ def launch_command(args, ledger, settings, provider):
 
 
 def cancel_command(args, ledger, settings, provider):
-    return emit(Controller(ledger, provider, settings).cancel(args.run_id, now=True))
+    result = Controller(ledger, provider, settings).cancel(args.run_id, now=True)
+    return emit(result | {"model_spend": sealed_spend(ledger)})
 
 
 def reconcile_command(args, ledger, settings, provider):
@@ -84,7 +110,22 @@ def reconcile_command(args, ledger, settings, provider):
                   if run["state"] in ("cleanup_unverified", "create_unresolved")]
     present = [item for item in result["unmatched"] if item["state"] == "present"]
     failed = unverified or present or result["orphan_scan"] != "COMPLETE"
-    return emit(result, 1 if failed else 0)
+    return emit(result | {"model_spend": sealed_spend(ledger)}, 1 if failed else 0)
+
+
+def sealed_spend(ledger):
+    """After a command's own teardown and verification, seal the spend no proxy holds any
+    more: take the controller lock without waiting, seal under the ledger lock, and let go.
+    When it can't, it returns `skipped` with the error's code, and the run isn't sealed yet:
+    its accounting is still pending. While another controller holds the lock, that
+    controller's next tick seals it, unless the controller exits first; then, as after any
+    other skip, the next reconcile, cancel with the provider flag, or launch's recovery
+    does. The seal never fails the command."""
+    try:
+        with ledger.controller_lock(), ledger.lock(RECONCILE_LOCK_WAIT_SECONDS):
+            return seal_spend(ledger, ledger.runs())
+    except (ValueError, OSError, LedgerBusy) as error:
+        return {"skipped": error_code(error)}
 
 
 OPERATIONS = {"launch": launch_command, "cancel": cancel_command,

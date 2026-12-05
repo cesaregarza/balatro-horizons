@@ -101,6 +101,9 @@ class ProviderRuntimeMixin:
         if not error.retryable or attempt + 1 == self.limits.max_transport_attempts:
             if error.code == "PROVIDER_CANCELLED":
                 raise OperatorAbort from None
+            if error.code == "MODEL_RUN_CAP":
+                # A cloud run's model proxy found the run's cap spent.
+                raise BudgetExhausted("MODEL_RUN_CAP") from None
             return False
         self._wait_provider_retry(error, attempt)
         return True

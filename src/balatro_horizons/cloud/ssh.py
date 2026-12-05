@@ -29,10 +29,13 @@ RETRIED = ("unreachable", "host_key_mismatch")
 
 class Transport(Protocol):
     """Runs one OpenSSH client program; tests substitute a fake. `stdout`, when given, is
-    the file the program's output goes to."""
+    the file the program's output goes to. `start` leaves a program running, such as a
+    model run's tunnel."""
 
     def run(self, argv: list[str], *, stdin: bytes | Path | None = None,
             stdout: Path | None = None, timeout: float) -> subprocess.CompletedProcess: ...
+
+    def start(self, argv: list[str]) -> subprocess.Popen: ...
 
 
 class OpenSsh:
@@ -48,6 +51,11 @@ class OpenSsh:
                                  else files.enter_context(stdout.open("wb")))
             return subprocess.run(argv, stderr=subprocess.PIPE, timeout=timeout, check=False,
                                   **streams)
+
+    def start(self, argv):
+        """Start the program with no stream attached, and leave it running."""
+        return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
 
 
 @dataclass(frozen=True)
@@ -90,6 +98,14 @@ def ssh(transport, key_path, known_hosts, address, command, *, stdin=None, stdou
     except subprocess.TimeoutExpired:
         return Reply("timed_out")
     return Reply(classify(completed), completed.stdout or b"")
+
+
+def tunnel_argv(key_path, known_hosts, address, remote_socket, local_socket):
+    """A model run's tunnel: no command, the worker's socket on the Droplet forwarded to
+    the proxy's on the controller, and an exit if the forward fails."""
+    return ["ssh", *ssh_options(key_path, known_hosts), "-N",
+            "-o", "ExitOnForwardFailure=yes", "-R", f"{remote_socket}:{local_socket}",
+            "--", f"root@{address}"]
 
 
 def classify(completed):

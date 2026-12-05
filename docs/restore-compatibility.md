@@ -89,17 +89,35 @@ rewritten. No upgrade group admits them: no production checkpoint was recorded
 under `append_only_decision_v1` (the newest native run predates it), so a
 migration would have no consumer.
 
+### OpenAI runtime behind the cloud model proxy: no migration
+
+A cloud model run reaches its provider through the controller's model proxy (see
+[the cloud runner](cloud-runner.md#model-runs)). This edits six execution modules:
+`harness/transport/openai.py`, `harness/transport/openai_models.py`,
+`harness/transport/__init__.py`, `harness/money.py`, `harness/provider.py` and
+`config.py`. The OpenAI runtime can send through the proxy's unix socket and reads
+a proxy refusal's code, and the proxy's `MODEL_RUN_CAP` ends an episode
+`BUDGET_EXHAUSTED`. A model may carry a context window and a long-context tier, and
+usage and the worst-case reservation are priced at the tier the request's input
+falls in. The Luna preset carries both. Checkpoints recorded at earlier sources are
+refused with `RESTORE_SOURCE_INCOMPATIBLE`. No upgrade group admits them: the
+operator confirmed that no run was recorded on any commit after the Linux bridge
+merged, so no checkpoint in the production store was recorded at a source between
+the bridge and this change, and a migration would have no consumer. Cloud runs
+don't change that: each cloud run's episode is imported into a store of its own,
+apart from the production store.
+
 ### Fixture failure record: no migration
 
 The fixture failure record changes three evidence collectors:
 `evidence/collect/acceptance.py`, `evidence/collect/invalid.py` and
 `evidence/collect/action_table.py`. No play run executes them, and the native
 fingerprint, `218af12e…`, is unchanged. They are inside the full implementation
-fingerprint, though, so checkpoints recorded at `b7300390…`, the full fingerprint of
-both `2af14cf` and `95b18cb`, are refused with `RESTORE_SOURCE_INCOMPATIBLE`. The one run
-known at that source is the first certify run, which failed. Its checkpoints are its
-evaluator fixtures', kept in that run's evidence archive rather than a run store, so a
-migration would have no consumer.
+fingerprint, though, so checkpoints recorded at `aeac7ffa…`, the full fingerprint of
+`2cfe9fb`, are refused with `RESTORE_SOURCE_INCOMPATIBLE`. No run has been authorized at
+that source, so no run is known there, and a migration would have no consumer. The first
+certify run was recorded at `b7300390…`, which the entry above already replaced; that
+run's checkpoints were its evaluator fixtures', kept in its evidence archive.
 
 ## Receipt, branch scope and trust
 

@@ -1,5 +1,6 @@
 # Opt-in single-model plumbing configuration; no paid execution by default.
-# Standard short-context pricing verified 2026-09-22:
+# Standard and long-context pricing, context window and maximum output (128,000 tokens),
+# verified 2026-12-04:
 # https://developers.openai.com/api/docs/models/gpt-6-luna
 # https://developers.openai.com/api/docs/pricing
 environment:
@@ -15,7 +16,16 @@ models:
     cached_input_usd_per_million: 0.01
     cache_write_input_usd_per_million: 0.125
     output_usd_per_million: 0.50
-    pricing_date: "2026-09-22"
+    pricing_date: "2026-12-04"
+    # Above 272,000 input tokens the whole request is priced at these rates.
+    context_window_tokens: 1050000
+    long_context:
+      above_input_tokens: 272000
+      input_usd_per_million: 0.20
+      cached_input_usd_per_million: 0.02
+      cache_write_input_usd_per_million: 0.25
+      output_usd_per_million: 0.75
+    context_check_date: "2026-12-04"
     settings:
       reasoning_effort: medium
       reasoning_summary: auto
