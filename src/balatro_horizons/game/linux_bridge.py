@@ -35,7 +35,8 @@ from balatro_horizons.game.environment import (
 )
 from balatro_horizons.game.transport import raise_rpc_error
 
-# The run user, the unit's limits and the loopback address, as the cloud worker has them.
+# The run user is the one the cloud worker creates; the unit's limits and the loopback
+# address are the bridge's own, since only the bridge launches the game.
 RUN_USER = "player"
 GAME_LIMITS = ("CPUQuota=200%", "MemoryMax=6656M")
 # The exits of `systemctl is-active` that report a unit stopped: 3 for one that is not
@@ -44,7 +45,7 @@ STOPPED_EXITS = (3, 4)
 LOOPBACK = "127.0.0.1"
 API_PORT = 12346
 MOD_DIRECTORY = "Mods"
-# The settings that change how the game behaves, copied from the cloud worker. The native
+# The settings that change how the game behaves, which only the bridge sets. The native
 # fingerprint covers this file, so a change here needs new evidence. The game listens on
 # the port these settings give it, so the configured port applies on Windows only.
 MOD_SETTINGS = {
