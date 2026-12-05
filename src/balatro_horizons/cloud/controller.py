@@ -1,13 +1,17 @@
 """The run lifecycle: persist, create, supervise, always tear down, then import.
 
-Every operation reads the ledger from disk under the ledger lock, so the ledger is
-the only state and a reconciler can interleave between ticks without racing. A play
-run's import is local work, so it runs once the run is torn down, outside that lock.
+Every operation reads the ledger from disk under a lock before it writes: a run's step
+under that run's lock, any other operation under the ledger lock. The ledger is the only
+state, so a reconciler can interleave with the steps without racing. Each run's step runs
+on a thread of its own, so one run's slow step holds up no other run. A play run's import
+is local work, so it runs once the run is torn down, outside both locks.
 """
 
 import re
 import tarfile
+import threading
 import time
+from concurrent.futures import Future, wait
 from contextlib import ExitStack
 from datetime import timedelta
 
@@ -131,6 +135,10 @@ class Controller:
         self.link = WorkerLink(transport, access, ledger.root)
         self.install = Install(ledger, provider, self.link, settings, clock, models)
         self.channel = channel or SshChannel(ledger, self.link)
+        # Each run's step in flight, one a run at most, and the error each failed run's
+        # step was contained with: that run gets no further steps.
+        self.steps = {}
+        self.failures = {}
 
     def launch(self, run_id, kind="play", choice=None):
         require_run_id(run_id)
@@ -244,20 +252,85 @@ class Controller:
         )
 
     def tick(self):
-        """Evaluate every live run once; True while any run still needs supervision. A
-        model run that left supervision another way, such as a cancel from another
-        process, has its link stopped here, and any other model run that left supervision
-        has its spend sealed."""
-        with self.ledger.lock(LOCK_WAIT_SECONDS):
-            for record in self.ledger.runs():
-                if record.live:
+        """Start a step for each live run with none in flight, and for each run whose link
+        this process still holds, then wait up to one poll for the steps just started. A
+        step still going then runs on beside the loop, and the run gets no other step
+        until it ends. Seal the spend of each model run that left supervision. True while
+        any run still needs supervision or has a step in flight."""
+        started = [self.start(record.run_id) for record in self.ledger.runs()
+                   if record.run_id not in self.steps and record.run_id not in self.failures
+                   and (record.live or (self.models is not None
+                                        and self.models.holds(record.run_id)))]
+        wait(started, timeout=self.settings.poll_seconds)
+        self.collect()
+        runs = self.seal_idle()
+        return bool(self.steps) or any(record.state in SUPERVISED_STATES for record in runs)
+
+    def start(self, run_id):
+        """The run's step, on a thread of its own; its outcome lands in the future."""
+        future = self.steps[run_id] = Future()
+
+        def run():
+            try:
+                future.set_result(self.step(run_id))
+            except BaseException as error:
+                future.set_exception(error)
+
+        # Not a daemon, so a teardown under way finishes before the process exits.
+        threading.Thread(target=run, name=f"step-{run_id}").start()
+        return future
+
+    def step(self, run_id):
+        """Evaluate the run under its run lock alone, then stop the link of a run that left
+        supervision, such as by a cancel from another process. An error tears this run
+        down alone and is returned. Anything else escapes to the shared loop."""
+        with ExitStack() as held:
+            if not self.ledger.claim(held, run_id):
+                # Another writer, such as a cancel, has the run; the next tick tries again.
+                return None
+            record = self.ledger.get(run_id)
+            if record.live:
+                try:
                     self.evaluate(record)
-            runs = self.ledger.runs()
-            for record in runs:
-                if record.state not in SUPERVISED_STATES:
-                    self.close_link(record, held_only=True)
-            seal_spend(self.ledger, runs, self.models)
-            return any(record.state in SUPERVISED_STATES for record in runs)
+                except Exception as error:
+                    record = self.ledger.get(run_id)
+                    if record.state in SUPERVISED_STATES:
+                        # If this teardown fails too, its error escapes to the shared loop,
+                        # whose teardown of every supervised run is the last resort.
+                        self.resolver.tear_down(record, "controller_error")
+                    return error
+                record = self.ledger.get(run_id)
+            if record.state not in SUPERVISED_STATES:
+                self.close_link(record, held_only=True)
+        return None
+
+    def collect(self):
+        """Take in each step that ended: a returned error is its run's failure, and one
+        that escaped the step is raised here, on the shared loop."""
+        for run_id, future in list(self.steps.items()):
+            if future.done():
+                del self.steps[run_id]
+                error = future.result()
+                if error is not None:
+                    self.failures[run_id] = error
+
+    def seal_idle(self):
+        """Seal the spend of each model run that left supervision and has no step in flight,
+        and return the runs as read. The ledger lock is taken only when there is such a run,
+        and never waited for: a cancel or a reconcile holding it across a teardown must not
+        stall the loop, and the next tick tries again."""
+        runs = self.ledger.runs()
+        idle = [record.run_id for record in runs if record.model_run is not None
+                and record.state not in SUPERVISED_STATES and record.run_id not in self.steps]
+        if idle:
+            with ExitStack() as held:
+                try:
+                    held.enter_context(self.ledger.lock())
+                except LedgerBusy:
+                    return runs
+                seal_spend(self.ledger, [self.ledger.get(run_id) for run_id in idle],
+                           self.models)
+        return runs
 
     def evaluate(self, record):
         if record.state in ("create_unresolved", "tearing_down", "cleanup_unverified"):
@@ -294,6 +367,12 @@ class Controller:
             # The teardown follows the copy and a certify run's store. A copied play run's
             # import follows the teardown, and its result then replaces this reason.
             self.copy_home(record, report.status)
+            # A copy that succeeds only once the deadline has passed keeps what it brought
+            # home, and the deadline names the run. One the deadline cut off is named in
+            # the copy's outcome, and the run by what is missing.
+            reason = stop_reason(record, self.settings, self.clock())
+            if reason and record.results_copy == "copied":
+                return reason
             return IMPORT_PENDING if record.import_pending else finished_reason(record)
         if grew(report.actions, record.actions_seen) or grew(report.beats, record.beats_seen):
             record.actions_seen = max(report.actions or 0, record.actions_seen)
@@ -413,9 +492,11 @@ class Controller:
         return self.resolver.tear_down(record, "restart_while_provisioning")
 
     def supervise(self):
-        """Tick until no run needs supervision, then import what is pending; any error in a
-        tick tears live runs down first. Before the imports, or on the way out after an
-        error, every model run's link this process still holds stops."""
+        """Tick until no run needs supervision and no step is in flight, then import what
+        is pending, then raise the first error a run's step was contained with. Any other
+        error tears every supervised run down first. Before the imports, or on the way out
+        after an error, every model run's link this process still holds stops."""
+        self.failures = {}
         try:
             while self.tick():
                 self.sleep(self.settings.poll_seconds)
@@ -426,12 +507,29 @@ class Controller:
             if self.models is not None:
                 self.models.close_all()
         self.import_stores()
+        if self.failures:
+            raise next(iter(self.failures.values()))
 
     def abandon(self):
-        with self.ledger.lock(LOCK_WAIT_SECONDS):
-            for record in self.ledger.runs():
-                if record.state in SUPERVISED_STATES:
-                    self.resolver.tear_down(record, "controller_error")
+        """Tear down every supervised run once each step in flight has ended: a step can't be
+        cut off part way, and each has a time bound of its own. Every run's teardown is
+        tried, the first error is raised once all were, and a run whose teardown failed is
+        left as it stands, for the reconciler."""
+        wait(list(self.steps.values()))
+        self.steps = {}
+        errors = []
+        for record in self.ledger.runs():
+            if record.state not in SUPERVISED_STATES:
+                continue
+            try:
+                with self.ledger.run_lock(record.run_id, LOCK_WAIT_SECONDS):
+                    record = self.ledger.get(record.run_id)
+                    if record.state in SUPERVISED_STATES:
+                        self.resolver.tear_down(record, "controller_error")
+            except Exception as error:
+                errors.append(error)
+        if errors:
+            raise errors[0]
 
     def import_stores(self):
         """Import each pending store outside the ledger lock, so local work never holds up a
