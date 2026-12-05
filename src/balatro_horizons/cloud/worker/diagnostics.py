@@ -80,6 +80,23 @@ NOFOLLOW = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
 LOVELY_LEVELS = ("error", "warn", "info", "debug", "trace")
 LOVELY_RECORD = re.compile(r"(ERROR|WARN|INFO|DEBUG|TRACE) - ")
 GAME_RECORD = re.compile(r"(?:ERROR|WARN|INFO|DEBUG|TRACE) - \[G\] ")
+# SMODS's logger prints `<date> <time> :: <LEVEL> :: <logger> :: <message>`, padding INFO
+# and WARN to five letters, and Lovely files that printed line as INFO. Such a line is
+# counted at the logger's level, which adds FATAL to Lovely's.
+SMODS_RECORD = re.compile(r"(?:ERROR|WARN|INFO|DEBUG|TRACE) - \[G\] \d{4}-\d\d-\d\d "
+                          r"\d\d:\d\d:\d\d :: (FATAL|ERROR|WARN |INFO |DEBUG|TRACE) :: ")
+COUNTED_LEVELS = ("fatal", *LOVELY_LEVELS)
+# Lines counted by what they hold, each by a fixed part of its text. The pinned bot mod logs
+# an endpoint that raised as `<method>: <error>` under BB.EXEC, and a reply it could not
+# encode, which it then never sends, under BB.SERVER; Lua and LuaJIT report a failed
+# allocation as `not enough memory`; the project's dispatcher warns when a ledger write
+# fails.
+MARKERS = (
+    ("bb_exec", " :: ERROR :: BB.EXEC :: "),
+    ("encode_failed", " :: DEBUG :: BB.SERVER :: Failed to encode response: "),
+    ("no_memory", "not enough memory"),
+    ("ledger_write", " :: WARN  :: BH.LEDGER :: request ledger write failed: "),
+)
 # SMODS's crash handler prints `Oops! The game crashed`, then the error on the next line,
 # through its logger (`<time> :: ERROR :: StackTrace :: <message>`) or, before its logger
 # loads, through a bare print.
@@ -373,7 +390,7 @@ def summary(data, cut):
                 default=None)
     form, where = error_values(error_line(lines, crash))
     fields = {"crash": "no" if crash is None else "yes", "error": form, "where": where,
-              **level_counts(lines)}
+              **level_counts(lines), **marker_counts(lines)}
     return " ".join(f"{name}={value}" for name, value in fields.items())
 
 
@@ -426,13 +443,19 @@ def location(located):
 
 
 def level_counts(lines):
-    """How many of the tail's lines Lovely wrote at each level, and how many others: a
-    record's later lines carry no level."""
-    counts = dict.fromkeys((*LOVELY_LEVELS, "other"), 0)
+    """How many of the tail's lines were written at each level, SMODS's logger's level for
+    its lines and Lovely's for the rest, and how many others: a record's later lines carry
+    no level."""
+    counts = dict.fromkeys((*COUNTED_LEVELS, "other"), 0)
     for line in filter(None, lines):
-        record = LOVELY_RECORD.match(line)
-        counts[record.group(1).lower() if record else "other"] += 1
+        record = SMODS_RECORD.match(line) or LOVELY_RECORD.match(line)
+        counts[record.group(1).strip().lower() if record else "other"] += 1
     return {f"lines.{name}": total for name, total in counts.items()}
+
+
+def marker_counts(lines):
+    """How many of the tail's lines hold each marker."""
+    return {f"marks.{name}": sum(marker in line for line in lines) for name, marker in MARKERS}
 
 
 def ledger_bytes(game):
