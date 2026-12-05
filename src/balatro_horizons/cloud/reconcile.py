@@ -2,6 +2,7 @@
 
 import re
 import time
+from contextlib import ExitStack
 
 from .creation import CreateResolver
 from .install import stop_reason
@@ -27,13 +28,18 @@ def reconcile(ledger, provider, settings, *, clock=utc_now, sleep=time.sleep,
     resolver = CreateResolver(ledger, provider, settings, teardown, clock)
     with ledger.lock(wait_seconds):
         torn = []
-        for record in ledger.runs():
-            if record.state == "create_unresolved":
-                torn.append(summary(resolver.resolve(record)))
-                continue
-            reason = stale_reason(record, clock(), settings)
-            if reason:
-                torn.append(summary(resolver.tear_down(record, reason)))
+        for run_id in [record.run_id for record in ledger.runs() if record.live]:
+            with ExitStack() as held:
+                # A run with a controller step in flight is that controller's to end.
+                if not ledger.claim(held, run_id):
+                    continue
+                record = ledger.get(run_id)
+                if record.state == "create_unresolved":
+                    torn.append(summary(resolver.resolve(record)))
+                    continue
+                reason = stale_reason(record, clock(), settings)
+                if reason:
+                    torn.append(summary(resolver.tear_down(record, reason)))
         return {"runs": torn} | reconcile_inventory(ledger, provider, settings, teardown, clock)
 
 
@@ -52,8 +58,12 @@ def reconcile_inventory(ledger, provider, settings, teardown, clock):
     owned = [droplet for droplet in listed if settings.owner_tag in droplet.tags]
     orphans = []
     for droplet, run_id in orphan_droplets(ledger, owned):
-        record = adopt(ledger, run_id, droplet, clock(), settings)
-        orphans.append(summary(teardown.run(record, "orphan")) | {"droplet_id": droplet.id})
+        with ExitStack() as held:
+            # A step still settling the run may hold it; a later sweep adopts the Droplet.
+            if not ledger.claim(held, run_id):
+                continue
+            record = adopt(ledger, run_id, droplet, clock(), settings)
+            orphans.append(summary(teardown.run(record, "orphan")) | {"droplet_id": droplet.id})
     unmatched = watch_unmatched(ledger, owned, clock())
     ledger.save_inventory(True, clock())
     return {"orphans": orphans, "unmatched": unmatched, "orphan_scan": "COMPLETE"}

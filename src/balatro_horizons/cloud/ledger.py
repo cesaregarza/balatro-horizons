@@ -373,9 +373,28 @@ class Ledger:
 
     @contextmanager
     def lock(self, wait_seconds=0.0):
-        """Serialize every ledger mutation between the controller and the reconciler."""
+        """Serialize every ledger mutation between the controller and the reconciler, except
+        a controller step's writes to its own run, which the run lock covers."""
         with exclusive(self.root / "ledger.lock", wait_seconds, "LEDGER_BUSY"):
             yield
+
+    @contextmanager
+    def run_lock(self, run_id, wait_seconds=0.0):
+        """Held by a controller step, which holds no other lock, and by any other writer
+        that acts on a live run, so one writer at a time changes it. Only a writer holding
+        no ledger lock may wait for it, so a step's network waits never hold up the ledger.
+        The file is never deleted: a waiter may have it open, and would lock a file no one
+        else sees."""
+        with exclusive(self.root / "locks" / f"{run_id}.lock", wait_seconds, "RUN_BUSY"):
+            yield
+
+    def claim(self, held, run_id):
+        """Take the run lock into `held`, an ExitStack, if no one holds it; else False."""
+        try:
+            held.enter_context(self.run_lock(run_id))
+        except LedgerBusy:
+            return False
+        return True
 
     @contextmanager
     def import_lock(self):

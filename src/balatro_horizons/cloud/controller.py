@@ -371,12 +371,17 @@ class Controller:
                                                    self.ledger.root)
 
     def cancel(self, run_id, *, now=False):
-        """Record the request; with now=True also tear down in this call."""
+        """Record the request; with now=True also tear down in this call. A step in flight
+        would save over the request, so cancel first waits for the run lock, then takes the
+        ledger lock: waiting on a step while holding the ledger lock would hold up every
+        other writer for as long as the step waits on the network."""
         require_run_id(run_id)
-        with self.ledger.lock(LOCK_WAIT_SECONDS):
+        if self.ledger.get(run_id) is None:
+            # Before the run lock, so a run that doesn't exist gets no lock file.
+            raise ValueError("UNKNOWN_RUN")
+        with (self.ledger.run_lock(run_id, LOCK_WAIT_SECONDS),
+              self.ledger.lock(LOCK_WAIT_SECONDS)):
             record = self.ledger.get(run_id)
-            if record is None:
-                raise ValueError("UNKNOWN_RUN")
             if record.live and not record.cancel_requested:
                 record.cancel_requested = True
                 self.ledger.save(record)
