@@ -38,7 +38,17 @@ def test_config_pricing_capabilities_and_unpaid_smoke(configured):
         model.cache_write_input_usd_per_million,
         model.output_usd_per_million,
     ) == rates
-    assert model.pricing_date == "2026-09-22"
+    assert model.pricing_date == ("2026-09-22" if tier == "sol" else "2026-12-04")
+    # Only Luna carries its documented window and long-context tier.
+    context = model.model_dump(include={"context_window_tokens", "long_context",
+                                        "context_check_date"})
+    assert context == ({} if tier == "sol" else {
+        "context_window_tokens": 1_050_000,
+        "long_context": {"above_input_tokens": 272_000, "input_usd_per_million": 0.20,
+                         "cached_input_usd_per_million": 0.02,
+                         "cache_write_input_usd_per_million": 0.25,
+                         "output_usd_per_million": 0.75},
+        "context_check_date": "2026-12-04"})
     assert model.settings == {"reasoning_effort": "medium", "reasoning_summary": "auto"}
     assert not config.budgets.paid_calls_enabled and not config.workbench_enabled
     assert (config.budgets.max_episode_cost_usd, config.budgets.max_batch_cost_usd) == (1, 5)

@@ -1,9 +1,13 @@
 """The play job's own stages: install the selected certificate where the run gate reads it,
-run one harness episode, then pack the episode's store for the controller.
+check a model run's link to its proxy, run one harness episode, then pack the episode's
+store for the controller.
 
-The episode is `bh run` with the smoke config and the heuristic agent, which builds no
-model client and reads no key. It runs with neither calibration nor a seed file, so the
-run gate holds and the seed is fresh.
+The episode is `bh run` with the job's config, the smoke config unless it names another,
+and its agent. The heuristic builds no model client and reads no key. A model run's agent
+runs paid with the job's caps, with the run's token where the key would be, and reaches
+its provider only through the socket its tunnel forwards to the controller's proxy, which
+holds the key. Root alone can open that socket, so the game's run user can't. The episode
+runs with neither calibration nor a seed file, so the run gate holds and the seed is fresh.
 
 The worker loads this file by its path for a play job, beside the stages both jobs share,
 and hands it the worker, the worker's module and those stages. It uses only the standard
@@ -12,11 +16,19 @@ library and imports nothing from the controller's package.
 
 import os
 import re
+import stat
 
 CERTIFICATE_NAME = "certificate.json"
 # Where the run gate reads the certificate, under the harness.
 INSTALLED = "private/capability-certificate.json"
-CONFIG = "configs/smoke.yaml"
+# A model run's token and the tunnel's socket, beside the worker, as the controller names
+# them.
+TOKEN_NAME = "model-token"
+SOCKET_NAME = "model.sock"
+TOKEN = re.compile(r"[0-9a-f]{64}")
+# The variables that send the harness's OpenAI runtime through the socket.
+KEY_VARIABLE = "OPENAI_API_KEY"
+SOCKET_VARIABLE = "BH_MODEL_PROXY_SOCKET"
 # The store's episode folders, and the episode folder's lock, which is never packed.
 FOLDERS = ("public_runs", "private_runs")
 WRITER_LOCK = ".writer.lock"
@@ -37,9 +49,17 @@ class KindStages:
         self.setup = setup
         self.certificate = worker.layout.worker / CERTIFICATE_NAME
         self.store = worker.layout.worker / "store"
+        self.token_file = worker.layout.worker / TOKEN_NAME
+        self.socket = worker.layout.worker / SOCKET_NAME
+        self.token = None
 
     def stages(self):
-        return (("certificate", self.install_certificate), ("episode", self.episode))
+        link = (("model_link", self.model_link),) if self.model_run else ()
+        return (("certificate", self.install_certificate), *link, ("episode", self.episode))
+
+    @property
+    def model_run(self):
+        return self.worker.job.agent != self.base.HEURISTIC
 
     def install_certificate(self):
         """Check the pushed certificate against its descriptor, then install it root-only
@@ -48,13 +68,42 @@ class KindStages:
         self.base.verify(self.certificate, job.certificate_bytes, job.certificate_sha256)
         install(self.setup.harness / INSTALLED, self.certificate.read_bytes())
 
+    def model_link(self):
+        """The tunnel's socket is there, a socket, the worker's own and open to no one
+        else; then the pushed token is read."""
+        StageFailed = self.base.StageFailed
+        try:
+            found = os.lstat(self.socket)
+        except FileNotFoundError:
+            raise StageFailed("model socket missing") from None
+        if not stat.S_ISSOCK(found.st_mode):
+            raise StageFailed("model socket not a socket")
+        if found.st_uid != self.worker.layout.owner:
+            raise StageFailed("model socket owner wrong")
+        if found.st_mode & 0o077:
+            raise StageFailed("model socket open to others")
+        if not self.base.regular(self.token_file):
+            raise StageFailed("model token missing")
+        token = self.token_file.read_text().strip()
+        if not TOKEN.fullmatch(token):
+            raise StageFailed("model token malformed")
+        self.token = token
+
     def episode(self):
         """One episode into a fresh root-only store beside the worker, run as the harness's
-        long commands are, with a heartbeat while it runs."""
+        long commands are, with a heartbeat while it runs. A model run's adds paid execution
+        with its caps, and the token and the socket beside the machine variables."""
         self.store.mkdir(mode=0o700)
-        setup = self.setup
-        code = setup.run_bh("--data-dir", str(self.store), "run",
-                            "--config", str(setup.harness / CONFIG), "--agent", "heuristic")
+        setup, job = self.setup, self.worker.job
+        arguments = ["--data-dir", str(self.store), "run",
+                     "--config", str(setup.harness / job.config), "--agent", job.agent]
+        env = None
+        if self.model_run:
+            arguments += ["--allow-paid",
+                          "--max-episode-cost-usd", repr(job.max_episode_cost_usd),
+                          "--max-batch-cost-usd", repr(job.max_batch_cost_usd)]
+            env = {KEY_VARIABLE: self.token, SOCKET_VARIABLE: str(self.socket)}
+        code = setup.run_bh(*arguments, env=env)
         if code != 0:
             raise self.base.StageFailed(f"bh run exit {code}")
 

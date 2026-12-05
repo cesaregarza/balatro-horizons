@@ -31,11 +31,15 @@ class Teardown:
         self.settings = settings
         self.clock = clock
         self.sleep = sleep
+        # Called first on every path in, before anything is deleted: the launch's process
+        # stops a model run's proxy, then its tunnel, here.
+        self.before = lambda record: None
 
     def run(self, record, reason):
         """Tear a run down; repeated delivery after verification is a no-op."""
         if record.state == "torn_down":
             return record
+        self.before(record)
         if record.state not in ("tearing_down", "cleanup_unverified"):
             self.begin(record, reason)
         # When this pass gives up. It also bounds the pass's reads of the action log.

@@ -597,7 +597,8 @@ def test_a_real_offline_episode_packed_by_the_worker_is_imported_by_the_controll
     layout.worker.mkdir()
     runner = worker.Worker(None, layout)
     stages = episode.KindStages(runner, worker, harness_setup.HarnessSetup(runner, worker))
-    assert main(["--data-dir", str(stages.store), "run", "--config", str(ROOT / episode.CONFIG),
+    assert main(["--data-dir", str(stages.store), "run",
+                 "--config", str(ROOT / worker.SMOKE_CONFIG),
                  "--agent", "heuristic", "--offline"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert stages.pack() is None

@@ -74,13 +74,13 @@ class HarnessSetup:
         return (f"platform: linux\nruntime: {json.dumps(str(self.worker.layout.game))}\n"
                 f"launch_timeout_seconds: {self.base.STARTUP_SECONDS}\n")
 
-    def run_bh(self, *arguments):
+    def run_bh(self, *arguments, env=None):
         """A `bh` command run from the harness with exactly the Linux bridge's machine
-        variables, so no token reaches it, and the status rewritten with a growing count
-        while it runs; its exit status."""
+        variables, so the runtime's token never reaches it, and `env` beside them, and the
+        status rewritten with a growing count while it runs; its exit status."""
         return self.worker.machine.watch([str(self.bh), *arguments],
-                                         env=self.machine_variables(), cwd=self.harness,
-                                         beat=self.beat)
+                                         env=self.machine_variables() | (env or {}),
+                                         cwd=self.harness, beat=self.beat)
 
     def machine_variables(self):
         layout, base = self.worker.layout, self.base

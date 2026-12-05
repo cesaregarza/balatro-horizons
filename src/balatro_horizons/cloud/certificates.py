@@ -53,8 +53,6 @@ CERTIFICATE = "private/capability-certificate.json"
 RECORD = re.compile(r"private/capability-record-[0-9a-f]{32}\.json")
 # The pointer naming the selected generation, beside the generations' directory.
 SELECTED = "selected.json"
-# The deck and stake a play run's episode starts with, as configs/smoke.yaml loads them.
-EPISODE_CONFIGURATION = ("RED", "WHITE")
 GENERATION = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 
@@ -159,11 +157,11 @@ def json_object(data):
     return value
 
 
-def selected_certificate(ledger_root, bundle_sha256, harness):
+def selected_certificate(ledger_root, bundle_sha256, harness, configuration):
     """The certificate selected for the bundle, read as the pointer, then only the
     generation it names: checked again as the store checked it, then as the run gate will
-    check it against `harness`. Returns what the run records; refuses with the first check
-    that fails."""
+    check it against `harness` and the episode's (deck, stake) `configuration`. Returns
+    what the run records; refuses with the first check that fails."""
     directory = ("certified", bundle_sha256)
     try:
         pointer = json_object(read_capped(ledger_root, (*directory, SELECTED)))
@@ -185,12 +183,12 @@ def selected_certificate(ledger_root, bundle_sha256, harness):
         raise CertificateRefused("CERTIFICATE_UNREADABLE") from None
     if record != data:
         raise CertificateRefused("CERTIFICATE_RECORD_MISMATCH")
-    check_selected(certificate, lock, lock_digest, bundle_sha256, harness)
+    check_selected(certificate, lock, lock_digest, bundle_sha256, harness, configuration)
     return CertificateUsed(generation=generation, bytes=len(data),
                            sha256=hashlib.sha256(data).hexdigest())
 
 
-def check_selected(certificate, lock, lock_digest, bundle_sha256, harness):
+def check_selected(certificate, lock, lock_digest, bundle_sha256, harness, configuration):
     """The store's checks after the record's, in its order, then the harness's and the
     episode's, which the run gate makes too; each refused by its own code."""
     if certificate.get("status") != "passed" or certificate.get("platform") != "linux":
@@ -202,9 +200,9 @@ def check_selected(certificate, lock, lock_digest, bundle_sha256, harness):
         raise CertificateRefused("CERTIFICATE_HARNESS_MISMATCH")
     configurations = certificate.get("configurations")
     profiles = certificate.get("profile_hashes")
-    profile = profiles.get("/".join(EPISODE_CONFIGURATION)) if isinstance(profiles, dict) else None
+    profile = profiles.get("/".join(configuration)) if isinstance(profiles, dict) else None
     if (not isinstance(configurations, list)
-            or list(EPISODE_CONFIGURATION) not in configurations
+            or list(configuration) not in configurations
             or not isinstance(profile, str) or not SHA256.fullmatch(profile)):
         raise CertificateRefused("CERTIFICATE_CONFIGURATION_MISSING")
 

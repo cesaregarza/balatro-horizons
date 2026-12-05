@@ -25,11 +25,9 @@ from worker_support import (
     run,
 )
 
-from balatro_horizons.cloud import install, stores
-from balatro_horizons.cloud.certificates import EPISODE_CONFIGURATION
+from balatro_horizons.cloud import install, model_run, stores
 from balatro_horizons.cloud.ledger import WorkerStatus
 from balatro_horizons.cloud.worker import episode, worker
-from balatro_horizons.config import ROOT, load_config
 from balatro_horizons.evidence import certification
 from balatro_horizons.game.linux_bridge import MACHINE_VARIABLES
 
@@ -165,9 +163,15 @@ def test_the_episode_is_one_bh_run_with_exactly_the_machine_variables(machine, l
     assert all(runner.token not in json.dumps(command) for command in machine.commands)
 
 
-def test_the_episodes_deck_and_stake_are_what_the_smoke_config_loads_to(tmp_path):
-    environment = load_config(ROOT / episode.CONFIG, machine=tmp_path / "absent.yaml").environment
-    assert (environment.deck, environment.stake) == EPISODE_CONFIGURATION
+def test_the_worker_names_what_the_controller_names():
+    # The worker imports nothing from the controller's package, so each name it shares is
+    # its own copy: the default episode, a model run's token and socket.
+    assert (worker.SMOKE_CONFIG, worker.HEURISTIC) == (model_run.DEFAULT_CONFIG,
+                                                       model_run.DEFAULT_AGENT)
+    assert worker.CONFIG_PATH.pattern == model_run.CONFIG_PATH.pattern
+    assert worker.AGENT.pattern == model_run.AGENT.pattern
+    assert episode.TOKEN_NAME == install.TOKEN_NAME
+    assert f"{install.WORKER_DIR}/{episode.SOCKET_NAME}" == install.MODEL_SOCKET
 
 
 def test_the_archive_holds_the_episodes_files_and_its_exposure_log_alone(machine, layout):

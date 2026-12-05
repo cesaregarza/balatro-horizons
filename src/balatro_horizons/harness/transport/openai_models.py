@@ -24,6 +24,9 @@ class OpenAIModel(NamedTuple):
     temperature: str = "any"
     # Preset effort and (input, output, 30-minute cache write, cache read); None: no preset.
     preset: tuple | None = None
+    # The preset's context window, long-context tier and their check date, as ModelConfig
+    # names them; None: neither is documented here.
+    context: dict | None = None
 
 
 MODELS = {
@@ -42,8 +45,18 @@ MODELS = {
     "gpt-6-sol": OpenAIModel(
         "GPT-6 Sol", NONE_TO_MAX, MINIMAL, "with none", ("medium", (2, 10, 2.5, 0.20))
     ),
+    # Window 1,050,000 tokens, maximum output 128,000. Above 272,000 input tokens the whole
+    # request is priced at the long-context rates. Checked 2026-12-04:
+    # https://developers.openai.com/api/docs/models/gpt-6-luna
+    # https://developers.openai.com/api/docs/pricing
     "gpt-6-luna": OpenAIModel(
-        "GPT-6 Luna", NONE_TO_MAX, MINIMAL, "with none", ("medium", (0.10, 0.50, 0.125, 0.01))
+        "GPT-6 Luna", NONE_TO_MAX, MINIMAL, "with none", ("medium", (0.10, 0.50, 0.125, 0.01)),
+        {"context_window_tokens": 1_050_000,
+         "long_context": {"above_input_tokens": 272_000, "input_usd_per_million": 0.20,
+                          "cached_input_usd_per_million": 0.02,
+                          "cache_write_input_usd_per_million": 0.25,
+                          "output_usd_per_million": 0.75},
+         "context_check_date": "2026-12-04"},
     ),
     "gpt-6-terra": OpenAIModel("GPT-6 Terra"),
     "gpt-6-astra": OpenAIModel("GPT-6 Astra", LOW_TO_MAX),

@@ -28,10 +28,12 @@ class BudgetExhausted(RuntimeError):
 
 
 def reservation_usd(model, limits):
-    """The unchanged worst-case reservation, including maximum input pricing."""
+    """The worst-case reservation, at the highest input rate of the tier the input limit
+    falls in, and that tier's output rate."""
+    rates = model.rates(limits.max_input_tokens_per_call)
     return (
-        limits.max_input_tokens_per_call * model.maximum_input_usd_per_million
-        + limits.max_output_tokens_per_call * model.output_usd_per_million
+        limits.max_input_tokens_per_call * rates.maximum_input_usd_per_million
+        + limits.max_output_tokens_per_call * rates.output_usd_per_million
     ) / 1_000_000
 
 

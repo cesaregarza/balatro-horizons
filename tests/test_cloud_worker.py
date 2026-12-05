@@ -426,13 +426,11 @@ def test_the_stages_are_the_files_beside_the_worker(machine, layout, tmp_path, m
     beside.mkdir()
     for name in STAGE_FILES:
         source = Path(worker.__file__).with_name(f"{name}.py").read_text()
-        changed = '\nCONFIG = "configs/beside.yaml"\n' if name == "episode" else ""
+        changed = '\nINSTALLED = "private/beside.json"\n' if name == "episode" else ""
         (beside / f"{name}.py").write_text(source + changed)
     monkeypatch.setattr(worker, "__file__", str(beside / "worker.py"))
     code, _, _ = run(machine, layout)
-    ((argv, _, _),) = machine.watched
-    assert (code, argv[argv.index("--config") + 1]) == (
-        0, str(layout.worker / "harness" / "configs" / "beside.yaml"))
+    assert code == 0 and (layout.worker / "harness" / "private" / "beside.json").is_file()
 
 
 def test_the_shipped_pins_are_the_public_pilot_downloads():
