@@ -63,6 +63,10 @@ class Game(FakeGame):
         self._call("checkpoint")
         return {"kind": "synthetic"}
 
+    def terminal_status(self):
+        self._call("terminal_status")
+        return super().terminal_status()
+
     def close(self):
         self.closed = True
         self._call("close")
@@ -493,6 +497,46 @@ def test_a_failure_once_the_reorder_case_has_ended_writes_no_second_terminal_or_
     assert raised.value is error
     assert reasons == ["NATIVE_FIXTURE_COMPLETE"]
     assert no_record_in(root)
+
+
+def test_a_terminal_that_fails_once_the_steps_passed_is_recorded_and_kept(root, monkeypatch):
+    error = NativeFailure("NATIVE_SETTLING_TIMEOUT")
+    game = Game(terminal_status=error, close=OSError(errno.EIO, MESSAGE))
+    monkeypatch.setattr(acceptance, "run_shop_table", STEPS["select"])
+    with pytest.raises((NativeFailure, OSError)) as raised:
+        acceptance.exercise_shop(Config(), game_factory=starting(game))
+    assert raised.value is error
+    _, record = record_in(root)
+    assert (record["stage"], record["action"]) == ("terminal", None)
+    assert (record["failure_class"], record["failure_code"]) == (
+        "NativeFailure", "NATIVE_SETTLING_TIMEOUT")
+    assert (game.calls["terminal_status"], game.calls["close"]) == (1, 1)
+    assert summary_in(root) is None
+
+
+def test_a_terminal_the_store_took_before_it_failed_stays_the_only_one(root, monkeypatch):
+    error = OSError(errno.EIO, MESSAGE)
+    reindex = Store.reindex
+
+    def unindexed(store, episode):
+        # The index cannot take an episode once it has ended.
+        if store.summary(episode):
+            raise error
+        return reindex(store, episode)
+
+    monkeypatch.setattr(Store, "reindex", unindexed)
+    monkeypatch.setattr(acceptance, "run_shop_table", STEPS["select"])
+    game, reasons = Game(), terminals(monkeypatch)
+    with pytest.raises(OSError) as raised:
+        acceptance.exercise_shop(Config(), game_factory=starting(game))
+    assert raised.value is error
+    episode, record = record_in(root)
+    assert (record["stage"], record["failure_class"], record["failure_code"]) == (
+        "terminal", "OSError", "EIO")
+    events = Store(root / "data").events(episode)
+    ended = [event["payload"]["reason"] for event in events if event["type"] == "terminal"]
+    # The store was asked for its terminal once, and the close was still tried.
+    assert ended == reasons == ["NATIVE_FIXTURE_COMPLETE"] and game.calls["close"] == 1
 
 
 def test_the_record_is_owner_only_whatever_the_umask(root):

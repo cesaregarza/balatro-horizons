@@ -43,7 +43,7 @@ FAILURE_RECORD = "failure.json"
 UNLISTED = "UNLISTED"
 STAGES = frozenset({
     "start", "validate", "intent", "native_action", "commit", "observe", "fixture_event",
-    "native_fixture", "checkpoint", "expected",
+    "native_fixture", "checkpoint", "expected", "terminal",
 })
 # The pinned game server's documented states, and the pack phases the legality rules know.
 PHASES = frozenset({
@@ -261,12 +261,13 @@ class Audit:
     def finish(self, reason: str = "NATIVE_FIXTURE_COMPLETE", error: BaseException | None = None):
         """End the episode. Given the exception a failed case is about to re-raise, write the
         failure record first, and try the record, the terminal and the close each on its own:
-        none of them may replace that exception, so no terminal is promised. A call once the
-        episode has ended changes nothing."""
+        none of them may replace that exception, so no terminal is promised. A terminal that
+        fails on a passing case is recorded the same way and re-raised as it is. A call once
+        the episode has ended changes nothing."""
         if self.finished:
             return self.result
+        self.finished = True
         if error is not None:
-            self.finished = True
             self._record_failure(error)
             with contextlib.suppress(Exception):
                 self._terminal(reason)
@@ -275,12 +276,19 @@ class Audit:
             return self.result
         try:
             self._terminal(reason)
-        finally:
-            self.finished = True
-            self.game.close()
+        except BaseException as failure:
+            # The store may have taken the terminal before its later work failed, so it is
+            # never tried again. The close is tried on its own.
+            self._record_failure(failure)
+            with contextlib.suppress(Exception):
+                self.game.close()
+            raise
+        self.game.close()
         return self.result
 
     def _terminal(self, reason: str) -> None:
+        # The terminal ends the case, so no action is under way.
+        self.stage, self.action = "terminal", None
         outcome = self.game.terminal_status() or "OPERATOR_ABORT"
         self.store.finish(
             self.eid,
