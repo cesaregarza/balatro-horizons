@@ -261,7 +261,8 @@ class Audit:
     def finish(self, reason: str = "NATIVE_FIXTURE_COMPLETE", error: BaseException | None = None):
         """End the episode. Given the exception a failed case is about to re-raise, write the
         failure record first, and try the record, the terminal and the close each on its own:
-        none of them may replace that exception, so no terminal is promised."""
+        none of them may replace that exception, so no terminal is promised. A call once the
+        episode has ended changes nothing."""
         if self.finished:
             return self.result
         if error is not None:
@@ -435,8 +436,7 @@ def exercise_reorder(config: Any, *, game_factory=None):
         atomic_json(report / "native-reorder.json", result)
         return result
     except Exception as error:
-        if not audit.store.summary(audit.eid):
-            audit.finish("NATIVE_REORDER_FAILED", error)
+        audit.finish("NATIVE_REORDER_FAILED", error)
         raise
 
 

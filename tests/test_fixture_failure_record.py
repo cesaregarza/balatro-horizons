@@ -10,6 +10,8 @@ import errno
 import json
 import os
 import stat
+from collections import Counter
+from types import SimpleNamespace
 
 import pytest
 from test_linux_bridge import bridge, no_commands, server  # noqa: F401 - shared fakes
@@ -35,13 +37,15 @@ PATH = "/srv/zq9-synthetic/key.pem"
 
 class Game(FakeGame):
     """The package's fake game, with fixtures. Each keyword names a call that raises the
-    exception given for it; a test may add one once the episode has started."""
+    exception given for it; a test may add one once the episode has started. It counts its
+    calls by name."""
 
     def __init__(self, **failures):
         super().__init__()
-        self.failures, self.closed = failures, False
+        self.failures, self.closed, self.calls = failures, False, Counter()
 
     def _call(self, name):
+        self.calls[name] += 1
         if name in self.failures:
             raise self.failures[name]
 
@@ -401,6 +405,94 @@ def test_a_row_starts_with_no_action_of_its_own(root, monkeypatch):
     assert (record["observation_id"], record["phase"]) == (1, "SELECTING_HAND")
     assert (record["action"], record["stage"]) == (None, "validate")
     assert record["failure_code"] == "SHOP_INVENTORY_MISMATCH"
+
+
+def no_read(*_args, **_keywords):
+    raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+
+def terminals(monkeypatch):
+    """The reason of each terminal the store is asked to write, in order."""
+    reasons, finish = [], Store.finish
+
+    def recording(store, episode, summary):
+        reasons.append(summary["reason"])
+        return finish(store, episode, summary)
+
+    monkeypatch.setattr(Store, "finish", recording)
+    return reasons
+
+
+def test_a_reorder_failure_whose_journal_cannot_be_read_keeps_its_exception(root, monkeypatch):
+    error = lost_reply()
+
+    class Unreadable(Game):
+        """Once its fixture has failed, the episode's journal cannot be read back."""
+
+        def fixture(self, case):
+            monkeypatch.setattr(Store, "summary", no_read)
+            super().fixture(case)
+
+    game, reasons = Unreadable(fixture=error), terminals(monkeypatch)
+    # Only the failure may come out, never the read's own error.
+    with pytest.raises((NativeFailure, OSError)) as raised:
+        acceptance.exercise_reorder(Config(), game_factory=starting(game))
+    assert raised.value is error
+    _, record = record_in(root)
+    assert (record["case"], record["stage"], record["failure_code"]) == (
+        "native_reorder_boundaries", "native_fixture", "ACTION_STATUS_UNKNOWN")
+    # The terminal and the close were each tried once.
+    assert reasons == ["NATIVE_REORDER_FAILED"] and game.calls["close"] == 1
+
+
+class PassingReorder(acceptance.Audit):
+    """The reorder case's audit with every fixture and action passing, each leaving the view
+    the case checks next. Its start and its finish are the real ones."""
+
+    # The phase each fixture case or action type leaves the game in.
+    AFTER = {"reorder_inventory": "BLIND_SELECT", "select_blind": "SELECTING_HAND",
+             "play_hand": "ROUND_EVAL", "cash_out": "SHOP", "shop": "SHOP",
+             "buy": "SMODS_BOOSTER_OPENED", "skip_pack": "SHOP"}
+
+    def fixture(self, case):
+        self.obs = self.view(self.AFTER[case])
+
+    def take(self, action):
+        self.obs = self.view(self.AFTER[action["type"]])
+
+    def capture(self):
+        pass
+
+    @staticmethod
+    def view(phase):
+        offer = SimpleNamespace(kind="pack", id="offer-1", acquire_allowed=True)
+        state = SimpleNamespace(
+            jokers=[None] * 6, revealed_blinds=[SimpleNamespace(id="blind-1")], hand=[],
+            resources=SimpleNamespace(money=0), settlement=SimpleNamespace(rows=[]),
+            offers=[offer])
+        return SimpleNamespace(phase=phase, state=state)
+
+
+def test_a_failure_once_the_reorder_case_has_ended_writes_no_second_terminal_or_record(
+        root, monkeypatch):
+    error = OSError(errno.ENOSPC, MESSAGE)
+
+    def report_write(path, value, **options):
+        raise error
+
+    # The probe and the swaps have tests of their own, so here they stand aside.
+    monkeypatch.setattr(acceptance, "Audit", PassingReorder)
+    monkeypatch.setattr(acceptance, "ReorderProbe", lambda audit, report: SimpleNamespace(
+        move_negative_joker=lambda phase, checks, *, front: None))
+    monkeypatch.setattr(acceptance, "_reorder_one", lambda audit, area, checks, **options: None)
+    monkeypatch.setattr(acceptance, "atomic_json", report_write)
+    game, reasons = Game(), terminals(monkeypatch)
+    game.lock = {"platform": "synthetic"}
+    with pytest.raises(OSError) as raised:
+        acceptance.exercise_reorder(Config(), game_factory=starting(game))
+    assert raised.value is error
+    assert reasons == ["NATIVE_FIXTURE_COMPLETE"]
+    assert no_record_in(root)
 
 
 def test_the_record_is_owner_only_whatever_the_umask(root):
