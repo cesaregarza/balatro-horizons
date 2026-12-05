@@ -95,11 +95,11 @@ The fixture failure record changes three evidence collectors:
 `evidence/collect/acceptance.py`, `evidence/collect/invalid.py` and
 `evidence/collect/action_table.py`. No play run executes them, and the native
 fingerprint, `218af12e…`, is unchanged. They are inside the full implementation
-fingerprint, though, so checkpoints recorded at `2af14cf`, whose full fingerprint is
-`b7300390…`, are refused with `RESTORE_SOURCE_INCOMPATIBLE`. The one run known at that
-source is the first certify run, which failed. Its checkpoints are its evaluator
-fixtures', kept in that run's evidence archive rather than a run store, so a migration
-would have no consumer.
+fingerprint, though, so checkpoints recorded at `b7300390…`, the full fingerprint of
+both `2af14cf` and `95b18cb`, are refused with `RESTORE_SOURCE_INCOMPATIBLE`. The one run
+known at that source is the first certify run, which failed. Its checkpoints are its
+evaluator fixtures', kept in that run's evidence archive rather than a run store, so a
+migration would have no consumer.
 
 ## Receipt, branch scope and trust
 
