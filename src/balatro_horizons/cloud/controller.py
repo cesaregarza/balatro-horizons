@@ -264,8 +264,8 @@ class Controller:
         """Before the teardown, a run brings its archive home once the worker packed it: a
         certify run's evidence, once its battery began, or a play run's episode, once it
         began. A passed battery's certificate is then stored. A copied episode is imported
-        after the teardown, whether the worker finished or failed, under the SHA256 the
-        copy checked, which the record keeps in the worker's status."""
+        after the teardown, whether the worker finished or failed, once it matches the size
+        and SHA256 the copy checked, which the record keeps in the worker's status."""
         if status is None or status.evidence_archive is None:
             return
         record.results_copy = copy_evidence(self.link, record, status.evidence_archive,
@@ -359,12 +359,13 @@ class Controller:
                          and record.import_pending and record.run_id not in tried), None)
 
     def import_run(self, record):
-        """Import the run's copied archive under the SHA256 its record keeps, then save how
-        it went over the record as it reads now. An import_pending reason becomes the run's
-        result, in a history entry of its own; any other reason stands."""
+        """Import the run's copied archive once it matches the size and SHA256 its record
+        keeps, then save how it went over the record as it reads now. An import_pending
+        reason becomes the run's result, in a history entry of its own; any other reason
+        stands."""
         kept = record.episode_summary if record.store_import == "directory_sync_failed" else None
         outcome = import_store(evidence_path(self.ledger.root, record.run_id), self.ledger.root,
-                               record.run_id, record.worker_status.evidence_archive.sha256,
+                               record.run_id, record.worker_status.evidence_archive,
                                self.clock, kept)
         ended_at = self.clock()
         with self.ledger.lock(LOCK_WAIT_SECONDS):

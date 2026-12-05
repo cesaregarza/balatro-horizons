@@ -55,3 +55,12 @@ def sync_directory(directory: Path):
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+
+def sync_file(path: Path):
+    """Flush a file another writer wrote, so a rename of it never commits lost bytes."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
