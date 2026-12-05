@@ -74,6 +74,8 @@ BRIDGE_STAGES = ("battery", "episode")
 # The exits of `systemctl is-active` that report a unit stopped: 3 for one that is not
 # active, and 4 for one it does not know, as a stopped transient unit is unloaded.
 STOPPED_EXITS = (3, 4)
+# A diagnostic that cannot be read.
+UNAVAILABLE = "unavailable"
 
 
 class StageFailed(Exception):
@@ -263,7 +265,9 @@ class Worker:
 
     def describe_failure(self):
         """The log tails, and for a failure in the battery or the episode, how the Linux
-        bridge's game units stand and how large the game's request ledger grew."""
+        bridge's game units stand and how large the game's request ledger grew. Each is
+        collected on its own and none can raise, so a diagnostic that fails reads
+        unavailable and never changes the failure, the packing or the final status."""
         log("failed: " + self.status["reason"])
         if self.status["stage"] in BRIDGE_STAGES:
             self.status["observed"] |= self.diagnostics.observed()
@@ -409,12 +413,19 @@ class Worker:
         for a failure in the battery or the episode, the game's own."""
         files = {"stage_log": self.layout.log,
                  "display_stderr": self.layout.evidence / "display.err"}
-        tails = {name: tail(path) for name, path in files.items() if path.is_file()}
+        tails = {name: guarded(f"evidence.{name}", self.file_tail, path)
+                 for name, path in files.items()}
         if self.status["stage"] in BRIDGE_STAGES:
-            game_log = self.diagnostics.game_log()
-            if game_log is not None:
-                tails["game_log"] = game_log
-        return {name: self.redact(text) for name, text in tails.items()}
+            tails["game_log"] = guarded("evidence.game_log", self.game_log_tail)
+        return {name: text for name, text in tails.items() if text is not None}
+
+    def file_tail(self, path):
+        """A file's redacted tail, or None when there is no such file."""
+        return self.redact(tail(path)) if path.is_file() else None
+
+    def game_log_tail(self):
+        game_log = self.diagnostics.game_log()
+        return None if game_log is None else self.redact(game_log)
 
     def redact(self, text):
         # The tail is cut after redacting, so a token split at its start cannot survive.
@@ -467,8 +478,23 @@ def tail(path):
 
 
 def stream_tail(stream):
-    stream.seek(max(os.fstat(stream.fileno()).st_size - TAIL_CHARS * 2, 0))
-    return stream.read().decode(errors="replace")
+    """The last TAIL_CHARS * 2 bytes at most, as the file's size gave them when this began:
+    the read never asks for more than it sought back over, so a file that grows meanwhile
+    costs no more."""
+    size = os.fstat(stream.fileno()).st_size
+    start = max(size - TAIL_CHARS * 2, 0)
+    stream.seek(start)
+    return stream.read(size - start).decode(errors="replace")
+
+
+def guarded(field, collect, *arguments, fallback=UNAVAILABLE):
+    """What `collect` gives, or `fallback` when it fails in any way. The log names the field
+    alone: an error's text could hold a path or the game's own output."""
+    try:
+        return collect(*arguments)
+    except Exception:
+        log(f"{field} unavailable")
+        return fallback
 
 
 def log(message):

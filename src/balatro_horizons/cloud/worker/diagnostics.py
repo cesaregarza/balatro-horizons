@@ -75,9 +75,12 @@ class FailureDiagnostics:
         self.base = base
 
     def observed(self):
-        """How the bridge's game units stand and how large the request ledger grew."""
-        return {"game_units": self.bridge_units(),
-                "request_ledger_bytes": ledger_bytes(self.worker.layout.game)}
+        """How the bridge's game units stand and how large the request ledger grew, each
+        unavailable alone when collecting it fails."""
+        guarded = self.base.guarded
+        return {"game_units": guarded("game_units", self.bridge_units),
+                "request_ledger_bytes": guarded("request_ledger_bytes", ledger_bytes,
+                                                self.worker.layout.game)}
 
     def game_log(self):
         """The tail of the game's own log, or None when there is none."""
@@ -96,7 +99,8 @@ class FailureDiagnostics:
         fields |= self.unit_memory(unit) if running == "yes" else unit_end(records)
         fields["journal_oom"] = (
             "yes" if any(record.get("MESSAGE_ID") == OOM_KILLED for record in records) else "no")
-        fields |= self.stop_snapshot(unit)
+        fields |= self.base.guarded("game_units.stop", self.stop_snapshot, unit,
+                                    fallback={"stop": UNAVAILABLE})
         return " ".join(f"{name}={value}" for name, value in fields.items())[:UNIT_LINE_CHARS]
 
     def stop_snapshot(self, unit):

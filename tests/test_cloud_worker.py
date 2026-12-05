@@ -8,7 +8,9 @@ leave on disk and serves the pinned downloads from memory. It lives in `worker_s
 
 import ast
 import hashlib
+import io
 import json
+import os
 import shlex
 import stat
 import sys
@@ -455,6 +457,140 @@ def test_a_bridge_failure_reports_the_request_ledgers_size(machine, layout, ledg
     failed_episode(machine, layout)
     status = json.loads(layout.status.read_text())
     assert status["observed"]["request_ledger_bytes"] == reported
+
+
+@pytest.mark.parametrize("size", [100, 10_000], ids=["short", "long"])
+def test_a_tail_reads_no_more_than_it_sought_back_over_while_the_file_grows(tmp_path, size):
+    path = tmp_path / "growing.log"
+    path.write_bytes(b"s" * size)
+
+    class Growing(io.FileIO):
+        """A file that grows by a megabyte between its size being read and its read."""
+
+        def seek(self, *arguments):
+            position = super().seek(*arguments)
+            with open(self.name, "ab") as more:
+                more.write(b"g" * 1_000_000)
+            return position
+
+    with Growing(path, "rb") as stream:
+        assert worker.stream_tail(stream) == "s" * min(size, worker.TAIL_CHARS * 2)
+
+
+# Stands in for an error's text: a path and a secret, which no log line or status may hold.
+FAULT_TEXT = "/planted/fault/path planted-fault-text"
+
+
+def broken_journal(monkeypatch, layout, machine):
+    machine.broken = "journalctl"
+
+
+def broken_snapshot_read(monkeypatch, layout, machine):
+    loads = json.loads
+
+    def failing(text, *arguments, **options):
+        if isinstance(text, str) and '"attempt"' in text:
+            raise RuntimeError(FAULT_TEXT)
+        return loads(text, *arguments, **options)
+
+    monkeypatch.setattr(json, "loads", failing)
+
+
+def broken_ledger_read(monkeypatch, layout, machine):
+    lstat = os.lstat
+
+    def failing(path, *arguments, **options):
+        if Path(path).name == "request-ledger.json":
+            raise RuntimeError(FAULT_TEXT)
+        return lstat(path, *arguments, **options)
+
+    monkeypatch.setattr(os, "lstat", failing)
+
+
+def broken_display_tail(monkeypatch, layout, machine):
+    tail = worker.tail
+
+    def failing(path):
+        if path.name == "display.err":
+            raise RuntimeError(FAULT_TEXT)
+        return tail(path)
+
+    monkeypatch.setattr(worker, "tail", failing)
+
+
+def broken_log_folder(monkeypatch, layout, machine):
+    scandir = os.scandir
+
+    def failing(path=".", *arguments):
+        # The game's log folder is the one read through its descriptor.
+        if isinstance(path, int):
+            raise RuntimeError(FAULT_TEXT)
+        return scandir(path, *arguments)
+
+    monkeypatch.setattr(os, "scandir", failing)
+
+
+def without_stop(game_units):
+    return game_units.split(" stop.attempt=")[0] + " stop=unavailable"
+
+
+def leaves_every_diagnostic(machine, layout):
+    """A failed episode whose game unit, snapshot, ledger, display output and game log
+    each give a value."""
+    bridge_game(machine, *STOPPED_BY_THE_HARNESS)
+    harness_leaves(machine, layout, harness=[(SNAPSHOT, json.dumps({
+        "attempt": "1", "at": "1764928800", "LoadState": "loaded", "ActiveState": "active"}))],
+        game=[("request-ledger.json", "{}"),
+              (f"{LOVELY_LOG}/lovely-2026.12.05-10.00.00.log", "INFO - [G] a line\n")])
+    watch = machine.watch
+
+    def with_display_output(argv, **arguments):
+        (layout.evidence / "display.err").write_text("the display's output\n")
+        return watch(argv, **arguments)
+
+    machine.watch = with_display_output
+    machine.episode_exit = 1
+
+
+@pytest.mark.parametrize(("fault", "section", "field", "logged", "faulted"), [
+    (broken_journal, "observed", "game_units", "game_units", lambda clean: "unavailable"),
+    (broken_snapshot_read, "observed", "game_units", "game_units.stop", without_stop),
+    (broken_ledger_read, "observed", "request_ledger_bytes", "request_ledger_bytes",
+     lambda clean: "unavailable"),
+    (broken_display_tail, "evidence", "display_stderr", "evidence.display_stderr",
+     lambda clean: "unavailable"),
+    (broken_log_folder, "evidence", "game_log", "evidence.game_log",
+     lambda clean: "unavailable"),
+], ids=["game-units", "stop-snapshot", "ledger", "display-tail", "game-log"])
+def test_a_diagnostic_that_raises_reads_unavailable_and_changes_nothing_else(
+        tmp_path, monkeypatch, capsys, fault, section, field, logged, faulted):
+    statuses = {}
+    for name in ("clean", "faulted"):
+        layout = layout_in(tmp_path / name)
+        machine = FakeMachine(layout, Clock())
+        leaves_every_diagnostic(machine, layout)
+        if name == "faulted":
+            fault(monkeypatch, layout, machine)
+        capsys.readouterr()
+        escaped = None
+        try:
+            code, statuses[name], _ = run(machine, layout)
+        except Exception as error:
+            escaped = type(error).__name__
+        assert escaped is None and code == 1
+        monkeypatch.undo()
+    clean, broken = statuses["clean"], statuses["faulted"]
+    output = capsys.readouterr().out
+    assert f" {logged} unavailable\n" in output
+    assert FAULT_TEXT not in output and FAULT_TEXT not in json.dumps(broken)
+    # The archive is packed and the status written either way; the archive's digest holds
+    # the time it was packed, so only its presence is compared.
+    assert clean.pop("evidence_archive") and broken.pop("evidence_archive")
+    assert clean[section][field] != "unavailable"
+    assert broken[section][field] == faulted(clean[section][field])
+    broken[section][field] = clean[section][field]
+    assert broken == clean
+    WorkerStatus.model_validate(clean)
 
 
 def test_the_controller_reads_a_status_with_or_without_the_new_diagnostics():
