@@ -9,7 +9,6 @@ hours after the create.
 """
 
 import errno
-import gc
 import json
 import os
 import shlex
@@ -804,8 +803,6 @@ def test_a_failed_sync_after_the_rename_keeps_the_import_pending_until_a_later_s
     controller.supervise()
     record = cloud.assert_torn_down("r1", "import_pending")
     assert (record.store_import, record.episode_summary) == ("directory_sync_failed", WON)
-    # The store's own connections close only when the cyclic collector runs.
-    gc.collect()
     placed = snapshot(store(cloud))
     opened = []
     open_store = stores.Store

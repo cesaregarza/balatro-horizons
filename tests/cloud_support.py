@@ -471,7 +471,7 @@ class Cloud:
         """The install's SSH calls for this kind, the start last: the worker's files, the
         bundle and the harness, and a play run's certificate after them."""
         certificate = ["push_certificate"] if self.kind == "play" else []
-        return ["probe", *["push_worker"] * 4, "push_bundle", "push_harness", *certificate,
+        return ["probe", *["push_worker"] * 5, "push_bundle", "push_harness", *certificate,
                 "start"]
 
     def creates(self):

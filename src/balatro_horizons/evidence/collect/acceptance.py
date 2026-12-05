@@ -30,7 +30,12 @@ from balatro_horizons.evidence.provenance import (
     continuation_fingerprint,
     implementation_fingerprint,
 )
-from balatro_horizons.game.contract import EvaluatorSession, NativeFailure, NativeRejected
+from balatro_horizons.game.contract import (
+    RPC_METHODS,
+    EvaluatorSession,
+    NativeFailure,
+    NativeRejected,
+)
 from balatro_horizons.game.session import NativeGame
 from balatro_horizons.game.state.legal import PACK_PHASES
 from balatro_horizons.observations.projection import HandleIssuer, project_public
@@ -118,6 +123,10 @@ def _code(error: BaseException) -> Any:
     if isinstance(error, OSError) and error.errno is not None:
         return errno.errorcode.get(error.errno, UNLISTED)
     return error.args[0] if error.args else None
+
+
+def _context_code(context: BaseException | None) -> str | None:
+    return None if context is None else _listed(_code(context), FAILURE_CODES) or UNLISTED
 
 
 def _native_game(environment: Any, seed: str) -> EvaluatorSession:
@@ -315,6 +324,7 @@ class Audit:
         the record: each field comes from a fixed list."""
         with contextlib.suppress(Exception):
             observation, context = self.obs, error.__context__
+            inner = None if context is None else context.__context__
             native = isinstance(error, (NativeFailure, NativeRejected))
             record = {
                 "schema_version": "1.0",
@@ -330,12 +340,15 @@ class Audit:
                 ),
                 "failure_code": _listed(_code(error), FAILURE_CODES),
                 "upstream_name": _listed(error.name, NAMES) if native else None,
-                # The immediate context only, UNLISTED when it carries no listed code. It
-                # narrows a failure, such as a status check after a lost reply, but never
-                # names its cause.
-                "context_code": None
-                if context is None
-                else _listed(_code(context), FAILURE_CODES) or UNLISTED,
+                # The request whose failure this is, when a bridge's rpc raised it. With
+                # the two contexts below, it tells a lost reply from the status check or
+                # the readiness poll that followed it.
+                "rpc_method": _listed(error.method, RPC_METHODS) if native else None,
+                # The immediate context and that context's own, each UNLISTED when it
+                # carries no listed code. They narrow a failure, such as a status check
+                # after a lost reply, but never name its cause.
+                "context_code": _context_code(context),
+                "inner_context_code": _context_code(inner),
             }
             self.store.private_json(self.eid, FAILURE_RECORD, record)
             (self.store.episode_path(self.eid, private=True) / FAILURE_RECORD).chmod(0o600)

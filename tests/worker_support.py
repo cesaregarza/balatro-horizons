@@ -215,6 +215,23 @@ class FakeMachine:
         return next(c for c in self.commands if c[0] == "systemd-run" and f"--unit={unit}" in c)
 
 
+def harness_leaves(machine, layout, harness=(), game=()):
+    """The harness command also leaves `harness` files under the harness, as the Linux
+    bridge's stop does, and `game` files under the runtime, as the game does. Each is a
+    name and a text, or a name and a function of the run's token that makes the file."""
+    watch = machine.watch
+
+    def leaving(argv, **arguments):
+        token = (layout.game / "token.txt").read_text()
+        for root, files in ((layout.worker / "harness", harness), (layout.game, game)):
+            for name, made in files:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                made(root / name, token) if callable(made) else (root / name).write_text(made)
+        return watch(argv, **arguments)
+
+    machine.watch = leaving
+
+
 def layout_in(directory):
     layout = worker.Layout(worker=directory / "worker", home=directory / "player",
                            display_socket=directory / "X99")

@@ -8,7 +8,9 @@ leave on disk and serves the pinned downloads from memory. It lives in `worker_s
 
 import ast
 import hashlib
+import io
 import json
+import os
 import shlex
 import stat
 import sys
@@ -26,6 +28,7 @@ from worker_support import (
     START,
     Clock,
     FakeMachine,
+    harness_leaves,
     job_arguments,
     layout_in,
     run,
@@ -210,7 +213,7 @@ def test_a_game_killed_for_memory_reports_how_its_unit_ended(machine, layout):
                  "MESSAGE": RAW},
                 {"MESSAGE_ID": UNIT_FAILED, "UNIT_RESULT": "oom-kill", "MESSAGE": RAW})
     assert failed_episode(machine, layout) == (
-        "unit 1: running=no main=killed/9 result=oom-kill journal_oom=yes")
+        "unit 1: running=no main=killed/9 result=oom-kill journal_oom=yes stop=none")
 
 
 def test_a_game_still_running_at_a_failure_reports_its_memory(machine, layout):
@@ -224,7 +227,7 @@ def test_a_game_still_running_at_a_failure_reports_its_memory(machine, layout):
     bridge_game(machine, {"MESSAGE_ID": OOM_KILLED, "MESSAGE": RAW}, running=True)
     assert failed_episode(machine, layout) == (
         "unit 1: running=yes memory.peak=5134123008 memory.current=4831838208 oom=1 "
-        "oom_kill=1 max=2 journal_oom=yes")
+        "oom_kill=1 max=2 journal_oom=yes stop=none")
     # Every read is bounded, and the journal is asked for the parsed fields alone.
     reads = [(command, timeout) for command, timeout in zip(machine.commands, machine.timeouts,
                                                             strict=True)
@@ -271,16 +274,16 @@ def odd_counts_while_running(machine, layout):
 @pytest.mark.parametrize(("breakage", "game_units"), [
     (unreadable_everywhere, "unavailable"),
     (running_check_unread,
-     "unit 1: running=unavailable main=unavailable result=unavailable journal_oom=yes"),
+     "unit 1: running=unavailable main=unavailable result=unavailable journal_oom=yes stop=none"),
     (garbled_journal, "unavailable"),
     (garbled_while_running,
      "unit 1: running=yes memory.peak=unavailable memory.current=unavailable oom=unavailable "
-     "oom_kill=unavailable max=unavailable journal_oom=no"),
+     "oom_kill=unavailable max=unavailable journal_oom=no stop=none"),
     (odd_records_once_stopped,
-     "unit 1: running=no main=unavailable result=unavailable journal_oom=no"),
+     "unit 1: running=no main=unavailable result=unavailable journal_oom=no stop=none"),
     (odd_counts_while_running,
      "unit 1: running=yes memory.peak=unavailable memory.current=unavailable oom=0 "
-     "oom_kill=unavailable max=unavailable journal_oom=no"),
+     "oom_kill=unavailable max=unavailable journal_oom=no stop=none"),
 ], ids=["unreadable", "running-unread", "garbled-journal", "garbled-running", "odd-records",
         "odd-counts"])
 def test_a_value_the_worker_cannot_read_or_parse_is_unavailable(machine, layout, breakage,
@@ -312,7 +315,9 @@ def test_only_a_failure_in_the_episode_or_the_battery_reports_the_bridges_units(
         bridge_game(machine, {"MESSAGE_ID": OOM_KILLED})
         breaks_at(stage, machine, layout)
         _, status, _ = run(machine, layout, kind=kind)
-        reported[status["stage"]] = "game_units" in status["observed"]
+        observed = status["observed"]
+        reported[status["stage"]] = all(
+            name in observed for name in ("game_units", "request_ledger_bytes", "game_log"))
     assert reported == {"display": False, "lock": False, "certificate": False, "episode": True,
                         "battery": True}
 
@@ -334,6 +339,232 @@ def test_a_failure_reports_capped_log_tails_without_the_token(machine, layout):
     assert runner.token not in json.dumps(status)
     assert set(status["evidence"]) == {"display_stderr"}
     WorkerStatus.model_validate(status)
+
+
+SNAPSHOT = f"private/linux-game/{GAME.removeprefix('bh-game-')}.stop.json"
+STOPPED_BY_THE_HARNESS = ({"MESSAGE_ID": PROCESS_EXITED, "EXIT_CODE": "exited",
+                           "EXIT_STATUS": "241"},
+                          {"MESSAGE_ID": UNIT_FAILED, "UNIT_RESULT": "exit-code"})
+
+
+def test_a_failure_reports_how_systemd_saw_each_game_unit_just_before_its_stop(machine,
+                                                                              layout):
+    bridge_game(machine, *STOPPED_BY_THE_HARNESS)
+    harness_leaves(machine, layout, harness=[(SNAPSHOT, json.dumps({
+        "attempt": "1", "at": "1764928800",
+        "LoadState": "loaded", "ActiveState": "active", "SubState": "running",
+        "Result": "success", "ExecMainCode": "0", "ExecMainStatus": "0",
+        "MemoryPeak": "5134123008", "MemoryCurrent": "4831838208",
+        "oom": "0", "oom_kill": "0", "max": "0"}))])
+    assert failed_episode(machine, layout) == (
+        "unit 1: running=no main=exited/241 result=exit-code journal_oom=no "
+        "stop.attempt=1 stop.at=1764928800 "
+        "stop.load=loaded stop.active=active stop.sub=running stop.result=success "
+        "stop.main=none/0 stop.memory.peak=5134123008 stop.memory.current=4831838208 "
+        "stop.oom=0 stop.oom_kill=0 stop.max=0")
+
+
+ALL_UNAVAILABLE = ("stop.load=unavailable stop.active=unavailable stop.sub=unavailable "
+                   "stop.result=unavailable stop.main=unavailable/unavailable "
+                   "stop.memory.peak=unavailable stop.memory.current=unavailable "
+                   "stop.oom=unavailable stop.oom_kill=unavailable stop.max=unavailable")
+
+
+@pytest.mark.parametrize(("text", "reported"), [
+    # A unit that had ended on its own, then off-list values and values the bridge never got.
+    (json.dumps({"attempt": "2", "at": "a while ago",
+                 "LoadState": "not-found", "ActiveState": RAW, "SubState": "dead",
+                 "Result": "Out Of Memory!", "ExecMainCode": "4", "ExecMainStatus": "-1",
+                 "MemoryPeak": "[not set]", "oom": 7}),
+     "stop.attempt=2 stop.at=UNLISTED "
+     "stop.load=not-found stop.active=UNLISTED stop.sub=dead stop.result=UNLISTED "
+     "stop.main=UNLISTED/UNLISTED stop.memory.peak=UNLISTED stop.memory.current=unavailable "
+     "stop.oom=unavailable stop.oom_kill=unavailable stop.max=unavailable"),
+    # The bridge's probe timed out, so it kept only when it took the snapshot.
+    (json.dumps({"attempt": "1", "at": "1764928800"}),
+     f"stop.attempt=1 stop.at=1764928800 {ALL_UNAVAILABLE}"),
+    ("{}", f"stop.attempt=unavailable stop.at=unavailable {ALL_UNAVAILABLE}"),
+    ("not json {", "stop=unavailable"),
+    (json.dumps(["LoadState", "loaded"]), "stop=unavailable"),
+], ids=["closed", "probe-timed-out", "empty", "garbled", "not-an-object"])
+def test_each_snapshot_value_is_closed_and_an_unreadable_snapshot_is_unavailable(
+        machine, layout, text, reported):
+    bridge_game(machine, *STOPPED_BY_THE_HARNESS)
+    harness_leaves(machine, layout, harness=[(SNAPSHOT, text)])
+    assert failed_episode(machine, layout) == (
+        f"unit 1: running=no main=exited/241 result=exit-code journal_oom=no {reported}")
+
+
+LOVELY_LOG = "Mods/lovely/log"
+
+
+@pytest.mark.parametrize(("ledger", "reported"), [
+    (lambda path, token: path.write_text("{}" * 21), "42"),
+    (None, "none"),
+    (lambda path, token: path.symlink_to(path.parent / "token.txt"), "unavailable"),
+], ids=["written", "never-written", "link"])
+def test_a_bridge_failure_reports_the_request_ledgers_size(machine, layout, ledger, reported):
+    harness_leaves(machine, layout, game=[("request-ledger.json", ledger)] if ledger else [])
+    failed_episode(machine, layout)
+    status = json.loads(layout.status.read_text())
+    assert status["observed"]["request_ledger_bytes"] == reported
+
+
+@pytest.mark.parametrize("size", [100, 10_000], ids=["short", "long"])
+def test_a_tail_reads_no_more_than_it_sought_back_over_while_the_file_grows(tmp_path, size):
+    path = tmp_path / "growing.log"
+    path.write_bytes(b"s" * size)
+
+    class Growing(io.FileIO):
+        """A file that grows by a megabyte between its size being read and its read."""
+
+        def seek(self, *arguments):
+            position = super().seek(*arguments)
+            with open(self.name, "ab") as more:
+                more.write(b"g" * 1_000_000)
+            return position
+
+    with Growing(path, "rb") as stream:
+        assert worker.stream_tail(stream) == "s" * min(size, worker.TAIL_CHARS * 2)
+
+
+# Stands in for an error's text: a path and a secret, which no log line or status may hold.
+FAULT_TEXT = "/planted/fault/path planted-fault-text"
+
+
+def broken_journal(monkeypatch, layout, machine):
+    machine.broken = "journalctl"
+
+
+def broken_snapshot_read(monkeypatch, layout, machine):
+    loads = json.loads
+
+    def failing(text, *arguments, **options):
+        if isinstance(text, str) and '"attempt"' in text:
+            raise RuntimeError(FAULT_TEXT)
+        return loads(text, *arguments, **options)
+
+    monkeypatch.setattr(json, "loads", failing)
+
+
+def broken_ledger_read(monkeypatch, layout, machine):
+    lstat = os.lstat
+
+    def failing(path, *arguments, **options):
+        if Path(path).name == "request-ledger.json":
+            raise RuntimeError(FAULT_TEXT)
+        return lstat(path, *arguments, **options)
+
+    monkeypatch.setattr(os, "lstat", failing)
+
+
+def broken_display_tail(monkeypatch, layout, machine):
+    tail = worker.tail
+
+    def failing(path):
+        if path.name == "display.err":
+            raise RuntimeError(FAULT_TEXT)
+        return tail(path)
+
+    monkeypatch.setattr(worker, "tail", failing)
+
+
+def broken_log_folder(monkeypatch, layout, machine):
+    scandir = os.scandir
+
+    def failing(path=".", *arguments):
+        # The game's log folder is the one read through its descriptor.
+        if isinstance(path, int):
+            raise RuntimeError(FAULT_TEXT)
+        return scandir(path, *arguments)
+
+    monkeypatch.setattr(os, "scandir", failing)
+
+
+def without_stop(game_units):
+    return game_units.split(" stop.attempt=")[0] + " stop=unavailable"
+
+
+def leaves_every_diagnostic(machine, layout):
+    """A failed episode whose game unit, snapshot, ledger, display output and game log
+    each give a value."""
+    bridge_game(machine, *STOPPED_BY_THE_HARNESS)
+    harness_leaves(machine, layout, harness=[(SNAPSHOT, json.dumps({
+        "attempt": "1", "at": "1764928800", "LoadState": "loaded", "ActiveState": "active"}))],
+        game=[("request-ledger.json", "{}"),
+              (f"{LOVELY_LOG}/lovely-2026.12.05-10.00.00.log", "INFO - [G] a line\n")])
+    watch = machine.watch
+
+    def with_display_output(argv, **arguments):
+        (layout.evidence / "display.err").write_text("the display's output\n")
+        return watch(argv, **arguments)
+
+    machine.watch = with_display_output
+    machine.episode_exit = 1
+
+
+@pytest.mark.parametrize(("fault", "section", "field", "logged", "faulted"), [
+    (broken_journal, "observed", "game_units", "game_units", lambda clean: "unavailable"),
+    (broken_snapshot_read, "observed", "game_units", "game_units.stop", without_stop),
+    (broken_ledger_read, "observed", "request_ledger_bytes", "request_ledger_bytes",
+     lambda clean: "unavailable"),
+    (broken_display_tail, "evidence", "display_stderr", "evidence.display_stderr",
+     lambda clean: "unavailable"),
+    (broken_log_folder, "observed", "game_log", "game_log", lambda clean: "unavailable"),
+], ids=["game-units", "stop-snapshot", "ledger", "display-tail", "game-log"])
+def test_a_diagnostic_that_raises_reads_unavailable_and_changes_nothing_else(
+        tmp_path, monkeypatch, capsys, fault, section, field, logged, faulted):
+    statuses = {}
+    for name in ("clean", "faulted"):
+        layout = layout_in(tmp_path / name)
+        machine = FakeMachine(layout, Clock())
+        leaves_every_diagnostic(machine, layout)
+        if name == "faulted":
+            fault(monkeypatch, layout, machine)
+        capsys.readouterr()
+        escaped = None
+        try:
+            code, statuses[name], _ = run(machine, layout)
+        except Exception as error:
+            escaped = type(error).__name__
+        assert escaped is None and code == 1
+        monkeypatch.undo()
+    clean, broken = statuses["clean"], statuses["faulted"]
+    output = capsys.readouterr().out
+    assert f" {logged} unavailable\n" in output
+    assert FAULT_TEXT not in output and FAULT_TEXT not in json.dumps(broken)
+    # The archive is packed and the status written either way; the archive's digest holds
+    # the time it was packed, so only its presence is compared.
+    assert clean.pop("evidence_archive") and broken.pop("evidence_archive")
+    assert clean[section][field] != "unavailable"
+    assert broken[section][field] == faulted(clean[section][field])
+    broken[section][field] = clean[section][field]
+    assert broken == clean
+    WorkerStatus.model_validate(clean)
+
+
+def test_the_controller_reads_a_status_with_or_without_the_new_diagnostics():
+    # A status from a worker before this release, then one with the new fields; the worker
+    # always comes from the controller's own package, so no earlier controller reads these.
+    earlier = {"stage": "battery", "state": "failed", "reason": "bh evidence collect exit 1",
+               "observed": {"game_units": "unit 1: running=no main=exited/241 "
+                                          "result=exit-code journal_oom=no"},
+               "evidence": {"stage_log": "a capped tail"}}
+    later = {**earlier,
+             "observed": {"game_units": "unit 1: running=no stop=none",
+                          "request_ledger_bytes": "42",
+                          "game_log": "log=read crash=no error=none where=none"}}
+
+    def reads(status):
+        try:
+            return WorkerStatus.model_validate(status).model_dump(exclude_defaults=True) == status
+        except ValueError:
+            return False
+
+    assert reads(earlier) and reads(later)
+    # Unknown keys are still refused, the game log's text among them.
+    assert not reads({**earlier, "evidence": {"game_log": "a tail"}})
+    assert not reads({**earlier, "observed": {"game_output": "x"}})
 
 
 def test_an_existing_account_is_reused(machine, layout):
@@ -386,7 +617,8 @@ def test_bad_arguments_are_reported_in_the_status_file_not_by_a_bare_exit(machin
     assert machine.commands == [["dpkg-query", "-W", "-f", "${binary:Package}=${Version}\\n"]]
 
 
-@pytest.mark.parametrize("name", ["worker.py", "harness_setup.py", "certify.py", "episode.py"])
+@pytest.mark.parametrize("name", ["worker.py", "diagnostics.py", "harness_setup.py",
+                                  "certify.py", "episode.py"])
 def test_the_worker_and_its_stages_import_only_the_standard_library(name):
     path = Path(worker.__file__).with_name(name)
     assert path.is_file()
@@ -400,11 +632,12 @@ def test_the_worker_and_its_stages_import_only_the_standard_library(name):
     assert imported and imported <= sys.stdlib_module_names
 
 
-STAGE_FILES = ("harness_setup", "episode", "certify")
+# The files the worker loads beside itself: its failure diagnostics and the stages.
+STAGE_FILES = ("diagnostics", "harness_setup", "episode", "certify")
 
 
-@pytest.mark.parametrize(("kind", "missing"), [("play", "harness_setup"), ("play", "episode"),
-                                               ("certify", "certify")])
+@pytest.mark.parametrize(("kind", "missing"), [("play", "diagnostics"), ("play", "harness_setup"),
+                                               ("play", "episode"), ("certify", "certify")])
 def test_a_missing_stages_file_fails_at_packages_before_any_install(machine, layout, tmp_path,
                                                                     monkeypatch, kind,
                                                                     missing):
@@ -452,7 +685,7 @@ def test_the_shipped_pins_are_the_public_pilot_downloads():
 def test_the_controller_starts_the_worker_where_the_worker_expects_to_be():
     layout = worker.Layout()
     assert (install.WORKER_DIR, install.WORKER_FILES) == (
-        str(layout.worker), ("worker.py", "harness_setup.py", "pins.toml"))
+        str(layout.worker), ("worker.py", "diagnostics.py", "harness_setup.py", "pins.toml"))
     assert install.KIND_FILES == {kind: f"{name}.py" for kind, name in worker.KIND_FILES.items()}
     assert str(layout.status) in install.STATUS_COMMAND
     deadline = START + timedelta(hours=2)

@@ -64,7 +64,7 @@ def test_a_bridge_game_reads_as_stopped_only_when_systemctl_reports_it(machine, 
     _, status, _ = run(machine, layout)
     assert (status["stage"], status["reason"]) == ("episode", "bh run exit 1")
     assert status["observed"]["game_units"] == (
-        f"unit 1: running={running} main=unavailable result=unavailable journal_oom=no")
+        f"unit 1: running={running} main=unavailable result=unavailable journal_oom=no stop=none")
 
 
 @pytest.mark.parametrize(("code", "reason"), [

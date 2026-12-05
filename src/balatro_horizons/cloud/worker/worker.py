@@ -74,24 +74,7 @@ BRIDGE_STAGES = ("battery", "episode")
 # The exits of `systemctl is-active` that report a unit stopped: 3 for one that is not
 # active, and 4 for one it does not know, as a stopped transient unit is unloaded.
 STOPPED_EXITS = (3, 4)
-UNIT_READ_SECONDS = 20
-# Only the fields the worker parses: a record's text never leaves the journal.
-JOURNAL_FIELDS = "MESSAGE_ID,EXIT_CODE,EXIT_STATUS,UNIT_RESULT"
-# The Linux bridge runs each game in its own unit, named for its instance. systemd's own
-# records about those units name each one; the games' output does not.
-BRIDGE_UNIT = re.compile(r"bh-game-[0-9a-f]{32}\.service")
-BRIDGE_JOURNAL = ("journalctl", "--unit=bh-game-*.service", "--identifier=systemd",
-                  "--output=json", "--lines=200", "--quiet",
-                  f"--output-fields={JOURNAL_FIELDS},UNIT", "--no-pager")
-UNITS_REPORTED = 32
-# The message IDs systemd gives a unit's records when the unit succeeds, and when the
-# kernel's out-of-memory killer kills one of its processes.
-UNIT_SUCCEEDED = "7ad2d189f7e94e70a38c781354912448"
-OOM_KILLED = "fe6faa94e7774663a0da52717891d8ef"
-UNIT_RESULT = re.compile(r"[a-z-]{1,20}")
-NUMBER = re.compile(r"[0-9]{1,20}")
-# An absolute cgroup path, with no part that is . or ..
-CGROUP_PATH = re.compile(r"(/(?!\.\.?(?:/|$))[A-Za-z0-9_.@-]+)+")
+# A diagnostic that cannot be read.
 UNAVAILABLE = "unavailable"
 
 
@@ -206,7 +189,7 @@ class Worker:
         self.layout = layout
         self.clock = clock
         self.token = secrets.token_hex(32)
-        self.job = self.pins = self.setup = self.kind_stages = None
+        self.job = self.pins = self.setup = self.kind_stages = self.diagnostics = None
         self.status = {"stage": "packages", "state": "running", "reason": None,
                        "started_at": {}, "observed": {}}
 
@@ -219,11 +202,12 @@ class Worker:
 
     def run(self, job, pins):
         """Every stage in order, then the final report; the exit status is 0 only once the
-        episode, or the battery, has finished. The shared stages and the job's own load
-        first, so a missing one costs no install."""
+        episode, or the battery, has finished. The failure diagnostics, the shared stages and
+        the job's own load first, so a missing one costs no install."""
         self.job, self.pins = job, pins
         base = sys.modules[__name__]
         try:
+            self.diagnostics = load_beside("diagnostics").FailureDiagnostics(self, base)
             self.setup = load_beside("harness_setup").HarnessSetup(self, base)
             self.kind_stages = load_beside(KIND_FILES[job.kind]).KindStages(self, base,
                                                                            self.setup)
@@ -281,10 +265,13 @@ class Worker:
 
     def describe_failure(self):
         """The log tails, and for a failure in the battery or the episode, how the Linux
-        bridge's game units stand."""
+        bridge's game units stand, how large the game's request ledger grew and a closed
+        summary of the game's own log. Each is collected on its own and none can raise, so
+        a diagnostic that fails reads unavailable and never changes the failure, the
+        packing or the final status."""
         log("failed: " + self.status["reason"])
         if self.status["stage"] in BRIDGE_STAGES:
-            self.status["observed"]["game_units"] = self.bridge_units()
+            self.status["observed"] |= self.diagnostics.observed()
         self.status["evidence"] = self.evidence()
 
     def write_status(self):
@@ -422,62 +409,17 @@ class Worker:
             found.append(f"{path.parent.name}: {' '.join(builds) or 'no build id'}")
         return "; ".join(found)[:TAIL_CHARS] or "not found"
 
-    def game_unit(self, unit, records):
-        """One line of closed values and numbers: whether a game's unit still runs, then its
-        memory while it runs, or how it ended once it has stopped, and whether its journal
-        records show an out-of-memory kill. A value that cannot be read is unavailable."""
-        try:
-            running = "yes" if self.machine.unit_active(unit) else "no"
-        except StageFailed:
-            running = UNAVAILABLE
-        fields = {"running": running}
-        # A transient unit is unloaded once it stops, so only the journal knows how it ended.
-        fields |= self.unit_memory(unit) if running == "yes" else unit_end(records)
-        fields["journal_oom"] = (
-            "yes" if any(record.get("MESSAGE_ID") == OOM_KILLED for record in records) else "no")
-        return " ".join(f"{name}={value}" for name, value in fields.items())[:200]
-
-    def bridge_units(self):
-        """Each of the Linux bridge's game units the journal names, numbered in launch
-        order. A unit's name holds its instance ID, so the report never shows it."""
-        records = journal_records(self.unit_read(BRIDGE_JOURNAL))
-        if records is None:
-            return UNAVAILABLE
-        units = {}
-        for record in records:
-            name = record.get("UNIT")
-            if isinstance(name, str) and BRIDGE_UNIT.fullmatch(name):
-                units.setdefault(name.removesuffix(".service"), []).append(record)
-        lines = [f"unit {number}: {self.game_unit(unit, found)}" for number, (unit, found)
-                 in enumerate(list(units.items())[:UNITS_REPORTED], 1)]
-        return "; ".join(lines)[:TAIL_CHARS] or "none"
-
-    def unit_read(self, command):
-        """A read-only command's output, or None when it fails or cannot be decoded."""
-        try:
-            completed = self.machine.run(list(command), timeout=UNIT_READ_SECONDS, check=False)
-            return completed.stdout.decode() if completed.returncode == 0 else None
-        except (StageFailed, ValueError):
-            return None
-
-    def unit_memory(self, unit):
-        """The running unit's memory use and events, from the cgroup its ControlGroup names."""
-        command = ("systemctl", "show", "--property=ControlGroup", "--value", f"{unit}.service")
-        path = (self.unit_read(command) or "").strip()
-        cgroup = self.layout.cgroup_root / path.lstrip("/") if CGROUP_PATH.fullmatch(path) else None
-        files = {name: cgroup and read_small(cgroup / name)
-                 for name in ("memory.peak", "memory.current", "memory.events")}
-        events = dict(line.split(" ", 1) for line in (files["memory.events"] or "").split("\n")
-                      if " " in line)
-        return {"memory.peak": number(files["memory.peak"]),
-                "memory.current": number(files["memory.current"]),
-                **{name: number(events.get(name)) for name in ("oom", "oom_kill", "max")}}
-
     def evidence(self):
-        """Capped log tails, with the token taken out."""
+        """Capped log tails, with the token taken out: the worker's and the display's."""
         files = {"stage_log": self.layout.log,
                  "display_stderr": self.layout.evidence / "display.err"}
-        return {name: self.redact(tail(path)) for name, path in files.items() if path.is_file()}
+        tails = {name: guarded(f"evidence.{name}", self.file_tail, path)
+                 for name, path in files.items()}
+        return {name: text for name, text in tails.items() if text is not None}
+
+    def file_tail(self, path):
+        """A file's redacted tail, or None when there is no such file."""
+        return self.redact(tail(path)) if path.is_file() else None
 
     def redact(self, text):
         # The tail is cut after redacting, so a token split at its start cannot survive.
@@ -510,44 +452,6 @@ def regular(path):
         return False
 
 
-def unit_end(records):
-    """How the unit's main process ended and its result, from the latest records giving them."""
-    end = {"main": UNAVAILABLE, "result": UNAVAILABLE}
-    for record in records or ():
-        code, status = record.get("EXIT_CODE"), number(record.get("EXIT_STATUS"))
-        if code in ("exited", "killed", "dumped") and status != UNAVAILABLE:
-            end["main"] = f"{code}/{status}"
-        result = record.get("UNIT_RESULT")
-        if isinstance(result, str) and UNIT_RESULT.fullmatch(result):
-            end["result"] = result
-        elif record.get("MESSAGE_ID") == UNIT_SUCCEEDED:
-            end["result"] = "success"
-    return end
-
-
-def journal_records(output):
-    """The records in journalctl's JSON output; None without output, or if a line is not one."""
-    try:
-        records = [json.loads(line) for line in (output or "").split("\n") if line]
-    except ValueError:
-        return None
-    return records if output is not None and all(isinstance(r, dict) for r in records) else None
-
-
-def read_small(path):
-    """The start of a small file such as a cgroup's, or None if it cannot be read."""
-    try:
-        with path.open("rb") as stream:
-            return stream.read(4096).decode()
-    except (OSError, ValueError):
-        return None
-
-
-def number(text):
-    value = text.strip() if isinstance(text, str) else ""
-    return value if NUMBER.fullmatch(value) else UNAVAILABLE
-
-
 def runner_name(pins):
     runner = next(pin for pin in pins["downloads"] if pin["use"] == "runner")
     return runner["name"].removesuffix(".tar.gz")
@@ -564,8 +468,31 @@ def write_private(path, text):
 
 def tail(path):
     with path.open("rb") as stream:
-        stream.seek(max(path.stat().st_size - TAIL_CHARS * 2, 0))
-        return stream.read().decode(errors="replace")
+        return stream_tail(stream)
+
+
+def stream_tail(stream):
+    return read_tail(stream, TAIL_CHARS * 2)[0].decode(errors="replace")
+
+
+def read_tail(stream, limit):
+    """The last `limit` bytes at most, as the file's size gave them when this began, and
+    whether they start past the file's start. The read never asks for more than it sought
+    back over, so a file that grows meanwhile costs no more."""
+    size = os.fstat(stream.fileno()).st_size
+    start = max(size - limit, 0)
+    stream.seek(start)
+    return stream.read(size - start), start > 0
+
+
+def guarded(field, collect, *arguments, fallback=UNAVAILABLE):
+    """What `collect` gives, or `fallback` when it fails in any way. The log names the field
+    alone: an error's text could hold a path or the game's own output."""
+    try:
+        return collect(*arguments)
+    except Exception:
+        log(f"{field} unavailable")
+        return fallback
 
 
 def log(message):
