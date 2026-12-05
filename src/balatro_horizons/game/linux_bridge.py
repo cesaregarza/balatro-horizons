@@ -98,6 +98,14 @@ UNIT_PROPERTIES = ("LoadState", "ActiveState", "SubState", "Result", "ExecMainCo
                    "ExecMainStatus", "MemoryPeak", "MemoryCurrent")
 MEMORY_EVENTS = ("oom", "oom_kill", "max")
 CGROUP_ROOT = Path("/sys/fs/cgroup")
+# The unit's processes at the probe: how many its cgroup holds, and the names the kernel
+# gives the first PROCESSES_NAMED of them, one per line. The worker counts the names on its
+# list. The cap keeps the snapshot well inside the size both sides read.
+PROCESS_VALUES = ("procs", "comms")
+PROCESSES_NAMED = 64
+PROC_ROOT = Path("/proc")
+PID = re.compile(r"[1-9][0-9]{0,9}")
+COMM_READ_LIMIT = 64
 SNAPSHOT_READ_LIMIT = 4096
 # The snapshot's own budget. systemd answers `systemctl show` from the state it holds in
 # memory, well within a second on a healthy machine, so five seconds leaves room for a
@@ -177,6 +185,7 @@ class LinuxBridge:
         # When a stop snapshot was taken, in whole seconds since the epoch.
         self.wall_clock = time.time
         self.cgroup_root = CGROUP_ROOT
+        self.proc_root = PROC_ROOT
 
     def launch(self) -> dict:
         if self.effective_user() != 0:
@@ -474,8 +483,9 @@ class LinuxBridge:
         return kept if isinstance(kept, dict) else {}
 
     def _unit_values(self, unit: str) -> dict[str, str]:
-        """The unit's properties and its cgroup's memory events, without those a read that
-        failed or timed out could not give."""
+        """The unit's properties, its cgroup's memory events and its processes, without
+        those a read that failed or timed out could not give. Each cgroup read stands
+        alone, so one that fails leaves the other's values in."""
         values: dict[str, str] = {}
         try:
             shown = self._command(["systemctl", "show",
@@ -484,21 +494,48 @@ class LinuxBridge:
             if shown.returncode == 0:
                 values = dict(line.split("=", 1) for line in shown.stdout.decode().splitlines()
                               if "=" in line)
-            values |= self._memory_events(values.pop("ControlGroup", ""))
         except (NativeFailure, OSError, ValueError):
             pass
-        return {name: values[name] for name in (*UNIT_PROPERTIES, *MEMORY_EVENTS)
-                if name in values}
+        group = self._cgroup(values.pop("ControlGroup", ""))
+        for read in (self._memory_events, self._processes):
+            try:
+                values |= read(group) if group else {}
+            except (NativeFailure, OSError, ValueError):
+                pass
+        return {name: values[name] for name in (*UNIT_PROPERTIES, *MEMORY_EVENTS,
+                                                *PROCESS_VALUES) if name in values}
 
-    def _memory_events(self, group: str) -> dict[str, str]:
-        """The cgroup's oom, oom_kill and max counts. The path is systemd's own, but it is
-        still kept inside the cgroup tree, as root reads it."""
+    def _cgroup(self, group: str) -> Path | None:
+        """The unit's cgroup folder. The path is systemd's own, but it is still kept inside
+        the cgroup tree, as root reads it."""
         if not group.startswith("/") or ".." in Path(group).parts:
-            return {}
-        text = read_regular(self.cgroup_root / group.lstrip("/") / "memory.events",
-                            "LINUX_CGROUP_UNREADABLE", SNAPSHOT_READ_LIMIT).decode()
+            return None
+        return self.cgroup_root / group.lstrip("/")
+
+    def _memory_events(self, cgroup: Path) -> dict[str, str]:
+        """The cgroup's oom, oom_kill and max counts."""
+        text = read_regular(cgroup / "memory.events", "LINUX_CGROUP_UNREADABLE",
+                            SNAPSHOT_READ_LIMIT).decode()
         counts = dict(line.split(" ", 1) for line in text.splitlines() if " " in line)
         return {name: counts[name] for name in MEMORY_EVENTS if name in counts}
+
+    def _processes(self, cgroup: Path) -> dict[str, str]:
+        """How many processes the cgroup holds, and the kernel's names for the first
+        PROCESSES_NAMED of them. A process that is gone, or whose name cannot be read, is
+        left out of the names but not the count."""
+        pids = read_regular(cgroup / "cgroup.procs", "LINUX_CGROUP_UNREADABLE",
+                            SNAPSHOT_READ_LIMIT).decode().split()
+        names = []
+        for pid in pids[:PROCESSES_NAMED]:
+            if not PID.fullmatch(pid):
+                continue
+            try:
+                comm = read_regular(self.proc_root / pid / "comm", "LINUX_PROC_UNREADABLE",
+                                    COMM_READ_LIMIT)
+            except (NativeFailure, OSError):
+                continue
+            names.append(comm.decode(errors="replace").strip())
+        return {"procs": str(len(pids)), "comms": "\n".join(names)}
 
     def _recorded(self) -> list[str]:
         if not self.private.is_dir():

@@ -27,9 +27,24 @@ the underlying base identity; their deck-composition bucket is `No suit:No rank`
 
 Actions cover selecting or skipping a blind, play, discard, reorder, buy, sell,
 use, reroll, pack, leave, and cashout. Each request carries the current
-observation ID. The session starts a fresh journal and request ledger, applies
-the action, waits for settlement, and emits the next public observation. A
-terminal state cannot accept another action; a new game gets a new identity.
+observation ID. The session starts a fresh journal, applies the action, waits
+for settlement, and emits the next public observation. A terminal state cannot
+accept another action; a new game gets a new identity.
+
+The game's request ledger lives as long as its process: each launch starts an empty
+one, and new games in that process keep it. It holds every admitted request ID, so a
+repeated ID is answered from its record and never runs twice. A finished request
+keeps its reply as the text it was encoded to when sent, so a replay or a status
+answer gives that reply, not the game's later state; a reply that could not be
+encoded keeps only the status, and its replay answers `ACTION_STATUS_UNKNOWN`. After
+each change the dispatcher writes the ledger to `request-ledger.json` at the
+runtime's top, for reading after a failure; nothing reads it back. The file holds
+each request's status, request and reply size, not the reply. It is written whole
+to a new file, each step checked, then renamed into place. Under Wine a rename
+cannot replace a file, so the old one is first moved to `request-ledger.json.prev`
+and removed once the new one is in place. A write that fails at any step leaves the
+last complete file, logs a `BH.LEDGER` warning that names the step, and changes
+neither the reply nor the request's status.
 
 `GameSession` is the normal contract. `EvaluatorSession` exposes calibration,
 fixtures, replay, and raw inspection only to the evidence/operator boundary.

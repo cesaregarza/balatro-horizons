@@ -99,6 +99,10 @@ class FakeMachine:
         self.journals = {}
         # The ControlGroup property of each unit, by name.
         self.control_groups = {}
+        # Each game unit's own output in the journal, newest first, by unit name, as bytes; a
+        # unit not named has none. A read of a unit in slow_output runs past its timeout.
+        self.game_output = {}
+        self.slow_output = set()
         # The commands that time out, and those that exit non-zero, by name, with no output.
         self.unreadable = set()
         self.exits = {}
@@ -136,6 +140,20 @@ class FakeMachine:
         if check and code:
             raise worker.StageFailed(f"{name} exit {code}")
         return subprocess.CompletedProcess(argv, code, b"" if code else self.output(argv), b"")
+
+    def read_output(self, argv, *, timeout, limit):
+        """A journal read of one game unit's output: cut at `limit`, or None when slow."""
+        self.commands.append(list(argv))
+        self.timeouts.append(timeout)
+        self.stages.append((Path(argv[0]).name, self.stage()))
+        if argv[0] == self.broken:
+            raise RuntimeError("the machine broke")
+        unit = next(a.removeprefix("_SYSTEMD_UNIT=") for a in argv
+                    if a.startswith("_SYSTEMD_UNIT="))
+        if unit in self.slow_output:
+            return None
+        data = self.game_output.get(unit, b"")
+        return (data[:limit], True) if len(data) >= limit else (data, False)
 
     def stage(self):
         return json.loads(self.layout.status.read_text())["stage"]

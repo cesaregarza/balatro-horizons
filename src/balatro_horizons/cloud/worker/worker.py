@@ -18,6 +18,7 @@ import json
 import os
 import re
 import secrets
+import selectors
 import socket
 import stat
 import subprocess
@@ -128,6 +129,31 @@ class Machine:
         if check and completed.returncode != 0:
             raise StageFailed(f"{name} exit {completed.returncode}")
         return completed
+
+    def read_output(self, argv, *, timeout, limit):
+        """A read-only command's output, at most `limit` bytes of it, and whether it was cut
+        there, the command then being stopped; None when it cannot start, exits non-zero, or
+        is still running after `timeout` seconds."""
+        log("run " + os.path.basename(argv[0]))
+        deadline = time.monotonic() + timeout
+        try:
+            process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL)
+        except OSError:
+            return None
+        try:
+            data = read_until(process.stdout, deadline, limit)
+            if data is None or len(data) >= limit:
+                return None if data is None else (data, True)
+            process.wait(timeout=max(deadline - time.monotonic(), 0))
+            return (data, False) if process.returncode == 0 else None
+        except subprocess.TimeoutExpired:
+            return None
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            process.stdout.close()
 
     def watch(self, argv, *, env, cwd, beat, every=BEAT_SECONDS):
         """A long command with exactly `env` and its output dropped, calling `beat` each time
@@ -483,6 +509,23 @@ def read_tail(stream, limit):
     start = max(size - limit, 0)
     stream.seek(start)
     return stream.read(size - start), start > 0
+
+
+def read_until(stream, deadline, limit):
+    """A pipe's bytes until it closes or `limit` bytes have come, or None when the monotonic
+    `deadline` passes first."""
+    data = bytearray()
+    with selectors.DefaultSelector() as selector:
+        selector.register(stream, selectors.EVENT_READ)
+        while len(data) < limit:
+            left = deadline - time.monotonic()
+            if left <= 0 or not selector.select(left):
+                return None
+            chunk = os.read(stream.fileno(), min(64 * 1024, limit - len(data)))
+            if not chunk:
+                break
+            data += chunk
+    return bytes(data)
 
 
 def guarded(field, collect, *arguments, fallback=UNAVAILABLE):

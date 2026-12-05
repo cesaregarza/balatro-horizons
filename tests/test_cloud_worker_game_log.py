@@ -90,8 +90,10 @@ def test_the_game_log_reports_only_closed_values(machine, layout):
                               (NEWEST, planted),
                               (f"{LOVELY_LOG}/notes.log", "never read\n"))
     assert status["observed"].get("game_log") == (
-        "log=read crash=yes error=index where=UNLISTED lines.error=0 lines.warn=1 "
-        "lines.info=5 lines.debug=0 lines.trace=0 lines.other=4")
+        "log=read crash=yes error=index where=UNLISTED lines.fatal=0 lines.error=1 "
+        "lines.warn=1 lines.info=4 lines.debug=0 lines.trace=0 lines.other=4 "
+        "marks.bb_exec=0 marks.encode_failed=0 marks.no_memory=0 marks.ledger_write=0 "
+        "output=none")
     serialized = json.dumps(status)
     assert runner.token not in serialized
     assert [sentinel for sentinel in SENTINELS if sentinel in serialized] == []
@@ -148,8 +150,31 @@ def test_the_lines_are_counted_by_lovelys_level(machine, layout):
     text = ("ERROR - [\u2665] a\nWARN - [\u2665] b\nINFO - [G] c\nDEBUG - [\u2665] d\n"
             "TRACE - [\u2665] e\n"
             "INFO - [G] two\nlines\n")
-    assert summary_of(machine, layout, text).endswith(
-        "lines.error=1 lines.warn=1 lines.info=2 lines.debug=1 lines.trace=1 lines.other=1")
+    assert " lines.fatal=0 lines.error=1 lines.warn=1 lines.info=2 lines.debug=1 " \
+        "lines.trace=1 lines.other=1 " in summary_of(machine, layout, text)
+
+
+SMODS_LINES = (
+    "INFO - [G] 2026-12-05 11:30:00 :: ERROR :: BB.EXEC :: bh_action: planted-error-text\n"
+    "INFO - [G] 2026-12-05 11:30:01 :: DEBUG :: BB.SERVER :: Failed to encode response: "
+    "planted-reason\n"
+    "INFO - [G] 2026-12-05 11:30:02 :: WARN  :: BH.LEDGER :: request ledger write failed: "
+    "write\n"
+    "INFO - [G] 2026-12-05 11:30:03 :: FATAL :: Loader :: planted-fatal\n"
+    "INFO - [G] 2026-12-05 11:30:04 :: INFO  :: Config :: planted-info\n"
+    "INFO - [G] 2026-12-05 11:30:05 :: TRACE :: Loader :: planted-trace\n"
+    "ERROR - [\u2665] not enough memory\n"
+    "INFO - [G] a plain print\n"
+)
+
+
+def test_smods_logger_lines_count_at_their_own_level_with_closed_markers(machine, layout):
+    summary = summary_of(machine, layout, SMODS_LINES)
+    assert " lines.fatal=1 lines.error=2 lines.warn=1 lines.info=2 lines.debug=1 " \
+        "lines.trace=1 lines.other=0 " in summary
+    assert " marks.bb_exec=1 marks.encode_failed=1 marks.no_memory=1 marks.ledger_write=1 " \
+        in summary
+    assert "planted" not in summary
 
 
 @pytest.mark.parametrize(("entries", "summary"), [
@@ -224,12 +249,12 @@ def test_the_game_log_is_never_read_through_a_link(machine, layout, tmp_path, li
             path.symlink_to(outside / path.name)
 
     status, _ = reported(machine, layout, (newest, linking))
-    assert status["observed"].get("game_log") == "log=unavailable"
+    assert status["observed"].get("game_log") == "log=unavailable output=none"
 
 
 def test_a_runtime_without_a_log_reads_none(machine, layout):
     status, _ = reported(machine, layout)
-    assert status["observed"].get("game_log") == "log=none"
+    assert status["observed"].get("game_log") == "log=none output=none"
 
 
 def test_the_projects_own_files_are_the_patches_the_bundle_copies():
