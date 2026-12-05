@@ -4,8 +4,10 @@ the worker has finished or failed.
 
 The archive streams to a file under the ledger's `results/` directory, capped at 1 GiB,
 at 15 minutes and at the time left before the run deadline, and must match the size and
-SHA256 in the worker's final status. The run names how the copy went, and its teardown
-follows either way, so a failed copy never delays it.
+SHA256 in the worker's final status. It is copied only once the file is synced, renamed
+into place and its directory synced; if any of those fails, it is `evidence_unsynced` and
+the file stays where it got to. The run names how the copy went, and its teardown follows
+either way, so a failed copy never delays it.
 """
 
 import hashlib
@@ -13,7 +15,7 @@ import os
 import uuid
 from pathlib import Path
 
-from .durable import ensure_directory, sync_directory
+from .durable import ensure_directory, sync_directory, sync_file
 from .install import WORKER_DIR
 
 EVIDENCE_BYTES = 1 << 30
@@ -35,8 +37,8 @@ def evidence_command():
 
 def copy_evidence(link, record, archive, ledger_root, clock):
     """Stream the run's archive to a file and check it against `archive`, the size and
-    SHA256 the worker reported, keeping it owner-only; "copied", or the name of what went
-    wrong."""
+    SHA256 the worker reported, keeping it owner-only; "copied" once it is durable, or the
+    name of what went wrong."""
     left = (record.deadline - clock()).total_seconds()
     if left <= 0:
         return "no_time_left"
@@ -49,18 +51,32 @@ def copy_evidence(link, record, archive, ledger_root, clock):
         # A full disk, or a results directory that cannot be made, is named like any other
         # failed copy, so the teardown still follows in this tick.
         return "evidence_unwritable"
+    outcome = "evidence_unwritable"
     try:
         reply = link.call(record, evidence_command(), stdout=partial,
                           timeout=min(EVIDENCE_SECONDS, left))
         outcome = checked_copy(reply, partial, archive, record, clock)
         if outcome == "copied":
-            os.replace(partial, path)
-            sync_directory(path.parent)
-        return outcome
+            outcome = made_durable(partial, path)
     except OSError:
-        return "evidence_unwritable"
+        outcome = "evidence_unwritable"
     finally:
-        partial.unlink(missing_ok=True)
+        # An unsynced copy stays where it got to; any other failure leaves nothing.
+        if outcome != "evidence_unsynced":
+            partial.unlink(missing_ok=True)
+    return outcome
+
+
+def made_durable(partial, path):
+    """Sync the checked file, rename it into place, then sync its directory: only then is
+    it "copied". If any of the three fails, it is "evidence_unsynced"."""
+    try:
+        sync_file(partial)
+        os.replace(partial, path)
+        sync_directory(path.parent)
+    except OSError:
+        return "evidence_unsynced"
+    return "copied"
 
 
 def checked_copy(reply, partial, archive, record, clock):

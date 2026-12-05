@@ -11,12 +11,14 @@ import json
 import os
 import stat
 import tarfile
+from types import SimpleNamespace
 
 import pytest
 from cloud_support import (
     EPISODE_ID,
     Cloud,
     FakeClock,
+    described,
     episode_members,
     packed,
     snapshot,
@@ -49,14 +51,15 @@ def mode(path):
     return stat.S_IMODE(path.lstat().st_mode)
 
 
-def imported(tmp_path, archive=ARCHIVE, run_id="r1", archive_sha256=None, clock=None,
-             kept=None):
-    """Import `archive`, copied under `tmp_path`, as the run's store, with the summary a
-    run `kept` if a test gives one; what the import returns."""
+def imported(tmp_path, archive=ARCHIVE, run_id="r1", descriptor=None, clock=None, kept=None):
+    """Import `archive`, copied under `tmp_path`, as the run's store, checked against the
+    `descriptor` its record keeps, by default its own size and SHA256, and with the summary
+    a run `kept` if a test gives one; what the import returns."""
     path = tmp_path / "copied.tar.gz"
     path.write_bytes(archive)
     return stores.import_store(path, tmp_path / "ledger", run_id,
-                               archive_sha256 or sha256(archive), clock or FakeClock(), kept)
+                               descriptor or SimpleNamespace(**described(archive)),
+                               clock or FakeClock(), kept)
 
 
 def stores_in(tmp_path):
@@ -485,9 +488,28 @@ def test_a_store_imported_from_another_archive_is_refused_as_existing_and_left_a
     assert imported(tmp_path) == ("imported", WON)
     before = snapshot(tmp_path / "ledger")
     # The same episode, but the copy this attempt checked was another archive.
-    assert imported(tmp_path, archive_sha256=sha256(b"another archive")) == ("store_exists",
-                                                                            None)
+    other = SimpleNamespace(bytes=len(ARCHIVE), sha256=sha256(b"another archive"))
+    assert imported(tmp_path, descriptor=other) == ("store_exists", None)
     assert snapshot(tmp_path / "ledger") == before
+
+
+def test_an_archive_swapped_on_disk_after_its_check_still_imports_the_bytes_checked(
+        tmp_path, monkeypatch):
+    swapped = packed(episode_members("GAME_LOSS", "VERIFIED_ENGINE_TERMINAL"))
+    write = stores.write_members
+
+    def swapping(*arguments):
+        # Checked, but not yet read for its members: another archive takes its path.
+        replacement = tmp_path / "replacement.tar.gz"
+        replacement.write_bytes(swapped)
+        os.replace(replacement, tmp_path / "copied.tar.gz")
+        return write(*arguments)
+
+    monkeypatch.setattr(stores, "write_members", swapping)
+    assert imported(tmp_path) == ("imported", WON)
+    assert (tmp_path / "copied.tar.gz").read_bytes() == swapped
+    (listed,) = Store(store_of(tmp_path)).list_episodes()
+    assert listed["summary"] == json.loads(MEMBERS[SUMMARY])
 
 
 def test_the_import_first_removes_what_an_earlier_attempt_of_this_run_left_alone(tmp_path):

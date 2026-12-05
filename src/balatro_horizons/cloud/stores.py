@@ -5,6 +5,11 @@ The archive is the worker's pack of one episode: the files of `public_runs/<eid>
 import writes them to `<ledger root>/stores/<run_id>/`, a store `bh review --view-only`
 reads. Each run's store is its own.
 
+Before a fresh import writes anything, it opens the copied archive once and reads it
+through: its size and SHA256 must be the ones the run's record keeps, or it is
+`archive_mismatch`, and a missing or unreadable archive is `archive_unreadable`. It then
+reads the members from that same open file, so what it checked is what it imports.
+
 Every member is checked before it is written: a regular file with a name from that list,
 one episode across the archive, no repeats, at most 8192 members and 4 GiB in all, and
 bytes that end at the member's declared size. The controller writes each file itself,
@@ -35,6 +40,7 @@ hidden directory an earlier attempt of this run left.
 """
 
 import gzip
+import hashlib
 import os
 import re
 import shutil
@@ -79,19 +85,41 @@ def stores_path(ledger_root):
     return Path(ledger_root) / "stores"
 
 
-def import_store(archive_path, ledger_root, run_id, archive_sha256, clock, kept=None):
-    """Import the archive, whose SHA256 the copy checked, as the run's store: ("imported",
-    the episode's summary); ("directory_sync_failed", that summary) when the store is in
-    place but the sync of its rename failed; or the check that failed and None. `kept` is
-    the summary a run kept when its last attempt ended directory_sync_failed."""
-    store_import = StoreImport(ledger_root, run_id, archive_sha256, clock)
+def import_store(archive_path, ledger_root, run_id, archive, clock, kept=None):
+    """Import the copied archive as the run's store, once it matches `archive`, the size
+    and SHA256 the run's record keeps: ("imported", the episode's summary);
+    ("directory_sync_failed", that summary) when the store is in place but the sync of its
+    rename failed; or the check that failed and None. `kept` is the summary a run kept when
+    its last attempt ended directory_sync_failed."""
+    store_import = StoreImport(ledger_root, run_id, archive.sha256, clock)
     try:
         store_import.remove_leftovers()
         if os.path.lexists(store_import.target):
             return store_import.recognized(kept)
-        return store_import.fresh(archive_path)
+        try:
+            source = open(archive_path, "rb")
+        except OSError:
+            raise ImportRefused("archive_unreadable") from None
+        with source:
+            checked_archive(source, archive)
+            return store_import.fresh(source)
     except ImportRefused as refused:
         return str(refused), None
+
+
+def checked_archive(source, archive):
+    """Read the open archive through in chunks and refuse it unless its size and SHA256
+    are `archive`'s; then rewind it, so the import reads the very bytes it checked."""
+    digest, size = hashlib.sha256(), 0
+    try:
+        while chunk := source.read(CHUNK_BYTES):
+            digest.update(chunk)
+            size += len(chunk)
+        source.seek(0)
+    except OSError:
+        raise ImportRefused("archive_unreadable") from None
+    if size != archive.bytes or digest.hexdigest() != archive.sha256:
+        raise ImportRefused("archive_mismatch")
 
 
 class StoreImport:
@@ -121,15 +149,16 @@ class StoreImport:
         except OSError:
             raise ImportRefused("store_unwritable") from None
 
-    def fresh(self, archive_path):
-        """Write and verify the store in a hidden directory, with what it imported, then
-        commit it by renaming it into place. Any failure before the commit removes it."""
+    def fresh(self, source):
+        """Write and verify the store from the open archive in a hidden directory, with what
+        it imported, then commit it by renaming it into place. Any failure before the commit
+        removes it."""
         try:
             hidden = Path(tempfile.mkdtemp(prefix=f".{self.run_id}.", dir=self.stores))
         except OSError:
             raise ImportRefused("store_unwritable") from None
         try:
-            episode = write_members(archive_path, hidden, self.check_time)
+            episode = write_members(source, hidden, self.check_time)
             self.check_time()
             summary = verified(hidden, episode)
             durable_json(hidden / MARKER, {"run_id": self.run_id, "episode_id": episode,
@@ -174,11 +203,12 @@ class StoreImport:
         return "imported", summary
 
 
-def write_members(archive_path, hidden, check_time):
-    """Write each member under `hidden` once its checks hold, and return the episode's ID."""
+def write_members(source, hidden, check_time):
+    """Write each member of the open archive under `hidden` once its checks hold, and return
+    the episode's ID."""
     written, total, episode = set(), 0, None
     try:
-        with tarfile.open(archive_path, "r:gz") as archive:
+        with tarfile.open(fileobj=source, mode="r:gz") as archive:
             for member in archive:
                 check_time()
                 if len(written) == STORE_MEMBERS:

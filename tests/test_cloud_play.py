@@ -1,24 +1,28 @@
 """A running run, read over the SSH channel: the heartbeat and failures for either kind,
-then a play run's copy of its episode, the teardown that follows, and after it the import
-into a store of its own. The fake transport answers every call, so nothing connects.
+and either kind's copy made durable; then a play run's copy of its episode, the teardown
+that follows, and after it the import into a store of its own. The fake transport answers
+every call, so nothing connects.
 
 Each test starts from a run its boot has just moved to running; the boot's own rule is
 tested with the boot. The heartbeat grace is 120 seconds and the run deadline falls two
 hours after the create.
 """
 
+import errno
 import gc
-import hashlib
 import json
 import os
 import shlex
 import shutil
 from datetime import timedelta
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from cloud_support import (
     EPISODE_ARCHIVE,
     EPISODE_ID,
+    described,
     episode_members,
     packed,
     play_only,
@@ -35,7 +39,6 @@ from balatro_horizons.storage.journal import Store
 
 WON = EpisodeSummary(episode_id=EPISODE_ID, outcome="WIN", reason="VERIFIED_ENGINE_TERMINAL")
 UNITS = "unit 1: running=no main=killed/9 result=oom-kill journal_oom=yes"
-SHA256 = hashlib.sha256(EPISODE_ARCHIVE).hexdigest()
 
 
 class Stopped(BaseException):
@@ -299,6 +302,93 @@ def test_a_failed_copy_imports_nothing_and_the_teardown_follows(cloud, serve, fa
     assert not (cloud.root / "stores").exists()
 
 
+def fails_to_make_durable(cloud, monkeypatch, step):
+    """The copy's `step` fails, as a failing disk would: "file", the sync of the checked
+    file; "rename", its rename into place; or "directory", the sync of its directory after
+    the rename. Every other sync and replace goes through."""
+    folder = cloud.root / "results"
+    fsync, replace = os.fsync, os.replace
+    renamed = []
+
+    def failing_fsync(descriptor):
+        path = Path(os.readlink(f"/proc/self/fd/{descriptor}"))
+        if ((step == "file" and path.parent == folder)
+                or (step == "directory" and path == folder and renamed)):
+            raise OSError(errno.EIO, "not synced")
+        fsync(descriptor)
+
+    def failing_replace(source, target):
+        if Path(target) == folder / "r1.tar.gz":
+            if step == "rename":
+                raise OSError(errno.EIO, "not renamed")
+            renamed.append(target)
+        replace(source, target)
+
+    monkeypatch.setattr(os, "fsync", failing_fsync)
+    monkeypatch.setattr(os, "replace", failing_replace)
+
+
+@pytest.mark.parametrize("step", ["file", "rename", "directory"])
+def test_a_copy_not_made_durable_is_unsynced_kept_and_the_teardown_still_follows(
+        cloud, monkeypatch, step):
+    controller = running(cloud)
+    fails_to_make_durable(cloud, monkeypatch, step)
+    receipts = []
+    delete = cloud.provider.delete_droplet
+
+    def delete_droplet(droplet_id):
+        kept = json.loads((cloud.root / "runs" / "r1.json").read_text())
+        receipts.append(kept["results_copy"])
+        return delete(droplet_id)
+
+    cloud.provider.delete_droplet = delete_droplet
+    cloud.transport.statuses = [worker_status("finished", stage_of(cloud), beats=2,
+                                              evidence=cloud.transport.evidence)]
+    controller.tick()
+    controller.supervise()
+    # No receipt said copied, even at the first delete, and the teardown still went through.
+    assert receipts[:1] == ["evidence_unsynced"]
+    record = cloud.assert_torn_down("r1", cloud.finished_reason)
+    assert (record.results_copy, record.store_import, record.certificate) == (
+        "evidence_unsynced", None, None)
+    # The file stays where it got to: in place only if its rename went through.
+    (kept,) = (cloud.root / "results").iterdir()
+    assert kept.read_bytes() == cloud.transport.evidence
+    assert (kept.name == "r1.tar.gz") == (step == "directory")
+    assert not (cloud.root / "stores").exists()
+
+
+def test_a_copy_is_synced_before_its_rename_and_its_directory_after(cloud, monkeypatch):
+    controller = running(cloud)
+    folder = cloud.root / "results"
+    fsync, replace = os.fsync, os.replace
+    steps = []
+
+    def recording_fsync(descriptor):
+        path = Path(os.readlink(f"/proc/self/fd/{descriptor}"))
+        if path == folder:
+            steps.append(("sync directory",))
+        elif path.parent == folder:
+            steps.append(("sync file", path.name, path.read_bytes() == cloud.transport.evidence))
+        fsync(descriptor)
+
+    def recording_replace(source, target):
+        if Path(target).parent == folder:
+            steps.append(("rename", Path(source).name, Path(target).name))
+        replace(source, target)
+
+    monkeypatch.setattr(os, "fsync", recording_fsync)
+    monkeypatch.setattr(os, "replace", recording_replace)
+    cloud.transport.statuses = [worker_status("finished", stage_of(cloud), beats=2,
+                                              evidence=cloud.transport.evidence)]
+    controller.tick()
+    assert cloud.ledger.get("r1").results_copy == "copied"
+    # The checked file is synced whole, then renamed into place, then its directory synced.
+    assert [step[0] for step in steps] == ["sync file", "rename", "sync directory"]
+    (_, synced, whole), (_, renamed, target), _ = steps
+    assert whole and (renamed, target) == (synced, "r1.tar.gz")
+
+
 @play_only
 @pytest.mark.parametrize(("state", "reason", "ended"), [
     ("finished", None, "store_not_imported"),
@@ -311,6 +401,58 @@ def test_an_import_that_fails_is_named_after_the_teardown(cloud, state, reason, 
     assert (record.results_copy, record.store_import, record.episode_summary) == (
         "copied", "bad_member_name", None)
     assert os.listdir(cloud.root / "stores") == []
+
+
+def restamped(archive):
+    """The same gzip tar under another header time: a valid archive of the same size whose
+    bytes differ."""
+    stamp = int.from_bytes(archive[4:8], "little") ^ 1
+    return archive[:4] + stamp.to_bytes(4, "little") + archive[8:]
+
+
+def stays_final(cloud, archive):
+    """With the copied archive back in place, a later pass changes no record and builds no
+    store."""
+    archive.write_bytes(EPISODE_ARCHIVE)
+    before = snapshot(cloud.root / "runs")
+    cloud.restarted(channel=None).recover()
+    assert snapshot(cloud.root / "runs") == before
+    assert os.listdir(cloud.root / "stores") == []
+
+
+# What takes a retained archive's place before its import: another valid archive; one of
+# the same size, which only its SHA256 tells apart; or the archive cut short.
+CHANGED = {"substituted": packed(episode_members("GAME_LOSS", "VERIFIED_ENGINE_TERMINAL")),
+           "same-size": restamped(EPISODE_ARCHIVE),
+           "truncated": EPISODE_ARCHIVE[:len(EPISODE_ARCHIVE) // 2]}
+
+
+@play_only
+@pytest.mark.parametrize("change", CHANGED)
+def test_an_archive_changed_before_a_restarts_import_is_refused_as_a_mismatch_and_stays(
+        cloud, change):
+    finishes(cloud)
+    archive = cloud.root / "results" / "r1.tar.gz"
+    archive.write_bytes(CHANGED[change])
+    cloud.restarted(channel=None).recover()
+    record = cloud.assert_torn_down("r1", "store_not_imported")
+    assert (record.store_import, record.episode_summary) == ("archive_mismatch", None)
+    # No store was built, and the archive stays as it was found.
+    assert os.listdir(cloud.root / "stores") == []
+    assert archive.read_bytes() == CHANGED[change]
+    stays_final(cloud, archive)
+
+
+@play_only
+def test_a_missing_archive_is_unreadable_and_final(cloud):
+    controller = finishes(cloud)
+    archive = cloud.root / "results" / "r1.tar.gz"
+    archive.unlink()
+    controller.supervise()
+    record = cloud.assert_torn_down("r1", "store_not_imported")
+    assert (record.store_import, record.episode_summary) == ("archive_unreadable", None)
+    assert os.listdir(cloud.root / "stores") == []
+    stays_final(cloud, archive)
 
 
 # Each step the import's cap may pass in, after the check before the reindex.
@@ -379,7 +521,7 @@ def test_a_store_from_another_run_or_archive_is_left_as_it_was(cloud, tmp_path, 
     path = tmp_path / "earlier.tar.gz"
     path.write_bytes(archive)
     run_id = "r0" if other == "run" else "r1"
-    assert stores.import_store(path, cloud.root, run_id, hashlib.sha256(archive).hexdigest(),
+    assert stores.import_store(path, cloud.root, run_id, SimpleNamespace(**described(archive)),
                                cloud.clock)[0] == "imported"
     (cloud.root / "stores" / run_id).rename(store(cloud))
     before = snapshot(cloud.root / "stores")
@@ -453,24 +595,26 @@ def test_a_run_kept_by_earlier_code_still_loads_and_shows(cloud, status, fields)
 
 def starts(cloud, monkeypatch):
     """At each import's start: its run's state, whether the run is settled and none of its
-    Droplets is left, every run's state, and the SHA256 it imports under."""
+    Droplets is left, every run's state, and whether it checks the archive against the
+    descriptor the run's record keeps."""
     seen = []
     import_store = controller_module.import_store
 
-    def starting(archive, root, run_id, archive_sha256, *arguments):
+    def starting(archive, root, run_id, descriptor, *arguments):
         record = cloud.ledger.get(run_id)
         seen.append((record.state, record.settled_usd is not None,
                      not record.resource_ids() & set(cloud.provider.inventory),
-                     [run.state for run in cloud.ledger.runs()], archive_sha256))
-        return import_store(archive, root, run_id, archive_sha256, *arguments)
+                     [run.state for run in cloud.ledger.runs()],
+                     descriptor == record.worker_status.evidence_archive))
+        return import_store(archive, root, run_id, descriptor, *arguments)
 
     monkeypatch.setattr(controller_module, "import_store", starting)
     return seen
 
 
 # An import's start as every path must see it: its run torn down, settled and gone, no other
-# run live, and the SHA256 its copy checked.
-STARTED = ("torn_down", True, True, ["torn_down"], SHA256)
+# run live, and the size and SHA256 its copy checked, as its record keeps them.
+STARTED = ("torn_down", True, True, ["torn_down"], True)
 
 
 @play_only
@@ -630,10 +774,10 @@ def test_a_crash_just_after_the_teardown_begins_recovers_then_imports_from_the_r
     with pytest.raises(Stopped):
         finishes(cloud)
     kept = cloud.ledger.get("r1")
-    # The save that began the teardown kept the copy, its SHA256 and the reason.
+    # The save that began the teardown kept the copy, its size and SHA256, and the reason.
     assert (kept.state, kept.teardown_reason, kept.results_copy, kept.store_import) == (
         "tearing_down", "import_pending", "copied", None)
-    assert kept.worker_status.evidence_archive.sha256 == SHA256
+    assert kept.worker_status.evidence_archive.model_dump() == described(EPISODE_ARCHIVE)
     cloud.transport.calls.clear()
     seen = starts(cloud, monkeypatch)
     cloud.restarted(channel=None).recover()
