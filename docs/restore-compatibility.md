@@ -107,6 +107,18 @@ the bridge and this change, and a migration would have no consumer. Cloud runs
 don't change that: each cloud run's episode is imported into a store of its own,
 apart from the production store.
 
+### Fixture failure record: no migration
+
+The fixture failure record changes three evidence collectors:
+`evidence/collect/acceptance.py`, `evidence/collect/invalid.py` and
+`evidence/collect/action_table.py`. No play run executes them, and the native
+fingerprint, `218af12e…`, is unchanged. They are inside the full implementation
+fingerprint, though, so checkpoints recorded at `aeac7ffa…`, the full fingerprint of
+`2cfe9fb`, are refused with `RESTORE_SOURCE_INCOMPATIBLE`. No run has been authorized at
+that source, so no run is known there, and a migration would have no consumer. The first
+certify run was recorded at `b7300390…`, which the entry above already replaced; that
+run's checkpoints were its evaluator fixtures', kept in its evidence archive.
+
 ## Receipt, branch scope and trust
 
 The private receipt binds historical Git commits, original protocol hash, game

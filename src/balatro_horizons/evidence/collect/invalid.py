@@ -59,8 +59,8 @@ def collect(config: Any, *, game_factory=None) -> dict:
         atomic_json(ROOT / "reports/verification/native-invalid.json", result)
         print(json.dumps(result), flush=True)
         return result
-    except Exception:
-        audit.finish("NATIVE_FIXTURE_FAILED")
+    except Exception as error:
+        audit.finish("NATIVE_FIXTURE_FAILED", error)
         raise
 
 

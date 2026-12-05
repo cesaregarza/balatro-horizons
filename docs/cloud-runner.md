@@ -778,6 +778,23 @@ the rest of `private/`. A finished battery whose archive cannot be written fails
 `evidence not packed: <code>`, the code read as for an episode. A failed battery
 keeps its own reason.
 
+An audited fixture case that fails also leaves an owner-only record of why, at
+`data/private_runs/<episode>/failure.json`, and its exception goes on unchanged. The
+record names the case and episode, the last observation's ID and phase, the action type
+or fixture case under way, the stage that failed (`start`, `validate`, `intent`,
+`native_action`, `commit`, `observe`, `fixture_event`, `native_fixture`, `checkpoint`,
+`expected` or `terminal`), the exception's class, code and upstream error name, and the
+code of the exception it was raised while handling. Each value comes from a fixed list,
+reads `UNLISTED` when off it, or is null when there is nothing to record. No message,
+exception text, raw state, path, token or time is kept. The record, the terminal and the
+game's close are each tried on their own, so a failed write never hides the exception,
+and no terminal is promised. A case whose steps all pass but whose terminal fails is
+recorded at the `terminal` stage, and its terminal is never tried again: one the journal
+took before the store's later work failed stays the only one. The context code narrows a
+failure but never names its cause: after a lost reply, a status check answered with an
+HTTP error leaves `RPC_TRANSPORT_UNKNOWN` there, while one refused at the socket leaves
+`ECONNREFUSED`.
+
 The controller copies it as [The archive copy](#the-archive-copy) says. The teardown
 follows in the same tick whatever the outcome: `succeeded` for a finished battery
 whose certificate is stored, `certificate_selection_uncertain` for one whose store

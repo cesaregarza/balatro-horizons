@@ -28,6 +28,9 @@ class _ShopStep:
 
 def run_action_table(audit: Audit, rows: list[ActionRow]) -> None:
     for row in rows:
+        # A row has no action of its own until it builds one, so a failure before then is
+        # never charged to the row before it.
+        audit.stage, audit.action = "validate", None
         before = row.capture(audit)
         audit.take(row.action(audit))
         row.expected(audit, before)
