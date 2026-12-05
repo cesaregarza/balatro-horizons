@@ -92,7 +92,8 @@ def test_the_game_log_reports_only_closed_values(machine, layout):
     assert status["observed"].get("game_log") == (
         "log=read crash=yes error=index where=UNLISTED lines.fatal=0 lines.error=1 "
         "lines.warn=1 lines.info=4 lines.debug=0 lines.trace=0 lines.other=4 "
-        "marks.bb_exec=0 marks.encode_failed=0 marks.no_memory=0 marks.ledger_write=0")
+        "marks.bb_exec=0 marks.encode_failed=0 marks.no_memory=0 marks.ledger_write=0 "
+        "output=none")
     serialized = json.dumps(status)
     assert runner.token not in serialized
     assert [sentinel for sentinel in SENTINELS if sentinel in serialized] == []
@@ -171,8 +172,8 @@ def test_smods_logger_lines_count_at_their_own_level_with_closed_markers(machine
     summary = summary_of(machine, layout, SMODS_LINES)
     assert " lines.fatal=1 lines.error=2 lines.warn=1 lines.info=2 lines.debug=1 " \
         "lines.trace=1 lines.other=0 " in summary
-    assert summary.endswith(
-        "marks.bb_exec=1 marks.encode_failed=1 marks.no_memory=1 marks.ledger_write=1")
+    assert " marks.bb_exec=1 marks.encode_failed=1 marks.no_memory=1 marks.ledger_write=1 " \
+        in summary
     assert "planted" not in summary
 
 
@@ -248,12 +249,12 @@ def test_the_game_log_is_never_read_through_a_link(machine, layout, tmp_path, li
             path.symlink_to(outside / path.name)
 
     status, _ = reported(machine, layout, (newest, linking))
-    assert status["observed"].get("game_log") == "log=unavailable"
+    assert status["observed"].get("game_log") == "log=unavailable output=none"
 
 
 def test_a_runtime_without_a_log_reads_none(machine, layout):
     status, _ = reported(machine, layout)
-    assert status["observed"].get("game_log") == "log=none"
+    assert status["observed"].get("game_log") == "log=none output=none"
 
 
 def test_the_projects_own_files_are_the_patches_the_bundle_copies():

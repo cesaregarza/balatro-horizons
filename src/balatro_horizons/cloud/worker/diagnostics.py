@@ -23,6 +23,29 @@ BRIDGE_JOURNAL = ("journalctl", "--unit=bh-game-*.service", "--identifier=system
                   "--output=json", "--lines=200", "--quiet",
                   f"--output-fields={JOURNAL_FIELDS},UNIT", "--no-pager")
 UNITS_REPORTED = 32
+# The game's own output. The bridge's unit sets no output of its own, so systemd sends the
+# game's standard output and error to the journal, which stamps each record with the unit's
+# name. Matching that field leaves out systemd's own records about the unit. Only the newest
+# unit is read: its counts go with the game log, which is the newest launch's too. The read
+# takes its newest entries first, as text only, so a read cut at its byte cap keeps the
+# latest, and it stops at its entry, byte and time caps.
+GAME_OUTPUT_ENTRIES = 2000
+GAME_OUTPUT_BYTES = 256 * 1024
+GAME_OUTPUT_SECONDS = 5
+# Lines counted in that output, each by a fixed part of its text. A line may hold more than
+# one, as Wine's debugger's `Unhandled exception: page fault` does.
+GAME_OUTPUT_MARKERS = (
+    # LuaJIT's default panic handler, for an error no protected call caught (inferred).
+    ("panic", "PANIC: unprotected error"),
+    # Lua's and LuaJIT's message for a failed allocation (inferred).
+    ("no_memory", "not enough memory"),
+    # Wine's reports of an exception nothing handled: its general form, and those for a page
+    # fault, a stack overflow and an illegal instruction (inferred).
+    ("unhandled_exception", "Unhandled exception"),
+    ("page_fault", "Unhandled page fault"),
+    ("stack_overflow", "Unhandled stack overflow"),
+    ("illegal_instruction", "Unhandled illegal instruction"),
+)
 # The message IDs systemd gives a unit's records when the unit succeeds, and when the
 # kernel's out-of-memory killer kills one of its processes.
 UNIT_SUCCEEDED = "7ad2d189f7e94e70a38c781354912448"
@@ -197,22 +220,50 @@ class FailureDiagnostics:
         # The worker's module: its failure, its tail reader, its guard and its mod
         # directory.
         self.base = base
+        # The newest game unit the journal names, once the units are read: None without
+        # one, and unavailable until they are read or when reading them fails.
+        self.newest_unit = UNAVAILABLE
 
     def observed(self):
         """How the bridge's game units stand and how large the request ledger grew, each
         unavailable alone when collecting it fails."""
         guarded, game = self.base.guarded, self.worker.layout.game
+        # The units are read first: the game log's output counts read the newest of them.
         return {"game_units": guarded("game_units", self.bridge_units),
                 "request_ledger_bytes": guarded("request_ledger_bytes", ledger_bytes, game),
                 "game_log": guarded("game_log", self.game_log)}
 
     def game_log(self):
         """A closed summary of the newest Lovely log's tail, or log= none, too_many or
-        unavailable when there is none to read. No text from the log is kept."""
+        unavailable when there is none to read, then the newest unit's output counts. No
+        text from either is kept."""
         found = newest_log_tail(self.worker.layout.game, self.base)
-        if isinstance(found, str):
-            return f"log={found}"
-        return "log=read " + summary(*found)
+        log = f"log={found}" if isinstance(found, str) else "log=read " + summary(*found)
+        output = self.base.guarded("game_log.output", self.game_output,
+                                   fallback="output=unavailable")
+        return f"{log} {output}"
+
+    def game_output(self):
+        """output=read, or cut when the read stopped at its byte cap, then how many lines of
+        the newest game unit's output in the journal hold each marker; output=none without a
+        unit, and unavailable when the units or the output cannot be read in time."""
+        unit = self.newest_unit
+        if unit is None or unit == UNAVAILABLE:
+            return f"output={unit or 'none'}"
+        command = ["journalctl", f"_SYSTEMD_UNIT={unit}.service", "--output=cat",
+                   f"--lines={GAME_OUTPUT_ENTRIES}", "--reverse", "--quiet", "--no-pager"]
+        read = self.worker.machine.read_output(command, timeout=GAME_OUTPUT_SECONDS,
+                                               limit=GAME_OUTPUT_BYTES)
+        if read is None:
+            return "output=unavailable"
+        data, cut = read
+        lines = data.decode(errors="replace").split("\n")
+        if cut:
+            # The read stopped mid-entry, so its last line is only part of one.
+            lines = lines[:-1]
+        counts = " ".join(f"output.{name}={sum(marker in line for line in lines)}"
+                          for name, marker in GAME_OUTPUT_MARKERS)
+        return f"output={'cut' if cut else 'read'} {counts}"
 
     def game_unit(self, unit, records):
         """One line of closed values and numbers: whether a game's unit still runs, then its
@@ -276,6 +327,7 @@ class FailureDiagnostics:
             name = record.get("UNIT")
             if isinstance(name, str) and BRIDGE_UNIT.fullmatch(name):
                 units.setdefault(name.removesuffix(".service"), []).append(record)
+        self.newest_unit = list(units)[-1] if units else None
         lines = [f"unit {number}: {self.game_unit(unit, found)}" for number, (unit, found)
                  in enumerate(list(units.items())[:UNITS_REPORTED], 1)]
         return "; ".join(lines)[:self.base.TAIL_CHARS] or "none"

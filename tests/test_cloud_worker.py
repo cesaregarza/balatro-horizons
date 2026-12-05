@@ -14,6 +14,7 @@ import os
 import shlex
 import stat
 import sys
+import time
 import tomllib
 from datetime import timedelta
 from pathlib import Path
@@ -232,8 +233,9 @@ def test_a_game_still_running_at_a_failure_reports_its_memory(machine, layout):
     reads = [(command, timeout) for command, timeout in zip(machine.commands, machine.timeouts,
                                                             strict=True)
              if command[0] in ("journalctl", "systemctl")]
-    assert [command[:2] for command, _ in reads] == [["journalctl", "--unit=bh-game-*.service"],
-                                                     ["systemctl", "show"]]
+    assert [command[:2] for command, _ in reads] == [
+        ["journalctl", "--unit=bh-game-*.service"], ["systemctl", "show"],
+        ["journalctl", f"_SYSTEMD_UNIT={GAME}.service"]]
     assert all(timeout <= 30 for _, timeout in reads)
     journal = reads[0][0]
     assert "--output-fields=MESSAGE_ID,EXIT_CODE,EXIT_STATUS,UNIT_RESULT,UNIT" in journal
@@ -516,6 +518,17 @@ def broken_log_folder(monkeypatch, layout, machine):
     monkeypatch.setattr(os, "scandir", failing)
 
 
+def broken_game_output(monkeypatch, layout, machine):
+    def failing(argv, **arguments):
+        raise RuntimeError(FAULT_TEXT)
+
+    machine.read_output = failing
+
+
+def without_output(game_log):
+    return game_log.split(" output=")[0] + " output=unavailable"
+
+
 def without_stop(game_units):
     return game_units.split(" stop.attempt=")[0] + " stop=unavailable"
 
@@ -546,7 +559,8 @@ def leaves_every_diagnostic(machine, layout):
     (broken_display_tail, "evidence", "display_stderr", "evidence.display_stderr",
      lambda clean: "unavailable"),
     (broken_log_folder, "observed", "game_log", "game_log", lambda clean: "unavailable"),
-], ids=["game-units", "stop-snapshot", "ledger", "display-tail", "game-log"])
+    (broken_game_output, "observed", "game_log", "game_log.output", without_output),
+], ids=["game-units", "stop-snapshot", "ledger", "display-tail", "game-log", "game-output"])
 def test_a_diagnostic_that_raises_reads_unavailable_and_changes_nothing_else(
         tmp_path, monkeypatch, capsys, fault, section, field, logged, faulted):
     statuses = {}
@@ -574,6 +588,11 @@ def test_a_diagnostic_that_raises_reads_unavailable_and_changes_nothing_else(
     assert clean[section][field] != "unavailable"
     assert broken[section][field] == faulted(clean[section][field])
     broken[section][field] = clean[section][field]
+    if fault is broken_journal:
+        # Without the units, the game log's output counts have no unit to read.
+        observed = broken["observed"]
+        assert observed["game_log"] == without_output(clean["observed"]["game_log"])
+        observed["game_log"] = clean["observed"]["game_log"]
     assert broken == clean
     WorkerStatus.model_validate(clean)
 
@@ -752,3 +771,96 @@ def test_the_machine_names_a_command_that_times_out_or_cannot_start(tmp_path):
     with pytest.raises(worker.StageFailed, match="could not start"):
         machine.run([str(tmp_path / "missing")])
     assert machine.display_answers(tmp_path / "no-socket") is False
+
+
+OLDER_GAME = "bh-game-" + "2b" * 16
+GAME_OUTPUT = "\n".join([
+    "PANIC: unprotected error in call to Lua API (not enough memory)",
+    "wine: Unhandled page fault on read access to 0x00000000 at address 0x7b001234",
+    "Unhandled exception: page fault on read access to 0x00000000 in 64-bit code",
+    "wine: Unhandled stack overflow at address 0x7b005678",
+    "wine: Unhandled illegal instruction at address 0x7b009abc",
+    "planted-secret-sentinel /planted/abs/path",
+]).encode()
+NO_OUTPUT = ("output.panic=0 output.no_memory=0 output.unhandled_exception=0 "
+             "output.page_fault=0 output.stack_overflow=0 output.illegal_instruction=0")
+
+
+def failed_game_log(machine, layout):
+    machine.episode_exit = 1
+    code, status, _ = run(machine, layout)
+    assert code == 1 and status["reason"] == "bh run exit 1"
+    WorkerStatus.model_validate(status)
+    return status["observed"].get("game_log", "")
+
+
+def output_reads(machine):
+    return [(command, timeout) for command, timeout
+            in zip(machine.commands, machine.timeouts, strict=True)
+            if any(part.startswith("_SYSTEMD_UNIT=") for part in command)]
+
+
+def test_only_the_newest_game_units_output_is_counted_by_closed_markers(machine, layout):
+    machine.journals[f"{OLDER_GAME}.service"] = [
+        {"UNIT": f"{OLDER_GAME}.service", **record} for record in STOPPED_BY_THE_HARNESS]
+    bridge_game(machine, *STOPPED_BY_THE_HARNESS)
+    machine.game_output = {f"{OLDER_GAME}.service": b"PANIC: unprotected error\n" * 5,
+                           f"{GAME}.service": GAME_OUTPUT}
+    game_log = failed_game_log(machine, layout)
+    assert game_log.endswith(
+        " output=read output.panic=1 output.no_memory=1 output.unhandled_exception=1 "
+        "output.page_fault=1 output.stack_overflow=1 output.illegal_instruction=1")
+    assert "planted" not in game_log
+    assert output_reads(machine) == [
+        (["journalctl", f"_SYSTEMD_UNIT={GAME}.service", "--output=cat", "--lines=2000",
+          "--reverse", "--quiet", "--no-pager"], 5)]
+
+
+def test_a_huge_game_output_is_read_only_to_its_cap(machine, layout):
+    bridge_game(machine, *STOPPED_BY_THE_HARNESS)
+    line = b"PANIC: unprotected error\n"
+    machine.game_output = {f"{GAME}.service": line * 40_000}
+    game_log = failed_game_log(machine, layout)
+    # The read stops at 256 KiB, and the partial line it ends in is not counted.
+    assert f" output=cut output.panic={256 * 1024 // len(line)} " in game_log
+
+
+def test_a_slow_game_output_read_reads_unavailable(machine, layout):
+    bridge_game(machine, *STOPPED_BY_THE_HARNESS)
+    machine.slow_output = {f"{GAME}.service"}
+    assert failed_game_log(machine, layout).endswith(" output=unavailable")
+
+
+def test_without_a_game_unit_the_output_reads_none(machine, layout):
+    assert failed_game_log(machine, layout).endswith(" output=none")
+    assert output_reads(machine) == []
+
+
+def test_an_empty_game_output_counts_nothing(machine, layout):
+    bridge_game(machine, *STOPPED_BY_THE_HARNESS)
+    assert failed_game_log(machine, layout).endswith(f" output=read {NO_OUTPUT}")
+
+
+def machine_read(script, *, timeout=5, limit=1024):
+    read = getattr(worker.Machine(), "read_output", None)
+    assert read is not None
+    return read([sys.executable, "-I", "-c", script], timeout=timeout, limit=limit)
+
+
+def test_the_machines_read_stops_a_command_at_its_byte_cap():
+    started = time.monotonic()
+    read = machine_read("import sys\nwhile True: sys.stdout.write('x' * 4096)", limit=10_000)
+    assert read == (b"x" * 10_000, True)
+    assert time.monotonic() - started < 5
+
+
+def test_the_machines_read_gives_up_on_a_slow_command_at_its_timeout():
+    started = time.monotonic()
+    assert machine_read("import time\nprint('early', flush=True)\ntime.sleep(30)",
+                        timeout=0.5) is None
+    assert time.monotonic() - started < 5
+
+
+def test_the_machines_read_gives_a_finished_commands_output_and_refuses_a_failed_one():
+    assert machine_read("print('done')") == (b"done\n", False)
+    assert machine_read("print('partial'); raise SystemExit(3)") is None
