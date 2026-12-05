@@ -512,6 +512,50 @@ def test_an_archive_swapped_on_disk_after_its_check_still_imports_the_bytes_chec
     assert listed["summary"] == json.loads(MEMBERS[SUMMARY])
 
 
+def reads_of_the_archive(monkeypatch, after_each=lambda: None):
+    """Each read of the archive the import opens, as the bytes it asked for and the bytes
+    it got; `after_each` runs after every read."""
+    reads = []
+
+    class Recorded(io.BufferedReader):
+        def read(self, size=-1):
+            data = super().read(size)
+            reads.append((size, len(data)))
+            after_each()
+            return data
+
+    monkeypatch.setattr(stores, "open", lambda *arguments: Recorded(io.FileIO(*arguments)),
+                        raising=False)
+    return reads
+
+
+def test_an_archive_that_grew_is_read_one_byte_past_its_recorded_size_and_refused(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(stores, "CHUNK_BYTES", 128)
+    reads = reads_of_the_archive(monkeypatch)
+    # The recorded bytes, then enough more that reading it through would take four more reads.
+    grown = ARCHIVE + b"\x01" * (4 * 128)
+    assert imported(tmp_path, grown, descriptor=SimpleNamespace(**described(ARCHIVE))) == (
+        "archive_mismatch", None)
+    # One byte past the recorded size in all, each read asking for no more than it got.
+    assert sum(got for _, got in reads) == len(ARCHIVE) + 1
+    assert all(asked == got <= 128 for asked, got in reads)
+    assert stores_in(tmp_path) == []
+    assert (tmp_path / "copied.tar.gz").read_bytes() == grown
+
+
+def test_a_cap_that_passes_during_the_check_ends_it_timed_out_with_no_read_after(
+        tmp_path, monkeypatch):
+    clock = FakeClock()
+    monkeypatch.setattr(stores, "CHUNK_BYTES", 128)
+    reads = reads_of_the_archive(monkeypatch, lambda: clock.advance(stores.IMPORT_SECONDS))
+    assert imported(tmp_path, clock=clock) == ("import_timed_out", None)
+    # The archive takes six reads, but the cap passed after the first and none came after it.
+    assert reads == [(128, 128)] and len(ARCHIVE) > 5 * 128
+    assert stores_in(tmp_path) == []
+    assert (tmp_path / "copied.tar.gz").read_bytes() == ARCHIVE
+
+
 def test_the_import_first_removes_what_an_earlier_attempt_of_this_run_left_alone(tmp_path):
     folder = tmp_path / "ledger" / "stores"
     left = folder / ".r1.abcdefgh"
