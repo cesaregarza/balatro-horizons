@@ -63,6 +63,14 @@ def model_of(ledger_root, record):
             "spend": None if spend is None else spend.model_dump(mode="json")}
 
 
+def by_batch(runs):
+    """The runs with each batch's together, the batches in the order their first run comes."""
+    order = {}
+    for record in runs:
+        order.setdefault(record.batch, len(order))
+    return sorted(runs, key=lambda record: order[record.batch])
+
+
 def status_report(ledger, settings, now):
     # Each kind of record is read once, and every field built from it uses that one read.
     records = ledger.read()
@@ -73,6 +81,8 @@ def status_report(ledger, settings, now):
         "launches": "REFUSED" if refusals else "ALLOWED",
         "refusals": refusals,
         "alerts": active_alerts(records),
+        "workers": {"live": sum(record.live for record in runs),
+                    "max": settings.max_concurrent_workers},
         "inventory": None if inventory is None else {
             "complete": inventory.complete, "checked_at": inventory.at.isoformat()},
         "budget_usd": {
@@ -81,7 +91,7 @@ def status_report(ledger, settings, now):
             "worst_case_per_run": round(settings.worst_case_usd, 6),
         },
         "runs": [{
-            "run_id": record.run_id, "state": record.state,
+            "run_id": record.run_id, "batch_id": record.batch, "state": record.state,
             "created_at": record.created_at.isoformat(), "deadline": record.deadline.isoformat(),
             "teardown_reason": record.teardown_reason, "results_copy": record.results_copy,
             "store_import": record.store_import, "episode": episode_of(record),
@@ -89,7 +99,7 @@ def status_report(ledger, settings, now):
             "cost_usd": round(exposure_usd(record, settings, now), 6),
             "reserved_usd": record.reserved_usd, "settled_usd": record.settled_usd,
         } | ({} if record.model_run is None else {"model": model_of(ledger.root, record)})
-            for record in runs],
+            for record in by_batch(runs)],
     }
 
 
