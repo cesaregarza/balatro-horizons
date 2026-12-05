@@ -861,6 +861,9 @@ def test_the_machines_read_gives_up_on_a_slow_command_at_its_timeout():
     assert time.monotonic() - started < 5
 
 
-def test_the_machines_read_gives_a_finished_commands_output_and_refuses_a_failed_one():
+def test_the_machines_read_gives_a_finished_commands_output_and_refuses_a_failed_one(capsys):
     assert machine_read("print('done')") == (b"done\n", False)
     assert machine_read("print('partial'); raise SystemExit(3)") is None
+    # The log names the program alone, never its arguments, such as a unit's instance.
+    logged = [line.split(" ", 1)[1] for line in capsys.readouterr().out.splitlines()]
+    assert logged == [f"run {Path(sys.executable).name}"] * 2
