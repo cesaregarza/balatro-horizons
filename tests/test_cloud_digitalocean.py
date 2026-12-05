@@ -737,7 +737,9 @@ def test_token_never_reaches_ledger_logs_user_data_or_status(
     config = tmp_path / "cloud.yaml"
     config.write_text(json.dumps(cloud.settings.model_dump()))
     main(["cloud", "status", "--data-dir", str(tmp_path / "data"), "--cloud-config", str(config)])
-    written = "".join(p.read_text() for p in tmp_path.rglob("*") if p.is_file())
+    # The harness archive is binary; the token would show as text in any file.
+    written = "".join(p.read_bytes().decode(errors="replace") for p in tmp_path.rglob("*")
+                      if p.is_file())
     bodies = "".join(r.content.decode() for r in stub.requests)
     assert stub.requests and all(r.headers["authorization"] == f"Bearer {TOKEN}"
                                  for r in stub.requests)

@@ -47,7 +47,7 @@ bytes = 12954
 sha256 = "8d11aa5bf0edaa988a4cbb04a1414a3d2249128913e6130e6a2a8528c9ef31b1"
 use = "package"
 
-# uv, which a certify job installs its harness's Python and locked dependencies with.
+# uv, which both jobs install their harness's Python and locked dependencies with.
 [uv]
 name = "uv-x86_64-unknown-linux-gnu.tar.gz"
 version = "0.8.17"

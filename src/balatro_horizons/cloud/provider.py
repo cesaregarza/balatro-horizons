@@ -132,8 +132,8 @@ class WorkerReport:
     """One read of a running worker. It carries no time: only the controller's clock decides.
 
     It says one of four things: no news, when the read failed or found nothing, and every
-    field is unset; a committed-move count, with a certify job's heartbeat count; finished,
-    with the counts; or a named failure.
+    field is unset; progress, as the worker's heartbeat count, or the committed-move count a
+    worker of the scripted driver reports; finished, with the counts; or a named failure.
     """
 
     actions: int | None = None

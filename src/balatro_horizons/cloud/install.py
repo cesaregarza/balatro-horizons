@@ -1,10 +1,10 @@
 """Install and start the worker on an active Droplet, then read its status file.
 
-The order is fixed: wait for SSH with the pinned host key, push the worker, its driver
-and its pins, push the bundle, then start the worker detached, so no tick waits on the
-install. A certify run also pushes the worker's certify stages, and its harness archive
-after the bundle. Each later tick reads the worker's status file. The boot timeout covers
-all of it, from the create until the worker reports that play, or the battery, has
+The order is fixed: wait for SSH with the pinned host key, push the worker, the stages
+both jobs share, the job's own stages and the pins, push the bundle, the harness archive
+and a play run's certificate, then start the worker detached, so no tick waits on the
+install. Each later tick reads the worker's status file. The boot timeout covers all of
+it, from the create until the worker reports that the episode, or the battery, has
 started. Each step starts only while time is left before the earlier of the boot and run
 deadlines, read from the clock as it starts, and may take no more than that time.
 """
@@ -17,6 +17,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from .certificates import CERTIFICATE, generation_file
 from .durable import durable_json
 from .harness import harness_path
 from .hostkey import known_hosts_path
@@ -27,13 +28,15 @@ from .ssh import RETRIED, Reply, ssh
 WORKER_DIR = "/var/lib/bh-worker"
 STATUS_COMMAND = f"cat {WORKER_DIR}/status.json 2>/dev/null || true"
 WORKER_SOURCE = Path(__file__).parent / "worker"
-WORKER_FILES = ("worker.py", "driver.py", "pins.toml")
-# A certify run's worker also loads these, by their paths, as it loads the driver.
-CERTIFY_FILES = ("certify.py",)
-# Where a certify run's harness archive lands, beside the worker.
+# The worker, the stages both jobs share and the pins; the worker loads each job's own
+# stages from its file, by its path.
+WORKER_FILES = ("worker.py", "harness_setup.py", "pins.toml")
+KIND_FILES = {"play": "episode.py", "certify": "certify.py"}
+# Where the harness archive, and a play run's certificate, land beside the worker.
 HARNESS_NAME = "harness.tar.gz"
-# The worker reports one of these once play, or the battery, has started.
-STARTED = (("play", "running"), ("battery", "running"))
+CERTIFICATE_NAME = "certificate.json"
+# The worker reports one of these once the episode, or the battery, has started.
+STARTED = (("episode", "running"), ("battery", "running"))
 CALL_SECONDS = 60
 # The bundle push may take all the time left, and no more.
 BUNDLE_SECONDS = math.inf
@@ -45,7 +48,7 @@ class Progress:
     """One boot step's result. With neither failure nor playing set, the run waits."""
 
     failure: str | None = None
-    # Play, or the battery, has started, or has already finished.
+    # The episode, or the battery, has started, or has already finished.
     playing: bool = False
     # The worker's report, kept on the run.
     status: WorkerStatus | None = None
@@ -106,7 +109,7 @@ class WorkerLink:
 
 
 class Install:
-    """Boot steps for one provisioning run, from an active Droplet to the start of play."""
+    """Boot steps for one provisioning run, from an active Droplet to the start of its job."""
 
     def __init__(self, ledger, provider, link, settings, clock):
         self.ledger = ledger
@@ -158,19 +161,23 @@ class Install:
         return Progress()
 
     def install_calls(self, record):
-        """The pinned probe, the worker's files, the bundle and a certify run's harness,
-        then the detached start."""
+        """The pinned probe, the worker's files, the bundle, the harness and a play run's
+        certificate, then the detached start."""
         bundle = self.link.access.bundle
-        certify = record.kind == "certify"
         yield "probe", "true", None, CALL_SECONDS
-        for name in WORKER_FILES + (CERTIFY_FILES if certify else ()):
+        for name in (*WORKER_FILES, KIND_FILES[record.kind]):
             source = (WORKER_SOURCE / name).read_bytes()
             yield "push_worker", push_command(name), source, CALL_SECONDS
         yield "push_bundle", push_command(bundle.name), bundle.path, BUNDLE_SECONDS
-        if certify:
-            yield ("push_harness", push_command(HARNESS_NAME),
-                   harness_path(self.ledger.root, record.run_id), BUNDLE_SECONDS)
-        command = start_command(bundle, record.deadline, record.kind, record.harness)
+        yield ("push_harness", push_command(HARNESS_NAME),
+               harness_path(self.ledger.root, record.run_id), BUNDLE_SECONDS)
+        certificate = record.certificate_used
+        if certificate is not None:
+            yield ("push_certificate", push_command(CERTIFICATE_NAME),
+                   generation_file(self.ledger.root, bundle.sha256, certificate.generation,
+                                   CERTIFICATE), CALL_SECONDS)
+        command = start_command(bundle, record.deadline, record.kind, record.harness,
+                                certificate)
         yield "start", command, None, CALL_SECONDS
 
     def check_worker(self, record):
@@ -233,12 +240,14 @@ def push_command(name):
     return f"umask 077 && mkdir -p {WORKER_DIR} && cat > {partial} && mv {partial} {target}"
 
 
-def start_command(bundle, deadline, kind="play", harness=None):
-    """The worker's start, with the job's kind and, for a certify job, the harness
-    archive's descriptor."""
+def start_command(bundle, deadline, kind, harness, certificate=None):
+    """The worker's start, with the job's kind, the harness archive's descriptor and, for a
+    play job, the certificate's."""
     log = f"{WORKER_DIR}/worker.log"
-    described = [] if harness is None else [
-        "--harness-bytes", str(harness.bytes), "--harness-sha256", harness.sha256]
+    described = ["--harness-bytes", str(harness.bytes), "--harness-sha256", harness.sha256]
+    if certificate is not None:
+        described += ["--certificate-bytes", str(certificate.bytes),
+                      "--certificate-sha256", certificate.sha256]
     return shlex.join([
         "systemd-run", "--unit=bh-worker", "--collect", "--property=UMask=0077",
         f"--property=StandardOutput=append:{log}", f"--property=StandardError=append:{log}",

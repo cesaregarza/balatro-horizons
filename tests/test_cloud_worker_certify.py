@@ -34,7 +34,7 @@ from worker_support import (
 from balatro_horizons.cloud import install, results
 from balatro_horizons.cloud.access import Bundle
 from balatro_horizons.cloud.ledger import Harness, WorkerStatus
-from balatro_horizons.cloud.worker import worker
+from balatro_horizons.cloud.worker import harness_setup, worker
 from balatro_horizons.config import load_config
 from balatro_horizons.game.linux_bridge import MACHINE_VARIABLES
 
@@ -97,7 +97,7 @@ def test_the_certify_stages_run_in_order_each_written_before_its_commands(machin
     assert set(status["started_at"]) == set(first)
     # No game unit of the worker's own starts: the battery's games are the bridge's.
     assert [c for c in machine.commands if "--unit=bh-game" in c] == []
-    assert "outcome" not in status and not layout.results.exists()
+    assert "outcome" not in status and machine.watched[0][0][1:] == ["evidence", "collect"]
     WorkerStatus.model_validate(status)
 
 
@@ -112,16 +112,13 @@ def test_uv_is_downloaded_and_checked_with_the_pinned_files_before_any_is_used(m
     assert not [c for c in machine.commands if c[0] == "tar"]
 
 
-def test_uv_is_unpacked_beside_the_worker_and_only_for_a_certify_job(machine, layout,
-                                                                     tmp_path):
-    certified(machine, layout)
+@pytest.mark.parametrize("kind", ["certify", "play"])
+def test_uv_is_unpacked_beside_the_worker_for_either_job(machine, layout, kind):
+    run(machine, layout, kind=kind)
     uv = layout.worker / "uv"
     assert ["tar", "--extract", f"--file={layout.downloads / 'uv.tar.gz'}",
             f"--directory={uv}", "--no-same-owner", "--strip-components=1"] in machine.commands
     assert (uv / "uv").is_file()
-    play = layout_in(tmp_path / "play")
-    run(FakeMachine(play, Clock()), play)
-    assert not (play.downloads / "uv.tar.gz").exists() and not (play.worker / "uv").exists()
 
 
 @pytest.mark.parametrize("data,reason", [(HARNESS + b"!", "harness.tar.gz size mismatch"),
@@ -196,9 +193,8 @@ def test_the_battery_runs_in_order_with_exactly_the_machine_variables(machine, l
                  "BH_LINUX_PROTON_RUNNER": str(layout.runners / "GE-Proton11-14-x86_64"),
                  "BH_LINUX_WINE_PREFIX": str(layout.prefix)}
     assert [env for _, env, _ in machine.watched] == [variables] * 3
-    # They are the bridge's names, with the values the play job gives its game.
-    game = runner.game_environment()
-    assert {source: game[name] for name, source in MACHINE_VARIABLES.items()} == variables
+    # They are the names the bridge reads its machine's values from.
+    assert set(variables) == set(MACHINE_VARIABLES.values())
     assert all(runner.token not in json.dumps(command) for command in machine.commands)
 
 
@@ -278,7 +274,7 @@ def test_a_failed_collection_brings_back_its_reorder_probe_receipt(machine, layo
     machine.battery_exits = {"collect": 1}
     code, status, runner = certified(machine, layout)
     assert (code, status["reason"]) == (1, "bh evidence collect exit 1")
-    assert receipt in runner.certify.evidence_files()
+    assert receipt in runner.kind_stages.evidence_files()
     assert receipt in [member.name for member in archived(layout)]
 
 
@@ -302,7 +298,7 @@ def test_a_failed_battery_brings_back_its_fixture_failure_record(machine, layout
     machine.battery_exits = {"collect": 1}
     code, status, runner = certified(machine, layout)
     assert (code, status["reason"]) == (1, "bh evidence collect exit 1")
-    listed = [name for name in runner.certify.evidence_files() if name.endswith("failure.json")]
+    listed = [name for name in runner.kind_stages.evidence_files() if name.endswith("failure.json")]
     assert len(listed) == 1
     with tarfile.open(layout.worker / "evidence.tar.gz") as archive:
         member = archive.getmember(listed[0])
@@ -368,40 +364,11 @@ def test_a_battery_journal_with_no_units_or_no_answer_says_so(machine, layout, e
     assert status["observed"]["game_units"] == reported
 
 
-def test_a_missing_certify_file_fails_at_packages_before_any_install(machine, layout, tmp_path,
-                                                                     monkeypatch):
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    (elsewhere / "driver.py").write_text(Path(worker.__file__).with_name("driver.py").read_text())
-    monkeypatch.setattr(worker, "__file__", str(elsewhere / "worker.py"))
-    code, status, _ = certified(machine, layout)
-    assert (code, status["state"], status["stage"], status["reason"]) == (
-        1, "failed", "packages", "certify unreadable")
-    assert [c[0] for c in machine.commands] == ["dpkg-query"]
-
-
-@pytest.mark.parametrize("argv", [
-    ["--kind", "certify"],
-    ["--kind", "certify", "--harness-bytes", "1"],
-    ["--kind", "play", "--harness-bytes", "1", "--harness-sha256", "0" * 64],
-    ["--harness-sha256", "0" * 64],
-    ["--kind", "inspect"],
-])
-def test_only_a_certify_job_carries_the_harness_descriptor(machine, layout, argv):
-    common = ["--bundle-name", "bundle.tar", "--bundle-bytes", "1", "--bundle-sha256", "0" * 64,
-              "--deadline", "2026-11-24T14:00:00+00:00"]
-    assert worker.main([*argv, *common], machine=machine, layout=layout) == 1
-    status = json.loads(layout.status.read_text())
-    assert (status["state"], status["stage"], status["reason"]) == (
-        "failed", "packages", "bad arguments")
-
-
 def test_the_controller_starts_a_certify_worker_where_the_worker_expects_its_files():
     layout = worker.Layout()
-    certify = Path(worker.__file__).with_name("certify.py")
-    assert install.CERTIFY_FILES == ("certify.py",) and certify.is_file()
-    assert f'HARNESS_NAME = "{install.HARNESS_NAME}"' in certify.read_text()
-    assert f'EVIDENCE_NAME = "{results.EVIDENCE_NAME}"' in certify.read_text()
+    assert install.KIND_FILES["certify"] == "certify.py"
+    assert (harness_setup.HARNESS_NAME, harness_setup.EVIDENCE_NAME) == (
+        install.HARNESS_NAME, results.EVIDENCE_NAME)
     deadline = START + timedelta(hours=2)
     bundle = Bundle(path=Path("/stand-in") / "bundle.tar", name="bundle.tar",
                     bytes=len(BUNDLE), sha256=hashlib.sha256(BUNDLE).hexdigest())
@@ -412,8 +379,7 @@ def test_the_controller_starts_a_certify_worker_where_the_worker_expects_its_fil
     parsed = worker.parse_job(command[script + 1:])
     assert (parsed.kind, parsed.harness_bytes, parsed.harness_sha256, parsed.deadline) == (
         "certify", len(HARNESS), hashlib.sha256(HARNESS).hexdigest(), deadline)
-    play = worker.parse_job(shlex.split(install.start_command(bundle, deadline))[script + 1:])
-    assert (play.kind, play.harness_bytes, play.harness_sha256) == ("play", None, None)
+    assert (parsed.certificate_bytes, parsed.certificate_sha256) == (None, None)
 
 
 def test_the_shipped_uv_pin_is_the_public_release():

@@ -1,10 +1,11 @@
-"""The harness a certify run takes to its Droplet: this checkout's HEAD, packed by git.
+"""The harness a run takes to its Droplet: this checkout's HEAD, packed by git.
 
 The launch refuses a checkout with any change git reports, so the commit names exactly
-what runs. The archive holds HEAD's whole tree, which has what `uv sync` and the battery
-need. It is kept owner-only under the ledger root, and the run records the commit, the
-archive's size and SHA256, and the native fingerprint of the source files inside it,
-which a certificate made from this harness must carry.
+what runs. The archive holds HEAD's whole tree, which has what `uv sync`, the battery and
+the episode need. It is kept owner-only under the ledger root, and the run records the
+commit, the archive's size and SHA256, and the native fingerprint of the source files
+inside it, which a certificate made from this harness must carry, and which the
+certificate a play run uses must match.
 """
 
 import hashlib

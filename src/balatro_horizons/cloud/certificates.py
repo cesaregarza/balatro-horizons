@@ -20,10 +20,18 @@ If the pointer is replaced but the sync of its directory then fails, the store r
 it may name the previous one again, or be absent if there was none. Both generations are
 complete, so whichever one the pointer names is whole. A reader reads the pointer, then
 only the generation it names.
+
+A play launch is that reader. It reads the certificate selected for the bundle it pushes,
+with its lock and its record, and refuses before anything is recorded unless every check
+the store made still holds, in the store's order, and the certificate would pass the run
+gate on the Droplet for this harness and the episode's deck and stake.
 """
 
+import hashlib
 import json
+import os
 import re
+import stat
 import tarfile
 import tempfile
 from pathlib import Path
@@ -37,6 +45,7 @@ from .durable import (
     ensure_directory,
     sync_directory,
 )
+from .ledger import CertificateUsed
 
 MEMBER_BYTES = 1 << 20
 LOCK = "private/environment.lock.json"
@@ -44,10 +53,24 @@ CERTIFICATE = "private/capability-certificate.json"
 RECORD = re.compile(r"private/capability-record-[0-9a-f]{32}\.json")
 # The pointer naming the selected generation, beside the generations' directory.
 SELECTED = "selected.json"
+# The deck and stake a play run's episode starts with, as configs/smoke.yaml loads them.
+EPISODE_CONFIGURATION = ("RED", "WHITE")
+GENERATION = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+class CertificateRefused(ValueError):
+    """The selected certificate cannot run this launch's episode; the message is the code."""
 
 
 def certified_path(ledger_root, bundle_sha256):
     return Path(ledger_root) / "certified" / bundle_sha256
+
+
+def generation_file(ledger_root, bundle_sha256, generation, member):
+    """A stored generation's copy of `member`, one of the archive members it keeps."""
+    return (certified_path(ledger_root, bundle_sha256) / "generations" / generation
+            / Path(member).name)
 
 
 def store_certificate(archive_path, record, bundle_sha256, ledger_root):
@@ -107,11 +130,17 @@ def read_members(path):
                     raise ValueError("repeated member")
                 found[member.name] = member
         certificate = read_member(archive, found.get(CERTIFICATE))
-        name = f"private/capability-record-{certificate[1].get('certificate_id')}.json"
-        if not RECORD.fullmatch(name):
-            raise ValueError("no certificate ID")
+        name = record_name(certificate[1])
         kept = read_member(archive, found.get(name))
         return read_member(archive, found.get(LOCK)), certificate, (name, kept[0])
+
+
+def record_name(certificate):
+    """The certificate's record, named for its ID as publish names it."""
+    name = f"private/capability-record-{certificate.get('certificate_id')}.json"
+    if not RECORD.fullmatch(name):
+        raise ValueError("no certificate ID")
+    return name
 
 
 def read_member(archive, member):
@@ -120,7 +149,85 @@ def read_member(archive, member):
     data = archive.extractfile(member).read(MEMBER_BYTES + 1)
     if len(data) > MEMBER_BYTES:
         raise ValueError("member unreadable")
+    return data, json_object(data)
+
+
+def json_object(data):
     value = json.loads(data)
     if not isinstance(value, dict):
-        raise ValueError("member unreadable")
-    return data, value
+        raise ValueError("not a JSON object")
+    return value
+
+
+def selected_certificate(ledger_root, bundle_sha256, harness):
+    """The certificate selected for the bundle, read as the pointer, then only the
+    generation it names: checked again as the store checked it, then as the run gate will
+    check it against `harness`. Returns what the run records; refuses with the first check
+    that fails."""
+    directory = ("certified", bundle_sha256)
+    try:
+        pointer = json_object(read_capped(ledger_root, (*directory, SELECTED)))
+    except FileNotFoundError:
+        raise CertificateRefused("CERTIFICATE_NOT_SELECTED") from None
+    except (OSError, ValueError, RecursionError):
+        raise CertificateRefused("CERTIFICATE_UNREADABLE") from None
+    generation = pointer.get("generation")
+    try:
+        if not isinstance(generation, str) or not GENERATION.fullmatch(generation):
+            raise ValueError("no generation named")
+        found = (*directory, "generations", generation)
+        data = read_capped(ledger_root, (*found, Path(CERTIFICATE).name))
+        certificate = json_object(data)
+        record = read_capped(ledger_root, (*found, Path(record_name(certificate)).name))
+        lock = json_object(read_capped(ledger_root, (*found, Path(LOCK).name)))
+        lock_digest = digest(lock)
+    except (OSError, ValueError, RecursionError):
+        raise CertificateRefused("CERTIFICATE_UNREADABLE") from None
+    if record != data:
+        raise CertificateRefused("CERTIFICATE_RECORD_MISMATCH")
+    check_selected(certificate, lock, lock_digest, bundle_sha256, harness)
+    return CertificateUsed(generation=generation, bytes=len(data),
+                           sha256=hashlib.sha256(data).hexdigest())
+
+
+def check_selected(certificate, lock, lock_digest, bundle_sha256, harness):
+    """The store's checks after the record's, in its order, then the harness's and the
+    episode's, which the run gate makes too; each refused by its own code."""
+    if certificate.get("status") != "passed" or certificate.get("platform") != "linux":
+        raise CertificateRefused("CERTIFICATE_NOT_PASSED_ON_LINUX")
+    if (certificate.get("environment_hash") != lock_digest
+            or lock.get("bundle_sha256") != bundle_sha256):
+        raise CertificateRefused("CERTIFICATE_LOCK_MISMATCH")
+    if certificate.get("native_implementation_hash") != harness.native_fingerprint:
+        raise CertificateRefused("CERTIFICATE_HARNESS_MISMATCH")
+    configurations = certificate.get("configurations")
+    profiles = certificate.get("profile_hashes")
+    profile = profiles.get("/".join(EPISODE_CONFIGURATION)) if isinstance(profiles, dict) else None
+    if (not isinstance(configurations, list)
+            or list(EPISODE_CONFIGURATION) not in configurations
+            or not isinstance(profile, str) or not SHA256.fullmatch(profile)):
+        raise CertificateRefused("CERTIFICATE_CONFIGURATION_MISSING")
+
+
+def read_capped(root, names):
+    """A regular file's bytes, reached from `root` one name at a time without following a
+    link. Over the cap, or anything but a regular file, raises ValueError."""
+    descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for name in names[:-1]:
+            following = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = following
+        # A pipe in the file's place cannot block the open.
+        found = os.open(names[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                        dir_fd=descriptor)
+    finally:
+        os.close(descriptor)
+    with os.fdopen(found, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("not a regular file")
+        data = stream.read(MEMBER_BYTES + 1)
+    if len(data) > MEMBER_BYTES:
+        raise ValueError("over the cap")
+    return data

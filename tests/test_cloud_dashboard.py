@@ -14,7 +14,7 @@ from balatro_horizons.config import Config
 
 ROUTE = "/api/cloud/status"
 RUN_FIELDS = {"run_id", "state", "created_at", "deadline", "teardown_reason", "results_copy",
-              "cost_usd", "reserved_usd", "settled_usd"}
+              "store_import", "episode", "cost_usd", "reserved_usd", "settled_usd"}
 
 
 @pytest.fixture

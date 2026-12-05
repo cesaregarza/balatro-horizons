@@ -5,8 +5,10 @@ import hashlib
 import io
 import ipaddress
 import json
+import os
 import re
 import shlex
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -21,15 +23,16 @@ import pytest
 from balatro_horizons.cli.cloud import status_report
 from balatro_horizons.cloud.access import AccessSettings
 from balatro_horizons.cloud.controller import Controller
+from balatro_horizons.cloud.durable import durable_bytes, durable_json
 from balatro_horizons.cloud.fake import FakeChannel, FakeProvider
 from balatro_horizons.cloud.harness import Checkout
-from balatro_horizons.cloud.install import HARNESS_NAME
+from balatro_horizons.cloud.install import CERTIFICATE_NAME, HARNESS_NAME
 from balatro_horizons.cloud.ledger import Ledger
 from balatro_horizons.cloud.reconcile import reconcile
 from balatro_horizons.cloud.results import EVIDENCE_NAME
 from balatro_horizons.cloud.settings import CloudSettings, run_tag
 from balatro_horizons.evidence.provenance import native_implementation_fingerprint
-from balatro_horizons.storage.journal import digest
+from balatro_horizons.storage.journal import Store, digest
 
 FOREIGN_OWNER = "bh-owner:someone-else"
 FINGERPRINT = "00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff"
@@ -79,7 +82,8 @@ HEAD_FILES = {
 }
 HEAD_ARCHIVE = packed(HEAD_FILES)
 NATIVE_FINGERPRINT = native_implementation_fingerprint(HEAD_FILES)
-# A passed battery's lock and certificate, which hold every check the store makes.
+# A passed battery's lock and certificate, which hold every check the store makes and every
+# check a play launch makes for its episode's deck and stake.
 CERTIFICATE_ID = "c3" * 16
 LOCK = {"schema_version": 1, "platform": "linux", "identity": "BalatroHorizons",
         "game_sha256": "1" * 64, "injector_sha256": "2" * 64, "mods_sha256": "3" * 64,
@@ -94,7 +98,9 @@ def evidence_files(certificate=(), lock=(), record=()):
     locked = LOCK | dict(lock)
     issued = {"status": "passed", "platform": "linux", "certificate_id": CERTIFICATE_ID,
               "environment_hash": digest(locked),
-              "native_implementation_hash": NATIVE_FINGERPRINT} | dict(certificate)
+              "native_implementation_hash": NATIVE_FINGERPRINT,
+              "configurations": [["RED", "WHITE"]],
+              "profile_hashes": {"RED/WHITE": "a" * 64}} | dict(certificate)
     return {"private/environment.lock.json": json.dumps(locked, indent=2).encode(),
             "private/capability-certificate.json": json.dumps(issued, indent=2).encode(),
             f"private/capability-record-{issued['certificate_id']}.json":
@@ -103,6 +109,76 @@ def evidence_files(certificate=(), lock=(), record=()):
 
 
 EVIDENCE_ARCHIVE = packed(evidence_files())
+# The generation a certify run stored and selected before a play run's launch reads it.
+GENERATION = "r0.stored00"
+
+
+def certificate_files(certificate=(), lock=(), record=()):
+    """A stored generation's files by name, as the store keeps a passed battery's, changed
+    as `evidence_files` changes them."""
+    return {name.removeprefix("private/"): data for name, data
+            in evidence_files(certificate, lock, record).items() if name.startswith("private/")}
+
+
+def seed_certificate(root, files=None, generation=GENERATION):
+    """Store `files` as a generation for the bundle and select it, as a certify run's store
+    does, with the same durable writes."""
+    folder = Path(root) / "certified" / BUNDLE_SHA256
+    for name, data in (certificate_files() if files is None else files).items():
+        durable_bytes(folder / "generations" / generation / name, data, private=True)
+    durable_json(folder / "selected.json", {"generation": generation}, private=True)
+
+
+# A play run's episode, as its store's own code writes one.
+EPISODE_ID = "e9" * 16
+
+
+def snapshot(root):
+    """Everything under `root` by path: each file's bytes, each link's target and each
+    folder's mode."""
+    found = {}
+    for directory, folders, files in os.walk(root):
+        for name in folders + files:
+            path = Path(directory) / name
+            found[str(path.relative_to(root))] = (
+                ("link", os.readlink(path)) if path.is_symlink()
+                else ("file", path.read_bytes()) if path.is_file()
+                else ("folder", stat.S_IMODE(path.stat().st_mode)))
+    return found
+
+
+def store_members(root, episode=EPISODE_ID):
+    """What the worker packs from a store, by name: the files of the episode's folders but
+    its lock, then its exposure log."""
+    root, members = Path(root), {}
+    for folder in ("public_runs", "private_runs"):
+        for path in sorted((root / folder / episode).iterdir()):
+            if path.name != ".writer.lock":
+                members[f"{folder}/{episode}/{path.name}"] = path.read_bytes()
+    exposure = root / "review" / f"{episode}-exposure.jsonl"
+    if exposure.exists():
+        members[f"review/{episode}-exposure.jsonl"] = exposure.read_bytes()
+    return members
+
+
+def episode_members(outcome="WIN", reason="VERIFIED_ENGINE_TERMINAL", finished=True,
+                    episode=EPISODE_ID):
+    """One episode's files, written through the store's own code: an observation, then a
+    terminal event with `outcome` and `reason` unless the episode never `finished`."""
+    with tempfile.TemporaryDirectory() as directory:
+        store = Store(directory)
+        store.create({"evidence_kind": "SYNTHETIC_TEST"}, {"seed": "stand-in"}, eid=episode)
+        store.append(episode, "observation", {"observation_id": 1})
+        if finished:
+            store.finish(episode, {"episode_id": episode, "outcome": outcome,
+                                   "reason": reason})
+        review = Path(directory) / "review"
+        review.mkdir()
+        (review / f"{episode}-exposure.jsonl").write_text('{"observation_id": 1}\n')
+        return store_members(directory, episode)
+
+
+EPISODE_ARCHIVE = packed(episode_members())
 
 
 class FakeGit:
@@ -159,11 +235,11 @@ def cloud_settings(**overrides):
     return CloudSettings(**values | overrides)
 
 
-def worker_status(state="running", stage="play", reason=None, actions=None, beats=None,
+def worker_status(state="running", stage="episode", reason=None, actions=None, beats=None,
                   evidence=None):
-    """A status file as the worker writes it. The committed-move and heartbeat counts are
-    written only when a test gives them, as is the descriptor of `evidence`, the archive
-    a certify worker packed. A finished game ends in a game over."""
+    """A status file as the worker writes it. The heartbeat count, and the committed-move
+    count only an earlier worker wrote, are written only when a test gives them, as is the
+    descriptor of `evidence`, the archive the worker packed."""
     status = {"stage": stage, "state": state, "reason": reason,
               "started_at": {stage: "2026-11-24T12:04:00+00:00"},
               "observed": {"kernel": "6.8.0-test"}}
@@ -173,14 +249,7 @@ def worker_status(state="running", stage="play", reason=None, actions=None, beat
         status["beats"] = beats
     if evidence is not None:
         status["evidence_archive"] = described(evidence)
-    if state == "finished" and stage == "play":
-        status["outcome"] = "game_over"
     return status
-
-
-# The results file a finished worker leaves, as the copy reads it.
-RESULTS = {"outcome": "game_over", "actions": 5, "ante": 1, "round": 1, "seed": "TESTSEED",
-           "deck": "RED", "stake": "WHITE", "moves": []}
 
 
 class FakeTransport:
@@ -195,10 +264,8 @@ class FakeTransport:
         self.failures = {}
         # Status files the worker reports in turn, as dicts or raw bytes; the last repeats.
         self.statuses = [worker_status()]
-        # What a read of the results file prints.
-        self.results = json.dumps(RESULTS).encode()
-        # What a read of a certify run's evidence archive streams, and the files it went to.
-        self.evidence = EVIDENCE_ARCHIVE
+        # What a read of the run's archive streams, and the files it went to.
+        self.evidence = EPISODE_ARCHIVE
         self.streamed = []
         # On the clock, a call that times out runs to its timeout. Any other call takes its
         # step's seconds here, even past its timeout.
@@ -223,8 +290,6 @@ class FakeTransport:
             return finished(argv, 1, stderr=b"command failed\n")
         if self.failures.get(step) in REFUSED:
             return finished(argv, 255, stderr=REFUSED[self.failures[step]])
-        if step == "results":
-            return finished(argv, 0, stdout=self.results)
         if step == "evidence":
             # Like head -c, it writes no more than the command's cap.
             self.streamed.append(stdout)
@@ -251,6 +316,8 @@ class FakeTransport:
 
 def step_of(command, stdin):
     if isinstance(stdin, Path):
+        if CERTIFICATE_NAME in command:
+            return "push_certificate"
         return "push_harness" if HARNESS_NAME in command else "push_bundle"
     if isinstance(stdin, bytes):
         return "push_worker"
@@ -260,8 +327,6 @@ def step_of(command, stdin):
         return "start"
     if "status.json" in command:
         return "status"
-    if "results.json" in command:
-        return "results"
     if EVIDENCE_NAME in command:
         return "evidence"
     raise AssertionError("unexpected remote command")
@@ -308,8 +373,10 @@ class Cloud:
         self.ledger = Ledger(self.root)
         self.git = FakeGit()
         if self.kind == "certify":
-            # A certify worker reports its battery as a play worker reports play.
+            # A certify worker reports its battery as a play worker reports its episode.
             self.transport.statuses = [worker_status(stage="battery")]
+            self.transport.evidence = EVIDENCE_ARCHIVE
+        self.seeded = False
         # The fake provider stamps creation times and its action log from this clock.
         self.provider.clock = self.clock
         self.transport.clock = self.clock
@@ -332,8 +399,9 @@ class Cloud:
     @property
     def finished_reason(self):
         """How a run is torn down once the fake channel reports its worker finished. That
-        report has no evidence archive, so a certify run has no certificate to store."""
-        return "certificate_not_stored" if self.kind == "certify" else "succeeded"
+        report has no archive, so a certify run has no certificate to store, and a play run
+        no store to import."""
+        return "certificate_not_stored" if self.kind == "certify" else "store_not_imported"
 
     def access_file(self):
         """The access settings as operations writes them."""
@@ -343,6 +411,10 @@ class Cloud:
                            "bytes": len(BUNDLE_BYTES), "sha256": BUNDLE_SHA256}}
 
     def wiring(self):
+        if self.kind == "play" and not self.seeded:
+            # A play launch reads the certificate a certify run stored before it.
+            seed_certificate(self.root)
+            self.seeded = True
         return {"channel": self.channel, "clock": self.clock, "sleep": self.clock.advance,
                 "access": AccessSettings.model_validate(self.access_file()),
                 "transport": self.transport,
@@ -352,17 +424,17 @@ class Cloud:
         return KindController(self.ledger, self.provider, self.settings, kind=self.kind,
                               **self.wiring() | overrides)
 
-    def restarted(self):
+    def restarted(self, **overrides):
         """A fresh controller over a fresh ledger object on the same directory."""
         return KindController(Ledger(self.root), self.provider, self.settings, kind=self.kind,
-                              **self.wiring())
+                              **self.wiring() | overrides)
 
     def install_steps(self):
-        """The install's SSH calls for this kind, the start last. A certify run also pushes
-        its certify stages, and its harness after the bundle."""
-        if self.kind == "certify":
-            return ["probe", *["push_worker"] * 4, "push_bundle", "push_harness", "start"]
-        return ["probe", *["push_worker"] * 3, "push_bundle", "start"]
+        """The install's SSH calls for this kind, the start last: the worker's files, the
+        bundle and the harness, and a play run's certificate after them."""
+        certificate = ["push_certificate"] if self.kind == "play" else []
+        return ["probe", *["push_worker"] * 4, "push_bundle", "push_harness", *certificate,
+                "start"]
 
     def creates(self):
         return [call for call in self.provider.calls if call[0] == "create"]
@@ -383,7 +455,8 @@ class Cloud:
         return [d.id for d in self.provider.inventory.values() if tags <= set(d.tags)]
 
     def launched(self, run_id="r1", controller=None):
-        """Launch one run and tick until its worker reports play and the run is running."""
+        """Launch one run and tick until its worker reports its job started and the run is
+        running."""
         controller = controller or self.controller()
         assert controller.launch(run_id)["outcome"] == "launched"
         for _ in range(5):
