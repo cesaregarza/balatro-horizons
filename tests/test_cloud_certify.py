@@ -31,6 +31,8 @@ from cloud_support import (
     packed,
     worker_status,
 )
+from test_cloud_worker_certify import fails_in_a_case, members
+from worker_support import Clock, FakeMachine, layout_in
 
 from balatro_horizons.cli import cloud as cloud_cli
 from balatro_horizons.cli import main
@@ -454,6 +456,12 @@ def test_a_store_that_cannot_be_written_is_named_and_the_teardown_follows(cloud)
     assert (record.results_copy, record.certificate) == ("copied", "certificate_unwritable")
 
 
+# How the battery ended: the worker's state and reason, and the run's teardown reason.
+ENDS = {"finished": ("finished", None, "certificate_not_stored"),
+        "failed": ("failed", "bh evidence collect exit 1", "worker_failed:battery")}
+
+
+@pytest.mark.parametrize("end", list(ENDS))
 @pytest.mark.parametrize(("serve", "failure", "named"), [
     (lambda evidence: evidence[:-1], None, "evidence_mismatch"),
     (lambda evidence: evidence[:-1] + bytes([evidence[-1] ^ 1]), None, "evidence_mismatch"),
@@ -462,16 +470,17 @@ def test_a_store_that_cannot_be_written_is_named_and_the_teardown_follows(cloud)
     (None, "unreachable", "ssh_unreachable"),
     (None, "timed_out", "ssh_timed_out"),
 ], ids=["short", "altered", "missing", "failed", "unreachable", "timed_out"])
-def test_each_failed_copy_is_named_and_the_teardown_follows(cloud, serve, failure, named):
+def test_each_failed_copy_is_named_and_the_teardown_follows(cloud, serve, failure, named, end):
+    state, reason, ended = ENDS[end]
     controller = running(cloud)
     if serve is not None:
         cloud.transport.evidence = serve(EVIDENCE_ARCHIVE)
     if failure is not None:
         cloud.transport.failures = {"evidence": failure}
-    cloud.transport.statuses = [worker_status("finished", "battery", beats=2,
+    cloud.transport.statuses = [worker_status(state, "battery", reason, beats=2,
                                               evidence=EVIDENCE_ARCHIVE)]
     controller.tick()
-    record = cloud.assert_torn_down("r1", "certificate_not_stored")
+    record = cloud.assert_torn_down("r1", ended)
     assert (record.results_copy, record.certificate) == (named, None)
     assert not (cloud.root / "results").exists() or not list((cloud.root / "results").iterdir())
     assert not (cloud.root / "certified").exists()
@@ -527,6 +536,44 @@ def test_a_failed_battery_brings_its_evidence_home_and_stores_no_certificate(clo
     assert (record.results_copy, record.certificate) == ("copied", None)
     assert (cloud.root / "results" / "r1.tar.gz").read_bytes() == EVIDENCE_ARCHIVE
     assert not (cloud.root / "certified").exists()
+
+
+def test_a_failed_battery_hands_its_failure_record_home_before_the_teardown(
+        cloud, tmp_path, monkeypatch):
+    # The worker's own run packs this archive. Its battery fails in an audited case, and the
+    # case's failure record is in the archive.
+    layout = layout_in(tmp_path / "machine")
+    code, status, _ = fails_in_a_case(FakeMachine(layout, Clock()), layout, monkeypatch)
+    evidence = (layout.worker / "evidence.tar.gz").read_bytes()
+    assert (code, status["state"], status["stage"]) == (1, "failed", "battery")
+    files = members(evidence)
+    (name,) = [name for name in files if name.endswith("/failure.json")]
+    record = json.loads(files[name][1])
+    assert name == f"data/private_runs/{record['episode_id']}/failure.json"
+    assert (record["case"], record["stage"]) == ("invalid_consumables", "native_action")
+    copied, seen = cloud.root / "results" / "r1.tar.gz", []
+    delete = cloud.provider.delete_droplet
+
+    def deleting(droplet_id):
+        seen.append((cloud.ledger.get("r1"), copied.read_bytes() if copied.exists() else b"",
+                     (cloud.root / "certified").exists()))
+        return delete(droplet_id)
+
+    cloud.provider.delete_droplet = deleting
+    controller = running(cloud)
+    cloud.transport.evidence = evidence
+    cloud.transport.statuses = [status]
+    controller.tick()
+    # At the first delete, the archive is home and checked with the record in it, and no
+    # certificate is stored.
+    kept, at_delete, certified = seen[0]
+    archive = kept.worker_status.evidence_archive.model_dump()
+    assert described(at_delete) == archive == described(evidence)
+    assert members(at_delete)[name] == (0o600, files[name][1])
+    assert (kept.results_copy, kept.certificate, certified) == ("copied", None, False)
+    torn_down = cloud.assert_torn_down("r1", "worker_failed:battery")
+    assert (torn_down.results_copy, torn_down.certificate) == ("copied", None)
+    assert copied.read_bytes() == evidence and not (cloud.root / "certified").exists()
 
 
 @pytest.mark.parametrize("stage", ["harness", "lock"])
