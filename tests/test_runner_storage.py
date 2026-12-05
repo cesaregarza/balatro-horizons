@@ -1,3 +1,4 @@
+import gc
 import json
 
 import pytest
@@ -9,6 +10,7 @@ from balatro_horizons.game.session import NativeFailure
 from balatro_horizons.harness.baselines import Baseline, ScriptedPolicy
 from balatro_horizons.harness.loop import Runner
 from balatro_horizons.harness.money import BudgetExhausted, Spending
+from balatro_horizons.storage.journal import Store
 
 
 def test_AT06_every_committed_action_has_explicit_actor(store, episode):
@@ -20,6 +22,18 @@ def test_AT06_every_committed_action_has_explicit_actor(store, episode):
         e["actor"] == "agent" and e["payload"] == intents[e["request_id"]]["payload"]
         for e in commits
     )
+
+
+def test_index_reads_leave_no_sqlite_side_files(store, episode):
+    # With the collector off, a connection left open would keep its -shm and -wal files.
+    gc.disable()
+    try:
+        reopened = Store(store.root)
+        reopened.reindex(episode)
+        assert [e["episode_id"] for e in reopened.list_episodes()] == [episode]
+        assert sorted(p.name for p in store.root.glob("index.sqlite3*")) == ["index.sqlite3"]
+    finally:
+        gc.enable()
 
 
 def test_AT09_unknown_native_application_is_not_retried(store, config):

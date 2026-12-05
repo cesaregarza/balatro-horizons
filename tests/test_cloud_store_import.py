@@ -3,7 +3,6 @@ here, most from an episode the store's own code wrote, and one from a real offli
 the worker's pack packed. Nothing connects.
 """
 
-import gc
 import gzip
 import hashlib
 import io
@@ -472,8 +471,6 @@ def test_a_store_in_place_whose_stores_directory_sync_fails_is_not_yet_imported(
 def test_a_retry_after_a_failed_sync_takes_the_summary_kept_and_never_opens_the_store(
         tmp_path, monkeypatch):
     assert imported(tmp_path) == ("imported", WON)
-    # The store's own connections close only when the cyclic collector runs.
-    gc.collect()
     before = snapshot(tmp_path / "ledger")
     opened = []
     monkeypatch.setattr(stores, "Store", opened.append)

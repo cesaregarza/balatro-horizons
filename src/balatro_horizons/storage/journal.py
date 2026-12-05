@@ -7,7 +7,7 @@ import os
 import re
 import sqlite3
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -59,7 +59,9 @@ class Store:
         self.root.mkdir(parents=True, exist_ok=True)
         (self.root / "private_runs").mkdir(mode=0o700, exist_ok=True)
         self.db = self.root / "index.sqlite3"
-        with sqlite3.connect(self.db) as db:
+        # A connection's own `with` only commits; closing it is what removes the -shm and
+        # -wal side files, which otherwise stay until the cyclic collector runs.
+        with closing(sqlite3.connect(self.db)) as connection, connection as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute(
                 "CREATE TABLE IF NOT EXISTS episodes (id TEXT PRIMARY KEY, manifest TEXT NOT NULL, summary TEXT)"
@@ -171,14 +173,14 @@ class Store:
 
     def reindex(self, eid):
         manifest, summary = self.manifest(eid), self.summary(eid)
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as connection, connection as db:
             db.execute(
                 "INSERT OR REPLACE INTO episodes VALUES (?,?,?)",
                 (eid, canonical_json(manifest), canonical_json(summary) if summary else None),
             )
 
     def list_episodes(self):
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as connection, connection as db:
             rows = db.execute(
                 "SELECT id,manifest,summary FROM episodes ORDER BY rowid DESC"
             ).fetchall()

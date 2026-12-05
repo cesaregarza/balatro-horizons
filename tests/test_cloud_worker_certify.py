@@ -5,7 +5,6 @@ the stages, the harness, the lock, the battery's commands and their environment,
 heartbeat and the evidence archive. The fake machine lives in `worker_support`.
 """
 
-import gc
 import hashlib
 import io
 import json
@@ -289,11 +288,6 @@ def fails_in_a_case(machine, layout, monkeypatch):
         if argv[-1] == "collect":
             game = Game(action=error)
             assert failed_collection(monkeypatch, Path(arguments["cwd"]), game) is error
-            # The collection ran in the test's process, not in its own as on a machine. Its
-            # store leaves sqlite connections open until garbage collection, which deletes
-            # their side files, so collect them now, as the battery's exit would, before the
-            # worker lists the evidence.
-            gc.collect()
         return watch(argv, **arguments)
 
     machine.watch = with_a_failed_case
