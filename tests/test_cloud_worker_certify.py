@@ -357,8 +357,8 @@ def test_a_failed_battery_reports_how_each_game_unit_ended_and_no_instance(machi
     machine.battery_exits = {"certify": 1}
     _, status, runner = certified(machine, layout)
     assert status["observed"]["game_units"] == (
-        "unit 1: running=no main=exited/0 result=success journal_oom=no; "
-        "unit 2: running=no main=killed/9 result=oom-kill journal_oom=yes")
+        "unit 1: running=no main=exited/0 result=success journal_oom=no stop=none; "
+        "unit 2: running=no main=killed/9 result=oom-kill journal_oom=yes stop=none")
     text = json.dumps(status)
     assert first not in text and second not in text and RAW not in text
     (journal,) = [c for c in machine.commands if c[0] == "journalctl"]

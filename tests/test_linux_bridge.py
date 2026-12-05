@@ -106,6 +106,8 @@ class Machine:
         self.commands, self.options = [], []
         self.start_exit, self.active_exit = 0, 3
         self.variables = None
+        # What `systemctl show` prints for a unit, and its exit.
+        self.shown, self.show_exit = b"", 0
 
     def __call__(self, command, **options):
         self.commands.append(command)
@@ -122,6 +124,8 @@ class Machine:
             exit_code = self.start_exit
         elif command[:2] == ["systemctl", "is-active"]:
             exit_code = self.active_exit
+        elif command[:2] == ["systemctl", "show"]:
+            return subprocess.CompletedProcess(command, self.show_exit, self.shown, b"")
         return subprocess.CompletedProcess(command, exit_code, b"", b"")
 
 
@@ -191,6 +195,7 @@ def bridge(tmp_path, server):
     bridge.variables = dict(MACHINE)
     bridge.clock = Clock()
     bridge.sleep = bridge.clock.sleep
+    bridge.cgroup_root = tmp_path / "cgroup"
     return bridge
 
 
@@ -490,7 +495,7 @@ def test_stop_stops_the_unit_and_removes_its_file_once_it_is_no_longer_active(br
     environment_file = bridge.private / f"{bridge.instance_id}.env"
     assert bridge.stop() == {"stopped": True}
     assert bridge.run.commands[1:] == [
-        ["systemctl", "stop", unit], ["systemctl", "is-active", "--quiet", unit],
+        show(unit), ["systemctl", "stop", unit], ["systemctl", "is-active", "--quiet", unit],
     ]
     assert not environment_file.exists() and bridge.instance_id is None
 
@@ -513,11 +518,63 @@ def test_stop_without_a_launch_stops_each_recorded_unit(bridge):
     assert bridge.stop() == {"stopped": True}
     assert bridge.run.commands == [
         command for instance in instances for command in (
+            show(f"bh-game-{instance}"),
             ["systemctl", "stop", f"bh-game-{instance}"],
             ["systemctl", "is-active", "--quiet", f"bh-game-{instance}"],
         )
     ]
-    assert [path.name for path in bridge.private.iterdir()] == ["notes.env"]
+    assert sorted(path.name for path in bridge.private.iterdir()) == [
+        *(f"{instance}.stop.json" for instance in instances), "notes.env"]
+
+
+def show(unit):
+    return ["systemctl", "show", "--property=LoadState,ActiveState,SubState,Result,ExecMainCode,"
+            "ExecMainStatus,MemoryPeak,MemoryCurrent,ControlGroup", f"{unit}.service"]
+
+
+def snapshot(bridge, instance_id):
+    path = bridge.private / f"{instance_id}.stop.json"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    return json.loads(path.read_text())
+
+
+def test_stop_first_keeps_what_systemd_knows_of_the_running_unit(bridge):
+    bridge.launch()
+    instance_id = bridge.instance_id
+    group = f"/system.slice/bh-game-{instance_id}.service"
+    bridge.run.shown = (
+        "LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\n"
+        "ExecMainCode=0\nExecMainStatus=0\nMemoryPeak=5134123008\n"
+        f"MemoryCurrent=4831838208\nControlGroup={group}\nUnasked=kept out\n").encode()
+    cgroup = bridge.cgroup_root / group.lstrip("/")
+    cgroup.mkdir(parents=True)
+    (cgroup / "memory.events").write_text("low 0\nhigh 0\nmax 2\noom 1\noom_kill 1\n")
+    bridge.stop()
+    assert snapshot(bridge, instance_id) == {
+        "LoadState": "loaded", "ActiveState": "active", "SubState": "running",
+        "Result": "success", "ExecMainCode": "0", "ExecMainStatus": "0",
+        "MemoryPeak": "5134123008", "MemoryCurrent": "4831838208",
+        "oom": "1", "oom_kill": "1", "max": "2",
+    }
+
+
+@pytest.mark.parametrize(("show_exit", "group"), [
+    (1, "/system.slice/game.service"),  # systemctl cannot answer
+    (0, ""),  # an unloaded unit has no cgroup
+    (0, "/../../etc"),  # a path out of the cgroup tree is never read
+    (0, "/system.slice/missing.service"),  # the cgroup is already gone
+], ids=["show-fails", "no-cgroup", "outside-tree", "cgroup-gone"])
+def test_a_snapshot_that_cannot_be_read_leaves_its_values_out_and_the_stop_goes_on(
+        bridge, show_exit, group):
+    bridge.launch()
+    instance_id = bridge.instance_id
+    bridge.run.shown = f"LoadState=not-found\nControlGroup={group}\n".encode()
+    bridge.run.show_exit = show_exit
+    (bridge.cgroup_root / "etc").mkdir(parents=True)
+    (bridge.cgroup_root / "etc" / "memory.events").write_text("oom 9\n")
+    assert bridge.stop() == {"stopped": True}
+    assert snapshot(bridge, instance_id) == ({} if show_exit else {"LoadState": "not-found"})
+    assert ["systemctl", "stop", f"bh-game-{instance_id}"] in bridge.run.commands
 
 
 def test_linux_lock_pins_the_executable_injector_and_mods_without_a_bridge_script(bridge):
@@ -606,8 +663,12 @@ def test_the_bridge_shares_the_cloud_workers_user_bundle_and_renderer_settings()
     # The worker installs the bundle and makes the user the bridge runs the game as, and
     # reads the renderer with the game's settings; only the bridge launches the game.
     worker = worker_constants()
-    for name in ("RUN_USER", "STOPPED_EXITS", "MOD_DIRECTORY"):
+    for name in ("RUN_USER", "STOPPED_EXITS", "MOD_DIRECTORY", "STOP_SNAPSHOT",
+                 "UNIT_PROPERTIES", "MEMORY_EVENTS"):
         assert getattr(linux_bridge, name) == worker[name], name
+    # The worker finds the bridge's snapshots where the bridge keeps its unit files.
+    bridge = linux_bridge.LinuxBridge(Environment(platform="linux"))
+    assert bridge.private.relative_to(linux_bridge.ROOT) == Path(worker["BRIDGE_PRIVATE"])
     del worker["RUNTIME_SETTINGS"]["DISPLAY"]
     assert linux_bridge.RUNTIME_SETTINGS == worker["RUNTIME_SETTINGS"]
     assert GAME_EXECUTABLE == worker["GAME_EXECUTABLE"]

@@ -168,7 +168,8 @@ it reads the pins. A stage file that cannot load fails the `packages` stage as
 `<name> unreadable` before anything is installed. Before each stage starts, the
 worker writes the stage to its status file, renamed into place so a reader never
 sees half of it. A failure writes `failed` with the stage, a short reason, and capped
-tails of the worker's log and of the display's stderr. The worker then exits.
+tails of the worker's log and of the display's stderr, and of the game's own log after a
+failure in the episode or the battery. The worker then exits.
 
 Both jobs run these stages, then their own: `certificate`, `model_link` for a model
 run, and `episode` for play (see [The episode](#the-episode)), or `battery` for
@@ -271,9 +272,10 @@ keeps its own reason.
 | `actions`, `outcome` | Only in records kept from the scripted driver: its committed moves, and how its play ended. |
 | `started_at`, `finished_at` | When each stage started, and when the worker ended. |
 | `observed` | What the run observed, listed above. Records kept from the scripted driver also hold the game's version and seed. |
-| `observed.game_units` | After a failure in the `episode` or `battery` stage only. Those stages' games run in the Linux bridge's own units, `bh-game-<instance>`, one per launch. For each such unit the journal names, in the journal's order, it gives `unit <n>: ` and one line of closed values and numbers of at most 200 characters. The line starts `running=yes`, `no` or `unavailable`. `no` means systemctl reported the unit not active or unknown, and a check that fails any other way reads `unavailable`. A running unit adds `memory.peak` and `memory.current`, then the `oom`, `oom_kill` and `max` counts from `memory.events`, read from the unit's cgroup through its `ControlGroup` property. Otherwise it adds `main=<how>/<status>`, where `<how>` is `exited`, `killed` or `dumped`, and the unit's `result`, such as `exit-code`, `signal`, `oom-kill` or `success`, both from the unit's journal records, since a transient unit is unloaded once it stops. At systemd's default log level the journal records how a main process ended only when it did not end cleanly, so after a clean end `main` reads `unavailable` though the journal was read. Last, `journal_oom=yes` or `no` says whether the journal records an out-of-memory kill for the unit, and either value shows the journal was read. A value that cannot be read or parsed is `unavailable`, and no journal or cgroup text is kept. No instance ID is shown. It covers at most 32 units in 2,000 characters, and reads `none` when the journal names no such unit, or `unavailable` when it cannot be read. |
+| `observed.game_units` | After a failure in the `episode` or `battery` stage only. Those stages' games run in the Linux bridge's own units, `bh-game-<instance>`, one per launch. For each such unit the journal names, in the journal's order, it gives `unit <n>: ` and one line of closed values and numbers of at most 400 characters. The line starts `running=yes`, `no` or `unavailable`. `no` means systemctl reported the unit not active or unknown, and a check that fails any other way reads `unavailable`. A running unit adds `memory.peak` and `memory.current`, then the `oom`, `oom_kill` and `max` counts from `memory.events`, read from the unit's cgroup through its `ControlGroup` property. Otherwise it adds `main=<how>/<status>`, where `<how>` is `exited`, `killed` or `dumped`, and the unit's `result`, such as `exit-code`, `signal`, `oom-kill` or `success`, both from the unit's journal records, since a transient unit is unloaded once it stops. At systemd's default log level the journal records how a main process ended only when it did not end cleanly, so after a clean end `main` reads `unavailable` though the journal was read. Then `journal_oom=yes` or `no` says whether the journal records an out-of-memory kill for the unit, and either value shows the journal was read. Last come the unit's values just before the harness stopped it, since the stop unloads the unit and its cgroup: the Linux bridge reads them from systemd and the cgroup and keeps them in a root-only file under the harness, `private/linux-game/<instance>.stop.json`, which the worker reads. They are `stop.load`, `stop.active`, `stop.sub` and `stop.result`, the unit's `LoadState`, `ActiveState`, `SubState` and `Result`, each from systemd's fixed list for a service; `stop.main=<how>/<status>`, where `<how>` is `none` while the main process runs, or `exited`, `killed` or `dumped`; `stop.memory.peak` and `stop.memory.current`; and the `stop.oom`, `stop.oom_kill` and `stop.max` counts. A unit that already ended on its own reads `stop.load=not-found`, as it was unloaded. A value off its list, or a number that is not a whole number of at most 20 digits, reads `UNLISTED`, and one the bridge could not read reads `unavailable`. The line ends `stop=none` instead when the bridge kept no snapshot, and `stop=unavailable` when the snapshot cannot be read. A value that cannot be read or parsed is otherwise `unavailable`, and no journal or cgroup text is kept. No instance ID is shown. It covers at most 32 units in 2,000 characters, and reads `none` when the journal names no such unit, or `unavailable` when it cannot be read. |
+| `observed.request_ledger_bytes` | After a failure in the `episode` or `battery` stage only: the size in bytes of the game's request ledger, `request-ledger.json` at the runtime's top, which the project's dispatcher rewrites whole on each admitted request. It reads `none` when the game never wrote one, and `unavailable` when it cannot be read or is not a regular file; a link is never followed. |
 | `observed.game_unit` | Only in records kept from the scripted driver, after a failure in its `game`, `ready` or `play` stage: the same line for the game's own unit. |
-| `evidence` | On failure only: the capped log tails. |
+| `evidence` | On failure only: the capped log tails, each its last 2,000 characters with the runtime's token taken out. `stage_log` is the worker's log and `display_stderr` the display's. After a failure in the `episode` or `battery` stage, `game_log` is the tail of the game's own log, the newest `lovely-<time>.log` that Lovely writes under the runtime's `Mods/lovely/log/`: the game's printed output, a Lua crash's message and stack among it. The run user owns that folder, so no part of its path is followed as a link, and only a regular file is read. Records kept from the scripted driver may also hold `game_stderr`. |
 | `evidence_archive` | Once the worker ends, if its last stage began: the packed archive's `bytes` and `sha256`. |
 
 ### Progress and the heartbeat
@@ -783,8 +785,10 @@ An audited fixture case that fails also leaves an owner-only record of why, at
 record names the case and episode, the last observation's ID and phase, the action type
 or fixture case under way, the stage that failed (`start`, `validate`, `intent`,
 `native_action`, `commit`, `observe`, `fixture_event`, `native_fixture`, `checkpoint`,
-`expected` or `terminal`), the exception's class, code and upstream error name, and the
-code of the exception it was raised while handling. Each value comes from a fixed list,
+`expected` or `terminal`), the exception's class, code and upstream error name, the RPC
+method of the request that raised it (`rpc_method`, null when no bridge request raised
+it), the code of the exception it was raised while handling (`context_code`), and that
+exception's own context code (`inner_context_code`). Each value comes from a fixed list,
 reads `UNLISTED` when off it, or is null when there is nothing to record. No message,
 exception text, raw state, path, token or time is kept. The record, the terminal and the
 game's close are each tried on their own, so a failed write never hides the exception,
@@ -793,7 +797,11 @@ recorded at the `terminal` stage, and its terminal is never tried again: one the
 took before the store's later work failed stays the only one. The context code narrows a
 failure but never names its cause: after a lost reply, a status check answered with an
 HTTP error leaves `RPC_TRANSPORT_UNKNOWN` there, while one refused at the socket leaves
-`ECONNREFUSED`.
+`ECONNREFUSED`. The method and the inner code tell the requests apart: a status check
+that failed after a lost reply reads `rpc_method=bh_request_status` with the lost reply's
+`RPC_TRANSPORT_UNKNOWN` as its inner code, while a readiness poll that failed after an
+answered action reads `rpc_method=bh_inspect` with no inner code. A record written before
+these fields has none of them.
 
 The controller copies it as [The archive copy](#the-archive-copy) says. The teardown
 follows in the same tick whatever the outcome: `succeeded` for a finished battery

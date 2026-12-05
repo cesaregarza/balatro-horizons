@@ -27,7 +27,8 @@ from balatro_horizons.storage.journal import Store
 
 KEYS = {
     "schema_version", "case", "episode_id", "observation_id", "phase", "action", "stage",
-    "failure_class", "failure_code", "upstream_name", "context_code",
+    "failure_class", "failure_code", "upstream_name", "rpc_method", "context_code",
+    "inner_context_code",
 }
 # Plainly synthetic text, none of which may reach a record.
 MESSAGE = "Zq9 synthetic message"
@@ -191,7 +192,8 @@ def test_each_failed_case_reraises_its_exception_and_records_why(root, collect, 
         "schema_version": "1.0", "case": case, "episode_id": episode, "observation_id": 0,
         "phase": "BLIND_SELECT", "action": action, "stage": stage,
         "failure_class": "NativeFailure", "failure_code": "ACTION_STATUS_UNKNOWN",
-        "upstream_name": None, "context_code": "RPC_TRANSPORT_UNKNOWN",
+        "upstream_name": None, "rpc_method": None, "context_code": "RPC_TRANSPORT_UNKNOWN",
+        "inner_context_code": None,
     }
     assert summary_in(root)["reason"] == reason
     assert game.closed
@@ -212,7 +214,8 @@ def test_a_failed_start_reraises_its_exception_and_records_why(root):
         "schema_version": "1.0", "case": "native_action_coverage", "episode_id": episode,
         "observation_id": None, "phase": None, "action": None, "stage": "start",
         "failure_class": "NativeFailure", "failure_code": "ACTION_STATUS_UNKNOWN",
-        "upstream_name": None, "context_code": "RPC_TRANSPORT_UNKNOWN",
+        "upstream_name": None, "rpc_method": None, "context_code": "RPC_TRANSPORT_UNKNOWN",
+        "inner_context_code": None,
     }
     # A start writes no terminal.
     assert summary_in(root) is None
@@ -231,7 +234,8 @@ def test_a_start_that_fails_once_the_game_exists_closes_it_and_keeps_the_excepti
         "schema_version": "1.0", "case": "native_win_detection", "episode_id": episode,
         "observation_id": None, "phase": None, "action": None, "stage": "observe",
         "failure_class": "NativeFailure", "failure_code": "NATIVE_SETTLING_TIMEOUT",
-        "upstream_name": None, "context_code": None,
+        "upstream_name": None, "rpc_method": None, "context_code": None,
+        "inner_context_code": None,
     }
     assert summary_in(root) is None
 
@@ -270,6 +274,8 @@ def test_no_message_token_or_path_reaches_the_record(root, error, values):
 def test_a_value_off_its_list_is_recorded_as_unlisted(root, monkeypatch, code):
     error = raised_during(NativeFailure("ZQ_SYNTHETIC_CONTEXT"),
                           NativeFailure(code, name="ZQ_SYNTHETIC_NAME"))
+    error.method = "zq_synthetic_method"
+    error.__context__.__context__ = NativeFailure("ZQ_SYNTHETIC_INNER")
     game = Game(fixture=error)
     game.phase = "ZQ_SYNTHETIC_PHASE"
     monkeypatch.setattr(acceptance, "run_shop_table",
@@ -277,7 +283,8 @@ def test_a_value_off_its_list_is_recorded_as_unlisted(root, monkeypatch, code):
     with pytest.raises(NativeFailure):
         acceptance.exercise_shop(Config(), game_factory=starting(game))
     _, record = record_in(root)
-    fields = ("phase", "action", "failure_code", "upstream_name", "context_code")
+    fields = ("phase", "action", "failure_code", "upstream_name", "rpc_method", "context_code",
+              "inner_context_code")
     assert {field: record[field] for field in fields} == dict.fromkeys(fields, "UNLISTED")
     assert set(record) == KEYS
 
@@ -559,8 +566,8 @@ def test_a_failed_collection_leaves_its_failure_record(tmp_path, monkeypatch):
         "schema_version": "1.0", "case": "invalid_consumables", "episode_id": episode,
         "observation_id": 0, "phase": "BLIND_SELECT", "action": "select_blind",
         "stage": "native_action", "failure_class": "NativeFailure",
-        "failure_code": "ACTION_STATUS_UNKNOWN", "upstream_name": None,
-        "context_code": "RPC_TRANSPORT_UNKNOWN",
+        "failure_code": "ACTION_STATUS_UNKNOWN", "upstream_name": None, "rpc_method": None,
+        "context_code": "RPC_TRANSPORT_UNKNOWN", "inner_context_code": None,
     }
 
 
@@ -575,6 +582,14 @@ class Refused:
 
     def close(self):
         pass
+
+
+class Reset(Refused):
+    """A connection the kernel took for the game, then reset unread, as when the game dies
+    with the request still queued."""
+
+    def request(self, *_args, **_keywords):
+        raise ConnectionResetError(errno.ECONNRESET, os.strerror(errno.ECONNRESET))
 
 
 def shop_like_observation_22(game):
@@ -602,26 +617,36 @@ NOT_ALLOWED = {"code": -32003, "message": MESSAGE, "data": {"name": "NOT_ALLOWED
 
 
 @pytest.mark.parametrize(
-    ("case", "failure_class", "code", "name", "context"),
+    ("case", "failure_class", "code", "name", "method", "context", "inner"),
     [
         # The reroll's reply is lost, and the server answers the status check with an error.
+        # The lost reply's own context is a close with no errno, which no list holds.
         ("status_check_refused", "NativeFailure", "RPC_TRANSPORT_UNKNOWN", None,
-         "RPC_TRANSPORT_UNKNOWN"),
-        # The reroll's reply is lost, and the status check answers pending.
-        ("status_check_pending", "NativeFailure", "ACTION_STATUS_UNKNOWN", None,
-         "RPC_TRANSPORT_UNKNOWN"),
+         "bh_request_status", "RPC_TRANSPORT_UNKNOWN", "UNLISTED"),
+        # The reroll's reply is lost, and the status check answers pending. The session
+        # raises that itself, so no request names it.
+        ("status_check_pending", "NativeFailure", "ACTION_STATUS_UNKNOWN", None, None,
+         "RPC_TRANSPORT_UNKNOWN", "UNLISTED"),
         # The game rejects the reroll in its reply.
-        ("rejected_at_once", "NativeRejected", "NATIVE_ACTION_REJECTED", "NOT_ALLOWED", None),
+        ("rejected_at_once", "NativeRejected", "NATIVE_ACTION_REJECTED", "NOT_ALLOWED",
+         "reroll", None, None),
         # The reroll's reply is lost, and nothing listens for the status check. The context
         # is then the socket's refusal: a lost reply reads by how the status check failed,
-        # so the context narrows the cause and never names it.
-        ("game_unit_gone", "NativeFailure", "RPC_TRANSPORT_UNKNOWN", None, "ECONNREFUSED"),
+        # so the context narrows the cause and never names it. The inner context is the
+        # lost reply.
+        ("game_unit_gone", "NativeFailure", "RPC_TRANSPORT_UNKNOWN", None,
+         "bh_request_status", "ECONNREFUSED", "RPC_TRANSPORT_UNKNOWN"),
+        # The reroll is answered, and the readiness poll after it is reset unread: the
+        # request that failed is the poll, with nothing lost before it.
+        ("readiness_poll_reset", "NativeFailure", "RPC_TRANSPORT_UNKNOWN", None,
+         "bh_inspect", "ECONNRESET", None),
     ],
-    ids=["status_check_refused", "status_check_pending", "rejected_at_once", "game_unit_gone"],
+    ids=["status_check_refused", "status_check_pending", "rejected_at_once", "game_unit_gone",
+         "readiness_poll_reset"],
 )
 def test_the_shop_reroll_failure_offline(
     root, monkeypatch, bridge, server,  # noqa: F811 - the bridge's shared fakes
-    case, failure_class, code, name, context,
+    case, failure_class, code, name, method, context, inner,
 ):
     bridge.calibration = True
     bridge.launch()
@@ -631,6 +656,9 @@ def test_the_shop_reroll_failure_offline(
 
     def reply(request):
         method = request["method"]
+        if method == "reroll" and case == "readiness_poll_reset":
+            bridge.connect = Reset
+            return server.answer(request)
         if method == "reroll" and case == "rejected_at_once":
             return {"jsonrpc": "2.0", "id": request["id"], "error": NOT_ALLOWED}
         if method == "reroll":
@@ -662,5 +690,5 @@ def test_the_shop_reroll_failure_offline(
         "schema_version": "1.0", "case": "native_action_coverage", "episode_id": episode,
         "observation_id": 1, "phase": "SHOP", "action": "reroll_shop", "stage": "native_action",
         "failure_class": failure_class, "failure_code": code, "upstream_name": name,
-        "context_code": context,
+        "rpc_method": method, "context_code": context, "inner_context_code": inner,
     }

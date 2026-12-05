@@ -188,10 +188,12 @@ class WorkerStatus(LaterFields):
     started_at: dict[Stage, AwareDatetime] = {}
     finished_at: AwareDatetime | None = None
     observed: dict[Literal["kernel", "packages_sha256", "steamrt4", "game_version",
-                           "renderer", "cloud_init", "seed", "game_unit", "game_units"],
+                           "renderer", "cloud_init", "seed", "game_unit", "game_units",
+                           "request_ledger_bytes"],
                    Bounded] = {}
     # Capped log tails, written only on failure.
-    evidence: dict[Literal["stage_log", "display_stderr", "game_stderr"], Bounded] = {}
+    evidence: dict[Literal["stage_log", "display_stderr", "game_stderr", "game_log"],
+                   Bounded] = {}
     # The archive the worker packed: a certify job's evidence once its battery began, or a
     # play job's episode once it began.
     evidence_archive: Archive | None = None

@@ -93,6 +93,41 @@ NUMBER = re.compile(r"[0-9]{1,20}")
 # An absolute cgroup path, with no part that is . or ..
 CGROUP_PATH = re.compile(r"(/(?!\.\.?(?:/|$))[A-Za-z0-9_.@-]+)+")
 UNAVAILABLE = "unavailable"
+UNLISTED = "UNLISTED"
+# A game unit's line stays within this, and the units together within TAIL_CHARS.
+UNIT_LINE_CHARS = 400
+# Just before the Linux bridge stops a game's unit, it keeps what systemd knows of it in a
+# root-only file under the harness, named for the unit's instance, since the stop unloads
+# the unit and its cgroup. The bridge writes the values unchecked; the worker closes each
+# one against the lists below. The names match the bridge's, which a test checks.
+BRIDGE_PRIVATE = "private/linux-game"
+STOP_SNAPSHOT = ".stop.json"
+UNIT_PROPERTIES = ("LoadState", "ActiveState", "SubState", "Result", "ExecMainCode",
+                   "ExecMainStatus", "MemoryPeak", "MemoryCurrent")
+MEMORY_EVENTS = ("oom", "oom_kill", "max")
+LOAD_STATES = frozenset({"loaded", "not-found", "bad-setting", "error", "masked", "stub",
+                         "merged"})
+ACTIVE_STATES = frozenset({"active", "reloading", "inactive", "failed", "activating",
+                           "deactivating", "maintenance", "refreshing"})
+# A service unit's substates and results, as systemd names them.
+SUB_STATES = frozenset({
+    "dead", "condition", "start-pre", "start", "start-post", "running", "exited", "reload",
+    "reload-signal", "reload-notify", "stop", "stop-watchdog", "stop-sigterm", "stop-sigkill",
+    "stop-post", "final-watchdog", "final-sigterm", "final-sigkill", "failed",
+    "dead-before-auto-restart", "failed-before-auto-restart", "dead-resources-pinned",
+    "auto-restart", "auto-restart-queued", "cleaning",
+})
+RESULTS = frozenset({"success", "protocol", "timeout", "exit-code", "signal", "core-dump",
+                     "watchdog", "start-limit-hit", "resources", "oom-kill", "exec-condition"})
+# systemctl shows how the main process ended as its CLD_* number; 0 while it has not.
+EXEC_MAIN_CODES = {"0": "none", "1": "exited", "2": "killed", "3": "dumped"}
+# The game's own log: Lovely writes one per launch under the mod directory, which the
+# bridge points at the runtime's, named for the launch's local time, so the newest sorts
+# last. The game's printed output, a Lua crash's stack among it, lands there.
+LOVELY_LOG_DIRECTORY = (MOD_DIRECTORY, "lovely", "log")
+LOVELY_LOG = re.compile(r"lovely-\d{4}\.\d{2}\.\d{2}-\d{2}\.\d{2}\.\d{2}\.log")
+# The project's dispatcher rewrites its request ledger, whole, at the runtime's top.
+REQUEST_LEDGER = "request-ledger.json"
 
 
 class StageFailed(Exception):
@@ -281,10 +316,11 @@ class Worker:
 
     def describe_failure(self):
         """The log tails, and for a failure in the battery or the episode, how the Linux
-        bridge's game units stand."""
+        bridge's game units stand and how large the game's request ledger grew."""
         log("failed: " + self.status["reason"])
         if self.status["stage"] in BRIDGE_STAGES:
             self.status["observed"]["game_units"] = self.bridge_units()
+            self.status["observed"]["request_ledger_bytes"] = ledger_bytes(self.layout.game)
         self.status["evidence"] = self.evidence()
 
     def write_status(self):
@@ -435,7 +471,36 @@ class Worker:
         fields |= self.unit_memory(unit) if running == "yes" else unit_end(records)
         fields["journal_oom"] = (
             "yes" if any(record.get("MESSAGE_ID") == OOM_KILLED for record in records) else "no")
-        return " ".join(f"{name}={value}" for name, value in fields.items())[:200]
+        fields |= self.stop_snapshot(unit)
+        return " ".join(f"{name}={value}" for name, value in fields.items())[:UNIT_LINE_CHARS]
+
+    def stop_snapshot(self, unit):
+        """How systemd saw the unit just before the Linux bridge stopped it, each value on
+        its list or UNLISTED, and unavailable where the bridge could not read it. `stop`
+        reads none when the bridge kept no snapshot, and unavailable when it can't be read."""
+        instance = unit.removeprefix("bh-game-")
+        path = self.setup.harness / BRIDGE_PRIVATE / f"{instance}{STOP_SNAPSHOT}"
+        if not path.exists():
+            return {"stop": "none"}
+        try:
+            values = json.loads(read_small(path) or "")
+        except ValueError:
+            values = None
+        if not isinstance(values, dict):
+            return {"stop": UNAVAILABLE}
+        values = {name: value for name, value in values.items() if isinstance(value, str)}
+        how = values.get("ExecMainCode")
+        how = UNAVAILABLE if how is None else EXEC_MAIN_CODES.get(how, UNLISTED)
+        return {
+            "stop.load": closed(values.get("LoadState"), LOAD_STATES),
+            "stop.active": closed(values.get("ActiveState"), ACTIVE_STATES),
+            "stop.sub": closed(values.get("SubState"), SUB_STATES),
+            "stop.result": closed(values.get("Result"), RESULTS),
+            "stop.main": f"{how}/{count(values.get('ExecMainStatus'))}",
+            "stop.memory.peak": count(values.get("MemoryPeak")),
+            "stop.memory.current": count(values.get("MemoryCurrent")),
+            **{f"stop.{name}": count(values.get(name)) for name in MEMORY_EVENTS},
+        }
 
     def bridge_units(self):
         """Each of the Linux bridge's game units the journal names, numbered in launch
@@ -474,10 +539,16 @@ class Worker:
                 **{name: number(events.get(name)) for name in ("oom", "oom_kill", "max")}}
 
     def evidence(self):
-        """Capped log tails, with the token taken out."""
+        """Capped log tails, with the token taken out: the worker's and the display's, and
+        for a failure in the battery or the episode, the game's own."""
         files = {"stage_log": self.layout.log,
                  "display_stderr": self.layout.evidence / "display.err"}
-        return {name: self.redact(tail(path)) for name, path in files.items() if path.is_file()}
+        tails = {name: tail(path) for name, path in files.items() if path.is_file()}
+        if self.status["stage"] in BRIDGE_STAGES:
+            game_log = game_log_tail(self.layout.game)
+            if game_log is not None:
+                tails["game_log"] = game_log
+        return {name: self.redact(text) for name, text in tails.items()}
 
     def redact(self, text):
         # The tail is cut after redacting, so a token split at its start cannot survive.
@@ -564,8 +635,66 @@ def write_private(path, text):
 
 def tail(path):
     with path.open("rb") as stream:
-        stream.seek(max(path.stat().st_size - TAIL_CHARS * 2, 0))
-        return stream.read().decode(errors="replace")
+        return stream_tail(stream)
+
+
+def stream_tail(stream):
+    stream.seek(max(os.fstat(stream.fileno()).st_size - TAIL_CHARS * 2, 0))
+    return stream.read().decode(errors="replace")
+
+
+def game_log_tail(game):
+    """The tail of the newest Lovely log under the runtime, or None when there is none or it
+    can't be read. The run user owns each folder on the way, so the worker, as root, opens
+    every part without following a link and reads only a regular file."""
+    folder = None
+    nofollow = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        folder = os.open(game, nofollow | os.O_DIRECTORY)
+        for part in LOVELY_LOG_DIRECTORY:
+            inner = os.open(part, nofollow | os.O_DIRECTORY, dir_fd=folder)
+            os.close(folder)
+            folder = inner
+        with os.scandir(folder) as entries:
+            names = sorted(entry.name for entry in entries if LOVELY_LOG.fullmatch(entry.name))
+        if not names:
+            return None
+        descriptor = os.open(names[-1], nofollow | os.O_NONBLOCK, dir_fd=folder)
+        with os.fdopen(descriptor, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return None
+            return stream_tail(stream)
+    except OSError:
+        return None
+    finally:
+        if folder is not None:
+            os.close(folder)
+
+
+def ledger_bytes(game):
+    """The request ledger's size as a number, none when the game never wrote one, and
+    unavailable when it can't be read or isn't a regular file."""
+    try:
+        status = os.lstat(game / REQUEST_LEDGER)
+    except FileNotFoundError:
+        return "none"
+    except OSError:
+        return UNAVAILABLE
+    return str(status.st_size) if stat.S_ISREG(status.st_mode) else UNAVAILABLE
+
+
+def closed(value, allowed):
+    """A value on its list as it is, any other UNLISTED, and a missing one unavailable."""
+    if value is None:
+        return UNAVAILABLE
+    return value if value in allowed else UNLISTED
+
+
+def count(value):
+    """A bounded whole number as it is, any other value UNLISTED, a missing one unavailable."""
+    if value is None:
+        return UNAVAILABLE
+    return value if NUMBER.fullmatch(value) else UNLISTED
 
 
 def log(message):

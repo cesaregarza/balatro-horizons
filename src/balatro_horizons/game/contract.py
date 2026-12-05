@@ -1,5 +1,6 @@
 """The game boundary consumed by the runner and native evaluator."""
 
+import functools
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import Any, Protocol, runtime_checkable
@@ -16,6 +17,8 @@ class NativeFailure(RuntimeError):
         self.code = code
         self.name = name
         self.raw_message = raw_message
+        # The RPC method whose request raised it, when a bridge's rpc did.
+        self.method: str | None = None
 
 
 class NativeRejected(ValueError):
@@ -26,6 +29,8 @@ class NativeRejected(ValueError):
         self.code = code
         self.name = name
         self.raw_message = raw_message
+        # The RPC method whose request raised it, when a bridge's rpc did.
+        self.method: str | None = None
 
 
 # This is the classification contract shared with the Lua dispatcher. Unknown
@@ -60,6 +65,21 @@ RPC_METHODS = frozenset({
     "bh_fixture", "start", "menu", "save", "load", "select", "skip",
     "cash_out", "next_round", "reroll", "rearrange",
 })
+
+
+def names_method(rpc):
+    """A bridge's rpc that marks each native error it raises with the request's method, so
+    a failure record can say which request failed when one call follows another."""
+
+    @functools.wraps(rpc)
+    def named(self, method, *args, **keywords):
+        try:
+            return rpc(self, method, *args, **keywords)
+        except (NativeFailure, NativeRejected) as error:
+            error.method = method
+            raise
+
+    return named
 
 
 @runtime_checkable

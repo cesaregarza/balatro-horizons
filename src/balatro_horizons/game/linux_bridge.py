@@ -23,7 +23,12 @@ import time
 import uuid
 from pathlib import Path
 
-from balatro_horizons.game.contract import RPC_METHODS, NativeFailure, NativeRejected
+from balatro_horizons.game.contract import (
+    RPC_METHODS,
+    NativeFailure,
+    NativeRejected,
+    names_method,
+)
 from balatro_horizons.game.environment import (
     GAME_EXECUTABLE,
     ROOT,
@@ -82,6 +87,17 @@ ENVIRONMENT_FILE_MODE = 0o600
 # The commands get a fixed search path and nothing else from the harness's environment.
 COMMAND_ENVIRONMENT = {"PATH": os.defpath}
 INSTANCE = re.compile(r"[a-f0-9]{32}")
+# What systemd knows about a game's unit just before the bridge stops it, kept beside the
+# unit's environment file as `<instance><STOP_SNAPSHOT>`. The stop erases it: a transient
+# unit unloads once it stops, taking its cgroup's memory counts with it. The worker reports
+# these values after a failure and closes each one there. LoadState is kept because a unit
+# that already ended on its own is unloaded and otherwise reads like a clean one.
+STOP_SNAPSHOT = ".stop.json"
+UNIT_PROPERTIES = ("LoadState", "ActiveState", "SubState", "Result", "ExecMainCode",
+                   "ExecMainStatus", "MemoryPeak", "MemoryCurrent")
+MEMORY_EVENTS = ("oom", "oom_kill", "max")
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+SNAPSHOT_READ_LIMIT = 4096
 # A Linux lock pins these files by the key holding each one's SHA256, and the mod tree as a
 # whole. It has no bridge script, as the harness sends its own requests.
 LOCKED_FILES = {GAME_EXECUTABLE: "game_sha256", "version.dll": "injector_sha256"}
@@ -137,6 +153,7 @@ class LinuxBridge:
         self.variables = os.environ
         self.clock = time.monotonic
         self.sleep = time.sleep
+        self.cgroup_root = CGROUP_ROOT
 
     def launch(self) -> dict:
         if self.effective_user() != 0:
@@ -246,6 +263,7 @@ class LinuxBridge:
         except subprocess.TimeoutExpired:
             raise NativeFailure("LINUX_BRIDGE_TIMEOUT") from None
 
+    @names_method
     def rpc(self, method: str, params: dict | None = None, request_id: str | None = None, *,
             timeout: float | None = None):
         if method not in RPC_METHODS:
@@ -385,6 +403,7 @@ class LinuxBridge:
         try:
             for instance_id in [self.instance_id] if self.instance_id else self._recorded():
                 unit = unit_name(instance_id)
+                self._keep_stop_snapshot(instance_id, unit)
                 # Its exit is not read: stopping a unit that is already gone fails, and the
                 # check after it decides. A check that fails never reads as stopped.
                 self._command(["systemctl", "stop", unit])
@@ -395,6 +414,43 @@ class LinuxBridge:
             return {"stopped": True}
         finally:
             self.instance_id = None
+
+    def _keep_stop_snapshot(self, instance_id: str, unit: str) -> None:
+        """Writes the unit's state and memory counts as systemd and its cgroup give them,
+        unchecked: the worker closes each value when it reports them. A read that fails
+        leaves its values out, which the worker reports as unavailable, and no failure here
+        may keep the stop from going ahead."""
+        values: dict[str, str] = {}
+        try:
+            shown = self._command(["systemctl", "show",
+                                   f"--property={','.join(UNIT_PROPERTIES)},ControlGroup",
+                                   f"{unit}.service"])
+            if shown.returncode == 0:
+                values = dict(line.split("=", 1) for line in shown.stdout.decode().splitlines()
+                              if "=" in line)
+            values |= self._memory_events(values.pop("ControlGroup", ""))
+        except (NativeFailure, OSError, ValueError):
+            pass
+        snapshot = {name: values[name] for name in (*UNIT_PROPERTIES, *MEMORY_EVENTS)
+                    if name in values}
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC
+        try:
+            descriptor = os.open(self.private / f"{instance_id}{STOP_SNAPSHOT}", flags, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf8") as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                stream.write(json.dumps(snapshot))
+        except OSError:
+            pass
+
+    def _memory_events(self, group: str) -> dict[str, str]:
+        """The cgroup's oom, oom_kill and max counts. The path is systemd's own, but it is
+        still kept inside the cgroup tree, as root reads it."""
+        if not group.startswith("/") or ".." in Path(group).parts:
+            return {}
+        text = read_regular(self.cgroup_root / group.lstrip("/") / "memory.events",
+                            "LINUX_CGROUP_UNREADABLE", SNAPSHOT_READ_LIMIT).decode()
+        counts = dict(line.split(" ", 1) for line in text.splitlines() if " " in line)
+        return {name: counts[name] for name in MEMORY_EVENTS if name in counts}
 
     def _recorded(self) -> list[str]:
         if not self.private.is_dir():

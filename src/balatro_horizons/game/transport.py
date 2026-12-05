@@ -12,7 +12,13 @@ import time
 import uuid
 from pathlib import Path
 
-from balatro_horizons.game.contract import ERROR_NAMES, RPC_METHODS, NativeFailure, NativeRejected
+from balatro_horizons.game.contract import (
+    ERROR_NAMES,
+    RPC_METHODS,
+    NativeFailure,
+    NativeRejected,
+    names_method,
+)
 from balatro_horizons.game.environment import (
     Environment,
     verify_files,
@@ -223,6 +229,7 @@ class WindowsBridge:
         if process.stdout:
             process.stdout.close()
 
+    @names_method
     def rpc(self, method: str, params: dict | None = None, request_id: str | None = None):
         if method not in RPC_METHODS:
             raise NativeFailure("METHOD_FORBIDDEN", name="HARNESS_FAULT")
