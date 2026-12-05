@@ -305,11 +305,11 @@ run provisions.
 ### The archive copy
 
 In the tick that ends the run, once the worker's status names an archive, the
-controller streams it to an owner-only file beside `cloud/results/<run_id>.tar.gz`,
-renamed into place once it checks out. The copy may take 15 minutes or the time
-left before the run deadline, whichever is less, and reads at most 1 GiB. Its size,
-then its SHA256, must match the status. The run record's `results_copy`, which
-`bh cloud status` shows, names how it went:
+controller streams it to an owner-only file beside `cloud/results/<run_id>.tar.gz`.
+The copy may take 15 minutes or the time left before the run deadline, whichever is
+less, and reads at most 1 GiB. Its size, then its SHA256, must match the status.
+Then the file is synced, renamed into place and its directory synced. The run
+record's `results_copy`, which `bh cloud status` shows, names how it went:
 
 | `results_copy` | Meaning |
 | --- | --- |
@@ -319,6 +319,7 @@ then its SHA256, must match the status. The run record's `results_copy`, which
 | `evidence_too_large` | The file is larger than 1 GiB. |
 | `evidence_mismatch` | Its size or SHA256 is not the one the status gives. |
 | `evidence_unwritable` | The controller could not write the copy, as on a full disk. |
+| `evidence_unsynced` | The copy checked out, but the sync of the file, its rename or the sync of `cloud/results/` failed. The file stays where it got to, and nothing imports or stores it. |
 | `no_time_left` | The run deadline cut the copy short. |
 
 Records kept from the scripted driver may also hold `results_missing`,
@@ -382,7 +383,7 @@ the journal is the episode's own:
   equal to the summary the store builds from it.
 
 Only then does the import write `cloud-import.json`, its restart marker, naming the
-run, the archive's SHA256, which the worker's status gave and the copy checked, and
+run, the archive's SHA256, which the copy checked and the import checked again, and
 the episode. It syncs the hidden directory, checks its cap a last time, and renames
 it into place, so the marker is committed with the store. Any failure before the
 rename removes the hidden directory and names the check, and the copied archive
@@ -418,16 +419,17 @@ store or rewriting any of its files. If the store is gone, as when a power loss
 undid the rename, the run imports afresh from its archive. Any other store in place
 is refused as `store_exists` and left as it was. Before any of these, the import
 removes any hidden directory an earlier attempt of this run left: only directories
-named for this run, and never through a link. A restart takes the archive's SHA256
-from the run record, never from the worker: the save that begins the teardown
-already holds it, with `results_copy` and the `import_pending` reason.
+named for this run, and never through a link. A restart takes the archive's size and
+SHA256 from the run record, never from the worker: the save that begins the teardown
+already holds them, with `results_copy` and the `import_pending` reason.
 
 The run record's `store_import`, which `bh cloud status` shows, names how it went:
 
 | `store_import` | Meaning |
 | --- | --- |
 | `imported` | The store is in place and verified, and its rename synced. |
-| `archive_unreadable` | The archive is not a gzip tar archive, is cut short, or has bytes after its gzip stream. |
+| `archive_mismatch` | The archive's size or SHA256, read before anything is written, is not the one the run record keeps. No store is built, and the archive stays. |
+| `archive_unreadable` | The archive is missing or cannot be read, is not a gzip tar archive, is cut short, or has bytes after its gzip stream. |
 | `not_a_regular_file` | A member is a link, a directory or anything else but a regular file. |
 | `bad_member_name` | A member's name has none of the three forms, as with an absolute path, `..` or a store file such as the index. |
 | `several_episodes` | The members name more than one episode. |
