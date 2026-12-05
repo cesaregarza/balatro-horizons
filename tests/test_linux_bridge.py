@@ -632,11 +632,12 @@ def test_checkpoint_the_game_saved_is_read_without_following_a_link(bridge, tmp_
             bridge.read_checkpoint(path)
 
 
-WORKER = Path(linux_bridge.__file__).parents[1] / "cloud" / "worker" / "worker.py"
+WORKER = Path(linux_bridge.__file__).parents[1] / "cloud" / "worker"
 
 
 def worker_constants():
-    """The worker's top-level constants, read from its source, as it is never imported here."""
+    """The top-level constants of the worker and of its failure diagnostics, read from their
+    sources, as neither is ever imported here."""
     values = {}
 
     def value(node):
@@ -650,7 +651,9 @@ def worker_constants():
             return tuple(value(item) for item in node.elts)
         return ast.literal_eval(node)
 
-    for node in ast.parse(WORKER.read_text()).body:
+    nodes = [node for name in ("worker.py", "diagnostics.py")
+             for node in ast.parse((WORKER / name).read_text()).body]
+    for node in nodes:
         if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
             try:
                 values[node.targets[0].id] = value(node.value)

@@ -102,7 +102,7 @@ def test_the_install_pushes_the_certify_stages_and_the_harness_and_passes_the_ki
     pushes = calls_for(cloud, "push_worker")
     names = [shlex.split(call[1][-1])[-1].rsplit("/", 1)[-1] for call in pushes]
     assert names == [*WORKER_FILES, KIND_FILES["certify"]] == [
-        "worker.py", "harness_setup.py", "pins.toml", "certify.py"]
+        "worker.py", "diagnostics.py", "harness_setup.py", "pins.toml", "certify.py"]
     for name, (_, _, stdin, _) in zip(names, pushes, strict=True):
         assert stdin == (WORKER_SOURCE / name).read_bytes()
     (push,) = calls_for(cloud, "push_harness")

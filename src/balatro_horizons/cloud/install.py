@@ -29,9 +29,9 @@ from .ssh import RETRIED, Reply, ssh
 WORKER_DIR = "/var/lib/bh-worker"
 STATUS_COMMAND = f"cat {WORKER_DIR}/status.json 2>/dev/null || true"
 WORKER_SOURCE = Path(__file__).parent / "worker"
-# The worker, the stages both jobs share and the pins; the worker loads each job's own
-# stages from its file, by its path.
-WORKER_FILES = ("worker.py", "harness_setup.py", "pins.toml")
+# The worker, its failure diagnostics, the stages both jobs share and the pins; the worker
+# loads the diagnostics and each job's own stages from their files, by their paths.
+WORKER_FILES = ("worker.py", "diagnostics.py", "harness_setup.py", "pins.toml")
 KIND_FILES = {"play": "episode.py", "certify": "certify.py"}
 # Where the harness archive, and a play run's certificate, land beside the worker.
 HARNESS_NAME = "harness.tar.gz"

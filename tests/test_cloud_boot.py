@@ -405,15 +405,15 @@ def test_an_earlier_run_deadline_stops_the_install_in_the_tick(tmp_path, job_kin
 
 
 def test_each_step_may_take_only_the_time_left_when_it_starts(tmp_path):
-    # Each call takes five seconds. The install runs from t=1,140 to t=1,185, and the next
+    # Each call takes five seconds. The install runs from t=1,135 to t=1,185, and the next
     # tick's read from t=1,190 to t=1,195, before the boot deadline.
     cloud = timed_cloud(tmp_path, poll_seconds=5)
     cloud.transport.durations = dict.fromkeys([*STEPS, "push_harness", "push_certificate"], 5)
-    controller = ticked_at(cloud, 1140)
+    controller = ticked_at(cloud, 1135)
     cloud.clock.advance(cloud.settings.poll_seconds)
     controller.tick()
     assert cloud.transport.steps() == [*cloud.install_steps(), "status"]
-    assert timeouts(cloud) == [60, 55, 50, 45, 40, 35, 30, 25, 20, 10]
+    assert timeouts(cloud) == [60, 60, 55, 50, 45, 40, 35, 30, 25, 20, 10]
     assert cloud.ledger.get("r1").state == "running"
 
 

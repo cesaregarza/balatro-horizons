@@ -522,7 +522,8 @@ def test_bad_arguments_are_reported_in_the_status_file_not_by_a_bare_exit(machin
     assert machine.commands == [["dpkg-query", "-W", "-f", "${binary:Package}=${Version}\\n"]]
 
 
-@pytest.mark.parametrize("name", ["worker.py", "harness_setup.py", "certify.py", "episode.py"])
+@pytest.mark.parametrize("name", ["worker.py", "diagnostics.py", "harness_setup.py",
+                                  "certify.py", "episode.py"])
 def test_the_worker_and_its_stages_import_only_the_standard_library(name):
     path = Path(worker.__file__).with_name(name)
     assert path.is_file()
@@ -536,11 +537,12 @@ def test_the_worker_and_its_stages_import_only_the_standard_library(name):
     assert imported and imported <= sys.stdlib_module_names
 
 
-STAGE_FILES = ("harness_setup", "episode", "certify")
+# The files the worker loads beside itself: its failure diagnostics and the stages.
+STAGE_FILES = ("diagnostics", "harness_setup", "episode", "certify")
 
 
-@pytest.mark.parametrize(("kind", "missing"), [("play", "harness_setup"), ("play", "episode"),
-                                               ("certify", "certify")])
+@pytest.mark.parametrize(("kind", "missing"), [("play", "diagnostics"), ("play", "harness_setup"),
+                                               ("play", "episode"), ("certify", "certify")])
 def test_a_missing_stages_file_fails_at_packages_before_any_install(machine, layout, tmp_path,
                                                                     monkeypatch, kind,
                                                                     missing):
@@ -588,7 +590,7 @@ def test_the_shipped_pins_are_the_public_pilot_downloads():
 def test_the_controller_starts_the_worker_where_the_worker_expects_to_be():
     layout = worker.Layout()
     assert (install.WORKER_DIR, install.WORKER_FILES) == (
-        str(layout.worker), ("worker.py", "harness_setup.py", "pins.toml"))
+        str(layout.worker), ("worker.py", "diagnostics.py", "harness_setup.py", "pins.toml"))
     assert install.KIND_FILES == {kind: f"{name}.py" for kind, name in worker.KIND_FILES.items()}
     assert str(layout.status) in install.STATUS_COMMAND
     deadline = START + timedelta(hours=2)

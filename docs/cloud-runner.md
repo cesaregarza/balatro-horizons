@@ -160,11 +160,12 @@ the start passes its size and SHA256.
 ### The worker's stages
 
 The worker is a standard-library Python program in `cloud/worker/`. It is copied to
-the Droplet with `harness_setup.py`, the stages both jobs share; the job's own
+the Droplet with `diagnostics.py`, which reads what a failure leaves; `harness_setup.py`,
+the stages both jobs share; the job's own
 stages, `episode.py` for play or `certify.py` for certify; and `pins.toml`, which
 pins each download by URL, size and SHA256. It runs under `python3 -I`, which keeps
-its own directory off the import path, so it loads each stage file by its path, as
-it reads the pins. A stage file that cannot load fails the `packages` stage as
+its own directory off the import path, so it loads each of these files by its path, as
+it reads the pins. A file that cannot load fails the `packages` stage as
 `<name> unreadable` before anything is installed. Before each stage starts, the
 worker writes the stage to its status file, renamed into place so a reader never
 sees half of it. A failure writes `failed` with the stage, a short reason, and capped
