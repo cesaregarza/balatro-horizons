@@ -25,8 +25,44 @@ local function dump(value, seen)
   return '{'..table.concat(parts, ',')..'}'
 end
 
+local function copy(value)
+  if type(value) ~= 'table' then return value end
+  local result = {}
+  for key, item in pairs(value) do result[key] = copy(item) end
+  return result
+end
+
+-- Encoding keeps a copy of the value under its text, so decoding gives the value as it was
+-- when encoded, as a real encoder's text would. encode_fault, when set, decides which values
+-- fail to encode; encoded_bytes counts the text produced.
+encoded_values = {}
+encoded_bytes = 0
+encode_fault = nil
 package.preload.json = function()
-  return {encode=function(value) return dump(value, {}) end, decode=function() return {} end}
+  return {
+    encode=function(value)
+      if encode_fault and encode_fault(value) then error('planted encode failure') end
+      local text = dump(value, {})
+      encoded_values[text] = copy(value)
+      encoded_bytes = encoded_bytes + #text
+      return text
+    end,
+    decode=function(text)
+      local value = encoded_values[text]
+      if value == nil then return {} end
+      return copy(value)
+    end,
+  }
+end
+
+-- A value that is a ledger record, or holds one directly.
+function ledger_value(value)
+  if type(value) ~= 'table' then return false end
+  if value.status ~= nil then return true end
+  for _, item in pairs(value) do
+    if type(item) == 'table' and item.status ~= nil then return true end
+  end
+  return false
 end
 
 responses = {}
@@ -39,6 +75,9 @@ auto_respond = true
 next_response = nil
 pack_space = true
 inspect_marker = 'INSPECTED_STATE'
+
+warnings = {}
+function sendWarnMessage(message, logger) warnings[#warnings+1] = logger .. ' :: ' .. message end
 
 function pseudorandom() error('must not touch RNG') end
 function pseudoseed() error('must not touch RNG') end
@@ -146,13 +185,70 @@ os.getenv = function(name)
   return values[name]
 end
 
+-- A small in-memory file system. Opening for writing truncates, as the C library does.
+-- fs_fault(step, path, target) returns true to fail that step: open, write (which writes
+-- only half), flush, close, rename and remove. rename_replaces chooses whether a rename
+-- replaces an existing target, as on Linux, or refuses it, as the Windows C runtime does.
+-- fs_watch, when set, runs after every change.
+files = {}
+fs_fault = nil
+fs_watch = nil
+rename_replaces = false
+
+local function faulted(step, path, target)
+  return fs_fault ~= nil and fs_fault(step, path, target)
+end
+
+local function changed()
+  if fs_watch then fs_watch() end
+end
+
 io.open = function(path, mode)
+  if path:match('environment%.lock%.json$') then
+    return {read=function() return '{}' end, close=function() return true end}
+  end
+  if faulted('open', path) then return nil, 'planted open failure' end
+  if mode:sub(1, 1) == 'r' and files[path] == nil then return nil, 'no such file' end
+  if mode:sub(1, 1) == 'w' then files[path] = ''; changed() end
   local file = {}
-  function file:read() return '{}' end
-  function file:write(value) persist_count=persist_count+1; persist_payload=value end
-  function file:flush() end
-  function file:close() end
+  function file:read() return files[path] end
+  function file:write(value)
+    persist_count = persist_count + 1
+    persist_payload = value
+    if faulted('write', path) then
+      files[path] = files[path] .. value:sub(1, math.floor(#value / 2)); changed()
+      return nil, 'planted short write'
+    end
+    files[path] = files[path] .. value; changed()
+    return self
+  end
+  function file:flush()
+    if faulted('flush', path) then return nil, 'planted flush failure' end
+    return true
+  end
+  function file:close()
+    if faulted('close', path) then return nil, 'planted close failure' end
+    return true
+  end
   return file
+end
+
+os.rename = function(source, target)
+  if faulted('rename', source, target) then return nil, 'planted rename failure' end
+  if files[source] == nil then return nil, 'no such file' end
+  if files[target] ~= nil and not rename_replaces then return nil, 'file exists' end
+  files[target] = files[source]
+  files[source] = nil
+  changed()
+  return true
+end
+
+os.remove = function(path)
+  if faulted('remove', path) then return nil, 'planted remove failure' end
+  if files[path] == nil then return nil, 'no such file' end
+  files[path] = nil
+  changed()
+  return true
 end
 
 local public = {
@@ -193,6 +289,7 @@ BB_DISPATCHER.dispatch = function(request)
 end
 
 function snapshot_g() return dump(G, {}) end
+function quietly(fn, ...) return (pcall(fn, ...)) end
 function response_count() return #responses end
 function upstream_count() return #upstream_requests end
 function action_count() return #call_log end
@@ -247,6 +344,22 @@ class NativeHarness:
         if self.eval("response_count()") == before:
             return None
         return self.globals.responses[self.eval("response_count()")]
+
+    def request_quietly(self, method, params=None, *, request_id=1):
+        """Like request, but a Lua error comes back as (False, None) instead of raising."""
+        before = self.eval("response_count()")
+        payload = dict(params or {}, _bh_token="secret-token")
+        request = self.lua.table_from(
+            {"id": request_id, "method": method, "params": payload}, recursive=True
+        )
+        ran = self.globals.quietly(self.globals.BB_DISPATCHER.dispatch, request)
+        if not ran or self.eval("response_count()") == before:
+            return ran, None
+        return ran, self.globals.responses[self.eval("response_count()")]
+
+    def advance_quietly(self, frames):
+        """Advance frames, returning False if a frame raised a Lua error."""
+        return self.globals.quietly(self.globals.advance, frames)
 
     def status(self, request_id):
         return self.request(

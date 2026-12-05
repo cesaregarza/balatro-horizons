@@ -23,6 +23,29 @@ BRIDGE_JOURNAL = ("journalctl", "--unit=bh-game-*.service", "--identifier=system
                   "--output=json", "--lines=200", "--quiet",
                   f"--output-fields={JOURNAL_FIELDS},UNIT", "--no-pager")
 UNITS_REPORTED = 32
+# The game's own output. The bridge's unit sets no output of its own, so systemd sends the
+# game's standard output and error to the journal, which stamps each record with the unit's
+# name. Matching that field leaves out systemd's own records about the unit. Only the newest
+# unit is read: its counts go with the game log, which is the newest launch's too. The read
+# takes its newest entries first, as text only, so a read cut at its byte cap keeps the
+# latest, and it stops at its entry, byte and time caps.
+GAME_OUTPUT_ENTRIES = 2000
+GAME_OUTPUT_BYTES = 256 * 1024
+GAME_OUTPUT_SECONDS = 5
+# Lines counted in that output, each by a fixed part of its text. A line may hold more than
+# one, as Wine's debugger's `Unhandled exception: page fault` does.
+GAME_OUTPUT_MARKERS = (
+    # LuaJIT's default panic handler, for an error no protected call caught (inferred).
+    ("panic", "PANIC: unprotected error"),
+    # Lua's and LuaJIT's message for a failed allocation (inferred).
+    ("no_memory", "not enough memory"),
+    # Wine's reports of an exception nothing handled: its general form, and those for a page
+    # fault, a stack overflow and an illegal instruction (inferred).
+    ("unhandled_exception", "Unhandled exception"),
+    ("page_fault", "Unhandled page fault"),
+    ("stack_overflow", "Unhandled stack overflow"),
+    ("illegal_instruction", "Unhandled illegal instruction"),
+)
 # The message IDs systemd gives a unit's records when the unit succeeds, and when the
 # kernel's out-of-memory killer kills one of its processes.
 UNIT_SUCCEEDED = "7ad2d189f7e94e70a38c781354912448"
@@ -34,7 +57,8 @@ CGROUP_PATH = re.compile(r"(/(?!\.\.?(?:/|$))[A-Za-z0-9_.@-]+)+")
 UNAVAILABLE = "unavailable"
 UNLISTED = "UNLISTED"
 # A game unit's line stays within this, and the units together within the worker's tail.
-UNIT_LINE_CHARS = 400
+# It holds a line whose values are each at their widest likely size; a test checks that.
+UNIT_LINE_CHARS = 440
 # Just before the Linux bridge stops a game's unit, it keeps what systemd knows of it in a
 # root-only file under the harness, named for the unit's instance, since the stop unloads
 # the unit and its cgroup. The bridge writes the values unchecked; the worker closes each
@@ -44,6 +68,14 @@ STOP_SNAPSHOT = ".stop.json"
 UNIT_PROPERTIES = ("LoadState", "ActiveState", "SubState", "Result", "ExecMainCode",
                    "ExecMainStatus", "MemoryPeak", "MemoryCurrent")
 MEMORY_EVENTS = ("oom", "oom_kill", "max")
+# The unit's processes at the probe: the bridge keeps the cgroup's count and the kernel's
+# names, cut to 15 characters, for the first 64 of them. Each name on this list is counted,
+# and every other name as other. The game's executable, as Wine names its process
+# (inferred; Balatro.exe is under the cut), and Wine's server (inferred); umu-run, the
+# command the bridge's unit runs, named for its script (inferred); and pv-adverb, the
+# runtime's wrapper, which the pinned umu finds by that process name.
+PROCESS_VALUES = ("procs", "comms")
+PROCESS_NAMES = ("Balatro.exe", "wineserver", "umu-run", "pv-adverb")
 LOAD_STATES = frozenset({"loaded", "not-found", "bad-setting", "error", "masked", "stub",
                          "merged"})
 ACTIVE_STATES = frozenset({"active", "reloading", "inactive", "failed", "activating",
@@ -80,6 +112,23 @@ NOFOLLOW = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
 LOVELY_LEVELS = ("error", "warn", "info", "debug", "trace")
 LOVELY_RECORD = re.compile(r"(ERROR|WARN|INFO|DEBUG|TRACE) - ")
 GAME_RECORD = re.compile(r"(?:ERROR|WARN|INFO|DEBUG|TRACE) - \[G\] ")
+# SMODS's logger prints `<date> <time> :: <LEVEL> :: <logger> :: <message>`, padding INFO
+# and WARN to five letters, and Lovely files that printed line as INFO. Such a line is
+# counted at the logger's level, which adds FATAL to Lovely's.
+SMODS_RECORD = re.compile(r"(?:ERROR|WARN|INFO|DEBUG|TRACE) - \[G\] \d{4}-\d\d-\d\d "
+                          r"\d\d:\d\d:\d\d :: (FATAL|ERROR|WARN |INFO |DEBUG|TRACE) :: ")
+COUNTED_LEVELS = ("fatal", *LOVELY_LEVELS)
+# Lines counted by what they hold, each by a fixed part of its text. The pinned bot mod logs
+# an endpoint that raised as `<method>: <error>` under BB.EXEC, and a reply it could not
+# encode, which it then never sends, under BB.SERVER; Lua and LuaJIT report a failed
+# allocation as `not enough memory`; the project's dispatcher warns when a ledger write
+# fails.
+MARKERS = (
+    ("bb_exec", " :: ERROR :: BB.EXEC :: "),
+    ("encode_failed", " :: DEBUG :: BB.SERVER :: Failed to encode response: "),
+    ("no_memory", "not enough memory"),
+    ("ledger_write", " :: WARN  :: BH.LEDGER :: request ledger write failed: "),
+)
 # SMODS's crash handler prints `Oops! The game crashed`, then the error on the next line,
 # through its logger (`<time> :: ERROR :: StackTrace :: <message>`) or, before its logger
 # loads, through a bare print.
@@ -157,8 +206,12 @@ BALATROBOT_FILES = frozenset({
 HORIZONS_FILES = frozenset(f"{name}.lua" for name in (
     "action", "dispatch", "horizons", "horizons_fixtures", "horizons_public", "horizons_reset",
     "horizons_settlement", "inspect", "settle"))
-# The project's dispatcher rewrites its request ledger, whole, at the runtime's top.
+# The project's dispatcher rewrites its request ledger, whole, at the runtime's top. It
+# writes a new file and renames it into place; where a rename cannot replace a file, as
+# under Wine, it first moves the old one to the previous name, so for that moment the last
+# complete copy is there.
 REQUEST_LEDGER = "request-ledger.json"
+PREVIOUS_LEDGER = "request-ledger.json.prev"
 
 
 class FailureDiagnostics:
@@ -167,22 +220,50 @@ class FailureDiagnostics:
         # The worker's module: its failure, its tail reader, its guard and its mod
         # directory.
         self.base = base
+        # The newest game unit the journal names, once the units are read: None without
+        # one, and unavailable until they are read or when reading them fails.
+        self.newest_unit = UNAVAILABLE
 
     def observed(self):
         """How the bridge's game units stand and how large the request ledger grew, each
         unavailable alone when collecting it fails."""
         guarded, game = self.base.guarded, self.worker.layout.game
+        # The units are read first: the game log's output counts read the newest of them.
         return {"game_units": guarded("game_units", self.bridge_units),
                 "request_ledger_bytes": guarded("request_ledger_bytes", ledger_bytes, game),
                 "game_log": guarded("game_log", self.game_log)}
 
     def game_log(self):
         """A closed summary of the newest Lovely log's tail, or log= none, too_many or
-        unavailable when there is none to read. No text from the log is kept."""
+        unavailable when there is none to read, then the newest unit's output counts. No
+        text from either is kept."""
         found = newest_log_tail(self.worker.layout.game, self.base)
-        if isinstance(found, str):
-            return f"log={found}"
-        return "log=read " + summary(*found)
+        log = f"log={found}" if isinstance(found, str) else "log=read " + summary(*found)
+        output = self.base.guarded("game_log.output", self.game_output,
+                                   fallback="output=unavailable")
+        return f"{log} {output}"
+
+    def game_output(self):
+        """output=read, or cut when the read stopped at its byte cap, then how many lines of
+        the newest game unit's output in the journal hold each marker; output=none without a
+        unit, and unavailable when the units or the output cannot be read in time."""
+        unit = self.newest_unit
+        if unit is None or unit == UNAVAILABLE:
+            return f"output={unit or 'none'}"
+        command = ["journalctl", f"_SYSTEMD_UNIT={unit}.service", "--output=cat",
+                   f"--lines={GAME_OUTPUT_ENTRIES}", "--reverse", "--quiet", "--no-pager"]
+        read = self.worker.machine.read_output(command, timeout=GAME_OUTPUT_SECONDS,
+                                               limit=GAME_OUTPUT_BYTES)
+        if read is None:
+            return "output=unavailable"
+        data, cut = read
+        lines = data.decode(errors="replace").split("\n")
+        if cut:
+            # The read stopped mid-entry, so its last line is only part of one.
+            lines = lines[:-1]
+        counts = " ".join(f"output.{name}={sum(marker in line for line in lines)}"
+                          for name, marker in GAME_OUTPUT_MARKERS)
+        return f"output={'cut' if cut else 'read'} {counts}"
 
     def game_unit(self, unit, records):
         """One line of closed values and numbers: whether a game's unit still runs, then its
@@ -231,6 +312,8 @@ class FailureDiagnostics:
             "stop.memory.peak": count(values.get("MemoryPeak")),
             "stop.memory.current": count(values.get("MemoryCurrent")),
             **{f"stop.{name}": count(values.get(name)) for name in MEMORY_EVENTS},
+            "stop.procs": count(values.get("procs")),
+            "stop.comm": process_names(values.get("comms")),
         }
 
     def bridge_units(self):
@@ -244,6 +327,7 @@ class FailureDiagnostics:
             name = record.get("UNIT")
             if isinstance(name, str) and BRIDGE_UNIT.fullmatch(name):
                 units.setdefault(name.removesuffix(".service"), []).append(record)
+        self.newest_unit = list(units)[-1] if units else None
         lines = [f"unit {number}: {self.game_unit(unit, found)}" for number, (unit, found)
                  in enumerate(list(units.items())[:UNITS_REPORTED], 1)]
         return "; ".join(lines)[:self.base.TAIL_CHARS] or "none"
@@ -369,7 +453,7 @@ def summary(data, cut):
                 default=None)
     form, where = error_values(error_line(lines, crash))
     fields = {"crash": "no" if crash is None else "yes", "error": form, "where": where,
-              **level_counts(lines)}
+              **level_counts(lines), **marker_counts(lines)}
     return " ".join(f"{name}={value}" for name, value in fields.items())
 
 
@@ -422,25 +506,45 @@ def location(located):
 
 
 def level_counts(lines):
-    """How many of the tail's lines Lovely wrote at each level, and how many others: a
-    record's later lines carry no level."""
-    counts = dict.fromkeys((*LOVELY_LEVELS, "other"), 0)
+    """How many of the tail's lines were written at each level, SMODS's logger's level for
+    its lines and Lovely's for the rest, and how many others: a record's later lines carry
+    no level."""
+    counts = dict.fromkeys((*COUNTED_LEVELS, "other"), 0)
     for line in filter(None, lines):
-        record = LOVELY_RECORD.match(line)
-        counts[record.group(1).lower() if record else "other"] += 1
+        record = SMODS_RECORD.match(line) or LOVELY_RECORD.match(line)
+        counts[record.group(1).strip().lower() if record else "other"] += 1
     return {f"lines.{name}": total for name, total in counts.items()}
 
 
+def marker_counts(lines):
+    """How many of the tail's lines hold each marker."""
+    return {f"marks.{name}": sum(marker in line for line in lines) for name, marker in MARKERS}
+
+
 def ledger_bytes(game):
-    """The request ledger's size as a number, none when the game never wrote one, and
-    unavailable when it can't be read or isn't a regular file."""
-    try:
-        status = os.lstat(game / REQUEST_LEDGER)
-    except FileNotFoundError:
-        return "none"
-    except OSError:
+    """The request ledger's size as a number, or the previous copy's while the dispatcher
+    has the ledger moved aside; none when the game wrote neither, and unavailable when the
+    one found can't be read or isn't a regular file."""
+    for name in (REQUEST_LEDGER, PREVIOUS_LEDGER):
+        try:
+            status = os.lstat(game / name)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return UNAVAILABLE
+        return str(status.st_size) if stat.S_ISREG(status.st_mode) else UNAVAILABLE
+    return "none"
+
+
+def process_names(text):
+    """`<name>:<count>` for each listed process name, then `other:<count>` for the rest;
+    unavailable when the bridge kept no names."""
+    if text is None:
         return UNAVAILABLE
-    return str(status.st_size) if stat.S_ISREG(status.st_mode) else UNAVAILABLE
+    names = [name for name in text.split("\n") if name]
+    counts = {name: names.count(name) for name in PROCESS_NAMES}
+    counts["other"] = len(names) - sum(counts.values())
+    return ",".join(f"{name}:{total}" for name, total in counts.items())
 
 
 def closed(value, allowed):

@@ -337,7 +337,8 @@ def battery_unit(instance, *records):
     return unit, [{"UNIT": unit, **record} for record in records]
 
 
-def test_a_failed_battery_reports_how_each_game_unit_ended_and_no_instance(machine, layout):
+def test_a_failed_battery_reports_how_each_game_unit_ended_and_no_instance(machine, layout,
+                                                                         capsys):
     first, second = "1a" * 16, "2b" * 16
     machine.journals = dict([
         battery_unit(first, {"MESSAGE_ID": PROCESS_EXITED, "EXIT_CODE": "exited",
@@ -355,9 +356,16 @@ def test_a_failed_battery_reports_how_each_game_unit_ended_and_no_instance(machi
         "unit 2: running=no main=killed/9 result=oom-kill journal_oom=yes stop=none")
     text = json.dumps(status)
     assert first not in text and second not in text and RAW not in text
-    (journal,) = [c for c in machine.commands if c[0] == "journalctl"]
+    logged = capsys.readouterr().out
+    assert first not in logged and second not in logged
+    # The units' journal read, then the newest unit's own output for the game log.
+    reads = [c for c in machine.commands if c[0] == "journalctl"]
+    assert len(reads) == 2
+    journal, output = reads
     assert {"--unit=bh-game-*.service", "--identifier=systemd", "--lines=200",
             "--output-fields=MESSAGE_ID,EXIT_CODE,EXIT_STATUS,UNIT_RESULT,UNIT"} <= set(journal)
+    assert output == ["journalctl", f"_SYSTEMD_UNIT=bh-game-{second}.service", "--output=cat",
+                      "--lines=2000", "--reverse", "--quiet", "--no-pager"]
     assert "game_unit" not in status["observed"]
     WorkerStatus.model_validate(status)
 
