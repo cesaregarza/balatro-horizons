@@ -8,10 +8,10 @@ resolved configuration. Never pass the whole operator config to a player.
 import math
 from datetime import date
 from pathlib import Path
-from typing import Literal
+from typing import ClassVar, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from balatro_horizons.cost_limits import DollarCap, require_capped_defaults
 from balatro_horizons.game.environment import Environment
@@ -78,7 +78,27 @@ class Limits(Options):
     max_batch_cost_usd: DollarCap | None = None
 
 
+class LongContext(Options):
+    """A long-context tier: a request with more input tokens than `above_input_tokens` is
+    priced entirely at these rates, output included."""
+
+    above_input_tokens: int = Field(gt=0)
+    input_usd_per_million: float = Field(gt=0)
+    cached_input_usd_per_million: float = Field(gt=0)
+    cache_write_input_usd_per_million: float = Field(gt=0)
+    output_usd_per_million: float = Field(gt=0)
+
+    @property
+    def maximum_input_usd_per_million(self):
+        return max(self.input_usd_per_million, self.cached_input_usd_per_million,
+                   self.cache_write_input_usd_per_million)
+
+
 class ModelConfig(Options):
+    # Each of these is left out of the dump while unset, so a model without them keeps its
+    # dump and every hash taken of it.
+    LATER: ClassVar = ("context_window_tokens", "long_context", "context_check_date")
+
     provider: Literal["openai", "anthropic"]
     model: str = Field(min_length=1)
     input_usd_per_million: float = Field(gt=0)
@@ -87,6 +107,18 @@ class ModelConfig(Options):
     cache_write_input_usd_per_million: float | None = Field(default=None, gt=0)
     pricing_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
     settings: dict = Field(default_factory=dict)
+    # The documented context window and long-context tier, and the date both were checked.
+    context_window_tokens: int | None = Field(default=None, gt=0)
+    long_context: LongContext | None = None
+    context_check_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+    @model_serializer(mode="wrap")
+    def without_unset_later_fields(self, handler):
+        data = handler(self)
+        for name in self.LATER:
+            if getattr(self, name) is None:
+                data.pop(name, None)
+        return data
 
     @property
     def maximum_input_usd_per_million(self):
@@ -96,12 +128,19 @@ class ModelConfig(Options):
             self.cache_write_input_usd_per_million or 0,
         )
 
+    def rates(self, input_tokens):
+        """The rates for a request with this many input tokens: the long-context tier's
+        above its threshold, the standard rates otherwise."""
+        tier = self.long_context
+        return tier if tier is not None and input_tokens > tier.above_input_tokens else self
+
     @model_validator(mode="after")
     def supported(self):
         if (self.cached_input_usd_per_million is None) != (
             self.cache_write_input_usd_per_million is None
         ):
             raise ValueError("configure both cache read and write rates")
+        self.supported_context()
         from balatro_horizons.harness.transport import validate_settings
 
         validate_settings(self.provider, self.model, self.settings)
@@ -140,6 +179,27 @@ class ModelConfig(Options):
             if "temperature" in self.settings:
                 raise ValueError("temperature is incompatible with manual thinking")
         return self
+
+    def supported_context(self):
+        """A window or a tier needs its check date. A tier lies inside the window, and none
+        of its rates is below the standard rate it replaces."""
+        context = (self.context_window_tokens, self.long_context)
+        if (self.context_check_date is None) != (context == (None, None)):
+            raise ValueError("date the context window and long-context rates")
+        if self.context_check_date is not None:
+            date.fromisoformat(self.context_check_date)
+        tier = self.long_context
+        if tier is None:
+            return
+        if (self.context_window_tokens is not None
+                and tier.above_input_tokens >= self.context_window_tokens):
+            raise ValueError("a long-context tier starts inside the context window")
+        pairs = [(name, getattr(self, name)) for name in (
+            "input_usd_per_million", "cached_input_usd_per_million",
+            "cache_write_input_usd_per_million", "output_usd_per_million")]
+        if any(standard is not None and getattr(tier, name) < standard
+               for name, standard in pairs):
+            raise ValueError("long-context rates are at least the standard rates")
 
 
 class Config(Options):

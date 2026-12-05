@@ -10,6 +10,7 @@ import yaml
 
 from .gate import blockers, exposure_usd, launch_refusals, remaining_budget_usd
 from .ledger import Ledger
+from .model_spend import read_spend, spend_path, totals
 from .settings import load_settings, utc_now
 
 ALERT_MESSAGES = {
@@ -48,6 +49,20 @@ def episode_of(record):
                                          "outcome": summary.outcome}
 
 
+def model_of(ledger_root, record):
+    """A model run's agent, model, cap and link, and its spend: the record's final copy, or
+    while the run lasts, its proxy's file as it stands. Measured spend and held exposure
+    are apart."""
+    run = record.model_run
+    spend = record.model_spend
+    if spend is None:
+        found = read_spend(spend_path(ledger_root, record.run_id))
+        spend = None if found is None else totals(found)
+    return {"agent": run.agent, "model": run.model, "cap_usd": run.max_episode_cost_usd,
+            "link": record.model_link,
+            "spend": None if spend is None else spend.model_dump(mode="json")}
+
+
 def status_report(ledger, settings, now):
     # Each kind of record is read once, and every field built from it uses that one read.
     records = ledger.read()
@@ -73,7 +88,8 @@ def status_report(ledger, settings, now):
             # The gate's own estimate, so the runs add up to the total less the remainder.
             "cost_usd": round(exposure_usd(record, settings, now), 6),
             "reserved_usd": record.reserved_usd, "settled_usd": record.settled_usd,
-        } for record in runs],
+        } | ({} if record.model_run is None else {"model": model_of(ledger.root, record)})
+            for record in runs],
     }
 
 

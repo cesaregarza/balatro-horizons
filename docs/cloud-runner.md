@@ -4,10 +4,11 @@ The cloud runner runs each game on a throwaway DigitalOcean Droplet, one per
 admitted run. In this slice the controller checks its access, creates the Droplet
 with a host key it pinned in advance, and installs and starts the worker over SSH.
 A play run, the default, runs one harness episode with the heuristic agent and no
-model, under the run gate and the certificate the launch checked. The controller
-copies the episode's store back before it tears the Droplet down, and imports it once
-the Droplet is gone. A certify run certifies the runtime instead; see
-[Certification job](#certification-job).
+model, under the run gate and the certificate the launch checked. A model run plays
+it with a model instead, whose key stays on the controller; see
+[Model runs](#model-runs). The controller copies the episode's store back before it
+tears the Droplet down, and imports it once the Droplet is gone. A certify run
+certifies the runtime instead; see [Certification job](#certification-job).
 
 During teardown, the controller confirms that the provider no longer has the Droplet
 before it marks the run torn down. If it cannot confirm that, the ledger keeps the
@@ -16,15 +17,17 @@ hold new launches. Recovery while the controller is down needs the reconciler, w
 must run separately.
 
 The laptop and desktop native path is unchanged. The package lives in
-`src/balatro_horizons/cloud/`, outside the execution manifest, so restore
-compatibility is untouched.
+`src/balatro_horizons/cloud/`, outside the execution manifest. A model run's
+changes to the harness's OpenAI runtime are inside it;
+[restore compatibility](restore-compatibility.md#openai-runtime-behind-the-cloud-model-proxy-no-migration)
+records them.
 
 ## Commands
 
 | Command | Provider calls | Purpose |
 | --- | --- | --- |
 | `bh cloud status` | none | Ledger, launch gate, budget, the last inventory read and active alerts. Exits 1 while an alert is active. |
-| `bh cloud launch RUN_ID --allow-provider-calls [--kind KIND] [--access-config FILE]` | yes | Start the controller, re-evaluate existing runs and the owned inventory, run the preflight, launch one run, supervise until every run is torn down, then import any pending store. `KIND` is `play`, the default, which runs one harness episode, or `certify`; see [The episode](#the-episode) and [Certification job](#certification-job). Exits nonzero if any alert is active at the end. |
+| `bh cloud launch RUN_ID --allow-provider-calls [--kind KIND] [--config CONFIG] [--agent AGENT --allow-paid --max-episode-cost-usd USD --max-batch-cost-usd USD] [--access-config FILE]` | yes | Start the controller, re-evaluate existing runs and the owned inventory, run the preflight, launch one run, supervise until every run is torn down, then import any pending store. `KIND` is `play`, the default, which runs one harness episode, or `certify`; see [The episode](#the-episode) and [Certification job](#certification-job). A play run's episode runs `CONFIG`, a path inside the harness, `configs/smoke.yaml` unless named. Any `AGENT` but `heuristic` makes a model run, which needs `--allow-paid` and both caps; see [Model runs](#model-runs). Exits nonzero if any alert is active at the end. |
 | `bh cloud cancel RUN_ID [--allow-provider-calls]` | only with the flag | Without the flag, record the request for the controller. With it, also tear down now. |
 | `bh cloud reconcile --allow-provider-calls` | yes | Tear down expired runs and orphans, look for the Droplets of unresolved creates, and verify each. Safe from a timer while the controller is down. |
 
@@ -63,9 +66,11 @@ unknown field, with `CLOUD_ACCESS_INVALID`.
    refusal leaves no record. It is the one exception to persisting a run before any
    provider call.
 2. **Harness and certificate.** The controller packs its checkout's HEAD as the
-   run's harness; see [The harness](#the-harness). A play run then reads the
-   certificate selected for the bundle, and refuses unless that certificate can run
-   the episode; see [The certificate a play run uses](#the-certificate-a-play-run-uses).
+   run's harness; see [The harness](#the-harness). A play run then loads its
+   episode's config, checks a model run's model, and reads the certificate selected
+   for the bundle, and refuses unless that certificate can run the episode; see
+   [The certificate a play run uses](#the-certificate-a-play-run-uses) and
+   [Model runs](#model-runs).
    These refusals leave no record either.
 3. **Persist first.** The run, its harness, a play run's certificate and the run's
    absolute UTC deadline (`now + max_run_hours`) are written before the create.
@@ -75,9 +80,10 @@ unknown field, with `CLOUD_ACCESS_INVALID`.
    [SSH and the host key](#ssh-and-the-host-key).
 5. **Install.** Once the Droplet is `active` and has a public IPv4 address, the
    controller connects over SSH. It pushes the worker program, the stages both jobs
-   share, the job's own stages and the pins, then the bundle, the harness and a play
-   run's certificate. It starts the worker detached with `systemd-run`, so no tick
-   waits on the install. Each later tick reads the worker's status file over SSH.
+   share, the job's own stages and the pins, then the bundle, the harness, a play
+   run's certificate and a model run's token. It opens a model run's link to its
+   proxy, then starts the worker detached with `systemd-run`, so no tick waits on
+   the install. Each later tick reads the worker's status file over SSH.
 6. **Start.** The run stays `provisioning` until the worker reports that the
    episode, or a certify run's battery, has started, or that it has already
    finished, then moves to `running`.
@@ -123,15 +129,17 @@ archive's size and SHA256.
 
 ### The certificate a play run uses
 
-Right after the pack, a play launch reads the certificate selected for the pushed
+Right after the pack, a play launch loads the episode's config from the packed
+harness and checks a model run's model (see [Model runs](#model-runs)). It then
+reads the certificate selected for the pushed
 bundle's SHA256 from [the certificate store](#the-certificate-store): the pointer,
 `selected.json`, then only the generation it names. Each read is capped at 1 MiB,
 follows no link and takes only a regular file. The launch repeats every check the
 store made, in the store's order, starting with the record check. It then adds the
-checks the run gate on the Droplet makes against this harness and the episode's
-deck and stake, `RED` and `WHITE`, which a test pins to what `configs/smoke.yaml`
-loads. A refusal on the Droplet would cost a run; at launch it costs nothing. The
-first check that fails refuses the launch:
+checks the run gate on the Droplet makes against this harness and the deck and
+stake the episode's config loads, `RED` and `WHITE` for `configs/smoke.yaml`. A
+refusal on the Droplet would cost a run; at launch it costs nothing. The first check
+that fails refuses the launch:
 
 | Code | Refused when |
 | --- | --- |
@@ -141,7 +149,7 @@ first check that fails refuses the launch:
 | `CERTIFICATE_NOT_PASSED_ON_LINUX` | The certificate did not pass, or its platform is not `linux`. |
 | `CERTIFICATE_LOCK_MISMATCH` | Its `environment_hash` is not the digest of the generation's lock, or that lock's `bundle_sha256` is not the pushed bundle's. |
 | `CERTIFICATE_HARNESS_MISMATCH` | Its `native_implementation_hash` is not this harness archive's native fingerprint. |
-| `CERTIFICATE_CONFIGURATION_MISSING` | Its `configurations` lack `RED`/`WHITE`, or it has no SHA256 profile hash for `RED/WHITE`. |
+| `CERTIFICATE_CONFIGURATION_MISSING` | Its `configurations` lack the config's deck and stake, such as `RED`/`WHITE`, or it has no SHA256 profile hash for them, such as `RED/WHITE`. |
 
 On one of these refusals nothing is recorded or created, and the packed harness is
 removed. The launch only reads the store. A launch that passes records
@@ -162,9 +170,9 @@ worker writes the stage to its status file, renamed into place so a reader never
 sees half of it. A failure writes `failed` with the stage, a short reason, and capped
 tails of the worker's log and of the display's stderr. The worker then exits.
 
-Both jobs run these stages, then their own: `certificate` and `episode` for play
-(see [The episode](#the-episode)), or `battery` for certify (see
-[Certification job](#certification-job)).
+Both jobs run these stages, then their own: `certificate`, `model_link` for a model
+run, and `episode` for play (see [The episode](#the-episode)), or `battery` for
+certify (see [Certification job](#certification-job)).
 
 1. `packages`: wait for cloud-init and record its final status, which shows
    whether the user data's command failed. Then add the i386 architecture and
@@ -194,8 +202,9 @@ Both jobs run these stages, then their own: `certificate` and `episode` for play
    SHA256.
 
 The job's long commands, the episode's and the battery's, run in the unpacked
-archive with exactly the Linux bridge's four machine variables, so no token reaches
-them, and their output is dropped. The Linux bridge starts each game they play as
+archive with exactly the Linux bridge's four machine variables, and a model run's
+episode with its token and its proxy's socket beside them, so the runtime's token
+reaches neither. Their output is dropped. The Linux bridge starts each game they play as
 the run user, in its own transient unit; see
 [the game interface](game-interface.md#linux-bridge).
 
@@ -214,15 +223,19 @@ A play run's own stages come from `cloud/worker/episode.py`:
   descriptor the start passes, then install it root-only as the harness's
   `private/capability-certificate.json`, written beside it and renamed into place.
   That is the one file the run gate reads.
+- `model_link`, for a model run only: check the tunnel's socket and read the
+  pushed token; see [Model runs](#model-runs).
 - `episode`: run one command,
-  `bh --data-dir <store> run --config <harness>/configs/smoke.yaml --agent heuristic`.
-  `<store>` is a fresh root-only directory beside the worker, made by this stage,
-  so everything in it came from this command. The command has no `--calibration`,
-  no `--allow-paid` and no seed file, so the run gate holds and the seed is fresh.
-  The run gate checks the installed certificate against the lock the `lock` stage
-  wrote, the harness's native fingerprint, and the deck and stake, as the launch
-  did. The heuristic agent builds no model client and reads no key. A nonzero exit
-  fails the stage as `bh run exit <code>`. The command exits 1 for an
+  `bh --data-dir <store> run --config <harness>/<config> --agent <agent>`, with the
+  job's config, `configs/smoke.yaml` unless the launch named another, and its agent,
+  `heuristic` unless it named a model. `<store>` is a fresh root-only directory
+  beside the worker, made by this stage, so everything in it came from this
+  command. The command has no `--calibration` and no seed file, so the run gate
+  holds and the seed is fresh, and only a model run's has `--allow-paid`, with its
+  two caps. The run gate checks the installed certificate against the lock the
+  `lock` stage wrote, the harness's native fingerprint, and the deck and stake, as
+  the launch did. The heuristic agent builds no model client and reads no key. A
+  nonzero exit fails the stage as `bh run exit <code>`. The command exits 1 for an
   infrastructure failure or an invalid evaluation, and a run-gate refusal is one of
   those.
 
@@ -460,8 +473,9 @@ with no outcome.
 | The episode or the battery not started within `boot_timeout_seconds`, or the Droplet gone during boot | `boot_failed` |
 | The episode or the battery not started within `boot_timeout_seconds`, and the last SSH attempt met a host key other than the pinned one | `host_key_mismatch` |
 | The active Droplet has no public IPv4 address | `no_public_ipv4` |
-| The worker reports a failed stage, `certificate`, `episode` or `battery` included. Once the episode has begun, a play run's archive is still copied first and imported after the teardown | `worker_failed:<stage>` |
-| During boot, an SSH call fails, or it times out with time still left before the boot and run deadlines. The step is `probe`, `push_worker`, `push_bundle`, `push_harness`, `push_certificate`, `start` or `status`. A call that times out with no time left is named by the deadline instead: `deadline`, `boot_failed` or `host_key_mismatch`. The bundle and harness pushes may take all the time left, so neither gets `ssh_timed_out` | `ssh_failed:<step>` or `ssh_timed_out:<step>` |
+| The worker reports a failed stage, `certificate`, `model_link`, `episode` or `battery` included. Once the episode has begun, a play run's archive is still copied first and imported after the teardown | `worker_failed:<stage>` |
+| A model run's proxy or tunnel cannot start just before the worker's start, or a controller process other than the launch's reaches that start | `model_link_unavailable` |
+| During boot, an SSH call fails, or it times out with time still left before the boot and run deadlines. The step is `probe`, `push_worker`, `push_bundle`, `push_harness`, `push_certificate`, `push_token`, `start` or `status`. A call that times out with no time left is named by the deadline instead: `deadline`, `boot_failed` or `host_key_mismatch`. The bundle and harness pushes may take all the time left, so neither gets `ssh_timed_out` | `ssh_failed:<step>` or `ssh_timed_out:<step>` |
 | The worker's status file does not parse, during boot or once the run runs | `worker_status_malformed` |
 | The create call is rejected with a 4xx, or an ambiguous create resolves | `create_failed` |
 | The absolute deadline passes | `deadline` |
@@ -494,6 +508,203 @@ At startup, and again just before admitting each launch, the controller reads th
 whole owner-tag inventory, tears down orphans and records unmatched Droplets. If
 that read fails or is malformed, the launch is refused with
 `INVENTORY_UNVERIFIED`, and `status` shows the failed read.
+
+## Model runs
+
+A model run is a play run whose episode a model plays. Its provider key never leaves
+the controller. The launch's process holds it in the run's model proxy, and the
+worker reaches the proxy through an SSH tunnel with the run's token, which only that
+proxy accepts. Only OpenAI models run this way.
+
+### The launch
+
+`--agent` names a model in the episode's config. A model run needs `--allow-paid`
+and both caps, `--max-episode-cost-usd` and `--max-batch-cost-usd`. The launch
+checks the choice before anything is recorded, and the first check that fails
+refuses it. Those that need the harness run after the pack, before the certificate:
+
+| Code | Refused when |
+| --- | --- |
+| `EPISODE_OPTIONS_NEED_PLAY` | A certify launch names a config, an agent, paid execution or a cap. |
+| `CONFIG_OUTSIDE_HARNESS` | The config's path could leave the harness: it is absolute, or a part is empty, `..` or starts with a dot. Once the harness is packed, also a config that is not a regular file in it, or is over 1 MiB. |
+| `MODEL_RUN_NOT_PAID` | A model run without `--allow-paid` or without both caps, or with a batch cap below its episode cap; or a heuristic run with either. |
+| `MODEL_AGENT_UNKNOWN` | The agent is not a name of letters, digits, `_` and `-`, or the config has no OpenAI model by that name. |
+| `PAID_EXECUTION_NOT_AUTHORIZED` | A cap the harness refuses: not positive, not finite or over 1,000,000. |
+| `MODEL_KEY_MISSING` | `OPENAI_API_KEY` is unset or empty in the controller's environment. |
+| `MODEL_SOCKET_PATH_TOO_LONG` | The proxy's socket, `cloud/model/<run_id>/proxy.sock` under the data directory, would be over 107 bytes, the most a unix socket binds. |
+| `CONFIG_INVALID` | The config does not load as `bh run` loads it, or leaves a cap `uncapped`. |
+| `EPISODE_CAP_BELOW_RESERVATION` | The episode cap is below the harness's own per-call reservation, or below the proxy's ceiling for a request that sends reasoning back. |
+| `MODEL_REASONING_REPLAY_UNBOUNDED` | The model reasons, but has no context window to bound a request that sends its reasoning back. A model saved from the dashboard has none, so it runs only with `reasoning_effort: none`. |
+
+A heuristic run may name a config too, and the path, config and certificate checks
+apply to it. The harness's own paid checks run with the run's caps and refuse with
+their own codes. The run records its config, unless it is the smoke config, and as
+`model_run` a model run's agent, model and two caps. The key and the token are never
+recorded.
+
+### The key, the token and the tunnel
+
+The launch's process reads the key from `OPENAI_API_KEY` and makes the run's token,
+32 random bytes in hex. Neither is written down, put in an argument list, printed or
+logged. After the certificate, the install pushes the token on stdin to the
+root-only `model-token` beside the worker. Just before the start, the process starts
+the run's proxy on its socket, owner-only in an owner-only directory, then the
+tunnel: `ssh -N` with the run's pinned options, `-o ExitOnForwardFailure=yes` and
+`-R /var/lib/bh-worker/model.sock:<proxy socket>`, which forwards a socket on the
+Droplet to the proxy's. A proxy or tunnel that cannot start stops the run with
+`model_link_unavailable`, before the worker starts. So does a start reached by any
+process but the launch's, which alone holds the key and the token.
+
+On the Droplet, the `model_link` stage runs between `certificate` and `episode`. It
+fails, with nothing sent, when the socket is missing, is not a socket (a link to
+one included), is not the worker's own or is open to anyone else, or when the
+token file is missing, a link, or not 64 lowercase hex characters. The episode's
+`bh run` then has `--allow-paid` and the run's two caps, with `OPENAI_API_KEY` set
+to the token and `BH_MODEL_PROXY_SOCKET` to the socket. With that variable set, the
+harness's OpenAI runtime sends its count calls and its paid requests through the
+socket, each paid send with an `X-Bh-Attempt` ID of its own. Only root can open the
+socket, so the game's run user can't.
+
+A tunnel the launch's process finds gone once the worker has started is noted once
+as the run's `model_link`, `lost`. The run goes on: its next model request fails,
+and the run ends as its worker reports.
+
+### What the proxy forwards
+
+The proxy serves one request at a time, and logs no body, header, key or token. A
+request must carry the run's token as its bearer, compared in constant time; be a
+`POST` to `/v1/responses` or `/v1/responses/input_tokens`; have a `Content-Length`
+within the config's request bytes and no transfer encoding; and be a strict JSON
+object. A paid request must then be exactly what the harness sends for the run's
+model. Each top-level field is in one of two classes, and any other field is
+refused:
+
+- **Counted**, in the payload the count endpoint counts, so the proxy's own count
+  covers it: `model`, `input`, `tools`, `tool_choice`, `parallel_tool_calls` and
+  `truncation`.
+- **Output or price only**, which the reservation's output cap and highest rates
+  cover: `max_output_tokens`, `stream`, `store`, `service_tier`, `reasoning`,
+  `prompt_cache_options` and `include`, and `temperature` when the config sets one.
+
+The values are the harness's: the run's model, `truncation: disabled`,
+`service_tier: default`, `stream` on and `store` off, an output cap no higher than
+the config's, function tools only, and input items by type and key: messages with
+text blocks, function calls and their outputs, and reasoning items. So the proxy
+refuses server-held context, compaction items, remote assets such as images and
+files, built-in tools and any separately billed feature. A count call from the
+worker must be exactly the count payload, the counted fields alone. Count calls are
+free: they reserve nothing, and at most 30 a minute go upstream.
+
+| Code | Status | Refused when |
+| --- | --- | --- |
+| `MODEL_TOKEN_REFUSED` | 401 | The bearer is not the run's token. |
+| `MODEL_PATH_REFUSED`, `MODEL_METHOD_REFUSED` | 404, 405 | Another path, or another method. |
+| `MODEL_REQUEST_TOO_LARGE` | 413 | Over the config's request bytes. |
+| `MODEL_REQUEST_UNSUPPORTED` | 400 | Not the harness's shape, or not strict JSON. |
+| `MODEL_ATTEMPT_MISSING`, `MODEL_ATTEMPT_DUPLICATE` | 400, 409 | A paid request with no attempt ID, or one already recorded. |
+| `MODEL_COUNT_RATE` | 429 | Over 30 count calls a minute, with `Retry-After`. |
+| `MODEL_COUNT_UNAVAILABLE` | 503 | A count upstream failed or came back malformed: the proxy's own, or a worker's count call. |
+| `MODEL_UPSTREAM_UNREACHABLE` | 503 | The provider could not be reached, so nothing went out. |
+| `MODEL_UPSTREAM_LOST` | 502 | The paid call failed after it went out, before any of its answer was passed back. |
+| `MODEL_RUN_CAP`, `MODEL_RUN_CLOSED`, `MODEL_RESERVATION_EXCEEDED`, `MODEL_INPUT_OVER_LIMIT`, `MODEL_INPUT_UNBOUNDED`, `MODEL_REASONING_REPLAY_UNVERIFIED`, `MODEL_REASONING_REPLAY_UNBOUNDED` | 403 | See below. |
+
+The harness retries a 429 or a 503 as a new attempt with a new ID, within its
+transport attempt limit.
+
+### Reservations
+
+Before a paid request goes upstream, the proxy reserves its worst case, R, in whole
+micro-dollars, always rounded up, and writes it to the run's spend file. It admits
+the request only while measured spend, exposure, every open reservation and R fit
+under the episode cap, rounded down to a micro-dollar, and refuses it otherwise with
+`MODEL_RUN_CAP`. Each request has one of two bounds:
+
+- **The count path**, for a request that sends no reasoning back. The proxy counts
+  the request itself through the count endpoint, just before it is sent, and never
+  uses a count the worker sends. A count above the config's input limit is refused
+  as `MODEL_INPUT_OVER_LIMIT`. R is the count at the highest input rate of its tier,
+  plus the output cap at that tier's output rate. A count above 272,000 tokens for a
+  model with no long-context tier is refused as `MODEL_INPUT_UNBOUNDED`.
+- **The ceiling**, for a request that sends reasoning back, which the count endpoint
+  isn't documented to count. R is the model's context window at the highest input
+  rate any input up to it pays, plus the output cap at the highest output rate. A
+  reasoning item is admitted only if its SHA256, over its canonical JSON with sorted
+  keys and no whitespace, matches one this run's completed responses returned, so
+  one changed in any way is refused as `MODEL_REASONING_REPLAY_UNVERIFIED`. Only the
+  digests are kept. A model with no window refuses the request as
+  `MODEL_REASONING_REPLAY_UNBOUNDED`.
+
+For `gpt-6-luna` the figures are its documented context window, 1,050,000 tokens,
+its maximum output, 128,000 tokens, its standard rates and its long-context tier, as
+the [harness](harness.md#gpt-6-sol-and-luna) lists them, from its
+[model page](https://developers.openai.com/api/docs/models/gpt-6-luna) and the
+[pricing page](https://developers.openai.com/api/docs/pricing), checked 2026-12-04.
+A request with more than 272,000 input tokens is priced in full at the tier's
+rates, reasoning output included; one at exactly 272,000 is standard. At the luna
+config's 32,768-token output cap the ceiling is 0.287076 USD; at 128,000 it would be
+0.3585. A request that sends reasoning back holds that much while it is in flight,
+so an episode cap needs room for a few such requests above the expected spend.
+
+### Settlement
+
+Each attempt goes upstream once, with one connection attempt and no retry. The
+proxy passes the stream back as it arrives, with only the headers the harness reads,
+and reads it to its end even once the worker has gone. The attempt then settles:
+
+- **Released**, at no cost, only when the connection failed before anything went
+  out.
+- **Measured**, at its usage's cost, only when the stream completed with a
+  well-formed usage. The tier follows the usage's own input tokens. A measured cost
+  over its reservation means the bound was wrong: the proxy records
+  `reservation_exceeded` and refuses every later request as
+  `MODEL_RESERVATION_EXCEEDED`.
+- **Exposure** otherwise, at its whole reservation: an error status, a stream cut
+  or failed, a missing, malformed or unclassified usage, a timeout, or a lost
+  connection.
+
+### The spend file
+
+The run's spend file, `cloud/model/<run_id>/spend.json`, is the record of its model
+spend: each attempt's reservation and how it settled, the upstream calls by kind,
+the refusals by code, and the reasoning digests. Only the proxy writes it, durably,
+before the step that changed it goes on. A proxy that starts over an existing file
+loads it, and any attempt still open becomes exposure. An attempt ID it recorded is
+refused there too, never sent again.
+
+Teardown is a spending fence. It runs first on every teardown path in the launch's
+process, before anything is deleted and so before the store's import. The proxy
+closes admission, so any new request is refused as `MODEL_RUN_CLOSED`, then waits at
+most 10 seconds for an attempt in flight. It writes the final snapshot, where any
+attempt still open counts as exposure, then stops, and the tunnel stops after it.
+Nothing writes the file again: a settlement that arrives later is dropped, and
+nothing goes upstream. The run keeps the final totals as `model_spend`. A run that
+leaves supervision another way, such as a cancel from another process, has its link
+stopped at the launch's next tick, or at the latest when that process's supervision
+ends, before its imports.
+
+A restarted controller never restarts a run's proxy or tunnel. It notes the link
+`lost`, and its teardown writes the final snapshot from the file. A cancel or
+reconcile in another process, while no launch's process holds the run, leaves the
+file as it stands until a teardown in a launch's process reads it.
+
+### How a refusal ends the run
+
+`MODEL_RUN_CAP` means the run's cap is spent, so the episode ends as the harness's
+own cap ends it: `BUDGET_EXHAUSTED`, with reason `MODEL_RUN_CAP`, and `bh run` exits
+0. The run is torn down `import_pending`, its store is imported after the teardown,
+and the run then ends `episode_incomplete`. Any other refusal, a lost link and a
+restarted controller end the episode `INFRASTRUCTURE_FAILURE`, so `bh run` exits 1
+and the run ends `worker_failed:episode`; its store is still imported after the
+teardown. The harness's own spending ledger follows its usual failure path; the
+spend file is the record of what was dispatched.
+
+### The status
+
+A model run's status adds `model`: its agent, model, episode cap and link, and its
+`spend`. That is the proxy's file as it stands while the run lasts, then the
+record's final copy. The spend shows provider-measured spend and held exposure
+apart, any reservation still open, the paid and count calls that went upstream, the
+refusals by code, `reservation_exceeded` and whether the figures are final.
 
 ## Certification job
 
@@ -858,7 +1069,8 @@ estimate ([Budget](#budget)), next to `reserved_usd`, `settled_usd` and
 `results_copy`, which is unset until a copy is tried. A play run also reports
 `store_import`, unset until an import is tried, and `episode`, its imported
 episode's ID and outcome. While its import is pending, its `teardown_reason` reads
-`import_pending`. The report also carries
+`import_pending`. A model run also reports `model`; see
+[Model runs](#model-runs). The report also carries
 `read_at`. A ledger path of the wrong type, a directory that cannot be listed, a
 run record with no history or a last transition that names another state, a
 `torn_down` record with no settled amount, a time without a zone and a negative or
@@ -891,7 +1103,8 @@ under `cloud/import.lock`, which one import pass at a time holds and none waits 
 `cloud/known_hosts/`, in an owner-only file named after the run. Each run's harness
 archive is in `cloud/harness/` and each copied archive in `cloud/results/`,
 likewise. Each play run's imported store is in `cloud/stores/<run_id>/`, and each
-stored certificate under `cloud/certified/`.
+stored certificate under `cloud/certified/`. A model run's spend file and its
+proxy's socket are in the owner-only `cloud/model/<run_id>/`.
 
 Each run may also have an owner-only file in `cloud/networks/`, named after the
 run, with the shape of the provider's `networks` object. It comes from the first
@@ -941,6 +1154,12 @@ still unproven.
   the import are tested offline only. So is a boot that runs the `harness` and `lock`
   stages within `boot_timeout_seconds`. The first live play run needs a certificate
   from a live certify run, which has not run either.
+- **Model runs.** No model run has run live. The launch's checks, the token's
+  push, the tunnel, the proxy and its spend file, the fence and the episode's ends
+  are tested offline only, with a fake provider behind the proxy. The Droplet's
+  sshd must allow the tunnel's socket forward; only a live run confirms its
+  defaults do. If it refuses the forward, the tunnel exits, nothing is dispatched,
+  and the run stops at `model_link`.
 - **Everything beyond one scripted run.** The reconciler on its own timer, recovery
   after a crash, model-driven play and parallel runs have never run live. The only
   completed live run is one scripted game, with the controller in the foreground.

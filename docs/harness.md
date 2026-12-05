@@ -262,7 +262,12 @@ stateless, explicit-cache Responses; efforts are `none`, `low`, `medium` (defaul
 | GPT-6 Luna | 0.10 | 0.01 | 0.125 | 0.50 |
 
 Sources: [Sol](https://developers.openai.com/api/docs/models/gpt-6-sol), [Luna](https://developers.openai.com/api/docs/models/gpt-6-luna),
-[pricing](https://developers.openai.com/api/docs/pricing). Input limits above 272,000 tokens fail closed: long-context pricing is unconfigured.
+[pricing](https://developers.openai.com/api/docs/pricing). Input limits above 272,000 tokens fail closed.
+Luna's context window is 1,050,000 tokens and its maximum output 128,000, checked 2026-12-04. Above 272,000
+input tokens a whole request is priced at 0.20 input, 0.02 cache read, 0.25 cache write and 0.75 output,
+reasoning output included. The Luna preset and `luna6` carry the window and that tier, and usage and the
+worst-case reservation are priced at the tier a request's input falls in. A cloud model run's proxy reserves
+by them; see [the cloud runner](cloud-runner.md#model-runs).
 Use `bh human register` with a new alias, an existing model to clone and all four rates. Preview first;
 `--apply` saves without starting a run or changing budgets.
 

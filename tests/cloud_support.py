@@ -26,11 +26,12 @@ from balatro_horizons.cloud.controller import Controller
 from balatro_horizons.cloud.durable import durable_bytes, durable_json
 from balatro_horizons.cloud.fake import FakeChannel, FakeProvider
 from balatro_horizons.cloud.harness import Checkout
-from balatro_horizons.cloud.install import CERTIFICATE_NAME, HARNESS_NAME
+from balatro_horizons.cloud.install import CERTIFICATE_NAME, HARNESS_NAME, TOKEN_NAME
 from balatro_horizons.cloud.ledger import Ledger
 from balatro_horizons.cloud.reconcile import reconcile
 from balatro_horizons.cloud.results import EVIDENCE_NAME
 from balatro_horizons.cloud.settings import CloudSettings, run_tag
+from balatro_horizons.config import ROOT
 from balatro_horizons.evidence.provenance import native_implementation_fingerprint
 from balatro_horizons.storage.journal import Store, digest
 
@@ -71,14 +72,17 @@ def described(data):
     return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
-# A certify launch packs the checkout's HEAD: here a made-up commit whose tree holds these.
+# A certify launch packs the checkout's HEAD: here a made-up commit whose tree holds these,
+# and the episode configs a play launch loads, as this checkout has them.
 COMMIT = "5eed" * 10
 PREFIX = "src/balatro_horizons/"
+CONFIGS = ("configs/smoke.yaml", "configs/gpt6-luna-smoke.yaml")
 HEAD_FILES = {
     "pyproject.toml": b"[project]\nname = 'stand-in'\n",
     PREFIX + "contracts.py": b"CONTRACT = 'stand-in'\n",
     PREFIX + "game/linux_bridge.py": b"BRIDGE = 'stand-in'\n",
     PREFIX + "harness/loop.py": b"LOOP = 'stand-in'\n",
+    **{name: (ROOT / name).read_bytes() for name in CONFIGS},
 }
 HEAD_ARCHIVE = packed(HEAD_FILES)
 NATIVE_FINGERPRINT = native_implementation_fingerprint(HEAD_FILES)
@@ -183,13 +187,14 @@ EPISODE_ARCHIVE = packed(episode_members())
 
 class FakeGit:
     """Stands in for git in a certify launch: a clean checkout at COMMIT whose HEAD packs
-    to HEAD_ARCHIVE. `changes` is what `git status --porcelain` prints, and each command
-    in `failing` exits 128."""
+    to `archive`, HEAD_ARCHIVE unless a test packs another. `changes` is what
+    `git status --porcelain` prints, and each command in `failing` exits 128."""
 
     def __init__(self):
         self.changes = b""
         self.failing = set()
         self.commands = []
+        self.archive = HEAD_ARCHIVE
 
     def __call__(self, argv, *, stdout, stderr, timeout, check):
         command = argv[3]
@@ -197,7 +202,7 @@ class FakeGit:
         if command in self.failing:
             return finished(argv, 128)
         if command == "archive":
-            stdout.write(HEAD_ARCHIVE)
+            stdout.write(self.archive)
             return finished(argv, 0, stdout=None)
         return finished(argv, 0, stdout={"status": self.changes,
                                          "rev-parse": f"{COMMIT}\n".encode()}[command])
@@ -210,8 +215,8 @@ class KindController(Controller):
         super().__init__(*arguments, **wiring)
         self.kind = kind
 
-    def launch(self, run_id, kind=None):
-        return super().launch(run_id, kind or self.kind)
+    def launch(self, run_id, kind=None, choice=None):
+        return super().launch(run_id, kind or self.kind, choice)
 
 
 class FakeClock:
@@ -273,6 +278,15 @@ class FakeTransport:
         self.clock = None
         self.keygen_failure = False
         self.key_directories = []
+        # Each tunnel started, in order; a tunnel also shows among the calls.
+        self.tunnels = []
+
+    def start(self, argv):
+        """A model run's tunnel: no connection, a process that runs until it is stopped."""
+        self.calls.append(("tunnel", list(argv), None, None))
+        tunnel = FakeTunnel(list(argv))
+        self.tunnels.append(tunnel)
+        return tunnel
 
     def run(self, argv, *, stdin=None, stdout=None, timeout):
         if argv[0] == "ssh-keygen":
@@ -314,13 +328,37 @@ class FakeTransport:
         return [call[0] for call in self.calls]
 
 
+class FakeTunnel:
+    """Stands in for the tunnel's ssh process. It runs until stopped; a test that sets
+    `returncode` has it exit on its own."""
+
+    def __init__(self, argv):
+        self.argv = argv
+        self.returncode = None
+        self.signals = []
+
+    def poll(self):
+        return self.returncode
+
+    def terminate(self):
+        self.signals.append("terminate")
+        self.returncode = -15
+
+    def kill(self):
+        self.signals.append("kill")
+        self.returncode = -9
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+
 def step_of(command, stdin):
     if isinstance(stdin, Path):
         if CERTIFICATE_NAME in command:
             return "push_certificate"
         return "push_harness" if HARNESS_NAME in command else "push_bundle"
     if isinstance(stdin, bytes):
-        return "push_worker"
+        return "push_token" if TOKEN_NAME in command else "push_worker"
     if command == "true":
         return "probe"
     if command.startswith("systemd-run"):

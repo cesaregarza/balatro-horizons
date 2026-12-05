@@ -40,6 +40,14 @@ BEAT_SECONDS = 30
 BUILD_ID = re.compile(r"\b\d+\.\d+\.\d{8}\.\d+\b")
 # Each job's own stages, in the file of this name beside the worker.
 KIND_FILES = {"play": "episode", "certify": "certify"}
+# A play job's episode: the heuristic on the smoke config unless the job names others. Any
+# other agent is a model, which needs both caps.
+HEURISTIC = "heuristic"
+SMOKE_CONFIG = "configs/smoke.yaml"
+AGENT = re.compile(r"[A-Za-z0-9_-]{1,80}")
+# A path inside the harness: no part is empty, starts with a dot, or leaves it.
+CONFIG_PATH = re.compile(r"(?:[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}/){0,8}"
+                         r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}")
 
 # The launch recipe, as the pilot ran it. The variable names are the game's and the mod's own.
 GAME_EXECUTABLE = "Balatro.exe"
@@ -98,11 +106,14 @@ class Layout:
     """
 
     def __init__(self, worker=Path("/var/lib/bh-worker"), home=Path("/srv/player"),
-                 display_socket=Path("/tmp/.X11-unix/X99"), cgroup_root=Path("/sys/fs/cgroup")):
+                 display_socket=Path("/tmp/.X11-unix/X99"), cgroup_root=Path("/sys/fs/cgroup"),
+                 owner=0):
         self.worker = worker
         self.home = home
         self.display_socket = display_socket
         self.cgroup_root = cgroup_root
+        # The user the worker runs as, which owns its files and a model run's socket.
+        self.owner = owner
         self.status = worker / "status.json"
         self.log = worker / "worker.log"
         self.downloads = worker / "downloads"
@@ -583,22 +594,32 @@ class Arguments(argparse.ArgumentParser):
 
 def parse_job(argv):
     """The job, the harness archive's descriptor, and for a play job only, the
-    certificate's."""
+    certificate's and the episode's config and agent, with a model's two caps."""
     parser = Arguments(prog="worker", add_help=False)
     parser.add_argument("--kind", choices=tuple(KIND_FILES), default="play")
     parser.add_argument("--harness-bytes", type=int, required=True)
     parser.add_argument("--harness-sha256", required=True)
     parser.add_argument("--certificate-bytes", type=int)
     parser.add_argument("--certificate-sha256")
+    parser.add_argument("--config", default=SMOKE_CONFIG)
+    parser.add_argument("--agent", default=HEURISTIC)
+    parser.add_argument("--max-episode-cost-usd", type=float)
+    parser.add_argument("--max-batch-cost-usd", type=float)
     parser.add_argument("--bundle-name", required=True)
     parser.add_argument("--bundle-bytes", type=int, required=True)
     parser.add_argument("--bundle-sha256", required=True)
     parser.add_argument("--deadline", type=datetime.fromisoformat, required=True)
     job = parser.parse_args(argv)
     play = job.kind == "play"
+    model = job.agent != HEURISTIC
+    caps = (job.max_episode_cost_usd, job.max_batch_cost_usd)
     if (not BUNDLE_NAME.fullmatch(job.bundle_name) or job.deadline.tzinfo is None
             or play != (job.certificate_bytes is not None)
-            or play != (job.certificate_sha256 is not None)):
+            or play != (job.certificate_sha256 is not None)
+            or not CONFIG_PATH.fullmatch(job.config) or not AGENT.fullmatch(job.agent)
+            or not play and (job.config, model) != (SMOKE_CONFIG, False)
+            or any(model != (cap is not None) for cap in caps)
+            or model and not all(0 < cap < float("inf") for cap in caps)):
         raise StageFailed("bad arguments")
     return job
 

@@ -28,10 +28,11 @@ SHA256_PATTERN = r"^[0-9a-f]{64}$"
 # A code a terminal summary may keep, as the harness keeps one.
 TERMINAL_PATTERN = rf"^{TERMINAL_CODE.pattern}$"
 # The worker's stages. Both jobs run packages, dependencies, bundle, harness, user, display
-# and lock; a play job then runs certificate and episode, and a certify job battery. Records
-# kept from the scripted driver's play job also name game, ready and play.
+# and lock; a play job then runs certificate, model_link for a model run, and episode, and a
+# certify job battery. Records kept from the scripted driver's play job also name game,
+# ready and play.
 Stage = Literal["packages", "dependencies", "bundle", "harness", "user", "display", "lock",
-                "certificate", "episode", "battery", "game", "ready", "play"]
+                "certificate", "model_link", "episode", "battery", "game", "ready", "play"]
 # Text the worker reports is capped, so a run record stays small.
 Bounded = Annotated[str, Field(max_length=4000)]
 
@@ -132,6 +133,34 @@ class EpisodeSummary(BaseModel):
     reason: str | None = Field(default=None, pattern=TERMINAL_PATTERN)
 
 
+class ModelRun(BaseModel):
+    """A model run's agent, its model and its two caps. Never the key or the token."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    agent: str = Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
+    model: str = Field(min_length=1, max_length=200)
+    max_episode_cost_usd: float = Field(gt=0)
+    max_batch_cost_usd: float = Field(gt=0)
+
+
+class ModelSpend(BaseModel):
+    """A model run's spend from its proxy's file: provider-measured spend and held exposure
+    apart, any reservation still open, the upstream calls by kind and the refusals by code."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    cap_usd: float = Field(ge=0)
+    measured_usd: float = Field(ge=0)
+    exposure_usd: float = Field(ge=0)
+    open_usd: float = Field(ge=0)
+    paid_calls: int = Field(ge=0)
+    count_calls: int = Field(ge=0)
+    refusals: dict[str, int] = {}
+    reservation_exceeded: bool = False
+    final: bool = False
+
+
 class Transition(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -172,12 +201,22 @@ class RunRecord(LaterFields):
     # Times must carry a zone and amounts must be finite: the gate subtracts and sums them.
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     LATER = ("kind", "harness", "beats_seen", "certificate", "certificate_used",
-             "store_import", "episode_summary")
+             "store_import", "episode_summary", "config", "model_run", "model_link",
+             "model_spend")
 
     run_id: str
     # What the worker does: run one harness episode, or certify the runtime. A record written
     # before kinds existed reads as play.
     kind: Literal["play", "certify"] = "play"
+    # The config a play run's episode runs, a path inside the harness; unset, the smoke
+    # config.
+    config: str | None = None
+    # A model run's agent, model and caps; unset for the heuristic.
+    model_run: ModelRun | None = None
+    # Set once a tick finds the run's tunnel to its proxy gone.
+    model_link: Literal["lost"] | None = None
+    # The model run's spend, copied from its proxy's final file at teardown.
+    model_spend: ModelSpend | None = None
     # The harness archive the run pushes.
     harness: Harness | None = None
     # The selected certificate a play run pushes, read at its launch.

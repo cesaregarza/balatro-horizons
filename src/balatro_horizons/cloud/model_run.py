@@ -1,0 +1,279 @@
+"""A play run's episode choice, and a model run's link to its provider.
+
+The launch checks the choice before anything is recorded: the agent and the config, a
+model run's caps and its config's model, the key in the controller's environment and the
+proxy socket's path. Once the run is recorded, its link is the proxy, which holds the key
+on the controller, and the SSH tunnel that carries the worker's requests from a socket on
+the Droplet to the proxy's. The worker holds only the run's token, which only this run's
+proxy accepts. Both live in the launch's process and stop at the run's teardown, or when
+the run leaves that process's supervision: a restarted controller never restarts them.
+"""
+
+import os
+import re
+import secrets
+import subprocess
+import tarfile
+from dataclasses import dataclass
+from decimal import ROUND_FLOOR, Decimal
+from pathlib import Path
+
+import yaml
+from pydantic import ValidationError
+
+from balatro_horizons.config import Config
+from balatro_horizons.cost_limits import require_capped_defaults
+from balatro_horizons.harness.money import validate_caps, validate_paid_configuration
+
+from .hostkey import known_hosts_path
+from .install import MODEL_SOCKET
+from .model_proxy import ModelProxy
+from .model_spend import SpendBook, ceiling_charges, micro_usd, read_spend, spend_path, totals
+from .ssh import tunnel_argv
+
+DEFAULT_AGENT = "heuristic"
+DEFAULT_CONFIG = "configs/smoke.yaml"
+KEY_NAME = "OPENAI_API_KEY"
+# The longest path a unix socket can bind, less its terminating NUL.
+SOCKET_PATH_BYTES = 107
+AGENT = re.compile(r"[A-Za-z0-9_-]{1,80}")
+# A path inside the checkout: no part is empty, starts with a dot, or leaves it.
+CONFIG_PATH = re.compile(r"(?:[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}/){0,8}"
+                         r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}")
+CONFIG_BYTES = 1 << 20
+TUNNEL_STOP_SECONDS = 5
+
+
+class ChoiceRefused(ValueError):
+    """The launch's episode choice cannot run; the message is the code."""
+
+
+@dataclass(frozen=True)
+class EpisodeChoice:
+    """What a play run's episode runs: the heuristic on the smoke config unless told
+    otherwise. Any other agent makes a model run, which needs paid execution allowed and
+    both caps."""
+
+    agent: str = DEFAULT_AGENT
+    config: str = DEFAULT_CONFIG
+    allow_paid: bool = False
+    max_episode_cost_usd: float | None = None
+    max_batch_cost_usd: float | None = None
+
+    @property
+    def model(self):
+        return self.agent != DEFAULT_AGENT
+
+
+def choice_refusal(choice, kind):
+    """The checks of the choice itself, before anything is read or recorded."""
+    if kind != "play" and choice != EpisodeChoice():
+        return "EPISODE_OPTIONS_NEED_PLAY"
+    if not CONFIG_PATH.fullmatch(choice.config):
+        return "CONFIG_OUTSIDE_HARNESS"
+    caps = (choice.max_episode_cost_usd, choice.max_batch_cost_usd)
+    if not choice.model:
+        return "MODEL_RUN_NOT_PAID" if choice.allow_paid or caps != (None, None) else None
+    if not AGENT.fullmatch(choice.agent):
+        return "MODEL_AGENT_UNKNOWN"
+    if not choice.allow_paid or None in caps:
+        return "MODEL_RUN_NOT_PAID"
+    try:
+        validate_caps(*caps)
+    except ValueError as error:
+        return str(error)
+    # The harness doesn't check this pair itself.
+    if choice.max_batch_cost_usd < choice.max_episode_cost_usd:
+        return "MODEL_RUN_NOT_PAID"
+    return None
+
+
+def episode_config(archive, name):
+    """The config the episode will run: the packed checkout's regular file at `name`,
+    loaded as `bh run` loads it, less the machine file the worker writes."""
+    try:
+        with tarfile.open(archive, "r:gz") as packed:
+            member = packed.getmember(name)
+            if not member.isreg() or member.size > CONFIG_BYTES:
+                raise KeyError(name)
+            data = packed.extractfile(member).read()
+    except KeyError:
+        raise ChoiceRefused("CONFIG_OUTSIDE_HARNESS") from None
+    except (OSError, tarfile.TarError):
+        raise ChoiceRefused("HARNESS_UNAVAILABLE") from None
+    try:
+        config = Config.model_validate(yaml.safe_load(data))
+        require_capped_defaults(config.budgets.max_episode_cost_usd,
+                                config.budgets.max_batch_cost_usd)
+    except (ValueError, ValidationError, yaml.YAMLError):
+        raise ChoiceRefused("CONFIG_INVALID") from None
+    return config
+
+
+def episode_model(config, choice):
+    """A model run's model and the limits `bh run` will run it with, or None for the
+    heuristic. The model must be an OpenAI model in the config, pass the harness's own
+    paid checks with the run's caps, and have a bound for reasoning sent back whenever its
+    reasoning is on: a ceiling that fits under the episode cap."""
+    if not choice.model:
+        return None
+    model = config.models.get(choice.agent)
+    if model is None or model.provider != "openai":
+        raise ChoiceRefused("MODEL_AGENT_UNKNOWN")
+    limits = config.budgets.model_copy(update={
+        "paid_calls_enabled": True, "max_episode_cost_usd": choice.max_episode_cost_usd,
+        "max_batch_cost_usd": choice.max_batch_cost_usd})
+    try:
+        validate_paid_configuration(model, limits)
+    except ValueError as error:
+        raise ChoiceRefused(str(error)) from None
+    # Unset, the provider's default effort reasons.
+    if model.settings.get("reasoning_effort") != "none":
+        ceiling = ceiling_charges(model, limits)
+        if ceiling is None:
+            raise ChoiceRefused("MODEL_REASONING_REPLAY_UNBOUNDED")
+        if micro_usd(ceiling) > cap_micro_usd(choice.max_episode_cost_usd):
+            raise ChoiceRefused("EPISODE_CAP_BELOW_RESERVATION")
+    return model, limits
+
+
+def cap_micro_usd(cap_usd):
+    """A cap in whole micro-dollars, rounded down."""
+    return int((Decimal(str(cap_usd)) * 1_000_000).to_integral_value(rounding=ROUND_FLOOR))
+
+
+def socket_path(ledger_root, run_id):
+    return Path(ledger_root) / "model" / run_id / "proxy.sock"
+
+
+@dataclass
+class Prepared:
+    model: object
+    limits: object
+    key: str
+    token: str
+
+
+@dataclass
+class Link:
+    proxy: ModelProxy
+    tunnel: object = None
+
+
+class ModelLinks:
+    """The model runs' proxies and tunnels in the launch's process. Only this process holds
+    a run's key and token, from its launch on; nothing writes either down."""
+
+    def __init__(self, ledger_root, transport, access, *, environ=os.environ, upstream=None):
+        self.root = Path(ledger_root).absolute()
+        self.transport = transport
+        self.access = access
+        self.environ = environ
+        self.upstream = upstream
+        self.prepared = {}
+        self.links = {}
+
+    def check(self, run_id):
+        """The controller's side of a model run, checked before anything is recorded: the
+        key is set, and the proxy's socket path fits a unix socket."""
+        if not self.environ.get(KEY_NAME):
+            return "MODEL_KEY_MISSING"
+        if len(os.fsencode(socket_path(self.root, run_id))) > SOCKET_PATH_BYTES:
+            return "MODEL_SOCKET_PATH_TOO_LONG"
+        return None
+
+    def prepare(self, run_id, model, limits):
+        """Read the key and make the run's token."""
+        self.prepared[run_id] = Prepared(model, limits, self.environ[KEY_NAME],
+                                         secrets.token_hex(32))
+
+    def ready(self, record):
+        return record.run_id in self.prepared
+
+    def holds(self, run_id):
+        """Whether this process holds anything of the run's: its key and token, or a link."""
+        return run_id in self.prepared or run_id in self.links
+
+    def token(self, run_id):
+        return self.prepared[run_id].token
+
+    def open(self, record):
+        """Start the run's proxy over its spend file, then the tunnel to it; a link already
+        open stays as it is. None once both started, else the failure that stops the run."""
+        if record.run_id in self.links:
+            return None
+        prepared = self.prepared[record.run_id]
+        try:
+            book = SpendBook(spend_path(self.root, record.run_id), record.run_id,
+                             prepared.model.model,
+                             cap_micro_usd(record.model_run.max_episode_cost_usd))
+            proxy = ModelProxy(book, prepared.model, prepared.limits, prepared.key,
+                               prepared.token, socket_path(self.root, record.run_id),
+                               upstream=self.upstream)
+            proxy.start()
+        except (OSError, ValueError):
+            return "model_link_unavailable"
+        link = self.links[record.run_id] = Link(proxy)
+        try:
+            link.tunnel = self.transport.start(tunnel_argv(
+                self.access.ssh_key_path, known_hosts_path(self.root, record.run_id),
+                record.address, MODEL_SOCKET, proxy.socket_path))
+        except OSError:
+            return "model_link_unavailable"
+        return None
+
+    def lost(self, record):
+        """Whether the run's tunnel is gone: it exited, or this process never started it."""
+        link = self.links.get(record.run_id)
+        return link is None or link.tunnel is None or link.tunnel.poll() is not None
+
+    def close(self, record):
+        """Stop the run's proxy, which writes its final snapshot, then its tunnel, and keep
+        the final spend on the record. With no proxy in this process, as after a restart,
+        the final snapshot is written from the file. Never raises: the teardown goes on."""
+        self.prepared.pop(record.run_id, None)
+        link = self.links.pop(record.run_id, None)
+        try:
+            if link is not None:
+                stop(link)
+            record.model_spend = self.final_spend(record)
+        except Exception:
+            # The spend file keeps what was written; the teardown must not wait on it.
+            pass
+
+    def close_all(self):
+        """On the process's exit: stop every proxy and tunnel still running."""
+        self.prepared.clear()
+        for run_id in list(self.links):
+            try:
+                stop(self.links.pop(run_id))
+            except Exception:
+                pass
+
+    def final_spend(self, record):
+        path = spend_path(self.root, record.run_id)
+        spend = read_spend(path)
+        if spend is None:
+            return None
+        if not spend.final:
+            book = SpendBook(path, record.run_id, record.model_run.model,
+                             cap_micro_usd(record.model_run.max_episode_cost_usd))
+            book.finalize()
+            spend = book.spend
+        return totals(spend)
+
+
+def stop(link):
+    """The proxy first, which closes admission and writes the final snapshot, then the
+    tunnel."""
+    try:
+        link.proxy.close()
+    finally:
+        tunnel = link.tunnel
+        if tunnel is not None and tunnel.poll() is None:
+            tunnel.terminate()
+            try:
+                tunnel.wait(TUNNEL_STOP_SECONDS)
+            except subprocess.TimeoutExpired:
+                tunnel.kill()
+                tunnel.wait()

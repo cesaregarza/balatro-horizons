@@ -29,6 +29,18 @@ PRESETS = [
     ("GPT-6 Sol", "openai", "gpt-6-sol", (2, 10, 2.5, 0.20), "medium"),
     ("GPT-6 Luna", "openai", "gpt-6-luna", (0.10, 0.50, 0.125, 0.01), "medium"),
 ]
+# The context figures a preset carries, by model: the window, the long-context tier and the
+# date both were checked.
+CONTEXT = {
+    "gpt-6-luna": {
+        "context_window_tokens": 1_050_000,
+        "long_context": {"above_input_tokens": 272_000, "input_usd_per_million": 0.20,
+                         "cached_input_usd_per_million": 0.02,
+                         "cache_write_input_usd_per_million": 0.25,
+                         "output_usd_per_million": 0.75},
+        "context_check_date": "2026-12-04",
+    },
+}
 # Model: display name, efforts, refused efforts, temperature rule.
 NEW_OPENAI = {
     "gpt-6.2-astra": ("GPT-6.2 Astra", LOW_TO_MAX, ["minimal", "none"], "never"),
@@ -129,7 +141,7 @@ def test_preset_fills_provider_model_all_four_prices_and_effort(
         "cached_input_usd_per_million": rates[3],
         "pricing_date": "2026-11-22",
         "settings": {"reasoning_effort": preset_effort},
-    }
+    } | CONTEXT.get(model, {})
 
 
 @pytest.mark.parametrize("name,provider,model,rates,preset_effort", PRESETS)

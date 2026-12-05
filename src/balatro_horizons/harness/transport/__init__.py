@@ -1,5 +1,6 @@
 """Public provider transport seam and declared browser-visible capabilities."""
 
+from copy import deepcopy
 from urllib.parse import quote
 
 from balatro_horizons.harness.transport import anthropic, claude_models, openai, openai_models
@@ -78,11 +79,11 @@ PRESET_PRICING_DATE = "2026-11-22"
 def model_presets():
     """Settings' preset list: every declared model with a preset, keyed by display name."""
     rows = [
-        ("anthropic", model, row.name, row.default_effort, row.rates)
+        ("anthropic", model, row.name, row.default_effort, row.rates, None)
         for model, row in claude_models.MODELS.items()
     ]
     rows += [
-        ("openai", model, row.name, *row.preset)
+        ("openai", model, row.name, *row.preset, row.context)
         for model, row in openai_models.MODELS.items()
         if row.preset
     ]
@@ -97,8 +98,9 @@ def model_presets():
             "cached_input_usd_per_million": rates[3],
             "pricing_date": PRESET_PRICING_DATE,
             "settings": {"reasoning_effort": effort},
+            **deepcopy(context or {}),
         }
-        for provider, model, name, effort, rates in rows
+        for provider, model, name, effort, rates, context in rows
     }
 
 

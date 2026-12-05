@@ -26,7 +26,15 @@ from .hostkey import (
     user_data,
 )
 from .install import CALL_SECONDS, Install, WorkerLink, stop_reason
-from .ledger import RUN_ID_PATTERN, LedgerBusy, RunRecord
+from .ledger import RUN_ID_PATTERN, LedgerBusy, ModelRun, RunRecord
+from .model_run import (
+    DEFAULT_CONFIG,
+    ChoiceRefused,
+    EpisodeChoice,
+    choice_refusal,
+    episode_config,
+    episode_model,
+)
 from .preflight import preflight_refusals
 from .provider import DropletSpec
 from .reconcile import reconcile_inventory
@@ -78,34 +86,48 @@ def finished_reason(record):
 
 class Controller:
     """Launching and booting need the access settings and an SSH transport; teardown never
-    does. A launch also packs `checkout`, this checkout unless a test gives one."""
+    does. A launch also packs `checkout`, this checkout unless a test gives one. Only the
+    launch's controller has `models`, the model runs' links, which its teardowns stop."""
 
     def __init__(self, ledger, provider, settings, *, access=None, transport=None,
-                 channel=None, checkout=None, clock=utc_now, sleep=time.sleep):
+                 channel=None, checkout=None, models=None, clock=utc_now, sleep=time.sleep):
         self.ledger = ledger
         self.checkout = checkout or Checkout()
         self.provider = provider
         self.settings = settings
         self.access = access
         self.transport = transport
+        self.models = models
         self.clock = clock
         self.sleep = sleep
         self.teardown = Teardown(ledger, provider, settings, clock, sleep)
+        self.teardown.before = self.close_link
         self.resolver = CreateResolver(ledger, provider, settings, self.teardown, clock)
         self.link = WorkerLink(transport, access, ledger.root)
-        self.install = Install(ledger, provider, self.link, settings, clock)
+        self.install = Install(ledger, provider, self.link, settings, clock, models)
         self.channel = channel or SshChannel(ledger, self.link)
 
-    def launch(self, run_id, kind="play"):
+    def launch(self, run_id, kind="play", choice=None):
         require_run_id(run_id)
+        choice = choice or EpisodeChoice()
         with self.ledger.lock(LOCK_WAIT_SECONDS):
             existing = self.ledger.get(run_id)
             if existing is not None:
                 return {"outcome": "duplicate", "run_id": run_id, "state": existing.state}
+            reason = self.choice_refusal(run_id, kind, choice)
+            if reason:
+                return refused(run_id, reason)
             reasons = self.admission_refusals()
             if reasons:
                 return {"outcome": "refused", "run_id": run_id, "reasons": reasons}
-            return self.create(run_id, kind)
+            return self.create(run_id, kind, choice)
+
+    def choice_refusal(self, run_id, kind, choice):
+        """The episode choice's own checks, then a model run's key and socket path."""
+        reason = choice_refusal(choice, kind)
+        if reason or not choice.model:
+            return reason
+        return "MODEL_KEY_MISSING" if self.models is None else self.models.check(run_id)
 
     def admission_refusals(self):
         # Admit nothing until what we already own is accounted for.
@@ -121,20 +143,25 @@ class Controller:
                 or preflight_refusals(self.provider, self.settings, self.access)
                 + self.checkout.refusals())
 
-    def create(self, run_id, kind="play"):
-        """Pack the harness, read a play run's selected certificate, pin a fresh host key,
-        persist the run, then create its Droplet."""
+    def create(self, run_id, kind="play", choice=None):
+        """Pack the harness; for a play run, load the episode's config from it, check a
+        model run's model, and read the selected certificate for the config's deck and
+        stake. Then pin a fresh host key, persist the run, and create its Droplet."""
+        choice = choice or EpisodeChoice()
         packed = harness_path(self.ledger.root, run_id)
         try:
             harness = self.checkout.pack(packed)
         except (HarnessRefused, OSError, tarfile.TarError):
             return refused(run_id, "HARNESS_UNAVAILABLE")
-        certificate = None
+        certificate = model = None
         if kind == "play":
             try:
-                certificate = selected_certificate(self.ledger.root, self.access.bundle.sha256,
-                                                   harness)
-            except CertificateRefused as refusal:
+                config = episode_config(packed, choice.config)
+                model = episode_model(config, choice)
+                certificate = selected_certificate(
+                    self.ledger.root, self.access.bundle.sha256, harness,
+                    (config.environment.deck, config.environment.stake))
+            except (ChoiceRefused, CertificateRefused) as refusal:
                 packed.unlink(missing_ok=True)
                 return refused(run_id, str(refusal))
         try:
@@ -142,7 +169,14 @@ class Controller:
             pin_host_key(known_hosts_path(self.ledger.root, run_id), host_key)
         except (HostKeyError, OSError):
             return refused(run_id, "HOST_KEY_UNAVAILABLE")
-        record = self.persist_new(run_id, kind, harness, certificate)
+        model_run = None
+        if model is not None:
+            self.models.prepare(run_id, *model)
+            model_run = ModelRun(agent=choice.agent, model=model[0].model,
+                                 max_episode_cost_usd=choice.max_episode_cost_usd,
+                                 max_batch_cost_usd=choice.max_batch_cost_usd)
+        config_path = None if choice.config == DEFAULT_CONFIG else choice.config
+        record = self.persist_new(run_id, kind, harness, certificate, config_path, model_run)
         try:
             droplet = self.provider.create_droplet(self.spec(run_id, host_key))
         except Exception as error:
@@ -161,13 +195,15 @@ class Controller:
         outcome = "create_unresolved" if record.state == "create_unresolved" else "create_failed"
         return {"outcome": outcome, "run_id": record.run_id, "state": record.state}
 
-    def persist_new(self, run_id, kind="play", harness=None, certificate=None):
-        """Write the run, its kind and absolute deadline, its harness and a play run's
-        certificate, before the create."""
+    def persist_new(self, run_id, kind="play", harness=None, certificate=None, config=None,
+                    model_run=None):
+        """Write the run, its kind and absolute deadline, its harness, a play run's
+        certificate and config, and a model run's agent, model and caps, before the
+        create."""
         now = self.clock()
         record = RunRecord(
             run_id=run_id, kind=kind, harness=harness, certificate_used=certificate,
-            state="provisioning", created_at=now,
+            config=config, model_run=model_run, state="provisioning", created_at=now,
             deadline=now + timedelta(hours=self.settings.max_run_hours),
             reserved_usd=self.settings.worst_case_usd, create_attempted_at=now,
         )
@@ -183,16 +219,23 @@ class Controller:
         )
 
     def tick(self):
-        """Evaluate every live run once; True while any run still needs supervision."""
+        """Evaluate every live run once; True while any run still needs supervision. A
+        model run that left supervision another way, such as a cancel from another
+        process, has its link stopped here."""
         with self.ledger.lock(LOCK_WAIT_SECONDS):
             for record in self.ledger.runs():
                 if record.live:
                     self.evaluate(record)
-            return any(record.state in SUPERVISED_STATES for record in self.ledger.runs())
+            runs = self.ledger.runs()
+            for record in runs:
+                if record.state not in SUPERVISED_STATES:
+                    self.close_link(record, held_only=True)
+            return any(record.state in SUPERVISED_STATES for record in runs)
 
     def evaluate(self, record):
         if record.state in ("create_unresolved", "tearing_down", "cleanup_unverified"):
             return self.resolver.tear_down(record, record.teardown_reason)
+        self.note_link(record)
         if record.state == "provisioning":
             return self.check_boot(record)
         reason = self.teardown_reason(record)
@@ -233,6 +276,28 @@ class Controller:
         if read_at - record.grace_from > timedelta(seconds=self.settings.heartbeat_grace_seconds):
             return "heartbeat_lost"
         return None
+
+    def note_link(self, record):
+        """Once a model run's worker has started, a tunnel the launch's process finds gone
+        is noted once. The run goes on to its own end: its next model request fails. A
+        process without the links, such as a cancel's, can't see the tunnel."""
+        if (self.models is not None and record.model_run is not None
+                and record.model_link is None and record.worker_started_at is not None
+                and self.models.lost(record)):
+            record.model_link = "lost"
+            self.ledger.save(record)
+
+    def close_link(self, record, held_only=False):
+        """Stop a model run's proxy, then its tunnel, and keep its final spend on the
+        record. With `held_only`, only a link this process holds is stopped."""
+        if self.models is None or record.model_run is None:
+            return
+        if held_only and not self.models.holds(record.run_id):
+            return
+        before = record.model_spend
+        self.models.close(record)
+        if record.model_spend != before:
+            self.ledger.save(record)
 
     def check_boot(self, record):
         """A run provisions from the create until its worker reports that the episode, or
@@ -316,13 +381,17 @@ class Controller:
 
     def supervise(self):
         """Tick until no run needs supervision, then import what is pending; any error in a
-        tick tears live runs down first."""
+        tick tears live runs down first. Before the imports, or on the way out after an
+        error, every model run's link this process still holds stops."""
         try:
             while self.tick():
                 self.sleep(self.settings.poll_seconds)
         except BaseException:
             self.abandon()
             raise
+        finally:
+            if self.models is not None:
+                self.models.close_all()
         self.import_stores()
 
     def abandon(self):
