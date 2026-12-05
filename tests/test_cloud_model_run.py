@@ -722,6 +722,41 @@ def test_a_supervised_run_with_no_link_in_this_process_is_never_sealed(
     assert path.read_bytes() == written
 
 
+def test_a_spend_write_that_fails_during_the_fence_stops_neither_the_fence_nor_the_teardown(
+        play, links, upstream):
+    controller = started(play, play.controller(models=links))
+    link = links.links["r1"]
+    book = link.proxy.book
+    book.admit("a" * 32, 16_397)
+    write, writes = book._write, []
+
+    def full_once():
+        """The disk is full for the fence's first write, the one that releases r1's
+        reserved attempt, and has room again after it."""
+        writes.append((book.spend.attempts["a" * 32].state, book.spend.final))
+        if len(writes) == 1:
+            raise OSError("No space left on device")
+        write()
+
+    book._write = full_once
+    controller.cancel("r1", now=True)
+    # The release never reached the file, yet the proxy still took its final snapshot,
+    # which holds the release, and still closed its listener and its socket.
+    assert writes == [("released", False), ("released", True)]
+    spend = read_spend(spend_path(play.root, "r1"))
+    assert spend.final and spend.attempts["a" * 32].state == "released"
+    assert link.proxy._listener.fileno() == -1 and not socket_path(play.root, "r1").exists()
+    # The tunnel stopped and the teardown went on. The teardown's hook kept no spend on
+    # the record, since the proxy's stop raised the write's error.
+    assert [tunnel.signals for tunnel in play.transport.tunnels] == [["terminate"]]
+    record = play.assert_torn_down("r1", "cancelled")
+    assert not links.holds("r1") and record.model_spend is None
+    # The next tick seals the run, and nothing went upstream.
+    controller.tick()
+    assert play.ledger.get("r1").model_spend == totals(spend)
+    assert upstream.requests == []
+
+
 def test_the_status_shows_measured_spend_and_exposure_apart_from_the_file_then_the_record(
         play, links, upstream):
     controller = started(play, play.controller(models=links))

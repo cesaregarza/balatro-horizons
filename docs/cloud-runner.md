@@ -686,9 +686,12 @@ too. The proxy then waits at most 10 seconds for an attempt in flight. It writes
 final snapshot, where any attempt still open counts as exposure, then stops, and the
 tunnel stops after it. Nothing writes the file again: a settlement that arrives later
 is dropped, and nothing goes upstream. The run keeps the final totals as
-`model_spend`. A run that leaves supervision another way, such as a cancel from
-another process, has its link stopped at the launch's next tick, or at the latest
-when that process's supervision ends, before its imports.
+`model_spend`. A spend write that fails doesn't stop the fence: the proxy still takes
+its final snapshot and closes its socket, the tunnel still stops, and the teardown
+goes on; the seal described below then finishes the run's accounting. A run that
+leaves supervision another way, such as a cancel from another process, has its link
+stopped at the launch's next tick, or at the latest when that process's supervision
+ends, before its imports.
 
 The fence has one boundary. A call that won its handoff may still reach the provider
 after the final snapshot, when its process paused between the handoff and the send,
@@ -712,9 +715,12 @@ before the imports, and at every tick. `bh cloud reconcile` and
 verification: each takes the lock without waiting, seals and lets go. Their output
 adds `model_spend`, which lists the runs `sealed` and those `unsealed`, whose file
 couldn't be read or written. While a controller holds the lock, `model_spend` gives
-`skipped` with `CONTROLLER_BUSY` instead, and that controller's next tick seals the
-run; a ledger still locked after 30 seconds gives `LEDGER_BUSY`. The seal never
-changes the command's teardown or its exit code.
+`skipped` with `CONTROLLER_BUSY` instead; a ledger still locked after 30 seconds gives
+`LEDGER_BUSY`. Either way the run isn't sealed yet: its accounting is still pending.
+After `CONTROLLER_BUSY`, that controller's next tick seals it, unless the controller
+exits first; then, as after `LEDGER_BUSY`, the next reconcile, cancel with the
+provider flag, or launch's recovery seals it. The seal never changes the command's
+teardown or its exit code.
 
 ### How a refusal ends the run
 

@@ -116,8 +116,11 @@ def reconcile_command(args, ledger, settings, provider):
 def sealed_spend(ledger):
     """After a command's own teardown and verification, seal the spend no proxy holds any
     more: take the controller lock without waiting, seal under the ledger lock, and let go.
-    While another controller holds the lock, the seal is skipped with the lock's code, and
-    that controller's next tick seals. The seal never fails the command."""
+    When it can't, it returns `skipped` with the error's code, and the run isn't sealed yet:
+    its accounting is still pending. While another controller holds the lock, that
+    controller's next tick seals it, unless the controller exits first; then, as after any
+    other skip, the next reconcile, cancel with the provider flag, or launch's recovery
+    does. The seal never fails the command."""
     try:
         with ledger.controller_lock(), ledger.lock(RECONCILE_LOCK_WAIT_SECONDS):
             return seal_spend(ledger, ledger.runs())

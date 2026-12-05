@@ -128,13 +128,20 @@ class ModelProxy:
         and nothing writes the spend file again. The wait holds no lock, and a started call
         is never cancelled: a call that won its handoff may still reach the provider after
         the final snapshot, when its process paused between the handoff and the send, or
-        its connection was slow to open. Its reservation stays exposure."""
-        self.book.close()
-        self._idle.wait(FENCE_SECONDS)
-        self.book.finalize()
-        if self._listener is not None:
-            self._listener.close()
-        self.socket_path.unlink(missing_ok=True)
+        its connection was slow to open. Its reservation stays exposure. A spend write that
+        fails doesn't stop the fence: the book still takes its final snapshot, after which
+        it writes nothing, the listener and the socket still close, and the write's error
+        is raised after them."""
+        try:
+            self.book.close()
+            self._idle.wait(FENCE_SECONDS)
+        finally:
+            try:
+                self.book.finalize()
+            finally:
+                if self._listener is not None:
+                    self._listener.close()
+                self.socket_path.unlink(missing_ok=True)
 
     def _serve(self):
         """Serve until the listener closes. Through the fence's wait, a new request is still

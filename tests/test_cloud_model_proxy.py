@@ -679,6 +679,22 @@ def held_at(book, name):
     return reached, go
 
 
+def held_after(book, name):
+    """Hold each call to the book's `name` just after it returns, until the test lets it
+    go."""
+    returned, go = threading.Event(), threading.Event()
+    handoff = getattr(book, name)
+
+    def held(*arguments):
+        result = handoff(*arguments)
+        returned.set()
+        assert go.wait(10)
+        return result
+
+    setattr(book, name, held)
+    return returned, go
+
+
 @pytest.mark.parametrize("let_go", ["during-the-fence-wait", "after-the-final-snapshot"])
 def test_a_paid_request_that_loses_its_handoff_to_the_fence_is_released_and_never_sent(
         ten, monkeypatch, let_go):
@@ -706,20 +722,33 @@ def test_a_paid_request_that_loses_its_handoff_to_the_fence_is_released_and_neve
     assert spend.upstream_calls["paid"] == 0
 
 
-def test_a_paid_request_that_won_its_handoff_stays_exposure_when_its_send_outlasts_the_fence(
-        ten, monkeypatch):
-    monkeypatch.setattr(model_proxy, "FENCE_SECONDS", 0.3)
+def slow_to_open(world):
+    """The call is sent, and the fake upstream holds it before any response."""
     sending, go = threading.Event(), threading.Event()
 
-    def slow_to_open(request):
+    def reply(request):
         sending.set()
         assert go.wait(10)
         return sse(completed())
 
-    ten.provider.replies = [slow_to_open]
+    world.provider.replies = [reply]
+    return sending, go
+
+
+def paused_after_its_handoff(world):
+    """The call pauses once `dispatched()` has returned, before it enters the transport."""
+    return held_after(world.proxy.book, "dispatched")
+
+
+@pytest.mark.parametrize("hold", [slow_to_open, paused_after_its_handoff],
+                         ids=["slow-to-open", "paused-after-its-handoff"])
+def test_a_paid_request_that_won_its_handoff_stays_exposure_when_its_send_outlasts_the_fence(
+        ten, monkeypatch, hold):
+    monkeypatch.setattr(model_proxy, "FENCE_SECONDS", 0.3)
+    held, go = hold(ten)
     attempt = uuid.uuid4().hex
     worker, _ = in_background(lambda: ten.post(harness_body(TEN, TEN_LIMITS), attempt=attempt))
-    assert sending.wait(10)
+    assert held.wait(10) and attempts(ten)[attempt].state == "dispatched"
     began = time.monotonic()
     ten.proxy.close()
     assert time.monotonic() - began < 2
@@ -727,7 +756,9 @@ def test_a_paid_request_that_won_its_handoff_stays_exposure_when_its_send_outlas
     assert final.final and final.attempts[attempt].state == "exposure"
     assert totals(final).exposure_usd == micro_usd(count_charges(TEN, TEN_LIMITS, 100)) / 1e6
     before, written = os.stat(ten.path), ten.path.read_bytes()
-    # The provider answers in full after the final snapshot.
+    # At the final snapshot, the slow call has reached the provider; the paused one hasn't.
+    assert len(ten.provider.paid()) == (1 if hold is slow_to_open else 0)
+    # The call goes on, and the provider answers in full after the final snapshot.
     go.set()
     worker.join(10)
     assert wait_for(ten.proxy._idle.is_set)
