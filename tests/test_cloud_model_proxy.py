@@ -701,6 +701,13 @@ def test_a_count_over_272000_tokens_with_no_long_context_rates_is_unbounded():
     assert count_charges(TEN, limits, 272_001) is None
 
 
+def test_a_model_with_no_tier_prices_a_usage_over_272000_tokens_at_its_standard_rates():
+    # Its count over 272,000 is refused as unbounded, but a usage that comes back larger is
+    # still measured, so a cost over the reservation shows instead of hiding behind it.
+    usage = USAGE | {"input_tokens": 272_001}
+    assert usage_charges(TEN, {"usage": usage}) == [(272_001, 10), (0, 10), (0, 10), (200, 10)]
+
+
 @pytest.mark.parametrize(("input_tokens", "expected"), [
     (271_999, 27_300), (272_000, 27_300), (272_001, 54_551)])
 def test_usage_is_priced_at_the_tier_its_own_input_tokens_fall_in(tmp_path, input_tokens,

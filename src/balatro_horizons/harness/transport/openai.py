@@ -223,8 +223,8 @@ def validate_config(model, limits):
 
 
 def request_rates(model, input_tokens):
-    """The rates that price a whole request with this many input tokens, or None when the
-    model prices no tier above the standard rates' limit."""
+    """The rates that bound a request with this many input tokens before it is sent, or
+    None when it is over the standard rates' limit and the model has no tier there."""
     if model.long_context is None and input_tokens > STANDARD_INPUT_TOKENS:
         return None
     return model.rates(input_tokens)
@@ -232,15 +232,15 @@ def request_rates(model, input_tokens):
 
 def usage_charges(model, response):
     """Each (tokens, USD per million) the response's usage bills, all at the tier its input
-    tokens fall in; None when the usage can't be classified."""
+    tokens fall in. A model with no tier prices any usage at its standard rates, so a usage
+    larger than its reservation still shows its cost. None when the usage can't be
+    classified."""
     usage = response.get("usage") if isinstance(response, dict) else None
     totals = _usage_totals(usage)
     if totals is None:
         return None
     input_tokens, output_tokens = totals
-    rates = request_rates(model, input_tokens)
-    if rates is None:
-        return None
+    rates = model.rates(input_tokens)
     if model.cached_input_usd_per_million is None:
         if usage.get("cache_creation_input_tokens"):
             return None

@@ -654,8 +654,9 @@ and reads it to its end even once the worker has gone. The attempt then settles:
 - **Released**, at no cost, only when the connection failed before anything went
   out.
 - **Measured**, at its usage's cost, only when the stream completed with a
-  well-formed usage. The tier follows the usage's own input tokens. A measured cost
-  over its reservation means the bound was wrong: the proxy records
+  well-formed usage. The tier follows the usage's own input tokens, and a model with
+  no long-context tier prices any usage at its standard rates. A measured cost over
+  its reservation means the bound was wrong: the proxy records
   `reservation_exceeded` and refuses every later request as
   `MODEL_RESERVATION_EXCEEDED`.
 - **Exposure** otherwise, at its whole reservation: an error status, a stream cut
