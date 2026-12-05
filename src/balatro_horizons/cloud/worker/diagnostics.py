@@ -157,8 +157,12 @@ BALATROBOT_FILES = frozenset({
 HORIZONS_FILES = frozenset(f"{name}.lua" for name in (
     "action", "dispatch", "horizons", "horizons_fixtures", "horizons_public", "horizons_reset",
     "horizons_settlement", "inspect", "settle"))
-# The project's dispatcher rewrites its request ledger, whole, at the runtime's top.
+# The project's dispatcher rewrites its request ledger, whole, at the runtime's top. It
+# writes a new file and renames it into place; where a rename cannot replace a file, as
+# under Wine, it first moves the old one to the previous name, so for that moment the last
+# complete copy is there.
 REQUEST_LEDGER = "request-ledger.json"
+PREVIOUS_LEDGER = "request-ledger.json.prev"
 
 
 class FailureDiagnostics:
@@ -432,15 +436,18 @@ def level_counts(lines):
 
 
 def ledger_bytes(game):
-    """The request ledger's size as a number, none when the game never wrote one, and
-    unavailable when it can't be read or isn't a regular file."""
-    try:
-        status = os.lstat(game / REQUEST_LEDGER)
-    except FileNotFoundError:
-        return "none"
-    except OSError:
-        return UNAVAILABLE
-    return str(status.st_size) if stat.S_ISREG(status.st_mode) else UNAVAILABLE
+    """The request ledger's size as a number, or the previous copy's while the dispatcher
+    has the ledger moved aside; none when the game wrote neither, and unavailable when the
+    one found can't be read or isn't a regular file."""
+    for name in (REQUEST_LEDGER, PREVIOUS_LEDGER):
+        try:
+            status = os.lstat(game / name)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return UNAVAILABLE
+        return str(status.st_size) if stat.S_ISREG(status.st_mode) else UNAVAILABLE
+    return "none"
 
 
 def closed(value, allowed):

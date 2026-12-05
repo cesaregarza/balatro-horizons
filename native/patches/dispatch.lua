@@ -31,9 +31,97 @@ local dispatch = {}
     send({message=code, name=error_name(code)})
   end
 
+  -- The ledger file is a record for reading after a failure. Nothing reads it back: each
+  -- launch starts with an empty ledger and answers status from memory. Each request's line
+  -- holds its status, its intent and its reply's size, not the reply, and is encoded once
+  -- per change, so a write costs the size of the index, not of every reply sent so far.
+  local LEDGER_FILE = '/request-ledger.json'
+  local TEMP_SUFFIX, PREVIOUS_SUFFIX = '.tmp', '.prev'
+
+  local function ledger_line(state, id, record)
+    if not record.line then
+      record.line = state.json.encode(id) .. ':' .. state.json.encode({
+        status=record.status, intent=record.intent,
+        reply_bytes=record.reply and #record.reply or nil})
+    end
+    return record.line
+  end
+
+  local function ledger_text(state)
+    local lines = {}
+    for index, id in ipairs(state.order) do
+      lines[index] = ledger_line(state, id, state.ledger[id])
+    end
+    return '{' .. table.concat(lines, ',') .. '}'
+  end
+
+  -- Writes the text to a new file and closes it, checking every step, and names the step
+  -- that failed. A failed file is removed, so only a complete one is ever renamed into place.
+  local function write_whole(path, text)
+    local file = io.open(path, 'wb')
+    if not file then return 'open' end
+    local failed = (not file:write(text) and 'write') or (not file:flush() and 'flush')
+    if not file:close() then failed = failed or 'close' end
+    if failed then os.remove(path) end
+    return failed
+  end
+
+  -- Moves the finished file over the ledger file. A rename that replaces its target does it
+  -- in one step. The Windows C runtime's rename, which the game uses under Wine, refuses an
+  -- existing target, so the old file is first moved aside to the previous name: a complete
+  -- copy stays at the ledger name or, between the two renames, at the previous name. If the
+  -- second rename fails, the old file is moved back.
+  local function replace(ledger, temp)
+    local previous = ledger .. PREVIOUS_SUFFIX
+    if os.rename(temp, ledger) then return nil end
+    os.remove(previous)
+    if not os.rename(ledger, previous) then os.remove(temp); return 'replace' end
+    if not os.rename(temp, ledger) then
+      os.rename(previous, ledger); os.remove(temp); return 'replace'
+    end
+    os.remove(previous)
+    return nil
+  end
+
+  local function persist_steps(state)
+    local encoded, text = pcall(ledger_text, state)
+    if not encoded then return 'encode' end
+    local ledger = state.runtime .. LEDGER_FILE
+    return write_whole(ledger .. TEMP_SUFFIX, text) or replace(ledger, ledger .. TEMP_SUFFIX)
+  end
+
+  -- A failed write leaves the last complete file in place and never stops the request: the
+  -- ledger in memory keeps what the game did, and the reply goes out as it would have.
   local function persist_ledger(state)
-    local file = assert(io.open(state.runtime .. '/request-ledger.json', 'w'))
-    file:write(state.json.encode(state.ledger)); file:flush(); file:close()
+    local ran, failed = pcall(persist_steps, state)
+    if not ran then failed = 'error' end
+    if failed and sendWarnMessage then
+      pcall(sendWarnMessage, 'request ledger write failed: ' .. failed, 'BH.LEDGER')
+    end
+    return failed
+  end
+
+  -- An admitted request's record. Its reply is kept as the text it encoded to when it was
+  -- sent, so a replay or a status answer gives that reply, not live game tables as they
+  -- stand later. A reply that cannot be encoded keeps the status without a reply.
+  local function record_result(state, id, status, response)
+    local reply = nil
+    if response ~= nil then
+      local encoded, text = pcall(state.json.encode, response)
+      reply = encoded and text or nil
+    end
+    state.ledger[id] = {status=status, intent=state.ledger[id].intent, reply=reply}
+  end
+
+  local function admit_record(state, id, intent)
+    state.ledger[id] = {status='pending', intent=intent}
+    state.order[#state.order + 1] = id
+  end
+
+  local function recorded_reply(state, record)
+    if not record.reply then return nil end
+    local decoded, response = pcall(state.json.decode, record.reply)
+    return decoded and response or nil
   end
 
   local function unlock()
@@ -52,10 +140,8 @@ local dispatch = {}
 
   local function complete(state, response)
     if state.active_id then
-      state.ledger[state.active_id] = {
-        status=response.message and 'rejected' or 'committed', response=response,
-        intent=state.ledger[state.active_id].intent,
-      }
+      record_result(state, state.active_id, response.message and 'rejected' or 'committed',
+        response)
       persist_ledger(state)
       state.active_id = nil
       state.active_method = nil
@@ -69,7 +155,7 @@ local dispatch = {}
     if not id then return end
     -- A timed-out mutation may have changed the game. Never turn it into a
     -- committed or rejected result, even if it becomes ready later.
-    state.ledger[id] = {status='unknown', intent=state.ledger[id].intent}
+    record_result(state, id, 'unknown', nil)
     persist_ledger(state)
     state.active_id = nil
     state.active_method = nil
@@ -93,7 +179,10 @@ local dispatch = {}
     register('bh_inspect', {}, function(_, send) send(inspect.read()) end)
     assert(SMODS.load_file('horizons_fixtures.lua'))()(register, inspect.read)
     register('bh_request_status', {request_id={type='string',required=true}}, function(args, send)
-      send(state.ledger[args.request_id] or {status='unknown'})
+      local record = state.ledger[args.request_id]
+      if not record then send({status='unknown'}); return end
+      send({status=record.status, intent=record.intent,
+        response=recorded_reply(state, record)})
     end)
     register('bh_rules', {}, function(_, send)
       local rules = {}
@@ -139,9 +228,13 @@ local dispatch = {}
     if record then
       if record.intent ~= intent then
         respond_error(state.original_send, 'REQUEST_ID_REUSED')
-      -- Replays bypass busy and settlement. A pending replay is uncertain.
-      elseif record.response then state.original_send(record.response)
-      else respond_error(state.original_send, 'ACTION_STATUS_UNKNOWN') end
+      else
+        -- Replays bypass busy and settlement. A pending replay, or one whose reply could
+        -- not be kept, is uncertain.
+        local reply = recorded_reply(state, record)
+        if reply then state.original_send(reply)
+        else respond_error(state.original_send, 'ACTION_STATUS_UNKNOWN') end
+      end
       return false
     end
     if state.busy then respond_error(state.original_send, 'BUSY'); return false end
@@ -152,7 +245,7 @@ local dispatch = {}
     state.busy = true
     state.active_id = id
     state.active_method = request.method
-    state.ledger[id] = {status='pending', intent=intent}
+    admit_record(state, id, intent)
     persist_ledger(state)
     return true
   end
@@ -184,7 +277,7 @@ local dispatch = {}
     -- busy marks the single writer; active_id owns its ledger result.
     -- servicing_read prevents an interleaved read from completing that writer.
     local state = {context=context, json=context.json, runtime=context.runtime,
-      ledger={}, busy=false, active_id=nil, servicing_read=false}
+      ledger={}, order={}, busy=false, active_id=nil, servicing_read=false}
     unlock()
     install_inspection(state)
     register_endpoints(state)

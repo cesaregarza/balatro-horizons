@@ -398,13 +398,16 @@ def test_each_snapshot_value_is_closed_and_an_unreadable_snapshot_is_unavailable
 LOVELY_LOG = "Mods/lovely/log"
 
 
-@pytest.mark.parametrize(("ledger", "reported"), [
-    (lambda path, token: path.write_text("{}" * 21), "42"),
-    (None, "none"),
-    (lambda path, token: path.symlink_to(path.parent / "token.txt"), "unavailable"),
-], ids=["written", "never-written", "link"])
-def test_a_bridge_failure_reports_the_request_ledgers_size(machine, layout, ledger, reported):
-    harness_leaves(machine, layout, game=[("request-ledger.json", ledger)] if ledger else [])
+@pytest.mark.parametrize(("name", "ledger", "reported"), [
+    ("request-ledger.json", lambda path, token: path.write_text("{}" * 21), "42"),
+    (None, None, "none"),
+    ("request-ledger.json", lambda path, token: path.symlink_to(path.parent / "token.txt"),
+     "unavailable"),
+    ("request-ledger.json.prev", lambda path, token: path.write_text("{}" * 9), "18"),
+], ids=["written", "never-written", "link", "moved-aside"])
+def test_a_bridge_failure_reports_the_request_ledgers_size(machine, layout, name, ledger,
+                                                           reported):
+    harness_leaves(machine, layout, game=[(name, ledger)] if ledger else [])
     failed_episode(machine, layout)
     status = json.loads(layout.status.read_text())
     assert status["observed"]["request_ledger_bytes"] == reported
