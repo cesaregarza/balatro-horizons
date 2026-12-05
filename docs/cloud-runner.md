@@ -5,8 +5,9 @@ admitted run. In this slice the controller checks its access, creates the Drople
 with a host key it pinned in advance, and installs and starts the worker over SSH.
 A play run, the default, runs one harness episode with the heuristic agent and no
 model, under the run gate and the certificate the launch checked. The controller
-copies the episode's store back and imports it before it tears the Droplet down. A
-certify run certifies the runtime instead; see [Certification job](#certification-job).
+copies the episode's store back before it tears the Droplet down, and imports it once
+the Droplet is gone. A certify run certifies the runtime instead; see
+[Certification job](#certification-job).
 
 During teardown, the controller confirms that the provider no longer has the Droplet
 before it marks the run torn down. If it cannot confirm that, the ledger keeps the
@@ -23,7 +24,7 @@ compatibility is untouched.
 | Command | Provider calls | Purpose |
 | --- | --- | --- |
 | `bh cloud status` | none | Ledger, launch gate, budget, the last inventory read and active alerts. Exits 1 while an alert is active. |
-| `bh cloud launch RUN_ID --allow-provider-calls [--kind KIND] [--access-config FILE]` | yes | Start the controller, re-evaluate existing runs and the owned inventory, run the preflight, launch one run and supervise until every run is torn down. `KIND` is `play`, the default, which runs one harness episode, or `certify`; see [The episode](#the-episode) and [Certification job](#certification-job). Exits nonzero if any alert is active at the end. |
+| `bh cloud launch RUN_ID --allow-provider-calls [--kind KIND] [--access-config FILE]` | yes | Start the controller, re-evaluate existing runs and the owned inventory, run the preflight, launch one run, supervise until every run is torn down, then import any pending store. `KIND` is `play`, the default, which runs one harness episode, or `certify`; see [The episode](#the-episode) and [Certification job](#certification-job). Exits nonzero if any alert is active at the end. |
 | `bh cloud cancel RUN_ID [--allow-provider-calls]` | only with the flag | Without the flag, record the request for the controller. With it, also tear down now. |
 | `bh cloud reconcile --allow-provider-calls` | yes | Tear down expired runs and orphans, look for the Droplets of unresolved creates, and verify each. Safe from a timer while the controller is down. |
 
@@ -85,11 +86,12 @@ unknown field, with `CLOUD_ACCESS_INVALID`.
    [Progress and the heartbeat](#progress-and-the-heartbeat).
 8. **Bring home.** Once a read finds the worker finished, or finds that it failed
    after its last stage began, the controller copies the worker's archive back. It
-   then imports a play run's episode, or stores a certify run's certificate, and
-   tears the run down in the same tick. See [The archive copy](#the-archive-copy)
-   and [The store import](#the-store-import).
+   then stores a certify run's certificate, and tears the run down in the same tick.
+   See [The archive copy](#the-archive-copy).
 9. **Tear down and settle.** Verified teardown settles the elapsed time against
    the infrastructure budget. The run record keeps the worker's latest report.
+10. **Import.** Once the run is torn down and no run is live, the controller imports
+    a play run's copied episode. See [The store import](#the-store-import).
 
 The preflight reports every check that fails, in this order:
 
@@ -288,9 +290,10 @@ Each tick of a running run, in order:
 4. A failed stage, or a status that does not parse, tears the run down at once. A
    failed stage whose status names an archive has it brought home first, in the
    same tick.
-5. A finished worker: the archive's copy, then the episode's import or the
-   certificate's store, then teardown, in the same tick, for the reason
-   [Teardown reasons](#teardown-reasons) gives.
+5. A finished worker: the archive's copy, then a certify run's certificate store,
+   then teardown, in the same tick, for the reason
+   [Teardown reasons](#teardown-reasons) gives. A play run's import follows the
+   teardown.
 6. A higher count is recorded, and the grace restarts.
 7. The heartbeat check: more than `heartbeat_grace_seconds` since the grace last
    restarted ends the run as `heartbeat_lost`.
@@ -322,20 +325,37 @@ Records kept from the scripted driver may also hold `results_missing`,
 `results_too_large`, `results_malformed` or `results_unwritable`, from the copy of
 its results file.
 
-A copied play archive is then imported, whether the worker finished or failed; see
-[The store import](#the-store-import). A copied certify archive is stored once its
-battery finished; see [The certificate store](#the-certificate-store). Teardown
-follows in the same tick whatever the copy's outcome, and a failed copy never
-delays it. A failure before the last stage began, or a cancelled, expired or
+A copied play archive is imported after the teardown, whether the worker finished or
+failed; see [The store import](#the-store-import). A copied certify archive is stored
+before it, once its battery finished; see
+[The certificate store](#the-certificate-store). Teardown follows in the same tick
+whatever the copy's outcome, and a failed copy never delays it. A failure before the last stage began, or a cancelled, expired or
 heartbeat-lost run, is torn down with no copy, and its kept status holds the
 evidence tails as before.
 
 ### The store import
 
-Once a play run's archive is copied, the controller imports its episode into a
-store of the run's own, `cloud/stores/<run_id>/`, never into a shared store. On the
-controller host, `bh review --view-only --data-dir <data-dir>/cloud/stores/<run_id>`
-serves it.
+A play run's copied archive is imported after the run is torn down: the copy, then
+the teardown, then the import, so local work never holds a Droplet or delays a
+teardown. The controller imports the episode into a store of the run's own,
+`cloud/stores/<run_id>/`, never into a shared store. On the controller host,
+`bh review --view-only --data-dir <data-dir>/cloud/stores/<run_id>` serves it.
+
+**When it runs.** Pending imports run at the end of `supervise`, once no run needs
+supervision, and at the end of a restart's recovery. Each starts only when its run is
+`torn_down`, its Droplet's deletion verified and its cost settled, and no run is in
+any live state: `provisioning`, `create_unresolved`, `running`, `tearing_down` or
+`cleanup_unverified`. A run that may still bill holds every import back; the archives
+wait on disk. The controller checks both under the ledger lock before each import,
+then imports outside it, so the reconciler is never kept out, and saves the result
+under the lock again, over the record as it reads then. One pass at a time imports a
+ledger's stores: a pass holds `cloud/import.lock` throughout, taken without waiting,
+and a pass that finds it held skips its imports and changes nothing.
+
+An import is pending for a play run whose `results_copy` is `copied`, whose record
+keeps the archive's descriptor in the worker's status, and whose `store_import` is
+unset or `directory_sync_failed`. Every other `store_import` is final. Certify runs,
+and records kept from the scripted driver, never import.
 
 Every member is checked before it is written. It must be a regular file named
 `public_runs/<episode>/<name>`, `private_runs/<episode>/<name>` or
@@ -355,41 +375,58 @@ event into the evidence and can cut its journal short. The import then checks th
 the journal is the episode's own:
 
 - every event names the episode, so a valid chain copied from another episode fails;
-- the public manifest names the episode;
+- the public manifest names the episode. The store names it there only, so this is
+  the identity check; the private manifest must be a JSON object;
 - at most one terminal event, and only as the journal's last event;
-- `summary.json` is there exactly when that terminal event is, and equals the
-  summary the store builds from it.
+- `summary.json` is there exactly when that terminal event is, and is a JSON object
+  equal to the summary the store builds from it.
 
 Only then does the import write `cloud-import.json`, its restart marker, naming the
 run, the archive's SHA256, which the worker's status gave and the copy checked, and
-the episode. It syncs the hidden directory and renames it into place, so the marker
-is committed with the store. Any failure removes the hidden directory and names the
-check, and the copied archive stays under `cloud/results/`.
+the episode. It syncs the hidden directory, checks its cap a last time, and renames
+it into place, so the marker is committed with the store. Any failure before the
+rename removes the hidden directory and names the check, and the copied archive
+stays under `cloud/results/`. Last, it syncs `cloud/stores/`, so the rename survives
+a power loss. If that sync fails, the import ends `directory_sync_failed`, never
+`imported`: the store is in place, the import stays pending, and the run keeps the
+summary verified before the rename.
 
 **Its limits.** The copy's 1 GiB cap on the compressed archive and the import's caps
 on the files it writes are separate: at most 8192 members and 4 GiB in all. The
-import stops at the earlier of the run deadline and its own cap, 900 seconds from
-its start. It reads the clock before each member, before each chunk of up to 1 MiB
-that it writes, and before the reindex. A reindex that starts in time runs to its
-end; it reads one episode's journal and writes one index row, so its tail is short.
-An import that is cut off removes what it wrote and is named for the limit that
-stopped it, and the teardown follows in the same tick.
+run's deadline does not apply, since nothing bills once the run is torn down. The
+import's own cap, 900 seconds from its start, bounds the commit. It reads the clock
+before each member, before each chunk of up to 1 MiB that it writes, before the
+reindex, and a last time after the hidden directory's sync, just before the rename.
+So a reindex, summary check or sync that runs past the cap commits nothing: the
+import ends `import_timed_out` and removes what it wrote. The cap is cooperative. It
+is checked between steps and never interrupts a call that blocks, such as a stalled
+disk. An import that never finishes leaves its run `torn_down`, with its settled
+cost, and `import_pending`.
 
 **A restart.** A store already in place is never overwritten. If the controller
-stopped after the store's rename but before the run was saved, the next tick copies
-the archive again, and the import reads the store's `cloud-import.json`, capped and
-without following a link. If the marker names this run, this archive's SHA256 and
-the store's one episode, the import verifies the store again as a fresh import
-would, writing nothing but its index, and records `imported` with the same summary.
-Any other store in place is refused as `store_exists` and left as it was. Before
-either, the import removes any hidden directory an earlier attempt of this run left:
-only directories named for this run, and never through a link.
+stopped after the store's rename but before the run was saved, the next pass reads
+the store's `cloud-import.json`, capped and without following a link. If the marker
+names this run, this archive's SHA256 and the store's one episode, an earlier
+attempt committed it. The import verifies the store again as a fresh import would,
+writing nothing but its index, and records the result however long that takes: the
+cap bounds a fresh import's commit, and a restart renames nothing. It then syncs
+`cloud/stores/` before it records `imported` with the same summary, or
+`directory_sync_failed` if that sync fails. After `directory_sync_failed`, the next
+pass checks the marker, and that it names the episode the run kept, then syncs
+`cloud/stores/` and records `imported` with the kept summary, without opening the
+store or rewriting any of its files. If the store is gone, as when a power loss
+undid the rename, the run imports afresh from its archive. Any other store in place
+is refused as `store_exists` and left as it was. Before any of these, the import
+removes any hidden directory an earlier attempt of this run left: only directories
+named for this run, and never through a link. A restart takes the archive's SHA256
+from the run record, never from the worker: the save that begins the teardown
+already holds it, with `results_copy` and the `import_pending` reason.
 
 The run record's `store_import`, which `bh cloud status` shows, names how it went:
 
 | `store_import` | Meaning |
 | --- | --- |
-| `imported` | The store is in place and verified. |
+| `imported` | The store is in place and verified, and its rename synced. |
 | `archive_unreadable` | The archive is not a gzip tar archive, is cut short, or has bytes after its gzip stream. |
 | `not_a_regular_file` | A member is a link, a directory or anything else but a regular file. |
 | `bad_member_name` | A member's name has none of the three forms, as with an absolute path, `..` or a store file such as the index. |
@@ -402,8 +439,8 @@ The run record's `store_import`, which `bh cloud status` shows, names how it wen
 | `journal_unverified` | The index cannot be rebuilt, or a journal check fails. |
 | `store_exists` | A store this run did not import from this archive is already in place. |
 | `store_unwritable` | The controller could not write the store, as on a full disk. |
-| `no_time_left` | The run deadline passed during the import. |
-| `import_timed_out` | The import's own 900 seconds passed first. |
+| `import_timed_out` | The import's own 900 seconds passed before its rename. |
+| `directory_sync_failed` | The store is in place, but the sync of `cloud/stores/` after its rename failed. The import is still pending, and the run keeps its summary. |
 
 The record's `episode_summary` keeps the imported episode's ID, and its summary's
 outcome and reason, each only when it is a code; `bh cloud status` shows the ID and
@@ -414,15 +451,16 @@ with no outcome.
 
 | Trigger | Teardown reason |
 | --- | --- |
-| A read before the run deadline finds a play run's worker finished, its store imported and its episode ended `WIN` or `GAME_LOSS`, a game terminal; or a certify run's battery finished with its certificate stored. The archive's copy and its import or store run first | `succeeded` |
-| A read before the run deadline finds a play run's worker finished, but its store is not imported: the status has no archive, the copy failed, or the import refused. `results_copy` and `store_import` name the cause | `store_not_imported` |
-| A read before the run deadline finds a play run's worker finished and its store imported, but its episode did not end at a game terminal. `episode_summary` names the outcome, such as `BUDGET_EXHAUSTED` once 1500 actions have committed, or none when the journal has no terminal event | `episode_incomplete` |
+| A read before the run deadline finds a play run's worker finished, with its archive copied. The import follows the teardown, and its result then replaces this reason, in a history entry of its own | `import_pending` |
+| A play run's import, after the teardown, finds its episode ended `WIN` or `GAME_LOSS`, a game terminal; or a read before the run deadline finds a certify run's battery finished with its certificate stored, the copy and the store running first | `succeeded` |
+| A read before the run deadline finds a play run's worker finished, but its archive is not copied: the status has none, or the copy failed. Or its import, after the teardown, refused. `results_copy` and `store_import` name the cause | `store_not_imported` |
+| A play run's import, after the teardown, finds its episode did not end at a game terminal. `episode_summary` names the outcome, such as `BUDGET_EXHAUSTED` once 1500 actions have committed, or none when the journal has no terminal event | `episode_incomplete` |
 | A read before the run deadline finds the battery finished, but its certificate is not stored: the status has no archive, the copy failed, or the store refused or failed. `results_copy` and `certificate` name the cause | `certificate_not_stored` |
 | A read before the run deadline finds the battery finished, and its store replaced the pointer, but the sync after the replace failed: `certificate` is `selection_uncertain`, and a power loss may undo the selection | `certificate_selection_uncertain` |
 | The episode or the battery not started within `boot_timeout_seconds`, or the Droplet gone during boot | `boot_failed` |
 | The episode or the battery not started within `boot_timeout_seconds`, and the last SSH attempt met a host key other than the pinned one | `host_key_mismatch` |
 | The active Droplet has no public IPv4 address | `no_public_ipv4` |
-| The worker reports a failed stage, `certificate`, `episode` or `battery` included. Once the episode has begun, a play run's archive is still copied and imported first | `worker_failed:<stage>` |
+| The worker reports a failed stage, `certificate`, `episode` or `battery` included. Once the episode has begun, a play run's archive is still copied first and imported after the teardown | `worker_failed:<stage>` |
 | During boot, an SSH call fails, or it times out with time still left before the boot and run deadlines. The step is `probe`, `push_worker`, `push_bundle`, `push_harness`, `push_certificate`, `start` or `status`. A call that times out with no time left is named by the deadline instead: `deadline`, `boot_failed` or `host_key_mismatch`. The bundle and harness pushes may take all the time left, so neither gets `ssh_timed_out` | `ssh_failed:<step>` or `ssh_timed_out:<step>` |
 | The worker's status file does not parse, during boot or once the run runs | `worker_status_malformed` |
 | The create call is rejected with a 4xx, or an ambiguous create resolves | `create_failed` |
@@ -432,6 +470,10 @@ with no outcome.
 | Any error or interrupt in the supervising loop | `controller_error` |
 | A run still provisioning when a controller starts | `restart_while_provisioning` |
 | An owner-tagged Droplet with no live ledger run | `orphan` |
+
+Only `import_pending` changes after the teardown. Any other reason is final, such as
+a worker failure or an adopted `orphan`; an import that follows it records only
+`store_import` and `episode_summary`.
 
 `boot_timeout_seconds` covers everything from the create until the episode or the
 battery starts, including the install and the `harness` and `lock` stages. It is
@@ -443,9 +485,10 @@ including one whose worker is still installing, is torn down, never adopted; one
 with no recorded Droplet ID is held as an unresolved create, because the crash may
 have followed an accepted create. A running run is torn down if it is past its
 original deadline; otherwise it gets a fresh heartbeat grace window and is torn
-down if no progress arrives. An interrupted teardown resumes. Only one controller
-can run at a time: it holds `controller.lock` for its lifetime, and a second one
-exits with `CONTROLLER_BUSY`.
+down if no progress arrives. An interrupted teardown resumes. Then the controller
+imports any pending store; see [The store import](#the-store-import). Only one
+controller can run at a time: it holds `controller.lock` for its lifetime, and a
+second one exits with `CONTROLLER_BUSY`.
 
 At startup, and again just before admitting each launch, the controller reads the
 whole owner-tag inventory, tears down orphans and records unmatched Droplets. If
@@ -814,7 +857,8 @@ Each run reports `cost_usd`, the launch gate's own
 estimate ([Budget](#budget)), next to `reserved_usd`, `settled_usd` and
 `results_copy`, which is unset until a copy is tried. A play run also reports
 `store_import`, unset until an import is tried, and `episode`, its imported
-episode's ID and outcome. The report also carries
+episode's ID and outcome. While its import is pending, its `teardown_reason` reads
+`import_pending`. The report also carries
 `read_at`. A ledger path of the wrong type, a directory that cannot be listed, a
 run record with no history or a last transition that names another state, a
 `torn_down` record with no settled amount, a time without a zone and a negative or
@@ -842,7 +886,8 @@ version readable. The intent record written before a create holds the run ID,
 the original absolute deadline and the spend reservation. The controller
 and the reconciler serialize on `cloud/ledger.lock`. The controller holds it for
 one operation at a time and waits up to 30 minutes for it. The reconciler waits
-30 seconds and then exits with `LEDGER_BUSY`. Each run's pinned host key is in
+30 seconds and then exits with `LEDGER_BUSY`. A store's import runs outside it,
+under `cloud/import.lock`, which one import pass at a time holds and none waits for. Each run's pinned host key is in
 `cloud/known_hosts/`, in an owner-only file named after the run. Each run's harness
 archive is in `cloud/harness/` and each copied archive in `cloud/results/`,
 likewise. Each play run's imported store is in `cloud/stores/<run_id>/`, and each
