@@ -236,7 +236,7 @@ class ModelLinks:
         try:
             if link is not None:
                 stop(link)
-            record.model_spend = self.final_spend(record)
+            record.model_spend = final_spend(self.root, record)
         except Exception:
             # The spend file keeps what was written; the teardown must not wait on it.
             pass
@@ -250,17 +250,22 @@ class ModelLinks:
             except Exception:
                 pass
 
-    def final_spend(self, record):
-        path = spend_path(self.root, record.run_id)
-        spend = read_spend(path)
-        if spend is None:
-            return None
-        if not spend.final:
-            book = SpendBook(path, record.run_id, record.model_run.model,
-                             cap_micro_usd(record.model_run.max_episode_cost_usd))
-            book.finalize()
-            spend = book.spend
-        return totals(spend)
+
+def final_spend(ledger_root, record):
+    """A model run's final totals from its spend file, or None when it has none. A file that
+    isn't final is finalized from disk first, so any attempt still open becomes exposure at
+    its whole reservation. The caller holds the controller lock and no proxy of its own over
+    the file, so no proxy can be writing it."""
+    path = spend_path(ledger_root, record.run_id)
+    spend = read_spend(path)
+    if spend is None:
+        return None
+    if not spend.final:
+        book = SpendBook(path, record.run_id, record.model_run.model,
+                         cap_micro_usd(record.model_run.max_episode_cost_usd))
+        book.finalize()
+        spend = book.spend
+    return totals(spend)
 
 
 def stop(link):

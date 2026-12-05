@@ -28,8 +28,8 @@ records them.
 | --- | --- | --- |
 | `bh cloud status` | none | Ledger, launch gate, budget, the last inventory read and active alerts. Exits 1 while an alert is active. |
 | `bh cloud launch RUN_ID --allow-provider-calls [--kind KIND] [--config CONFIG] [--agent AGENT --allow-paid --max-episode-cost-usd USD --max-batch-cost-usd USD] [--access-config FILE]` | yes | Start the controller, re-evaluate existing runs and the owned inventory, run the preflight, launch one run, supervise until every run is torn down, then import any pending store. `KIND` is `play`, the default, which runs one harness episode, or `certify`; see [The episode](#the-episode) and [Certification job](#certification-job). A play run's episode runs `CONFIG`, a path inside the harness, `configs/smoke.yaml` unless named. Any `AGENT` but `heuristic` makes a model run, which needs `--allow-paid` and both caps; see [Model runs](#model-runs). Exits nonzero if any alert is active at the end. |
-| `bh cloud cancel RUN_ID [--allow-provider-calls]` | only with the flag | Without the flag, record the request for the controller. With it, also tear down now. |
-| `bh cloud reconcile --allow-provider-calls` | yes | Tear down expired runs and orphans, look for the Droplets of unresolved creates, and verify each. Safe from a timer while the controller is down. |
+| `bh cloud cancel RUN_ID [--allow-provider-calls]` | only with the flag | Without the flag, record the request for the controller. With it, also tear down now, then seal any model run's spend that no proxy holds; see [The spend file](#the-spend-file). |
+| `bh cloud reconcile --allow-provider-calls` | yes | Tear down expired runs and orphans, look for the Droplets of unresolved creates, and verify each, then seal any model run's spend that no proxy holds. Safe from a timer while the controller is down. |
 
 Every command that can reach DigitalOcean refuses with
 `PROVIDER_CALLS_NOT_ALLOWED` unless `--allow-provider-calls` is given, as
@@ -504,7 +504,9 @@ original deadline; otherwise it gets a fresh heartbeat grace window and is torn
 down if no progress arrives. An interrupted teardown resumes. Then the controller
 imports any pending store; see [The store import](#the-store-import). Only one
 controller can run at a time: it holds `controller.lock` for its lifetime, and a
-second one exits with `CONTROLLER_BUSY`.
+second one exits with `CONTROLLER_BUSY`. A reconcile, or a cancel with the provider
+flag, holds it briefly after its own work to seal model spend, and a launch that
+starts meanwhile exits with `CONTROLLER_BUSY` too.
 
 At startup, and again just before admitting each launch, the controller reads the
 whole owner-tag inventory, tears down orphans and records unmatched Droplets. If
@@ -669,26 +671,49 @@ and reads it to its end even once the worker has gone. The attempt then settles:
 
 The run's spend file, `cloud/model/<run_id>/spend.json`, is the record of its model
 spend: each attempt's reservation and how it settled, the upstream calls by kind,
-the refusals by code, and the reasoning digests. Only the proxy writes it, durably,
-before the step that changed it goes on. A proxy that starts over an existing file
-loads it, and any attempt still open becomes exposure. An attempt ID it recorded is
-refused there too, never sent again.
+the refusals by code, and the reasoning digests. While the run is supervised, only
+its proxy writes it, durably, before the step that changed it goes on. A proxy that
+starts over an existing file loads it, and any attempt still open becomes exposure.
+An attempt ID it recorded is refused there too, never sent again.
 
 Teardown is a spending fence. It runs first on every teardown path in the launch's
 process, before anything is deleted and so before the store's import. The proxy
-closes admission, so any new request is refused as `MODEL_RUN_CLOSED`, then waits at
-most 10 seconds for an attempt in flight. It writes the final snapshot, where any
-attempt still open counts as exposure, then stops, and the tunnel stops after it.
-Nothing writes the file again: a settlement that arrives later is dropped, and
-nothing goes upstream. The run keeps the final totals as `model_spend`. A run that
-leaves supervision another way, such as a cancel from another process, has its link
-stopped at the launch's next tick, or at the latest when that process's supervision
-ends, before its imports.
+closes admission and releases every attempt not yet sent, in one step under the spend
+file's lock. A request that reaches its handoff after that, the step that records it
+as sent, is refused as `MODEL_RUN_CLOSED` and never sent; that holds for a count call
+too. The proxy then waits at most 10 seconds for an attempt in flight. It writes the
+final snapshot, where any attempt still open counts as exposure, then stops, and the
+tunnel stops after it. Nothing writes the file again: a settlement that arrives later
+is dropped, and nothing goes upstream. The run keeps the final totals as
+`model_spend`. A run that leaves supervision another way, such as a cancel from
+another process, has its link stopped at the launch's next tick, or at the latest
+when that process's supervision ends, before its imports.
+
+The fence has one boundary. A call that won its handoff may still reach the provider
+after the final snapshot, when its process paused between the handoff and the send,
+or its connection was slow to open. Such a call's reservation stays exposure, and
+nothing writes the file after the final snapshot. A call that lost its handoff is
+never sent. The fence holds no lock while it waits, never waits longer, and never
+cancels a started call.
 
 A restarted controller never restarts a run's proxy or tunnel. It notes the link
-`lost`, and its teardown writes the final snapshot from the file. A cancel or
-reconcile in another process, while no launch's process holds the run, leaves the
-file as it stands until a teardown in a launch's process reads it.
+`lost`, and its teardown writes the final snapshot from the file.
+
+A model run whose proxy is gone has its spend sealed: once the run has left
+supervision and no link in the sealing process holds it, its file is finalized from
+disk, so any attempt still open becomes exposure at its whole reservation, and the
+run keeps the file's final totals as `model_spend`. Only a process that holds
+`controller.lock` seals, since holding it proves no launch's process is alive to
+hold a proxy over the file. A run still supervised is never sealed, a second seal
+changes nothing, and nothing goes upstream. The controller seals at its recovery,
+before the imports, and at every tick. `bh cloud reconcile` and
+`bh cloud cancel --allow-provider-calls` seal after their own teardown and
+verification: each takes the lock without waiting, seals and lets go. Their output
+adds `model_spend`, which lists the runs `sealed` and those `unsealed`, whose file
+couldn't be read or written. While a controller holds the lock, `model_spend` gives
+`skipped` with `CONTROLLER_BUSY` instead, and that controller's next tick seals the
+run; a ledger still locked after 30 seconds gives `LEDGER_BUSY`. The seal never
+changes the command's teardown or its exit code.
 
 ### How a refusal ends the run
 
@@ -1158,8 +1183,8 @@ still unproven.
   stages within `boot_timeout_seconds`. The first live play run needs a certificate
   from a live certify run, which has not run either.
 - **Model runs.** No model run has run live. The launch's checks, the token's
-  push, the tunnel, the proxy and its spend file, the fence and the episode's ends
-  are tested offline only, with a fake provider behind the proxy. The Droplet's
+  push, the tunnel, the proxy and its spend file, the fence, the seal and the
+  episode's ends are tested offline only, with a fake provider behind the proxy. The Droplet's
   sshd must allow the tunnel's socket forward; only a live run confirms its
   defaults do. If it refuses the forward, the tunnel exits, nothing is dispatched,
   and the run stops at `model_link`.

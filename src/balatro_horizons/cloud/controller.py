@@ -34,6 +34,7 @@ from .model_run import (
     choice_refusal,
     episode_config,
     episode_model,
+    final_spend,
 )
 from .preflight import preflight_refusals
 from .provider import DropletSpec
@@ -64,6 +65,30 @@ def grew(count, seen):
 def refused(run_id, reason):
     """Nothing is recorded or created yet, so this refuses like the preflight."""
     return {"outcome": "refused", "run_id": run_id, "reasons": [reason]}
+
+
+def seal_spend(ledger, runs, models=None):
+    """Seal the spend of each model run in `runs` that is in no supervised state, has a spend
+    file, and has no link in this process (`models`): when the file isn't final, or the
+    record doesn't hold its final totals, finalize the file from disk and keep its totals on
+    the record. A second pass changes nothing, and nothing goes upstream. The caller holds
+    the ledger lock and the controller lock, which proves no other launch's process is
+    alive, so no proxy can be writing the file. Never raises: a run whose file can't be read
+    or written is left as it is and listed as unsealed."""
+    sealed, unsealed = [], []
+    for record in runs:
+        if (record.model_run is None or record.state in SUPERVISED_STATES
+                or (models is not None and models.holds(record.run_id))):
+            continue
+        try:
+            spend = final_spend(ledger.root, record)
+            if spend is not None and spend != record.model_spend:
+                record.model_spend = spend
+                ledger.save(record)
+                sealed.append(record.run_id)
+        except Exception:
+            unsealed.append(record.run_id)
+    return {"sealed": sealed, "unsealed": unsealed}
 
 
 def finished_reason(record):
@@ -221,7 +246,8 @@ class Controller:
     def tick(self):
         """Evaluate every live run once; True while any run still needs supervision. A
         model run that left supervision another way, such as a cancel from another
-        process, has its link stopped here."""
+        process, has its link stopped here, and any other model run that left supervision
+        has its spend sealed."""
         with self.ledger.lock(LOCK_WAIT_SECONDS):
             for record in self.ledger.runs():
                 if record.live:
@@ -230,6 +256,7 @@ class Controller:
             for record in runs:
                 if record.state not in SUPERVISED_STATES:
                     self.close_link(record, held_only=True)
+            seal_spend(self.ledger, runs, self.models)
             return any(record.state in SUPERVISED_STATES for record in runs)
 
     def evaluate(self, record):
@@ -358,8 +385,8 @@ class Controller:
             return {"run_id": run_id, "state": record.state, "cancel_requested": True}
 
     def recover(self):
-        """Re-evaluate every live run after a controller restart, then import what is
-        pending."""
+        """Re-evaluate every live run after a controller restart, seal the spend of every
+        model run that left supervision, then import what is pending."""
         with self.ledger.lock(LOCK_WAIT_SECONDS):
             for record in self.ledger.runs():
                 if not record.live:
@@ -373,6 +400,7 @@ class Controller:
                 self.evaluate(record)
             reconcile_inventory(self.ledger, self.provider, self.settings, self.teardown,
                                 self.clock)
+            seal_spend(self.ledger, self.ledger.runs(), self.models)
         self.import_stores()
 
     def abandon_provisioning(self, record):

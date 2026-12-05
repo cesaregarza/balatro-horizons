@@ -8,6 +8,7 @@ test's directory.
 
 import argparse
 import dataclasses
+import functools
 import gzip
 import io
 import json
@@ -60,6 +61,7 @@ from balatro_horizons.cloud.ledger import Ledger, ModelRun, ModelSpend
 from balatro_horizons.cloud.model_run import EpisodeChoice, ModelLinks, socket_path
 from balatro_horizons.cloud.model_spend import read_spend, spend_path, totals
 from balatro_horizons.cloud.provider import WorkerReport
+from balatro_horizons.cloud.reconcile import reconcile
 from balatro_horizons.cloud.settings import load_settings
 from balatro_horizons.cloud.status import status_report
 from balatro_horizons.cloud.worker import episode, harness_setup, worker
@@ -590,26 +592,134 @@ def crashed(links):
     links.prepared.clear()
 
 
-def test_after_a_restart_the_teardown_finalizes_the_spend_file_and_keeps_it_on_the_record(
-        play, links, make_links, upstream):
+# r1's spend once its one open attempt, reserved at 16,397 micro-dollars, is exposure.
+SEALED = ModelSpend(cap_usd=1.0, measured_usd=0, exposure_usd=0.016397, open_usd=0,
+                    paid_calls=1, count_calls=0, final=True)
+
+
+def died_with_an_attempt_open(play, links):
+    """r1's launch's process records an attempt as dispatched, then dies without closing its
+    links: the spend file stays as the dead proxy left it, open, with no proxy running."""
     started(play, play.controller(models=links))
     assert play.ledger.get("r1").model_run == MODEL_RUN
     book = links.links["r1"].proxy.book
     book.admit("a" * 32, 16_397)
     book.dispatched("a" * 32)
     crashed(links)
+    spend = read_spend(spend_path(play.root, "r1"))
+    assert not spend.final and spend.attempts["a" * 32].state == "dispatched"
+
+
+def assert_sealed(play):
+    """r1's spend file is final with its open attempt as exposure at its whole reservation,
+    and the record and the status hold the file's totals."""
+    spend = read_spend(spend_path(play.root, "r1"))
+    assert spend.final and spend.attempts["a" * 32].state == "exposure"
+    assert play.ledger.get("r1").model_spend == totals(spend) == SEALED
+    assert run_status(play)["model"]["spend"] == SEALED.model_dump(mode="json")
+
+
+def test_after_a_restart_the_teardown_finalizes_the_spend_file_and_keeps_it_on_the_record(
+        play, links, make_links, upstream):
+    died_with_an_attempt_open(play, links)
     restarted = play.restarted(models=make_links())
     restarted.recover()
     # The restarted process never starts the run's proxy or tunnel again.
     assert play.ledger.get("r1").model_link == "lost" and len(play.transport.tunnels) == 1
     restarted.cancel("r1", now=True)
-    record = play.assert_torn_down("r1", "cancelled")
-    spend = read_spend(spend_path(play.root, "r1"))
-    assert spend.final and spend.attempts["a" * 32].state == "exposure"
-    assert record.model_spend == ModelSpend(cap_usd=1.0, measured_usd=0, exposure_usd=0.016397,
-                                            open_usd=0, paid_calls=1, count_calls=0,
-                                            final=True)
+    play.assert_torn_down("r1", "cancelled")
+    assert_sealed(play)
     assert upstream.requests == []
+
+
+class Watched(Ledger):
+    """A command's ledger, which notes how many provider calls had been made by the time
+    anything took the controller lock."""
+
+    def __init__(self, root, provider):
+        super().__init__(root)
+        self.provider, self.calls_at_lock = provider, None
+
+    def controller_lock(self):
+        self.calls_at_lock = len(self.provider.calls)
+        return super().controller_lock()
+
+
+def elsewhere(play, monkeypatch, capsys, command):
+    """`bh cloud reconcile`, or `bh cloud cancel r1`, with the provider flag, as a process of
+    its own runs it: with no links, on the test's clock. Its exit status, its output, and
+    its ledger."""
+    clocked = {"clock": play.clock, "sleep": play.clock.advance}
+    monkeypatch.setattr(cloud_cli, "reconcile",
+                        functools.partial(reconcile, **clocked, wait_seconds=0))
+    monkeypatch.setattr(cloud_cli, "Controller", functools.partial(Controller, **clocked))
+    ledger = Watched(play.root, play.provider)
+    status = cloud_cli.OPERATIONS[command](argparse.Namespace(run_id="r1"), ledger,
+                                           play.settings, play.provider)
+    return status, json.loads(capsys.readouterr().out), ledger
+
+
+@pytest.mark.parametrize(("command", "reason"), [("reconcile", "deadline"),
+                                                 ("cancel", "cancelled")])
+def test_a_command_that_tears_down_a_dead_launchs_run_then_seals_its_spend(
+        play, links, upstream, monkeypatch, capsys, command, reason):
+    died_with_an_attempt_open(play, links)
+    # The reconciler tears down only a run past its deadline.
+    play.clock.advance(2 * 3600)
+    status, result, ledger = elsewhere(play, monkeypatch, capsys, command)
+    play.assert_torn_down("r1", reason)
+    assert_sealed(play)
+    assert status == 0 and result.get("model_spend") == {"sealed": ["r1"], "unsealed": []}
+    # The seal adds no provider call, and nothing goes upstream.
+    assert ledger.calls_at_lock == len(play.provider.calls)
+    assert upstream.requests == []
+
+
+def test_a_new_controllers_recovery_seals_a_torn_down_runs_open_spend_once(
+        play, links, make_links, upstream):
+    died_with_an_attempt_open(play, links)
+    play.clock.advance(2 * 3600)
+    # The reconciler's own pass, which seals nothing, tears the run down.
+    play.reconcile()
+    play.assert_torn_down("r1", "deadline")
+    restarted = play.restarted(models=make_links())
+    restarted.recover()
+    assert_sealed(play)
+    files = (spend_path(play.root, "r1"), play.root / "runs" / "r1.json")
+    sealed = [(os.stat(path).st_ino, os.stat(path).st_mtime_ns, path.read_bytes())
+              for path in files]
+    restarted.recover()
+    assert [(os.stat(path).st_ino, os.stat(path).st_mtime_ns, path.read_bytes())
+            for path in files] == sealed
+    assert upstream.requests == []
+
+
+def test_a_command_that_finds_a_controller_skips_the_seal_and_that_controllers_tick_seals(
+        play, links, make_links, monkeypatch, capsys):
+    died_with_an_attempt_open(play, links)
+    path = spend_path(play.root, "r1")
+    written = path.read_bytes()
+    play.clock.advance(2 * 3600)
+    holder = play.restarted(models=make_links())
+    with play.ledger.controller_lock():
+        status, result, _ = elsewhere(play, monkeypatch, capsys, "reconcile")
+        assert status == 0 and result.get("model_spend") == {"skipped": "CONTROLLER_BUSY"}
+        play.assert_torn_down("r1", "deadline")
+        assert path.read_bytes() == written and play.ledger.get("r1").model_spend is None
+        holder.tick()
+    assert_sealed(play)
+
+
+def test_a_supervised_run_with_no_link_in_this_process_is_never_sealed(
+        play, links, make_links, monkeypatch, capsys):
+    died_with_an_attempt_open(play, links)
+    path = spend_path(play.root, "r1")
+    written = path.read_bytes()
+    play.restarted(models=make_links()).tick()
+    elsewhere(play, monkeypatch, capsys, "reconcile")
+    record = play.ledger.get("r1")
+    assert (record.state, record.model_spend) == ("running", None)
+    assert path.read_bytes() == written
 
 
 def test_the_status_shows_measured_spend_and_exposure_apart_from_the_file_then_the_record(

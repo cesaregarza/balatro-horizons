@@ -121,9 +121,14 @@ class ModelProxy:
         threading.Thread(target=self._serve, name="model-proxy", daemon=True).start()
 
     def close(self):
-        """The teardown's spending fence: admission closes, an attempt in flight gets at most
+        """The teardown's spending fence. Admission closes and every attempt not yet sent is
+        released, in one step under the book's lock, so a request that comes to its handoff
+        after that is refused as closed and never sent. An attempt in flight gets at most
         FENCE_SECONDS, then the final snapshot counts whatever is still open as exposure,
-        and nothing writes the spend file again."""
+        and nothing writes the spend file again. The wait holds no lock, and a started call
+        is never cancelled: a call that won its handoff may still reach the provider after
+        the final snapshot, when its process paused between the handoff and the send, or
+        its connection was slow to open. Its reservation stays exposure."""
         self.book.close()
         self._idle.wait(FENCE_SECONDS)
         self.book.finalize()
@@ -249,6 +254,7 @@ class ModelProxy:
     def upstream_count(self, payload):
         """One count call upstream, read whole, counted before it is sent."""
         self.book.count_call()
+        # Nothing that can wait sits between the handoff and the send.
         try:
             response = self.upstream.post(UPSTREAM + COUNT, headers=self.headers(),
                                           content=encode(payload))
@@ -263,6 +269,7 @@ class ModelProxy:
         it: released only if the connection failed before any byte went out, measured only
         from a well-formed final usage, exposure otherwise."""
         self.book.dispatched(attempt)
+        # Nothing that can wait sits between the handoff and the send.
         relayed = False
         try:
             with self.upstream.stream("POST", UPSTREAM + RESPONSES, headers=self.headers(),

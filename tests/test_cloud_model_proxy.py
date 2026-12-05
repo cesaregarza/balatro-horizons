@@ -664,6 +664,95 @@ def test_a_request_still_being_checked_when_the_fence_closes_admission_is_refuse
     assert ten.spend().final and attempts(ten) == {}
 
 
+def held_at(book, name):
+    """Hold each call to the book's `name` just before it takes the book's lock, until the
+    test lets it go."""
+    reached, go = threading.Event(), threading.Event()
+    handoff = getattr(book, name)
+
+    def held(*arguments):
+        reached.set()
+        assert go.wait(10)
+        return handoff(*arguments)
+
+    setattr(book, name, held)
+    return reached, go
+
+
+@pytest.mark.parametrize("let_go", ["during-the-fence-wait", "after-the-final-snapshot"])
+def test_a_paid_request_that_loses_its_handoff_to_the_fence_is_released_and_never_sent(
+        ten, monkeypatch, let_go):
+    monkeypatch.setattr(model_proxy, "FENCE_SECONDS",
+                        5 if let_go == "during-the-fence-wait" else 0.3)
+    reached, go = held_at(ten.proxy.book, "dispatched")
+    attempt = uuid.uuid4().hex
+    worker, results = in_background(
+        lambda: ten.post(harness_body(TEN, TEN_LIMITS), attempt=attempt))
+    assert reached.wait(10) and attempts(ten)[attempt].state == "reserved"
+    if let_go == "during-the-fence-wait":
+        closer, _ = in_background(ten.proxy.close)
+        assert wait_for(lambda: ten.proxy.book.closed, 2)
+        go.set()
+        closer.join(10)
+    else:
+        ten.proxy.close()
+        assert ten.spend().final
+        go.set()
+    worker.join(10)
+    assert code_of(results[0]) == (403, {"code": "MODEL_RUN_CLOSED"})
+    assert ten.provider.paid() == []
+    spend = ten.spend()
+    assert spend.final and spend.attempts[attempt].state == "released"
+    assert spend.upstream_calls["paid"] == 0
+
+
+def test_a_paid_request_that_won_its_handoff_stays_exposure_when_its_send_outlasts_the_fence(
+        ten, monkeypatch):
+    monkeypatch.setattr(model_proxy, "FENCE_SECONDS", 0.3)
+    sending, go = threading.Event(), threading.Event()
+
+    def slow_to_open(request):
+        sending.set()
+        assert go.wait(10)
+        return sse(completed())
+
+    ten.provider.replies = [slow_to_open]
+    attempt = uuid.uuid4().hex
+    worker, _ = in_background(lambda: ten.post(harness_body(TEN, TEN_LIMITS), attempt=attempt))
+    assert sending.wait(10)
+    began = time.monotonic()
+    ten.proxy.close()
+    assert time.monotonic() - began < 2
+    final = ten.spend()
+    assert final.final and final.attempts[attempt].state == "exposure"
+    assert totals(final).exposure_usd == micro_usd(count_charges(TEN, TEN_LIMITS, 100)) / 1e6
+    before, written = os.stat(ten.path), ten.path.read_bytes()
+    # The provider answers in full after the final snapshot.
+    go.set()
+    worker.join(10)
+    assert wait_for(ten.proxy._idle.is_set)
+    after = os.stat(ten.path)
+    assert (after.st_ino, after.st_mtime_ns, ten.path.read_bytes()) == (
+        before.st_ino, before.st_mtime_ns, written)
+    assert len(ten.provider.paid()) == 1
+
+
+def test_a_count_call_that_loses_its_handoff_to_the_fence_is_never_sent(ten, monkeypatch):
+    monkeypatch.setattr(model_proxy, "FENCE_SECONDS", 5)
+    reached, go = held_at(ten.proxy.book, "count_call")
+    payload = OpenAIResponsesRuntime.count_payload(harness_body(TEN, TEN_LIMITS))
+    worker, results = in_background(lambda: ten.post(payload, path=COUNT_PATH))
+    assert reached.wait(10)
+    closer, _ = in_background(ten.proxy.close)
+    assert wait_for(lambda: ten.proxy.book.closed, 2)
+    go.set()
+    worker.join(10)
+    closer.join(10)
+    assert code_of(results[0]) == (403, {"code": "MODEL_RUN_CLOSED"})
+    assert ten.provider.counted() == []
+    assert ten.spend().upstream_calls["count"] == 0
+
+
 def test_a_proxy_over_a_final_spend_file_refuses_everything_as_closed(ten):
     ten.proxy.close()
     ten.proxy = ten.start()

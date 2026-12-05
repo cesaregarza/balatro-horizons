@@ -1,12 +1,19 @@
 """A model run's spend file: each attempt's reservation and how it settled, the run's
 counts, and the digests of the reasoning items its completed responses returned.
 
-Only the run's proxy writes it, durably, before the step that changed it goes on. Amounts
-are whole micro-dollars, always rounded up. An attempt is released only if it was never
-dispatched, measured only from a well-formed usage, and otherwise exposure: it keeps its
-whole reservation. The file is the truth, not the process: a proxy that starts over an
-existing file loads it, and any attempt still open becomes exposure. Once the final
-snapshot is written, nothing writes the file again.
+While the run is supervised, only its proxy writes it, durably, before the step that
+changed it goes on. Amounts are whole micro-dollars, always rounded up. An attempt is
+released only if it was never dispatched, measured only from a well-formed usage, and
+otherwise exposure: it keeps its whole reservation. The file is the truth, not the process:
+a proxy that starts over an existing file loads it, and any attempt still open becomes
+exposure. Once the final snapshot is written, nothing writes the file again.
+
+The fence and a send hand off under the book's lock. Once the fence has taken it, admission
+is closed and every attempt still reserved is released, so a call that comes to its handoff
+after that is refused and never sent. A call that won its handoff may still reach the
+provider after the final snapshot, when its process paused between the handoff and the
+send, or its connection was slow to open. Such a call's reservation stays exposure, and
+nothing writes the file after the final snapshot.
 """
 
 import threading
@@ -169,19 +176,20 @@ class SpendBook:
             self._write()
 
     def count_call(self):
-        """A count call the proxy is about to send upstream. Past the final snapshot,
-        nothing goes upstream."""
+        """The handoff of a count call the proxy is about to send upstream. Once admission is
+        closed, it is refused and nothing changes."""
         with self._lock:
-            if self.spend.final:
+            if self.closed:
                 raise SpendRefused("MODEL_RUN_CLOSED")
             self.spend.upstream_calls["count"] += 1
             self._write()
 
     def dispatched(self, attempt_id):
-        """The paid call the proxy is about to send upstream for this attempt. Past the
-        final snapshot, which holds the attempt as exposure, nothing goes upstream."""
+        """The handoff of the paid call the proxy is about to send upstream for this attempt.
+        Once admission is closed, it is refused and nothing changes: the fence released the
+        attempt."""
         with self._lock:
-            if self.spend.final:
+            if self.closed:
                 raise SpendRefused("MODEL_RUN_CLOSED")
             self.spend.attempts[attempt_id].state = "dispatched"
             self.spend.upstream_calls["paid"] += 1
@@ -214,9 +222,19 @@ class SpendBook:
             return digest in self.spend.reasoning_digests
 
     def close(self):
-        """Admission closes for good: every new request is refused as closed."""
+        """The fence: admission closes for good, and every attempt still reserved is released,
+        in one locked step. A request that comes to its handoff after this is refused as
+        closed and never sent."""
         with self._lock:
             self.closed = True
+            if self.spend.final:
+                return
+            reserved = [attempt for attempt in self.spend.attempts.values()
+                        if attempt.state == "reserved"]
+            for attempt in reserved:
+                attempt.state = "released"
+            if reserved:
+                self._write()
 
     def finalize(self):
         """The final snapshot: any attempt still open becomes exposure, and nothing writes
