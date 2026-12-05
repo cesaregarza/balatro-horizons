@@ -66,14 +66,23 @@ local dispatch = {}
     return failed
   end
 
+  local function exists(path)
+    local file = io.open(path, 'rb')
+    if file then file:close() end
+    return file ~= nil
+  end
+
   -- Moves the finished file over the ledger file. A rename that replaces its target does it
   -- in one step. The Windows C runtime's rename, which the game uses under Wine, refuses an
   -- existing target, so the old file is first moved aside to the previous name: a complete
   -- copy stays at the ledger name or, between the two renames, at the previous name. If the
-  -- second rename fails, the old file is moved back.
+  -- second rename fails, the old file is moved back. Without a ledger file to move, the
+  -- refusal had another cause, and the previous copy, which may be the only complete one
+  -- left by a stop between the two renames, is not touched.
   local function replace(ledger, temp)
     local previous = ledger .. PREVIOUS_SUFFIX
     if os.rename(temp, ledger) then return nil end
+    if not exists(ledger) then os.remove(temp); return 'replace' end
     os.remove(previous)
     if not os.rename(ledger, previous) then os.remove(temp); return 'replace' end
     if not os.rename(temp, ledger) then

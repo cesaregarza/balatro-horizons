@@ -208,6 +208,7 @@ io.open = function(path, mode)
     return {read=function() return '{}' end, close=function() return true end}
   end
   if faulted('open', path) then return nil, 'planted open failure' end
+  if mode:sub(1, 1) == 'r' and files[path] == nil then return nil, 'no such file' end
   if mode:sub(1, 1) == 'w' then files[path] = ''; changed() end
   local file = {}
   function file:read() return files[path] end

@@ -264,6 +264,23 @@ def test_refused_second_rename_moves_the_old_file_back(harness):
     assert harness.globals.files[TEMP] is None
 
 
+def test_a_refused_rename_without_a_ledger_file_leaves_the_previous_copy(harness):
+    # A stop between the two renames left only the previous copy. The next write's rename
+    # is then refused for a cause other than an existing target.
+    previous = '{"planted-previous-copy":"committed"}'
+    harness.globals.files[PREVIOUS] = previous
+    harness.execute(
+        "fs_fault = function(step, source) "
+        "return step == 'rename' and source:match('%.tmp$') ~= nil end"
+    )
+    ran, response = harness.request_quietly("select", {"blind": "Small"}, request_id=1)
+    assert ran and response is None
+
+    assert harness.globals.files[PREVIOUS] == previous
+    assert harness.globals.files[LEDGER] is None
+    assert harness.globals.files[TEMP] is None
+
+
 def test_replay_and_status_give_the_reply_as_sent_not_live_game_state(harness):
     harness.execute("next_response={accepted='first', profile=G.PROFILES[1]}")
     _commit(harness, 1)
