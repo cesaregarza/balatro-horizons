@@ -5,6 +5,7 @@ the stages, the harness, the lock, the battery's commands and their environment,
 heartbeat and the evidence archive. The fake machine lives in `worker_support`.
 """
 
+import gc
 import hashlib
 import json
 import shlex
@@ -17,6 +18,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from test_fixture_failure_record import Game, failed_collection, lost_reply
 from worker_support import (
     BUNDLE,
     CERTIFICATE_ID,
@@ -278,6 +280,37 @@ def test_a_failed_collection_brings_back_its_reorder_probe_receipt(machine, layo
     assert (code, status["reason"]) == (1, "bh evidence collect exit 1")
     assert receipt in runner.certify.evidence_files()
     assert receipt in [member.name for member in archived(layout)]
+
+
+def test_a_failed_battery_brings_back_its_fixture_failure_record(machine, layout, monkeypatch):
+    error = lost_reply()
+    watch = machine.watch
+
+    def with_a_failed_case(argv, **arguments):
+        # The collection fails in its first audited case, which leaves its record in data.
+        if argv[-1] == "collect":
+            game = Game(action=error)
+            assert failed_collection(monkeypatch, Path(arguments["cwd"]), game) is error
+            # The collection ran in the test's process, not in its own as on a machine. Its
+            # store leaves sqlite connections open until garbage collection, which deletes
+            # their side files, so collect them now, as the battery's exit would, before the
+            # worker lists the evidence.
+            gc.collect()
+        return watch(argv, **arguments)
+
+    machine.watch = with_a_failed_case
+    machine.battery_exits = {"collect": 1}
+    code, status, runner = certified(machine, layout)
+    assert (code, status["reason"]) == (1, "bh evidence collect exit 1")
+    listed = [name for name in runner.certify.evidence_files() if name.endswith("failure.json")]
+    assert len(listed) == 1
+    with tarfile.open(layout.worker / "evidence.tar.gz") as archive:
+        member = archive.getmember(listed[0])
+        assert member.isfile() and stat.S_IMODE(member.mode) == 0o600
+        record = json.load(archive.extractfile(member))
+    assert listed[0] == f"data/private_runs/{record['episode_id']}/failure.json"
+    assert (record["case"], record["stage"], record["failure_code"]) == (
+        "invalid_consumables", "native_action", "ACTION_STATUS_UNKNOWN")
 
 
 def test_no_evidence_is_packed_before_the_battery_begins(machine, layout):

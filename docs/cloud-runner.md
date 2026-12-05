@@ -402,6 +402,20 @@ carries the archive's size and SHA256 as `evidence_archive`. A finished battery 
 archive cannot be written fails with `evidence not packed: <code>`, the code read as
 for results. A failed battery keeps its own reason.
 
+An audited fixture case that fails also leaves an owner-only record of why, at
+`data/private_runs/<episode>/failure.json`, and its exception goes on unchanged. The
+record names the case and episode, the last observation's ID and phase, the action type
+or fixture case under way, the stage that failed (`start`, `validate`, `intent`,
+`native_action`, `commit`, `observe`, `fixture_event`, `native_fixture`, `checkpoint` or
+`expected`), the exception's class, code and upstream error name, and the code of the
+exception it was raised while handling. Each value comes from a fixed list, reads
+`UNLISTED` when off it, or is null when there is nothing to record. No message,
+exception text, raw state, path, token or time is kept. The record, the terminal and the
+game's close are each tried on their own, so a failed write never hides the exception,
+and no terminal is promised. The context code narrows a failure but never names its
+cause: after a lost reply, a status check answered with an HTTP error leaves
+`RPC_TRANSPORT_UNKNOWN` there, while one refused at the socket leaves `ECONNREFUSED`.
+
 In the tick that ends the run, the controller streams the archive to an owner-only
 file beside `cloud/results/<run_id>.tar.gz`, renamed into place once it checks out.
 The copy may take 15 minutes or the time left before the run deadline, whichever is
