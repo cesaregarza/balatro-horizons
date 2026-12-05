@@ -106,8 +106,8 @@ class Machine:
         self.commands, self.options = [], []
         self.start_exit, self.active_exit = 0, 3
         self.variables = None
-        # What `systemctl show` prints for a unit, and its exit.
-        self.shown, self.show_exit = b"", 0
+        # What `systemctl show` prints for a unit, its exit, and whether it times out.
+        self.shown, self.show_exit, self.show_stalls = b"", 0, False
 
     def __call__(self, command, **options):
         self.commands.append(command)
@@ -125,6 +125,8 @@ class Machine:
         elif command[:2] == ["systemctl", "is-active"]:
             exit_code = self.active_exit
         elif command[:2] == ["systemctl", "show"]:
+            if self.show_stalls:
+                raise subprocess.TimeoutExpired(command, options["timeout"])
             return subprocess.CompletedProcess(command, self.show_exit, self.shown, b"")
         return subprocess.CompletedProcess(command, exit_code, b"", b"")
 
@@ -196,6 +198,7 @@ def bridge(tmp_path, server):
     bridge.clock = Clock()
     bridge.sleep = bridge.clock.sleep
     bridge.cgroup_root = tmp_path / "cgroup"
+    bridge.wall_clock = lambda: TAKEN_AT + 0.75
     return bridge
 
 
@@ -527,6 +530,11 @@ def test_stop_without_a_launch_stops_each_recorded_unit(bridge):
         *(f"{instance}.stop.json" for instance in instances), "notes.env"]
 
 
+# When the fake wall clock says each snapshot was taken, in whole seconds since the epoch.
+TAKEN_AT = 1_764_928_800
+FIRST = {"attempt": "1", "at": str(TAKEN_AT)}
+
+
 def show(unit):
     return ["systemctl", "show", "--property=LoadState,ActiveState,SubState,Result,ExecMainCode,"
             "ExecMainStatus,MemoryPeak,MemoryCurrent,ControlGroup", f"{unit}.service"]
@@ -551,7 +559,7 @@ def test_stop_first_keeps_what_systemd_knows_of_the_running_unit(bridge):
     (cgroup / "memory.events").write_text("low 0\nhigh 0\nmax 2\noom 1\noom_kill 1\n")
     bridge.stop()
     assert snapshot(bridge, instance_id) == {
-        "LoadState": "loaded", "ActiveState": "active", "SubState": "running",
+        **FIRST, "LoadState": "loaded", "ActiveState": "active", "SubState": "running",
         "Result": "success", "ExecMainCode": "0", "ExecMainStatus": "0",
         "MemoryPeak": "5134123008", "MemoryCurrent": "4831838208",
         "oom": "1", "oom_kill": "1", "max": "2",
@@ -573,8 +581,69 @@ def test_a_snapshot_that_cannot_be_read_leaves_its_values_out_and_the_stop_goes_
     (bridge.cgroup_root / "etc").mkdir(parents=True)
     (bridge.cgroup_root / "etc" / "memory.events").write_text("oom 9\n")
     assert bridge.stop() == {"stopped": True}
-    assert snapshot(bridge, instance_id) == ({} if show_exit else {"LoadState": "not-found"})
+    assert snapshot(bridge, instance_id) == (
+        FIRST if show_exit else {**FIRST, "LoadState": "not-found"})
     assert ["systemctl", "stop", f"bh-game-{instance_id}"] in bridge.run.commands
+
+
+def test_a_probe_that_times_out_leaves_no_values_and_the_stop_goes_on_at_once(bridge):
+    bridge.launch()
+    instance_id, unit = bridge.instance_id, f"bh-game-{bridge.instance_id}"
+    bridge.run.show_stalls = True
+    started = len(bridge.run.commands)
+    assert bridge.stop() == {"stopped": True}
+    assert bridge.run.commands[started:] == [
+        show(unit), ["systemctl", "stop", unit], ["systemctl", "is-active", "--quiet", unit]]
+    # The probe gets its own five seconds; the stop and its check keep the launch timeout.
+    timeouts = [options["timeout"] for options in bridge.run.options[started:]]
+    assert timeouts == [5, *[bridge.env.launch_timeout_seconds] * 2]
+    assert linux_bridge.STOP_PROBE_SECONDS == 5 < bridge.env.launch_timeout_seconds
+    assert bridge.clock.now == 0.0
+    # Only when it was taken: the worker reads each of systemd's values as unavailable.
+    assert snapshot(bridge, instance_id) == FIRST
+
+
+RUNNING = b"LoadState=loaded\nActiveState=active\nSubState=running\n"
+GONE = b"LoadState=not-found\nActiveState=inactive\nSubState=dead\n"
+
+
+@pytest.mark.parametrize(("first", "kept"), [
+    # The first stop saw the unit, so the later one, which finds it gone, keeps that.
+    ({"shown": RUNNING}, {**FIRST, "LoadState": "loaded", "ActiveState": "active",
+                          "SubState": "running"}),
+    # The first stop's probe timed out, so the later one's values replace it.
+    ({"show_stalls": True}, {"attempt": "2", "at": str(TAKEN_AT + 60), "LoadState": "not-found",
+                             "ActiveState": "inactive", "SubState": "dead"}),
+], ids=["usable-stays", "unusable-replaced"])
+def test_a_later_stop_keeps_the_first_usable_snapshot(bridge, first, kept):
+    bridge.launch()
+    instance_id = bridge.instance_id
+    for name, value in first.items():
+        setattr(bridge.run, name, value)
+    # A stop that cannot confirm the unit stopped leaves it recorded for a later stop.
+    bridge.run.active_exit = 0
+    with pytest.raises(NativeFailure, match="^LINUX_GAME_STOP_UNCONFIRMED$"):
+        bridge.stop()
+    bridge.run.show_stalls, bridge.run.shown, bridge.run.active_exit = False, GONE, 3
+    bridge.wall_clock = lambda: TAKEN_AT + 60
+    started = len(bridge.run.commands)
+    assert bridge.stop() == {"stopped": True}
+    assert snapshot(bridge, instance_id) == kept
+    unit = f"bh-game-{instance_id}"
+    probed = [show(unit)] if kept["attempt"] == "2" else []
+    assert bridge.run.commands[started:] == [
+        *probed, ["systemctl", "stop", unit], ["systemctl", "is-active", "--quiet", unit]]
+
+
+def test_a_snapshot_is_never_written_through_a_link(bridge, tmp_path):
+    bridge.launch()
+    instance_id = bridge.instance_id
+    target = tmp_path / "elsewhere.json"
+    target.write_text("{}")
+    (bridge.private / f"{instance_id}.stop.json").symlink_to(target)
+    bridge.run.shown = RUNNING
+    assert bridge.stop() == {"stopped": True}
+    assert target.read_text() == "{}"
 
 
 def test_linux_lock_pins_the_executable_injector_and_mods_without_a_bridge_script(bridge):

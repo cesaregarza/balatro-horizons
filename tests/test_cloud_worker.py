@@ -364,13 +364,13 @@ def test_a_failure_reports_how_systemd_saw_each_game_unit_just_before_its_stop(m
                                                                               layout):
     bridge_game(machine, *STOPPED_BY_THE_HARNESS)
     harness_leaves(machine, layout, harness=[(SNAPSHOT, json.dumps({
-        "LoadState": "loaded", "ActiveState": "active", "SubState": "running",
+        "attempt": "1", "at": "1764928800", "LoadState": "loaded", "ActiveState": "active", "SubState": "running",
         "Result": "success", "ExecMainCode": "0", "ExecMainStatus": "0",
         "MemoryPeak": "5134123008", "MemoryCurrent": "4831838208",
         "oom": "0", "oom_kill": "0", "max": "0"}))])
     assert failed_episode(machine, layout) == (
         "unit 1: running=no main=exited/241 result=exit-code journal_oom=no "
-        "stop.load=loaded stop.active=active stop.sub=running stop.result=success "
+        "stop.attempt=1 stop.at=1764928800 stop.load=loaded stop.active=active stop.sub=running stop.result=success "
         "stop.main=none/0 stop.memory.peak=5134123008 stop.memory.current=4831838208 "
         "stop.oom=0 stop.oom_kill=0 stop.max=0")
 
@@ -383,17 +383,19 @@ ALL_UNAVAILABLE = ("stop.load=unavailable stop.active=unavailable stop.sub=unava
 
 @pytest.mark.parametrize(("text", "reported"), [
     # A unit that had ended on its own, then off-list values and values the bridge never got.
-    (json.dumps({"LoadState": "not-found", "ActiveState": RAW, "SubState": "dead",
+    (json.dumps({"attempt": "2", "at": "a while ago", "LoadState": "not-found", "ActiveState": RAW, "SubState": "dead",
                  "Result": "Out Of Memory!", "ExecMainCode": "4", "ExecMainStatus": "-1",
                  "MemoryPeak": "[not set]", "oom": 7}),
-     "stop.load=not-found stop.active=UNLISTED stop.sub=dead stop.result=UNLISTED "
+     "stop.attempt=2 stop.at=UNLISTED stop.load=not-found stop.active=UNLISTED stop.sub=dead stop.result=UNLISTED "
      "stop.main=UNLISTED/UNLISTED stop.memory.peak=UNLISTED stop.memory.current=unavailable "
      "stop.oom=unavailable stop.oom_kill=unavailable stop.max=unavailable"),
-    # The bridge could read nothing.
-    ("{}", ALL_UNAVAILABLE),
+    # The bridge's probe timed out, so it kept only when it took the snapshot.
+    (json.dumps({"attempt": "1", "at": "1764928800"}),
+     f"stop.attempt=1 stop.at=1764928800 {ALL_UNAVAILABLE}"),
+    ("{}", f"stop.attempt=unavailable stop.at=unavailable {ALL_UNAVAILABLE}"),
     ("not json {", "stop=unavailable"),
     (json.dumps(["LoadState", "loaded"]), "stop=unavailable"),
-], ids=["closed", "empty", "garbled", "not-an-object"])
+], ids=["closed", "probe-timed-out", "empty", "garbled", "not-an-object"])
 def test_each_snapshot_value_is_closed_and_an_unreadable_snapshot_is_unavailable(
         machine, layout, text, reported):
     bridge_game(machine, *STOPPED_BY_THE_HARNESS)

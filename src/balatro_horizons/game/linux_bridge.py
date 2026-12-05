@@ -98,6 +98,12 @@ UNIT_PROPERTIES = ("LoadState", "ActiveState", "SubState", "Result", "ExecMainCo
 MEMORY_EVENTS = ("oom", "oom_kill", "max")
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 SNAPSHOT_READ_LIMIT = 4096
+# The snapshot's own budget. systemd answers `systemctl show` from the state it holds in
+# memory, well within a second on a healthy machine, so five seconds leaves room for a
+# loaded one while a stalled systemd delays the stop behind it by that much at most, not by
+# the launch timeout. The stop and its check keep the launch timeout.
+STOP_PROBE_SECONDS = 5
+SNAPSHOT_ATTEMPT = re.compile(r"[1-9][0-9]{0,5}")
 # A Linux lock pins these files by the key holding each one's SHA256, and the mod tree as a
 # whole. It has no bridge script, as the harness sends its own requests.
 LOCKED_FILES = {GAME_EXECUTABLE: "game_sha256", "version.dll": "injector_sha256"}
@@ -134,6 +140,20 @@ def read_regular(path, code: str, limit: int | None = None) -> bytes:
     return data
 
 
+def usable(snapshot: dict) -> bool:
+    """Whether a stop snapshot shows how systemd saw the unit: one holding its ActiveState."""
+    return isinstance(snapshot.get("ActiveState"), str)
+
+
+def previous_attempt(snapshot: dict | None) -> int:
+    """The stop attempt an earlier snapshot names: 0 without one, and 1 when it names none
+    that can be read, as some stop still took it."""
+    if snapshot is None:
+        return 0
+    attempt = snapshot.get("attempt")
+    return int(attempt) if isinstance(attempt, str) and SNAPSHOT_ATTEMPT.fullmatch(attempt) else 1
+
+
 class LinuxBridge:
     """JSON-RPC over HTTP to a game in its own system unit, with an isolated launch identity."""
 
@@ -153,6 +173,8 @@ class LinuxBridge:
         self.variables = os.environ
         self.clock = time.monotonic
         self.sleep = time.sleep
+        # When a stop snapshot was taken, in whole seconds since the epoch.
+        self.wall_clock = time.time
         self.cgroup_root = CGROUP_ROOT
 
     def launch(self) -> dict:
@@ -248,13 +270,15 @@ class LinuxBridge:
             str(self.root / GAME_EXECUTABLE),
         ]
 
-    def _command(self, command: list[str]) -> subprocess.CompletedProcess:
+    def _command(self, command: list[str], timeout: float | None = None
+                 ) -> subprocess.CompletedProcess:
+        """A command within `timeout` seconds, or within the launch timeout without one."""
         try:
             return self.run(
                 command,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
-                timeout=self.env.launch_timeout_seconds,
+                timeout=self.env.launch_timeout_seconds if timeout is None else timeout,
                 check=False,
                 env=COMMAND_ENVIRONMENT,
             )
@@ -416,31 +440,54 @@ class LinuxBridge:
             self.instance_id = None
 
     def _keep_stop_snapshot(self, instance_id: str, unit: str) -> None:
-        """Writes the unit's state and memory counts as systemd and its cgroup give them,
-        unchecked: the worker closes each value when it reports them. A read that fails
-        leaves its values out, which the worker reports as unavailable, and no failure here
-        may keep the stop from going ahead."""
+        """Keeps the unit's state and memory counts as systemd and its cgroup give them,
+        unchecked, with the stop attempt that took them and when: the worker closes each
+        value when it reports them. The first usable snapshot of an instance stays, as a
+        later stop finds the unit already gone. No failure here may keep the stop from going
+        ahead, and a stalled systemd holds it back by STOP_PROBE_SECONDS at most."""
+        path = self.private / f"{instance_id}{STOP_SNAPSHOT}"
+        kept = self._kept_snapshot(path)
+        if kept is not None and usable(kept):
+            return
+        snapshot = {"attempt": str(previous_attempt(kept) + 1),
+                    "at": str(int(self.wall_clock())), **self._unit_values(unit)}
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC
+        try:
+            descriptor = os.open(path, flags, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf8") as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                stream.write(json.dumps(snapshot))
+        except OSError:
+            pass
+
+    def _kept_snapshot(self, path: Path) -> dict | None:
+        """The snapshot an earlier stop kept: None without one, and empty when it cannot be
+        read, which counts as unusable."""
+        try:
+            kept = json.loads(read_regular(path, "LINUX_STOP_SNAPSHOT_UNSAFE",
+                                           SNAPSHOT_READ_LIMIT))
+        except FileNotFoundError:
+            return None
+        except (NativeFailure, OSError, ValueError):
+            return {}
+        return kept if isinstance(kept, dict) else {}
+
+    def _unit_values(self, unit: str) -> dict[str, str]:
+        """The unit's properties and its cgroup's memory events, without those a read that
+        failed or timed out could not give."""
         values: dict[str, str] = {}
         try:
             shown = self._command(["systemctl", "show",
                                    f"--property={','.join(UNIT_PROPERTIES)},ControlGroup",
-                                   f"{unit}.service"])
+                                   f"{unit}.service"], timeout=STOP_PROBE_SECONDS)
             if shown.returncode == 0:
                 values = dict(line.split("=", 1) for line in shown.stdout.decode().splitlines()
                               if "=" in line)
             values |= self._memory_events(values.pop("ControlGroup", ""))
         except (NativeFailure, OSError, ValueError):
             pass
-        snapshot = {name: values[name] for name in (*UNIT_PROPERTIES, *MEMORY_EVENTS)
-                    if name in values}
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC
-        try:
-            descriptor = os.open(self.private / f"{instance_id}{STOP_SNAPSHOT}", flags, 0o600)
-            with os.fdopen(descriptor, "w", encoding="utf8") as stream:
-                os.fchmod(stream.fileno(), 0o600)
-                stream.write(json.dumps(snapshot))
-        except OSError:
-            pass
+        return {name: values[name] for name in (*UNIT_PROPERTIES, *MEMORY_EVENTS)
+                if name in values}
 
     def _memory_events(self, group: str) -> dict[str, str]:
         """The cgroup's oom, oom_kill and max counts. The path is systemd's own, but it is

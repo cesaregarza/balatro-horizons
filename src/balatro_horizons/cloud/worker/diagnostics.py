@@ -101,8 +101,10 @@ class FailureDiagnostics:
 
     def stop_snapshot(self, unit):
         """How systemd saw the unit just before the Linux bridge stopped it, each value on
-        its list or UNLISTED, and unavailable where the bridge could not read it. `stop`
-        reads none when the bridge kept no snapshot, and unavailable when it can't be read."""
+        its list or UNLISTED, and unavailable where the bridge could not read it, after the
+        stop attempt that took the snapshot and when, in whole seconds since the epoch.
+        `stop` reads none when the bridge kept no snapshot, and unavailable when it can't be
+        read."""
         instance = unit.removeprefix("bh-game-")
         path = self.worker.setup.harness / BRIDGE_PRIVATE / f"{instance}{STOP_SNAPSHOT}"
         if not path.exists():
@@ -117,6 +119,8 @@ class FailureDiagnostics:
         how = values.get("ExecMainCode")
         how = UNAVAILABLE if how is None else EXEC_MAIN_CODES.get(how, UNLISTED)
         return {
+            "stop.attempt": count(values.get("attempt")),
+            "stop.at": count(values.get("at")),
             "stop.load": closed(values.get("LoadState"), LOAD_STATES),
             "stop.active": closed(values.get("ActiveState"), ACTIVE_STATES),
             "stop.sub": closed(values.get("SubState"), SUB_STATES),
