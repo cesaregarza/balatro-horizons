@@ -1,5 +1,6 @@
 """bh cloud: the provider opt-in flag, the controller lock and an offline launch."""
 
+import functools
 import hashlib
 import json
 
@@ -7,21 +8,27 @@ import pytest
 from cloud_support import (
     BUNDLE_BYTES,
     BUNDLE_NAME,
+    EPISODE_ARCHIVE,
+    EPISODE_ID,
     FINGERPRINT,
     FIREWALL_ID,
-    RESULTS,
     Cloud,
+    FakeGit,
     FakeTransport,
     admit_preflight,
     cloud_settings,
+    seed_certificate,
     worker_status,
 )
 
 from balatro_horizons.cli import cloud as cloud_cli
 from balatro_horizons.cli import main
+from balatro_horizons.cloud.controller import Controller
 from balatro_horizons.cloud.fake import FakeProvider, SimulatedCrash
+from balatro_horizons.cloud.harness import Checkout
 from balatro_horizons.cloud.ledger import Ledger
 from balatro_horizons.cloud.settings import load_settings
+from balatro_horizons.storage.journal import Store
 
 
 @pytest.fixture
@@ -42,7 +49,8 @@ def paths(tmp_path, monkeypatch):
 
 @pytest.fixture
 def access_flags(tmp_path, monkeypatch):
-    """An access file for launch, with SSH and ssh-keygen scripted: nothing connects."""
+    """An access file for launch, with SSH, ssh-keygen and git scripted, and a certificate
+    stored for the bundle: nothing connects."""
     operator = tmp_path / "operator"
     operator.mkdir()
     (operator / "access_key").write_text("stand-in for the access key; never used\n")
@@ -55,9 +63,14 @@ def access_flags(tmp_path, monkeypatch):
                    "bytes": len(BUNDLE_BYTES), "sha256": hashlib.sha256(BUNDLE_BYTES).hexdigest()},
     }))
     transport = FakeTransport()
-    # The worker reports play, then a finished game.
-    transport.statuses = [worker_status(), worker_status("finished", "play", actions=5)]
+    # The worker reports the episode running, then finished with its store packed.
+    transport.statuses = [worker_status(beats=1),
+                          worker_status("finished", beats=2, evidence=EPISODE_ARCHIVE)]
     monkeypatch.setattr(cloud_cli, "OpenSsh", lambda: transport, raising=False)
+    checkout = Checkout(tmp_path / "checkout", run=FakeGit())
+    monkeypatch.setattr(cloud_cli, "Controller", functools.partial(Controller,
+                                                                   checkout=checkout))
+    seed_certificate(tmp_path / "cloud")
     return ["--access-config", str(access)]
 
 
@@ -91,8 +104,8 @@ def test_missing_token_is_reported_without_a_launch(paths, monkeypatch, capsys):
     assert ledger.runs() == []
 
 
-def test_launch_supervises_until_the_finished_game_is_copied_and_torn_down(paths, access_flags,
-                                                                           capsys):
+def test_launch_supervises_until_the_episode_is_imported_and_torn_down(paths, access_flags,
+                                                                       capsys):
     flags, ledger, provider = paths
     assert run_cli(["launch", "r1", "--allow-provider-calls", *access_flags, *flags]) == 0
     first, _, rest = capsys.readouterr().out.partition("\n")
@@ -102,9 +115,11 @@ def test_launch_supervises_until_the_finished_game_is_copied_and_torn_down(paths
     record = ledger.get("r1")
     assert (record.state, record.teardown_reason) == ("torn_down", "succeeded")
     assert provider.inventory == {}
-    assert [run.get("results_copy") for run in report["runs"]] == ["copied"]
-    copied = ledger.root / "results" / "r1.json"
-    assert copied.is_file() and json.loads(copied.read_text()) == RESULTS
+    assert [(run["results_copy"], run["store_import"], run["episode"])
+            for run in report["runs"]] == [
+        ("copied", "imported", {"episode_id": EPISODE_ID, "outcome": "WIN"})]
+    (listed,) = Store(ledger.root / "stores" / "r1").list_episodes()
+    assert listed["episode_id"] == EPISODE_ID
 
 
 @pytest.mark.parametrize("contents,code", [(None, "CLOUD_ACCESS_MISSING"),

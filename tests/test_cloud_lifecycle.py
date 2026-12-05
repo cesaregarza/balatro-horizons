@@ -4,7 +4,7 @@ import json
 from datetime import UTC, timedelta
 
 import pytest
-from cloud_support import Cloud, cloud_settings
+from cloud_support import Cloud, cloud_settings, snapshot
 
 from balatro_horizons.cloud.fake import SimulatedCrash
 from balatro_horizons.cloud.settings import run_tag
@@ -167,6 +167,9 @@ def test_repeated_teardown_after_verification_is_a_no_op(cloud):
 
 
 def test_invalid_run_ids_are_refused_before_any_write(cloud):
+    controller = cloud.controller()
+    # Only the certificate a play launch reads is stored before it.
+    before = cloud.root.exists() and snapshot(cloud.root)
     with pytest.raises(ValueError, match="INVALID_RUN_ID"):
-        cloud.controller().launch("../escape")
-    assert not cloud.root.exists()
+        controller.launch("../escape")
+    assert (cloud.root.exists() and snapshot(cloud.root)) == before

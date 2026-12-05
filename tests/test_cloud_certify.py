@@ -37,7 +37,7 @@ from balatro_horizons.cli import main
 from balatro_horizons.cloud import certificates, results
 from balatro_horizons.cloud import controller as controller_module
 from balatro_horizons.cloud.harness import Checkout
-from balatro_horizons.cloud.install import CERTIFY_FILES, WORKER_FILES, WORKER_SOURCE
+from balatro_horizons.cloud.install import KIND_FILES, WORKER_FILES, WORKER_SOURCE
 from balatro_horizons.cloud.ledger import Ledger, RunRecord
 from balatro_horizons.cloud.worker import worker
 
@@ -71,12 +71,6 @@ def test_a_certify_launch_records_its_kind_and_the_harness_it_packed(cloud):
     assert (saved["kind"], saved["harness"]["commit"]) == ("certify", COMMIT)
 
 
-def test_a_play_launch_never_reads_the_checkout(tmp_path):
-    cloud = Cloud(tmp_path / "cloud")
-    assert cloud.controller().launch("r1")["outcome"] == "launched"
-    assert cloud.git.commands == [] and not (cloud.root / "harness").exists()
-
-
 def test_a_dirty_checkout_is_refused_before_anything_is_packed_or_recorded(cloud):
     cloud.git.changes = b" M pyproject.toml\n?? notes.txt\n"
     assert cloud.controller().launch("r1") == {
@@ -104,8 +98,8 @@ def test_the_install_pushes_the_certify_stages_and_the_harness_and_passes_the_ki
     assert cloud.transport.steps() == cloud.install_steps()
     pushes = calls_for(cloud, "push_worker")
     names = [shlex.split(call[1][-1])[-1].rsplit("/", 1)[-1] for call in pushes]
-    assert names == [*WORKER_FILES, *CERTIFY_FILES] == [
-        "worker.py", "driver.py", "pins.toml", "certify.py"]
+    assert names == [*WORKER_FILES, KIND_FILES["certify"]] == [
+        "worker.py", "harness_setup.py", "pins.toml", "certify.py"]
     for name, (_, _, stdin, _) in zip(names, pushes, strict=True):
         assert stdin == (WORKER_SOURCE / name).read_bytes()
     (push,) = calls_for(cloud, "push_harness")
@@ -544,17 +538,21 @@ def test_a_worker_that_fails_before_its_battery_brings_nothing_home(cloud, stage
     controller.tick()
     record = cloud.assert_torn_down("r1", f"worker_failed:{stage}")
     assert (record.results_copy, record.certificate) == (None, None)
-    assert calls_for(cloud, "evidence") == [] and calls_for(cloud, "results") == []
+    assert calls_for(cloud, "evidence") == []
 
 
 def test_a_record_without_a_kind_reads_as_play(tmp_path):
     cloud = Cloud(tmp_path / "cloud")
     cloud.launched()
     saved = json.loads((cloud.root / "runs" / "r1.json").read_text())
-    assert not {"kind", "harness", "beats_seen", "certificate"} & set(saved)
-    record = RunRecord.model_validate(saved)
-    assert (record.kind, record.harness, record.beats_seen) == ("play", None, 0)
+    assert not {"kind", "beats_seen", "certificate"} & set(saved)
     assert Ledger(cloud.root).get("r1").kind == "play"
+    # As a release before the harness episode wrote it.
+    earlier = {name: value for name, value in saved.items()
+               if name not in ("harness", "certificate_used")}
+    record = RunRecord.model_validate(earlier)
+    assert (record.kind, record.harness, record.certificate_used, record.beats_seen) == (
+        "play", None, None, 0)
 
 
 def test_the_launch_command_passes_its_kind_and_play_is_the_default(tmp_path, monkeypatch):

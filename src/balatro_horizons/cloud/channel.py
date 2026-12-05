@@ -1,8 +1,8 @@
 """The worker channel over SSH: each tick reads the running worker's status file.
 
 A read that fails or finds nothing is no news, so the heartbeat grace applies. A status
-reports how many moves have committed, a certify job's heartbeat count, that the worker
-finished, or the stage that failed.
+reports the worker's heartbeat count, that the worker finished, or the stage that failed;
+one kept from the scripted driver reports how many of its moves committed.
 """
 
 from .provider import WorkerReport

@@ -1,5 +1,6 @@
 """Restore admission and all-attempt accounting; synthetic games/mock providers only."""
 
+import gc
 import json
 from copy import deepcopy
 
@@ -40,6 +41,8 @@ def finish(service):
 def test_restore_preview_is_read_only_and_preserves_unknown_spending(harness):
     h = harness
     parent = interrupted(h)
+    # Store connections close only in a cyclic GC; collect so idle -shm/-wal never read as a write.
+    gc.collect()
     before = {path: path.read_bytes() for path in h.store.root.rglob("*") if path.is_file()}
     games, calls = len(h.games), len(h.calls)
     preview = restore_preview(h.service(), parent, paid_enabled=True)
@@ -49,6 +52,7 @@ def test_restore_preview_is_read_only_and_preserves_unknown_spending(harness):
     assert plan["launches"] == {"verification": 0, "continuation": 1}
     assert plan["costs"]["accounted_usd"] == h.store.summary(parent)["cost_usd"]
     assert len(h.games) == games and len(h.calls) == calls
+    gc.collect()
     assert {path: path.read_bytes() for path in h.store.root.rglob("*") if path.is_file()} == before
 
 
