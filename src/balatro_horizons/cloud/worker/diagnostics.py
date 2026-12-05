@@ -34,7 +34,8 @@ CGROUP_PATH = re.compile(r"(/(?!\.\.?(?:/|$))[A-Za-z0-9_.@-]+)+")
 UNAVAILABLE = "unavailable"
 UNLISTED = "UNLISTED"
 # A game unit's line stays within this, and the units together within the worker's tail.
-UNIT_LINE_CHARS = 400
+# It holds a line whose values are each at their widest likely size; a test checks that.
+UNIT_LINE_CHARS = 440
 # Just before the Linux bridge stops a game's unit, it keeps what systemd knows of it in a
 # root-only file under the harness, named for the unit's instance, since the stop unloads
 # the unit and its cgroup. The bridge writes the values unchecked; the worker closes each
@@ -44,6 +45,14 @@ STOP_SNAPSHOT = ".stop.json"
 UNIT_PROPERTIES = ("LoadState", "ActiveState", "SubState", "Result", "ExecMainCode",
                    "ExecMainStatus", "MemoryPeak", "MemoryCurrent")
 MEMORY_EVENTS = ("oom", "oom_kill", "max")
+# The unit's processes at the probe: the bridge keeps the cgroup's count and the kernel's
+# names, cut to 15 characters, for the first 64 of them. Each name on this list is counted,
+# and every other name as other. The game's executable, as Wine names its process
+# (inferred; Balatro.exe is under the cut), and Wine's server (inferred); umu-run, the
+# command the bridge's unit runs, named for its script (inferred); and pv-adverb, the
+# runtime's wrapper, which the pinned umu finds by that process name.
+PROCESS_VALUES = ("procs", "comms")
+PROCESS_NAMES = ("Balatro.exe", "wineserver", "umu-run", "pv-adverb")
 LOAD_STATES = frozenset({"loaded", "not-found", "bad-setting", "error", "masked", "stub",
                          "merged"})
 ACTIVE_STATES = frozenset({"active", "reloading", "inactive", "failed", "activating",
@@ -252,6 +261,8 @@ class FailureDiagnostics:
             "stop.memory.peak": count(values.get("MemoryPeak")),
             "stop.memory.current": count(values.get("MemoryCurrent")),
             **{f"stop.{name}": count(values.get(name)) for name in MEMORY_EVENTS},
+            "stop.procs": count(values.get("procs")),
+            "stop.comm": process_names(values.get("comms")),
         }
 
     def bridge_units(self):
@@ -471,6 +482,17 @@ def ledger_bytes(game):
             return UNAVAILABLE
         return str(status.st_size) if stat.S_ISREG(status.st_mode) else UNAVAILABLE
     return "none"
+
+
+def process_names(text):
+    """`<name>:<count>` for each listed process name, then `other:<count>` for the rest;
+    unavailable when the bridge kept no names."""
+    if text is None:
+        return UNAVAILABLE
+    names = [name for name in text.split("\n") if name]
+    counts = {name: names.count(name) for name in PROCESS_NAMES}
+    counts["other"] = len(names) - sum(counts.values())
+    return ",".join(f"{name}:{total}" for name, total in counts.items())
 
 
 def closed(value, allowed):

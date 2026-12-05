@@ -198,6 +198,7 @@ def bridge(tmp_path, server):
     bridge.clock = Clock()
     bridge.sleep = bridge.clock.sleep
     bridge.cgroup_root = tmp_path / "cgroup"
+    bridge.proc_root = tmp_path / "proc"
     bridge.wall_clock = lambda: TAKEN_AT + 0.75
     return bridge
 
@@ -566,6 +567,50 @@ def test_stop_first_keeps_what_systemd_knows_of_the_running_unit(bridge):
     }
 
 
+def running_unit(bridge, *, events=True, pids=(), names=None):
+    """A launched unit that systemd shows with its cgroup, holding `pids`, each named in the
+    proc tree by `names` where it has a name there."""
+    bridge.launch()
+    group = f"/system.slice/bh-game-{bridge.instance_id}.service"
+    bridge.run.shown = f"LoadState=loaded\nActiveState=active\nControlGroup={group}\n".encode()
+    cgroup = bridge.cgroup_root / group.lstrip("/")
+    cgroup.mkdir(parents=True)
+    if events:
+        (cgroup / "memory.events").write_text("oom 0\noom_kill 0\nmax 0\n")
+    (cgroup / "cgroup.procs").write_text("".join(f"{pid}\n" for pid in pids))
+    for pid, name in (names or {}).items():
+        (bridge.proc_root / str(pid)).mkdir(parents=True)
+        (bridge.proc_root / str(pid) / "comm").write_text(f"{name}\n")
+    return bridge.instance_id
+
+
+def test_the_probe_keeps_the_units_process_count_and_names(bridge):
+    # The third process is gone by the time its name is read, so only the count has it.
+    instance_id = running_unit(bridge, pids=(101, 102, 103),
+                               names={101: "Balatro.exe", 102: "wineserver"})
+    bridge.stop()
+    kept = snapshot(bridge, instance_id)
+    assert (kept.get("procs"), kept.get("comms"), kept.get("oom")) == (
+        "3", "Balatro.exe\nwineserver", "0")
+
+
+def test_the_probe_names_at_most_its_cap_of_processes(bridge):
+    pids = range(200, 270)
+    instance_id = running_unit(bridge, pids=pids, names={pid: "planted-name" for pid in pids})
+    bridge.stop()
+    kept = snapshot(bridge, instance_id)
+    assert kept.get("procs") == "70"
+    assert kept["comms"].split("\n") == ["planted-name"] * linux_bridge.PROCESSES_NAMED
+    assert len(json.dumps(kept)) < linux_bridge.SNAPSHOT_READ_LIMIT
+
+
+def test_a_failed_memory_read_still_keeps_the_processes(bridge):
+    instance_id = running_unit(bridge, events=False, pids=(7,), names={7: "umu-run"})
+    bridge.stop()
+    kept = snapshot(bridge, instance_id)
+    assert "oom" not in kept and (kept.get("procs"), kept.get("comms")) == ("1", "umu-run")
+
+
 @pytest.mark.parametrize(("show_exit", "group"), [
     (1, "/system.slice/game.service"),  # systemctl cannot answer
     (0, ""),  # an unloaded unit has no cgroup
@@ -736,8 +781,8 @@ def test_the_bridge_shares_the_cloud_workers_user_bundle_and_renderer_settings()
     # reads the renderer with the game's settings; only the bridge launches the game.
     worker = worker_constants()
     for name in ("RUN_USER", "STOPPED_EXITS", "MOD_DIRECTORY", "STOP_SNAPSHOT",
-                 "UNIT_PROPERTIES", "MEMORY_EVENTS"):
-        assert getattr(linux_bridge, name) == worker[name], name
+                 "UNIT_PROPERTIES", "MEMORY_EVENTS", "PROCESS_VALUES"):
+        assert getattr(linux_bridge, name, None) == worker.get(name), name
     # The worker finds the bridge's snapshots where the bridge keeps its unit files.
     bridge = linux_bridge.LinuxBridge(Environment(platform="linux"))
     assert bridge.private.relative_to(linux_bridge.ROOT) == Path(worker["BRIDGE_PRIVATE"])

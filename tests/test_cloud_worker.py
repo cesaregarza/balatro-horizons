@@ -355,19 +355,50 @@ def test_a_failure_reports_how_systemd_saw_each_game_unit_just_before_its_stop(m
         "LoadState": "loaded", "ActiveState": "active", "SubState": "running",
         "Result": "success", "ExecMainCode": "0", "ExecMainStatus": "0",
         "MemoryPeak": "5134123008", "MemoryCurrent": "4831838208",
-        "oom": "0", "oom_kill": "0", "max": "0"}))])
-    assert failed_episode(machine, layout) == (
+        "oom": "0", "oom_kill": "0", "max": "0", "procs": "7",
+        "comms": "Balatro.exe\nwineserver\numu-run\nservices.exe\nplanted-secret-sentinel"}))])
+    line = failed_episode(machine, layout)
+    assert line == (
         "unit 1: running=no main=exited/241 result=exit-code journal_oom=no "
         "stop.attempt=1 stop.at=1764928800 "
         "stop.load=loaded stop.active=active stop.sub=running stop.result=success "
         "stop.main=none/0 stop.memory.peak=5134123008 stop.memory.current=4831838208 "
-        "stop.oom=0 stop.oom_kill=0 stop.max=0")
+        "stop.oom=0 stop.oom_kill=0 stop.max=0 stop.procs=7 "
+        "stop.comm=Balatro.exe:1,wineserver:1,umu-run:1,pv-adverb:0,other:2")
+    assert "planted" not in line
+
+
+def test_a_unit_line_with_each_value_at_its_widest_likely_size_fits_its_cap(machine, layout):
+    # The longest names on each list, a memory count at the unit's limit, a clock reading
+    # of ten digits, and three-digit event and process counts. Twenty-digit counts, which
+    # the closed values allow, would run past the cap and be cut.
+    bridge_game(machine, {"MESSAGE_ID": PROCESS_EXITED, "EXIT_CODE": "exited",
+                          "EXIT_STATUS": "255"},
+                {"MESSAGE_ID": UNIT_FAILED, "UNIT_RESULT": "exec-condition"})
+    limit = "6979321856"
+    harness_leaves(machine, layout, harness=[(SNAPSHOT, json.dumps({
+        "attempt": "99", "at": "9999999999", "LoadState": "bad-setting",
+        "ActiveState": "deactivating", "SubState": "dead-before-auto-restart",
+        "Result": "start-limit-hit", "ExecMainCode": "1", "ExecMainStatus": "255",
+        "MemoryPeak": limit, "MemoryCurrent": limit, "oom": "999", "oom_kill": "999",
+        "max": "999", "procs": "999",
+        "comms": "".join(f"{name}\n" * 13 for name in (
+            "Balatro.exe", "wineserver", "umu-run", "pv-adverb", "other-name"))}))])
+    line = failed_episode(machine, layout).removeprefix("unit 1: ")
+    assert line.endswith("other:13")
+    assert len(line) <= worker.load_beside("diagnostics").UNIT_LINE_CHARS
+
+
+def test_the_listed_process_names_include_the_games_executable_as_the_kernel_cuts_it():
+    names = getattr(worker.load_beside("diagnostics"), "PROCESS_NAMES", ())
+    assert worker.GAME_EXECUTABLE[:15] in names
 
 
 ALL_UNAVAILABLE = ("stop.load=unavailable stop.active=unavailable stop.sub=unavailable "
                    "stop.result=unavailable stop.main=unavailable/unavailable "
                    "stop.memory.peak=unavailable stop.memory.current=unavailable "
-                   "stop.oom=unavailable stop.oom_kill=unavailable stop.max=unavailable")
+                   "stop.oom=unavailable stop.oom_kill=unavailable stop.max=unavailable "
+                   "stop.procs=unavailable stop.comm=unavailable")
 
 
 @pytest.mark.parametrize(("text", "reported"), [
@@ -379,7 +410,8 @@ ALL_UNAVAILABLE = ("stop.load=unavailable stop.active=unavailable stop.sub=unava
      "stop.attempt=2 stop.at=UNLISTED "
      "stop.load=not-found stop.active=UNLISTED stop.sub=dead stop.result=UNLISTED "
      "stop.main=UNLISTED/UNLISTED stop.memory.peak=UNLISTED stop.memory.current=unavailable "
-     "stop.oom=unavailable stop.oom_kill=unavailable stop.max=unavailable"),
+     "stop.oom=unavailable stop.oom_kill=unavailable stop.max=unavailable "
+     "stop.procs=unavailable stop.comm=unavailable"),
     # The bridge's probe timed out, so it kept only when it took the snapshot.
     (json.dumps({"attempt": "1", "at": "1764928800"}),
      f"stop.attempt=1 stop.at=1764928800 {ALL_UNAVAILABLE}"),
