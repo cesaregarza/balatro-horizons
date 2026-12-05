@@ -28,6 +28,7 @@ from worker_support import (
     START,
     Clock,
     FakeMachine,
+    harness_leaves,
     job_arguments,
     layout_in,
     run,
@@ -315,7 +316,8 @@ def test_only_a_failure_in_the_episode_or_the_battery_reports_the_bridges_units(
         breaks_at(stage, machine, layout)
         _, status, _ = run(machine, layout, kind=kind)
         observed = status["observed"]
-        reported[status["stage"]] = "game_units" in observed and "request_ledger_bytes" in observed
+        reported[status["stage"]] = all(
+            name in observed for name in ("game_units", "request_ledger_bytes", "game_log"))
     assert reported == {"display": False, "lock": False, "certificate": False, "episode": True,
                         "battery": True}
 
@@ -339,23 +341,6 @@ def test_a_failure_reports_capped_log_tails_without_the_token(machine, layout):
     WorkerStatus.model_validate(status)
 
 
-def harness_leaves(machine, layout, harness=(), game=()):
-    """The harness command also leaves `harness` files under the harness, as the Linux
-    bridge's stop does, and `game` files under the runtime, as the game does. Each is a
-    name and a text, or a name and a function of the run's token that makes the file."""
-    watch = machine.watch
-
-    def leaving(argv, **arguments):
-        token = (layout.game / "token.txt").read_text()
-        for root, files in ((layout.worker / "harness", harness), (layout.game, game)):
-            for name, made in files:
-                (root / name).parent.mkdir(parents=True, exist_ok=True)
-                made(root / name, token) if callable(made) else (root / name).write_text(made)
-        return watch(argv, **arguments)
-
-    machine.watch = leaving
-
-
 SNAPSHOT = f"private/linux-game/{GAME.removeprefix('bh-game-')}.stop.json"
 STOPPED_BY_THE_HARNESS = ({"MESSAGE_ID": PROCESS_EXITED, "EXIT_CODE": "exited",
                            "EXIT_STATUS": "241"},
@@ -366,13 +351,15 @@ def test_a_failure_reports_how_systemd_saw_each_game_unit_just_before_its_stop(m
                                                                               layout):
     bridge_game(machine, *STOPPED_BY_THE_HARNESS)
     harness_leaves(machine, layout, harness=[(SNAPSHOT, json.dumps({
-        "attempt": "1", "at": "1764928800", "LoadState": "loaded", "ActiveState": "active", "SubState": "running",
+        "attempt": "1", "at": "1764928800",
+        "LoadState": "loaded", "ActiveState": "active", "SubState": "running",
         "Result": "success", "ExecMainCode": "0", "ExecMainStatus": "0",
         "MemoryPeak": "5134123008", "MemoryCurrent": "4831838208",
         "oom": "0", "oom_kill": "0", "max": "0"}))])
     assert failed_episode(machine, layout) == (
         "unit 1: running=no main=exited/241 result=exit-code journal_oom=no "
-        "stop.attempt=1 stop.at=1764928800 stop.load=loaded stop.active=active stop.sub=running stop.result=success "
+        "stop.attempt=1 stop.at=1764928800 "
+        "stop.load=loaded stop.active=active stop.sub=running stop.result=success "
         "stop.main=none/0 stop.memory.peak=5134123008 stop.memory.current=4831838208 "
         "stop.oom=0 stop.oom_kill=0 stop.max=0")
 
@@ -385,10 +372,12 @@ ALL_UNAVAILABLE = ("stop.load=unavailable stop.active=unavailable stop.sub=unava
 
 @pytest.mark.parametrize(("text", "reported"), [
     # A unit that had ended on its own, then off-list values and values the bridge never got.
-    (json.dumps({"attempt": "2", "at": "a while ago", "LoadState": "not-found", "ActiveState": RAW, "SubState": "dead",
+    (json.dumps({"attempt": "2", "at": "a while ago",
+                 "LoadState": "not-found", "ActiveState": RAW, "SubState": "dead",
                  "Result": "Out Of Memory!", "ExecMainCode": "4", "ExecMainStatus": "-1",
                  "MemoryPeak": "[not set]", "oom": 7}),
-     "stop.attempt=2 stop.at=UNLISTED stop.load=not-found stop.active=UNLISTED stop.sub=dead stop.result=UNLISTED "
+     "stop.attempt=2 stop.at=UNLISTED "
+     "stop.load=not-found stop.active=UNLISTED stop.sub=dead stop.result=UNLISTED "
      "stop.main=UNLISTED/UNLISTED stop.memory.peak=UNLISTED stop.memory.current=unavailable "
      "stop.oom=unavailable stop.oom_kill=unavailable stop.max=unavailable"),
     # The bridge's probe timed out, so it kept only when it took the snapshot.
@@ -407,44 +396,6 @@ def test_each_snapshot_value_is_closed_and_an_unreadable_snapshot_is_unavailable
 
 
 LOVELY_LOG = "Mods/lovely/log"
-
-
-def test_a_bridge_failure_reports_the_newest_game_log_tail_without_the_token(machine, layout):
-    def crashed(path, token):
-        path.write_text("x" * 5000 + f"\nOops! The game crashed\ntoken={token}\n")
-
-    harness_leaves(machine, layout, game=[
-        (f"{LOVELY_LOG}/lovely-2026.12.05-10.00.00.log", "the first launch's log\n"),
-        (f"{LOVELY_LOG}/lovely-2026.12.05-11.30.00.log", crashed),
-        (f"{LOVELY_LOG}/notes.log", "never read\n")])
-    machine.episode_exit = 1
-    _, status, runner = run(machine, layout)
-    log = status["evidence"]["game_log"]
-    assert len(log) <= worker.TAIL_CHARS
-    assert log.endswith("\nOops! The game crashed\ntoken=[token]\n")
-    assert runner.token not in json.dumps(status)
-    WorkerStatus.model_validate(status)
-
-
-@pytest.mark.parametrize("linked", ["folder", "file"])
-def test_the_game_log_is_never_read_through_a_link(machine, layout, tmp_path, linked):
-    # The run user owns the runtime, so a link there could point root at any file.
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / "lovely-2026.12.05-10.00.00.log").write_text(RAW)
-    newest = f"{LOVELY_LOG}/lovely-2026.12.05-10.00.00.log"
-
-    def linking(path, token):
-        if linked == "folder":
-            path.parent.rmdir()
-            path.parent.symlink_to(outside, target_is_directory=True)
-        else:
-            path.symlink_to(outside / path.name)
-
-    harness_leaves(machine, layout, game=[(newest, linking)])
-    machine.episode_exit = 1
-    _, status, _ = run(machine, layout)
-    assert "game_log" not in status["evidence"] and RAW not in json.dumps(status)
 
 
 @pytest.mark.parametrize(("ledger", "reported"), [
@@ -559,8 +510,7 @@ def leaves_every_diagnostic(machine, layout):
      lambda clean: "unavailable"),
     (broken_display_tail, "evidence", "display_stderr", "evidence.display_stderr",
      lambda clean: "unavailable"),
-    (broken_log_folder, "evidence", "game_log", "evidence.game_log",
-     lambda clean: "unavailable"),
+    (broken_log_folder, "observed", "game_log", "game_log", lambda clean: "unavailable"),
 ], ids=["game-units", "stop-snapshot", "ledger", "display-tail", "game-log"])
 def test_a_diagnostic_that_raises_reads_unavailable_and_changes_nothing_else(
         tmp_path, monkeypatch, capsys, fault, section, field, logged, faulted):
@@ -602,12 +552,19 @@ def test_the_controller_reads_a_status_with_or_without_the_new_diagnostics():
                "evidence": {"stage_log": "a capped tail"}}
     later = {**earlier,
              "observed": {"game_units": "unit 1: running=no stop=none",
-                          "request_ledger_bytes": "42"},
-             "evidence": {"stage_log": "a capped tail", "game_log": "a capped tail"}}
-    for status in (earlier, later):
-        assert WorkerStatus.model_validate(status).model_dump(exclude_defaults=True) == status
-    with pytest.raises(ValueError):
-        WorkerStatus.model_validate({**earlier, "evidence": {"game_output": "a tail"}})
+                          "request_ledger_bytes": "42",
+                          "game_log": "log=read crash=no error=none where=none"}}
+
+    def reads(status):
+        try:
+            return WorkerStatus.model_validate(status).model_dump(exclude_defaults=True) == status
+        except ValueError:
+            return False
+
+    assert reads(earlier) and reads(later)
+    # Unknown keys are still refused, the game log's text among them.
+    assert not reads({**earlier, "evidence": {"game_log": "a tail"}})
+    assert not reads({**earlier, "observed": {"game_output": "x"}})
 
 
 def test_an_existing_account_is_reused(machine, layout):

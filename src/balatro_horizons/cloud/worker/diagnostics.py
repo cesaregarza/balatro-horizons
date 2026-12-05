@@ -7,6 +7,7 @@ machine and read its layout. It uses only the standard library and imports nothi
 the controller's package.
 """
 
+import itertools
 import json
 import os
 import re
@@ -61,9 +62,101 @@ RESULTS = frozenset({"success", "protocol", "timeout", "exit-code", "signal", "c
 EXEC_MAIN_CODES = {"0": "none", "1": "exited", "2": "killed", "3": "dumped"}
 # The game's own log: Lovely writes one per launch under the mod directory, which the
 # bridge points at the runtime's, named for the launch's local time, so the newest sorts
-# last. The game's printed output, a Lua crash's stack among it, lands there.
+# last. The game's printed output, a Lua crash's stack among it, lands there. The run user
+# owns the folder, so its scan stops after this many entries, far more than a run's
+# launches, and past them the log reads too_many rather than sorting an unbounded list.
 LOVELY_LOG_DIRECTORY = ("lovely", "log")
 LOVELY_LOG = re.compile(r"lovely-\d{4}\.\d{2}\.\d{2}-\d{2}\.\d{2}\.\d{2}\.log")
+LOG_SCAN_ENTRIES = 1024
+TOO_MANY = "too_many"
+# Only the summary's closed values leave the worker, so its tail can be longer than the
+# worker's own: after a crash, SMODS prints the error line, then a stack traceback that
+# lists each frame's locals, which can run well past a few kilobytes.
+GAME_LOG_TAIL_BYTES = 256 * 1024
+NOFOLLOW = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+# Lovely writes each record as `<LEVEL> - <text>`, the game's printed output as
+# `INFO - [G] <text>`, and a record's later lines with no prefix. Lovely's logger keeps
+# INFO and above, but each level the log crate names is counted.
+LOVELY_LEVELS = ("error", "warn", "info", "debug", "trace")
+LOVELY_RECORD = re.compile(r"(ERROR|WARN|INFO|DEBUG|TRACE) - ")
+GAME_RECORD = re.compile(r"(?:ERROR|WARN|INFO|DEBUG|TRACE) - \[G\] ")
+# SMODS's crash handler prints `Oops! The game crashed`, then the error on the next line,
+# through its logger (`<time> :: ERROR :: StackTrace :: <message>`) or, before its logger
+# loads, through a bare print.
+CRASH_MARKER = re.compile(r"INFO - \[G\] (?:\d{4}-\d\d-\d\d \d\d:\d\d:\d\d :: ERROR :: "
+                          r"StackTrace :: )?Oops! The game crashed")
+# Where a Lua error was raised, as the error's text starts: the chunk's short name, then
+# the line. SMODS names a mod's file `[SMODS <mod> "<path>"]`, its own `[SMODS _ "<path>"]`,
+# and Lovely a module `[lovely <name> "<path>"]`; the game's own files go by their path.
+LOCATED = re.compile(r'(?:\[(SMODS|lovely) ([^\s"\]]{1,64}) "([^"\]]{1,128})"\]'
+                     r"|([A-Za-z0-9_./-]{1,128})):([0-9]+): ")
+LINE_NUMBER = re.compile(r"[1-9][0-9]{0,6}")
+# Lua's and LuaJIT's runtime errors, by how each message starts, and the form reported.
+ERROR_FORMS = (
+    ("attempt to index", "index"),
+    ("attempt to call", "call"),
+    ("attempt to compare", "compare"),
+    ("attempt to perform arithmetic on", "arithmetic"),
+    ("attempt to concatenate", "concatenate"),
+    ("attempt to get length of", "length"),
+    ("attempt to yield across", "yield_across_boundary"),
+    ("bad argument #", "bad_argument"),
+    ("stack overflow", "stack_overflow"),
+    ("C stack overflow", "stack_overflow"),
+    ("not enough memory", "not_enough_memory"),
+    ("table index is nil", "table_index_nil"),
+    ("table index is NaN", "table_index_nan"),
+    ("error in error handling", "error_in_error_handling"),
+    ("cannot resume dead coroutine", "dead_coroutine"),
+    ("'for' initial value must be a number", "for_not_number"),
+    ("'for' limit must be a number", "for_not_number"),
+    ("'for' step must be a number", "for_not_number"),
+    ("assertion failed!", "assertion_failed"),
+)
+# LÖVE reports a file that fails to compile as `Syntax error: <where>: <message>`.
+SYNTAX_ERROR = "Syntax error: "
+# The game's files that the pinned SMODS patches, each loaded under its own path.
+GAME_FILES = frozenset({
+    "main.lua", "game.lua", "globals.lua", "card.lua", "cardarea.lua", "blind.lua",
+    "back.lua", "tag.lua", "card_character.lua", "event.lua", "functions/UI_definitions.lua",
+    "functions/button_callbacks.lua", "functions/common_events.lua",
+    "functions/misc_functions.lua", "functions/state_events.lua",
+    "engine/animatedsprite.lua", "engine/controller.lua", "engine/event.lua",
+    "engine/http_manager.lua", "engine/moveable.lua", "engine/node.lua",
+    "engine/save_manager.lua", "engine/sound_manager.lua", "engine/sprite.lua",
+    "engine/text.lua", "engine/ui.lua",
+})
+# The files the pinned SMODS loads as its own chunks, and its Lovely modules by name.
+SMODS_FILES = frozenset({
+    "src/ui.lua", "src/index.lua", "src/utils.lua", "src/overrides.lua", "src/game_object.lua",
+    "src/compat_0_9_8.lua", "src/utils/weights.lua", "src/utils/run_select.lua",
+    "src/card_draw.lua", "src/game_objects/attributes.lua", "src/game_objects/blind.lua",
+    "src/game_objects/state_sprite.lua", "src/game_objects/sprite_particles.lua",
+    "src/game_objects/runselectpage.lua",
+})
+LOVELY_MODULES = {
+    "SMODS.version": "version.lua", "SMODS.release": "release.lua",
+    "json": "libs/json/json.lua", "nativefs": "libs/nativefs/nativefs.lua",
+    "SMODS.nativefs": "libs/nativefs/nativefs.lua", "luajit-curl": "libs/https/luajit-curl.lua",
+    "SMODS.https": "libs/https/smods-https.lua",
+    **{f"SMODS.preflight.{name}": f"src/preflight/{name}.lua"
+       for name in ("sharedUtil", "logging", "loader", "sharedUI", "core")},
+}
+# The pinned balatrobot mod's files, and the project's own, which the bundle copies into
+# balatrobot's folder, so SMODS names both by that mod.
+BALATROBOT_FILES = frozenset({
+    "balatrobot.lua", "src/lua/settings.lua",
+    *(f"src/lua/core/{name}.lua" for name in ("dispatcher", "server", "validator")),
+    *(f"src/lua/endpoints/{name}.lua" for name in (
+        "add", "buy", "cash_out", "discard", "gamestate", "health", "load", "menu",
+        "next_round", "pack", "play", "rearrange", "reroll", "save", "screenshot", "select",
+        "sell", "set", "skip", "start", "use")),
+    *(f"src/lua/utils/{name}.lua" for name in (
+        "debugger", "enums", "errors", "gamestate", "logger", "types")),
+})
+HORIZONS_FILES = frozenset(f"{name}.lua" for name in (
+    "action", "dispatch", "horizons", "horizons_fixtures", "horizons_public", "horizons_reset",
+    "horizons_settlement", "inspect", "settle"))
 # The project's dispatcher rewrites its request ledger, whole, at the runtime's top.
 REQUEST_LEDGER = "request-ledger.json"
 
@@ -71,20 +164,25 @@ REQUEST_LEDGER = "request-ledger.json"
 class FailureDiagnostics:
     def __init__(self, worker, base):
         self.worker = worker
-        # The worker's module: its tail and its mod directory.
+        # The worker's module: its failure, its tail reader, its guard and its mod
+        # directory.
         self.base = base
 
     def observed(self):
         """How the bridge's game units stand and how large the request ledger grew, each
         unavailable alone when collecting it fails."""
-        guarded = self.base.guarded
+        guarded, game = self.base.guarded, self.worker.layout.game
         return {"game_units": guarded("game_units", self.bridge_units),
-                "request_ledger_bytes": guarded("request_ledger_bytes", ledger_bytes,
-                                                self.worker.layout.game)}
+                "request_ledger_bytes": guarded("request_ledger_bytes", ledger_bytes, game),
+                "game_log": guarded("game_log", self.game_log)}
 
     def game_log(self):
-        """The tail of the game's own log, or None when there is none."""
-        return game_log_tail(self.worker.layout.game, self.base)
+        """A closed summary of the newest Lovely log's tail, or log= none, too_many or
+        unavailable when there is none to read. No text from the log is kept."""
+        found = newest_log_tail(self.worker.layout.game, self.base)
+        if isinstance(found, str):
+            return f"log={found}"
+        return "log=read " + summary(*found)
 
     def game_unit(self, unit, records):
         """One line of closed values and numbers: whether a game's unit still runs, then its
@@ -212,32 +310,125 @@ def number(text):
     return value if NUMBER.fullmatch(value) else UNAVAILABLE
 
 
-def game_log_tail(game, base):
-    """The tail of the newest Lovely log under the runtime, or None when there is none or it
-    can't be read. The run user owns each folder on the way, so the worker, as root, opens
-    every part without following a link and reads only a regular file."""
+def newest_log_tail(game, base):
+    """The newest Lovely log's bounded tail and whether it starts mid-line, or none,
+    too_many or unavailable. The run user owns each folder on the way, so the worker, as
+    root, opens every part without following a link and reads only a regular file."""
     folder = None
-    nofollow = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
     try:
-        folder = os.open(game, nofollow | os.O_DIRECTORY)
-        for part in (base.MOD_DIRECTORY, *LOVELY_LOG_DIRECTORY):
-            inner = os.open(part, nofollow | os.O_DIRECTORY, dir_fd=folder)
-            os.close(folder)
-            folder = inner
-        with os.scandir(folder) as entries:
-            names = sorted(entry.name for entry in entries if LOVELY_LOG.fullmatch(entry.name))
-        if not names:
-            return None
-        descriptor = os.open(names[-1], nofollow | os.O_NONBLOCK, dir_fd=folder)
+        folder = open_folder(game, (base.MOD_DIRECTORY, *LOVELY_LOG_DIRECTORY))
+        name = newest_log_name(folder)
+        if name is None or name == TOO_MANY:
+            return name or "none"
+        descriptor = os.open(name, NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
         with os.fdopen(descriptor, "rb") as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                return None
-            return base.stream_tail(stream)
+                return UNAVAILABLE
+            return base.read_tail(stream, GAME_LOG_TAIL_BYTES)
+    except FileNotFoundError:
+        return "none"
     except OSError:
-        return None
+        return UNAVAILABLE
     finally:
         if folder is not None:
             os.close(folder)
+
+
+def open_folder(top, parts):
+    """A descriptor for the folder `parts` lead to under `top`, no part followed as a link."""
+    folder = os.open(top, NOFOLLOW | os.O_DIRECTORY)
+    try:
+        for part in parts:
+            inner = os.open(part, NOFOLLOW | os.O_DIRECTORY, dir_fd=folder)
+            os.close(folder)
+            folder = inner
+    except BaseException:
+        os.close(folder)
+        raise
+    return folder
+
+
+def newest_log_name(folder):
+    """The newest log's name, None without one, or too_many when the folder holds more
+    entries than the scan examines."""
+    with os.scandir(folder) as entries:
+        names = [entry.name for entry in itertools.islice(entries, LOG_SCAN_ENTRIES + 1)]
+    if len(names) > LOG_SCAN_ENTRIES:
+        return TOO_MANY
+    return max((name for name in names if LOVELY_LOG.fullmatch(name)), default=None)
+
+
+def summary(data, cut):
+    """Closed values for a log's tail: whether it shows SMODS's crash marker, the form and
+    place of the error it reports, and how many of its lines Lovely wrote at each level."""
+    lines = [line.removesuffix("\r") for line in data.decode(errors="replace").split("\n")]
+    if cut:
+        # The tail began mid-line, so its first line is only part of one.
+        lines = lines[1:]
+    crash = max((index for index, line in enumerate(lines) if CRASH_MARKER.fullmatch(line)),
+                default=None)
+    form, where = error_values(error_line(lines, crash))
+    fields = {"crash": "no" if crash is None else "yes", "error": form, "where": where,
+              **level_counts(lines)}
+    return " ".join(f"{name}={value}" for name, value in fields.items())
+
+
+def error_line(lines, crash):
+    """The error's line: the one after the last crash marker, or without one, the last line
+    of the game's output that starts where a Lua error does. None without either."""
+    if crash is not None:
+        return (lines[crash + 1] if crash + 1 < len(lines) else "") or None
+    located = [text for text in map(game_text, lines) if LOCATED.match(text)]
+    return located[-1] if located else None
+
+
+def game_text(line):
+    """A line without Lovely's prefix for the game's output, if it has one."""
+    record = GAME_RECORD.match(line)
+    return line[record.end():] if record else line
+
+
+def error_values(line):
+    """The error's form and where it was raised, each from its closed list or UNLISTED; both
+    none without an error line, and the place none when the error names none."""
+    if line is None:
+        return "none", "none"
+    text = game_text(line.strip())
+    syntax = text.startswith(SYNTAX_ERROR)
+    text = text.removeprefix(SYNTAX_ERROR)
+    located = LOCATED.match(text)
+    message = text[located.end():] if located else text
+    form = "syntax_error" if syntax else next(
+        (form for start, form in ERROR_FORMS if message.startswith(start)), UNLISTED)
+    return form, location(located) if located else "none"
+
+
+def location(located):
+    """A listed file as `<owner>:<path>:<line>`, or UNLISTED for any other place."""
+    kind, owner, path, plain, line = located.groups()
+    if plain is not None:
+        listed = f"game:{plain}" if plain in GAME_FILES else None
+    elif kind == "lovely":
+        listed = f"smods:{path}" if LOVELY_MODULES.get(owner) == path else None
+    elif owner == "_":
+        listed = f"smods:{path}" if path in SMODS_FILES else None
+    elif owner == "balatrobot" and path in HORIZONS_FILES:
+        listed = f"horizons:{path}"
+    elif owner == "balatrobot" and path in BALATROBOT_FILES:
+        listed = f"balatrobot:{path}"
+    else:
+        listed = None
+    return f"{listed}:{line}" if listed and LINE_NUMBER.fullmatch(line) else UNLISTED
+
+
+def level_counts(lines):
+    """How many of the tail's lines Lovely wrote at each level, and how many others: a
+    record's later lines carry no level."""
+    counts = dict.fromkeys((*LOVELY_LEVELS, "other"), 0)
+    for line in filter(None, lines):
+        record = LOVELY_RECORD.match(line)
+        counts[record.group(1).lower() if record else "other"] += 1
+    return {f"lines.{name}": total for name, total in counts.items()}
 
 
 def ledger_bytes(game):

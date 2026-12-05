@@ -265,9 +265,10 @@ class Worker:
 
     def describe_failure(self):
         """The log tails, and for a failure in the battery or the episode, how the Linux
-        bridge's game units stand and how large the game's request ledger grew. Each is
-        collected on its own and none can raise, so a diagnostic that fails reads
-        unavailable and never changes the failure, the packing or the final status."""
+        bridge's game units stand, how large the game's request ledger grew and a closed
+        summary of the game's own log. Each is collected on its own and none can raise, so
+        a diagnostic that fails reads unavailable and never changes the failure, the
+        packing or the final status."""
         log("failed: " + self.status["reason"])
         if self.status["stage"] in BRIDGE_STAGES:
             self.status["observed"] |= self.diagnostics.observed()
@@ -409,23 +410,16 @@ class Worker:
         return "; ".join(found)[:TAIL_CHARS] or "not found"
 
     def evidence(self):
-        """Capped log tails, with the token taken out: the worker's and the display's, and
-        for a failure in the battery or the episode, the game's own."""
+        """Capped log tails, with the token taken out: the worker's and the display's."""
         files = {"stage_log": self.layout.log,
                  "display_stderr": self.layout.evidence / "display.err"}
         tails = {name: guarded(f"evidence.{name}", self.file_tail, path)
                  for name, path in files.items()}
-        if self.status["stage"] in BRIDGE_STAGES:
-            tails["game_log"] = guarded("evidence.game_log", self.game_log_tail)
         return {name: text for name, text in tails.items() if text is not None}
 
     def file_tail(self, path):
         """A file's redacted tail, or None when there is no such file."""
         return self.redact(tail(path)) if path.is_file() else None
-
-    def game_log_tail(self):
-        game_log = self.diagnostics.game_log()
-        return None if game_log is None else self.redact(game_log)
 
     def redact(self, text):
         # The tail is cut after redacting, so a token split at its start cannot survive.
@@ -478,13 +472,17 @@ def tail(path):
 
 
 def stream_tail(stream):
-    """The last TAIL_CHARS * 2 bytes at most, as the file's size gave them when this began:
-    the read never asks for more than it sought back over, so a file that grows meanwhile
-    costs no more."""
+    return read_tail(stream, TAIL_CHARS * 2)[0].decode(errors="replace")
+
+
+def read_tail(stream, limit):
+    """The last `limit` bytes at most, as the file's size gave them when this began, and
+    whether they start past the file's start. The read never asks for more than it sought
+    back over, so a file that grows meanwhile costs no more."""
     size = os.fstat(stream.fileno()).st_size
-    start = max(size - TAIL_CHARS * 2, 0)
+    start = max(size - limit, 0)
     stream.seek(start)
-    return stream.read(size - start).decode(errors="replace")
+    return stream.read(size - start), start > 0
 
 
 def guarded(field, collect, *arguments, fallback=UNAVAILABLE):
