@@ -474,7 +474,7 @@ def test_a_shared_stop_tears_down_on_the_loop_each_run_whose_thread_cant_start(
     cloud.transport.statuses = {run_id: [worker_status(beats=beats) for beats in range(1, 100)]
                                 for run_id in runs}
     left, tried = refusing_threads(monkeypatch)
-    seen = []
+    deleting, seen = threading.Event(), []
 
     def failing(seconds):
         # Once all three run, with no step in flight, one more thread may start, and the
@@ -487,7 +487,9 @@ def test_a_shared_stop_tears_down_on_the_loop_each_run_whose_thread_cant_start(
     controller = cloud.controller(channel=None, settled=list(runs), sleep=failing)
     assert [result["outcome"] for result in controller.launch_batch(list(runs))] == [
         "launched"] * 3
-    sweep = controller.teardown.sweep
+    (held,) = cloud.ledger.get("r1").resource_ids()
+    cloud.provider.holds[("delete_droplet", held)] = deleting
+    sweep, save = controller.teardown.sweep, cloud.ledger.save
 
     def sweeping(record, give_up):
         # r2's teardown, the first on the loop's own thread, notes the starts tried by then
@@ -497,13 +499,24 @@ def test_a_shared_stop_tears_down_on_the_loop_each_run_whose_thread_cant_start(
             raise RuntimeError("SWEEP_FAILED")
         return sweep(record, give_up)
 
-    controller.teardown.sweep = sweeping
+    def saving(record):
+        # Once r3's teardown is verified, the runs whose DELETE was sent are noted, and only
+        # then is r1's held DELETE let go.
+        save(record)
+        if record.run_id == "r3" and record.state == "torn_down" and not deleting.is_set():
+            deleted = set(cloud.provider.deleted())
+            seen.append([run_id for run_id in runs
+                         if deleted & cloud.ledger.get(run_id).resource_ids()])
+            deleting.set()
+
+    controller.teardown.sweep, cloud.ledger.save = sweeping, saving
     with pytest.raises(RuntimeError, match="SWEEP_FAILED"):
         controller.supervise()
-    # r1's teardown took the one thread left. r2's and r3's starts were both refused before
-    # either teardown ran on the loop, and r3's DELETE was sent although r2's failed first.
+    # r1's teardown took the one thread left, and its DELETE was held. r2's and r3's starts
+    # were both refused before either teardown ran on the loop, which waited on r1's for
+    # neither, and r3's DELETE was sent although r2's teardown failed first.
     starts = [("abandon_run-r1", True), ("abandon_run-r2", False), ("abandon_run-r3", False)]
-    assert (seen, tried) == ([starts], starts)
+    assert (seen, tried, cloud.provider.held_out) == ([starts, ["r3"]], starts, [])
     cloud.assert_torn_down("r1", "controller_error")
     cloud.assert_torn_down("r3", "controller_error")
     # r2's teardown began and was never verified: it stays live, its Droplet listed and
