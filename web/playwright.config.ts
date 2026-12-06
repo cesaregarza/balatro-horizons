@@ -25,14 +25,14 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command: `${root}.venv/bin/python -m balatro_horizons.cli review --data-dir ${root}web/.e2e-data-dashboard --port 8766`,
+      command: `${root}.venv/bin/python -m balatro_horizons.cli review --data-dir ${root}web/.e2e-data-dashboard --cloud-config ${root}configs/cloud.yaml --port 8766`,
       env: { PYTHONPATH: `${root}src` },
       url: "http://127.0.0.1:8766",
       reuseExistingServer: false,
       timeout: 30000,
     },
     {
-      command: `${root}.venv/bin/python -m balatro_horizons.cli review --workbench --data-dir ${root}web/.e2e-data-workbench --port 8767`,
+      command: `${root}.venv/bin/python -m balatro_horizons.cli review --workbench --data-dir ${root}web/.e2e-data-workbench --cloud-config ${root}configs/cloud.yaml --port 8767`,
       env: { PYTHONPATH: `${root}src` },
       url: "http://127.0.0.1:8767",
       reuseExistingServer: false,

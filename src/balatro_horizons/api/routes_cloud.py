@@ -1,4 +1,5 @@
-"""The cloud runner's status, read fresh from the durable records on every request."""
+"""The cloud runner's status, read fresh from the durable records and the controller's
+settings file on every request."""
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
@@ -12,8 +13,10 @@ router = APIRouter()
 
 @router.get("/api/cloud/status", dependencies=[Depends(require_operator)])
 def cloud_status(request: Request):
-    """The report `bh cloud status` prints. The server keeps none of it between requests."""
+    """The report `bh cloud status` prints for the dashboard's data directory and the settings
+    file `bh review --cloud-config` named. The server keeps none of it between requests."""
+    state = request.app.state
     try:
-        return read_status(request.app.state.store.root)
+        return read_status(state.store.root, state.cloud_config)
     except CloudStatusError as error:
         return JSONResponse({"error": error.code}, status_code=503)
