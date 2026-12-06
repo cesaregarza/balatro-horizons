@@ -349,7 +349,7 @@ def test_a_shared_stop_fences_every_link_and_ends_each_idle_run_before_a_held_st
         save(record)
         if record.run_id == "r2" and record.state == "torn_down" and not seen:
             seen.append((cloud.ledger.get("r1").state, calls_of(cloud, "r1")[-1],
-                         sorted(tunnel.signals for tunnel in cloud.transport.tunnels),
+                         sorted(tunnel.signals[:] for tunnel in cloud.transport.tunnels),
                          [link.proxy.book.closed for link in links.links.values()],
                          list(cloud.transport.held_out)))
             released.set()
