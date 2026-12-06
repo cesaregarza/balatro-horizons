@@ -527,8 +527,10 @@ def test_a_launch_is_refused_whole_while_a_recovered_run_near_its_deadline_is_su
     cloud = parallel(tmp_path, "play", workers=3, poll_seconds=1)
     # A dead controller's worker, still running ten seconds before its deadline.
     seed_running(cloud, "r0", deadline=cloud.clock() + timedelta(seconds=10))
-    cloud.transport.statuses = {"r0": [worker_status(beats=beats) for beats in range(1, 100)]}
-    # A create would take a minute.
+    # Were the batch launched, its workers would finish at once. A create would take a minute.
+    cloud.transport.statuses = {"r0": [worker_status(beats=beats) for beats in range(1, 100)],
+                                "r1": [worker_status("finished", beats=1)],
+                                "r2": [worker_status("finished", beats=1)]}
     cloud.provider.provider.create_seconds = 60
     # r0's steps are settled, so its deadline is judged to the poll however slowly one runs.
     wired(cloud, monkeypatch, settled=["r0"])
