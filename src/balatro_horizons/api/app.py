@@ -34,6 +34,7 @@ def create_app(
     output_root=None,
     workbench_enabled=None,
     view_only=False,
+    cloud_config=None,
 ):
     ensure_loopback(bind_host)
     store = Store(data_dir or ROOT / "data")
@@ -47,7 +48,8 @@ def create_app(
         from balatro_horizons.workbench.service import WorkbenchService
 
         workbench = WorkbenchService(store)
-    install_state(app, store, review, workbench, cfg, settings_path, output_root, view_only)
+    install_state(app, store, review, workbench, cfg, settings_path, output_root, view_only,
+                  cloud_config)
     allowed_hosts = ["127.0.0.1", "localhost", "testserver"]
     public_host, public_authority = validate_public_origin(public_origin, allowed_hosts)
     install_middleware(app, allowed_hosts, public_origin, public_host, public_authority)
@@ -69,7 +71,8 @@ def load_runtime_config(store, config, workbench_enabled):
     return cfg, settings_path
 
 
-def install_state(app, store, review, workbench, config, settings_path, output_root, view_only):
+def install_state(app, store, review, workbench, config, settings_path, output_root, view_only,
+                  cloud_config):
     app.state.store = store
     app.state.review = review
     app.state.workbench = workbench
@@ -80,6 +83,9 @@ def install_state(app, store, review, workbench, config, settings_path, output_r
     app.state.settings_path = settings_path
     app.state.output_root = output_root or ROOT
     app.state.view_only = view_only
+    # The path, not the parsed settings: each Cloud runs read loads the file, so an edit
+    # shows on the next read as a new record does. None leaves that route unbound.
+    app.state.cloud_config = cloud_config
     app.state.operator_token = secrets.token_hex(32)
 
 
