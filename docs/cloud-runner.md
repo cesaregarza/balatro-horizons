@@ -496,6 +496,7 @@ with no outcome.
 | During boot, an SSH call fails, or it times out with time still left before the boot and run deadlines. The step is `probe`, `push_worker`, `push_bundle`, `push_harness`, `push_certificate`, `push_token`, `start` or `status`. A call that times out with no time left is named by the deadline instead: `deadline`, `boot_failed` or `host_key_mismatch`. The bundle and harness pushes may take all the time left, so neither gets `ssh_timed_out` | `ssh_failed:<step>` or `ssh_timed_out:<step>` |
 | The worker's status file does not parse, during boot or once the run runs | `worker_status_malformed` |
 | The create call is rejected with a 4xx, or an ambiguous create resolves | `create_failed` |
+| A batch's later create is known to have made nothing: the check right before its send refused it, or it ran out of its 30 seconds before any attempt the API may have acted on | `create_not_sent` |
 | The absolute deadline passes | `deadline` |
 | A cancel request | `cancelled` |
 | No higher heartbeat count, or committed-move count in a status kept from the scripted driver, within `heartbeat_grace_seconds`, whether or not the reads succeed | `heartbeat_lost` |
@@ -578,7 +579,11 @@ may have succeeded is held while the controller looks for its Droplet. A later
 create's failure takes only its first step there, durably: a rejected create's
 teardown begins, or the run is held as an unresolved create, which refuses launches.
 The run's own step then finishes the teardown, or looks for the Droplet, once
-supervision begins, so the runs created before it never wait on those calls.
+supervision begins, so the runs created before it never wait on those calls. A later
+create known to have made nothing, as Time before supervision says, isn't a failure
+to handle: its run ends there at once as `create_not_sent`, settled at no cost, with
+no hold and nothing to look for or delete, and is refused with the code that ended
+it.
 
 Any other error, or an interrupt, that escapes the creates ends them, and no create
 is sent after it. Once the ledger lock is let go, every supervised run is torn down
@@ -586,28 +591,45 @@ as `controller_error`, as on an error in the shared loop (see Supervision below)
 no run the batch created is left unsupervised, and the error is then raised.
 
 **Time before supervision.** Supervision begins once the creates end, and each run's
-boot timeout runs from its own create, so the runs created first wait on the rest.
-Each later create adds a host key, which `ssh-keygen` must make within 30 seconds,
-durable writes, and one create call, which is held to 30 seconds from its start: no
-attempt starts once that time is gone, and each phase of an attempt, and each wait
-before retrying a 429, is cut to fit. A create cut off this way may still have made
-a Droplet, so its run is held as an unresolved create, as above. The batch's first
-create, like a single launch's, keeps the client's own limits: 30 seconds on each
-phase of a request, connecting, sending and each read, not on the whole request, and
-at most four retries of a 429, which the API answers before acting, after waits of
-up to 30 seconds each. A later create starts only while its 30 seconds and one poll
-fit before the earliest boot or run deadline of the runs this batch has created, as
-`boot_timeout_seconds` and `max_run_hours` set them; the check follows its host key.
-Otherwise that run and every run after it are refused with `DEADLINE_TOO_NEAR`. So
-no later create carries an earlier run past a deadline before its first step; only
-the next run's host key, up to 30 seconds, and the durable writes, which the check
-doesn't count, can.
+boot timeout runs from its record, written just before its create, so the runs
+created first wait on the rest. No other run is supervised meanwhile, since admission
+refuses a batch while any is. Each later run adds three steps: a host key, which
+`ssh-keygen` must make within 30 seconds; local work, which is the pin, a model run's
+token and the run's durable record; and one create call, held to 30 seconds from its
+start, so no attempt starts once that time is gone, and each phase of an attempt, and
+each wait before retrying a 429, is cut to fit. The batch's first create, like a
+single launch's, keeps the client's own limits: 30 seconds on each phase of a
+request, connecting, sending and each read, not on the whole request, and at most
+four retries of a 429, which the API answers before acting, after waits of up to 30
+seconds each.
+
+Each later run is checked twice against the earliest boot or run deadline of the runs
+this batch has created, as `boot_timeout_seconds` and `max_run_hours` set them.
+Before its host key, the key's 30 seconds, the create's 30 seconds and one poll must
+fit before that deadline. Right before the create is sent, once the run's record is
+durable, the create's 30 seconds and one poll must still fit, however long the key
+and the local work took. A run that fails the first check is refused with
+`DEADLINE_TOO_NEAR`, with no key made and nothing recorded. One that fails the second
+is refused with the same code, its create never sent, and ends as `create_not_sent`.
+Either way every run after it is refused with that code. So between a later run's
+second check and the next run's first check, or the start of supervision, only its
+create call, at most 30 seconds, and the local write of its outcome can pass, while
+the earlier runs' deadlines were at least those 30 seconds and a poll away at the
+check. Neither a host key nor a create can carry an earlier run past a deadline
+before its first step.
+
+A create cut off with an attempt in flight may still have made a Droplet, so its run
+is held as an unresolved create, as above. One that ran out with none in flight, each
+attempt before answered 429, made nothing: it is refused with `NO_TIME_LEFT` and ends
+as `create_not_sent`, as a create never sent does, and every run after it is refused
+with that code.
 
 **Lines and exit code.** The launch prints one JSON line for each run named, in
 order, as soon as its outcome is known and before supervision begins: `launched`,
 `duplicate`, `create_failed`, `create_unresolved`, or `refused` with its codes. A run
 stopped by an earlier run is `refused` with the codes above. An ID recorded already
-shows its record's state, as a `duplicate` or a `refused` line. A recorded run of a
+shows its record's state, as a `duplicate` or a `refused` line, and so does a run
+whose create made nothing, `refused` in state `torn_down`. A recorded run of a
 batch of two or more also carries its `batch_id`. The launch exits nonzero if any line
 is neither `launched` nor `duplicate`, or if any alert is active at the end.
 
@@ -1056,10 +1078,13 @@ and the dashboard do not show it.
 
 A create has a known outcome only when a Droplet ID is recorded for it, or when
 the API answered it with a 4xx, the only definite rejection. Anything else, from
-a lost response, timeout, a batch's later create cut off at its 30 seconds,
-dropped connection, malformed reply or 5xx to a controller crash before the ID
-was written, may have followed an accepted create. The run is persisted before
-the request is sent, so the ledger always knows a create was attempted.
+a lost response, timeout, a batch's later create cut off at its 30 seconds with
+an attempt in flight, dropped connection, malformed reply or 5xx to a controller
+crash before the ID was written, may have followed an accepted create. The run is
+persisted before the request is sent, so the ledger always knows a create was
+attempted. A batch's later create known to have made nothing, never sent or out of
+its time with every attempt answered 429, is not ambiguous: its run ends as
+`create_not_sent`; see [Batches](#batches).
 
 Such a run moves to `create_unresolved`. It keeps its reservation and its
 concurrency slot, shows a `CREATE_UNRESOLVED` alert, and refuses launches.

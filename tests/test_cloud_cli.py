@@ -240,8 +240,9 @@ def test_cancel_with_provider_calls_holds_an_unseen_create(paths, capsys, job_ki
 MODEL_FLAGS = ["--agent", "luna6", "--config", LUNA, "--allow-paid"]
 # The longest run ID there is: its proxy socket's path is too long for any ledger.
 LONG_ID = "r2" + "x" * 61
-# A run deadline 36 s out: a later create, 30 s, and a poll fit before an earlier run's.
-BATCH_HOURS = 0.01
+# A run deadline 72 s out: a later run's host key and create, 30 s each, and a poll fit
+# before an earlier run's.
+BATCH_HOURS = 0.02
 
 
 def config_of(flags):

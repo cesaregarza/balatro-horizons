@@ -14,6 +14,17 @@ class ProviderError(Exception):
     """A provider call that failed; the message is a short code, never a response body."""
 
 
+class NoTimeLeft(ProviderError):
+    """NO_TIME_LEFT: a call ran out of the time it was given. `may_have_acted` is false only
+    when no attempt the provider may have acted on was made: none was in flight when the
+    time ran out, and each one before was answered 429, which the API answers before
+    acting. The call then made nothing."""
+
+    def __init__(self, may_have_acted):
+        super().__init__("NO_TIME_LEFT")
+        self.may_have_acted = may_have_acted
+
+
 @dataclass(frozen=True)
 class DropletSpec:
     name: str
@@ -68,8 +79,9 @@ class Provider(Protocol):
                        time_left: Callable[[], float] | None = None) -> Droplet:
         """`time_left`, when given, returns the seconds the create may still take. No
         attempt starts once none is left, each attempt and each wait before a retry fits in
-        what is left, and a create that runs out raises NO_TIME_LEFT, its outcome unknown.
-        Without it, the create keeps its retry policy.
+        what is left, and a create that runs out raises NoTimeLeft: its outcome is unknown
+        unless it says no attempt may have acted. Without it, the create keeps its retry
+        policy.
         """
 
     def get_droplet(self, droplet_id: int, *,

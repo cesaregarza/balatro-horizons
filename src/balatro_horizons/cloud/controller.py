@@ -19,11 +19,12 @@ from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES
 
 from .certificates import CertificateRefused, selected_certificate, store_certificate
 from .channel import SshChannel
-from .creation import CreateResolver, definite_rejection
+from .creation import CreateResolver, definite_rejection, never_acted
 from .digitalocean import REQUEST_SECONDS
 from .gate import launch_refusals
 from .harness import Checkout, HarnessRefused, harness_path
 from .hostkey import (
+    KEYGEN_SECONDS,
     HostKeyError,
     generate_host_key,
     known_hosts_path,
@@ -271,15 +272,18 @@ class Controller:
 
     def create(self, run_id, kind, choice, shared, batch_id=None, earlier=()):
         """Pin a fresh host key, persist the run, and create its Droplet. `earlier` names the
-        runs this batch created before it, which get no step until the creates end."""
+        runs this batch created before it, which get no step until the creates end. Before
+        the key, the key's time limit, the create's and a poll must fit before their next
+        deadline; right before the send, once the local work is done, the create's and a
+        poll still must. A create known to have made nothing ends its run at once."""
         harness, certificate, model = shared
+        if earlier and self.too_near(earlier, KEYGEN_SECONDS + REQUEST_SECONDS):
+            return refused(run_id, ["DEADLINE_TOO_NEAR"])
         try:
             host_key = generate_host_key(self.transport)
             pin_host_key(known_hosts_path(self.ledger.root, run_id), host_key)
         except (HostKeyError, OSError):
             return refused(run_id, ["HOST_KEY_UNAVAILABLE"])
-        if earlier and self.too_near(earlier):
-            return refused(run_id, ["DEADLINE_TOO_NEAR"])
         model_run = None
         if model is not None:
             self.models.prepare(run_id, *model)
@@ -289,9 +293,13 @@ class Controller:
         config_path = None if choice.config == DEFAULT_CONFIG else choice.config
         record = self.persist_new(run_id, kind, harness, certificate, config_path, model_run,
                                   batch_id)
+        if earlier and self.too_near(earlier, REQUEST_SECONDS):
+            return self.close_unsent(record, "DEADLINE_TOO_NEAR")
         try:
             droplet = self.send_create(self.spec(run_id, host_key), earlier)
         except Exception as error:
+            if never_acted(error):
+                return self.close_unsent(record, "NO_TIME_LEFT")
             return self.create_failed(record, error, deferred=bool(earlier))
         record.remember(droplet.id)
         self.ledger.save(record)
@@ -300,21 +308,34 @@ class Controller:
     def send_create(self, spec, earlier):
         """Send the create. When runs were created before it, its whole call, retries and
         waits included, must fit in one request's time from its start, so those runs wait
-        no longer for their first step; one cut off raises, its outcome unknown."""
+        no longer for their first step; one cut off raises NoTimeLeft, its outcome unknown
+        unless no attempt may have acted."""
         if not earlier:
             return self.provider.create_droplet(spec)
         ends = self.clock() + timedelta(seconds=REQUEST_SECONDS)
         return self.provider.create_droplet(
             spec, time_left=lambda: (ends - self.clock()).total_seconds())
 
-    def too_near(self, run_ids):
-        """Whether one more create, its whole call held to one request's time, and a poll
-        could carry one of these runs past its boot or run deadline before its first
-        step."""
+    def too_near(self, run_ids, seconds):
+        """Whether `seconds` more and a poll could carry one of these runs past its boot or
+        run deadline before its first step."""
         ends = min(min(boot_deadline(record, self.settings), record.deadline)
                    for record in map(self.ledger.get, run_ids))
-        margin = timedelta(seconds=REQUEST_SECONDS + self.settings.poll_seconds)
+        margin = timedelta(seconds=seconds + self.settings.poll_seconds)
         return self.clock() + margin >= ends
+
+    def close_unsent(self, record, code):
+        """End a run whose create made nothing: it was never sent, or the API answered each
+        attempt 429. There is nothing to look for or delete, so the run settles at once at
+        no cost, with its model run's key and token let go, and is refused with `code`."""
+        self.close_link(record)
+        now = self.clock()
+        record.teardown_reason = "create_not_sent"
+        record.teardown_started_at = record.verified_at = now
+        record.settled_usd = 0.0
+        record.move("torn_down", now, record.teardown_reason)
+        self.ledger.save(record)
+        return created("refused", record) | {"reasons": [code]}
 
     def create_failed(self, record, error, deferred=False):
         """Tear down a create the API rejected, or hold one that may have succeeded. When

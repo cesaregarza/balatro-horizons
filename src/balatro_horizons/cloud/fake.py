@@ -7,7 +7,14 @@ from datetime import datetime
 from pathlib import Path
 
 from .digitalocean import network_shape, parse_firewall, parse_size, parse_time
-from .provider import CreateAction, DestroyAction, Droplet, ProviderError, WorkerReport
+from .provider import (
+    CreateAction,
+    DestroyAction,
+    Droplet,
+    NoTimeLeft,
+    ProviderError,
+    WorkerReport,
+)
 
 
 class SimulatedCrash(BaseException):
@@ -178,11 +185,13 @@ class FakeProvider:
     def take(self, seconds, time_left):
         """A call's `seconds` on the clock. As in the client, with `time_left` no call starts
         once no time is left, and one that needs more than is left runs until none is, then
-        raises."""
+        raises; only one that started may have acted."""
         left = None if time_left is None else time_left()
-        if left is not None and (left <= 0 or seconds > left):
-            self.spend(max(left, 0))
-            raise ProviderError("NO_TIME_LEFT")
+        if left is not None and left <= 0:
+            raise NoTimeLeft(may_have_acted=False)
+        if left is not None and seconds > left:
+            self.spend(left)
+            raise NoTimeLeft(may_have_acted=True)
         self.spend(seconds)
 
     def spend(self, seconds):

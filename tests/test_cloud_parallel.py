@@ -26,6 +26,7 @@ from balatro_horizons.cloud.access import AccessSettings
 from balatro_horizons.cloud.controller import Controller
 from balatro_horizons.cloud.digitalocean import REQUEST_SECONDS
 from balatro_horizons.cloud.fake import SimulatedCrash
+from balatro_horizons.cloud.hostkey import KEYGEN_SECONDS, known_hosts_path
 from balatro_horizons.cloud.ledger import Ledger, LedgerBusy, ModelRun
 from balatro_horizons.cloud.model_run import EpisodeChoice, ModelLinks
 from balatro_horizons.cloud.model_spend import SpendBook, read_spend, spend_path, totals
@@ -354,7 +355,8 @@ def test_a_later_create_left_unresolved_waits_for_its_own_step_and_stops_the_cre
         tmp_path, monkeypatch, capsys):
     # A short boot timeout, which a look for r2's Droplet before supervision would spend.
     # r1's steps are settled, so a slow install doesn't spend it either.
-    cloud = parallel(tmp_path, "play", workers=3, boot_timeout_seconds=60)
+    cloud = parallel(tmp_path, "play", workers=3,
+                     boot_timeout_seconds=KEYGEN_SECONDS + REQUEST_SECONDS + 10)
     released = threading.Event()
     wired(cloud, monkeypatch, settled=["r1"], sleep=between_ticks(
         cloud, lambda: cloud.ledger.get("r1").state == "torn_down", released.set))
@@ -391,11 +393,11 @@ def test_a_later_create_left_unresolved_waits_for_its_own_step_and_stops_the_cre
 
 
 @pytest.mark.parametrize(("settings", "second"), [
-    # One create request and a poll could take r1 past its boot deadline...
-    ({"boot_timeout_seconds": REQUEST_SECONDS + 1}, "refused"),
-    ({"boot_timeout_seconds": REQUEST_SECONDS + 2}, "launched"),
+    # A host key, one create request and a poll could take r1 past its boot deadline...
+    ({"boot_timeout_seconds": KEYGEN_SECONDS + REQUEST_SECONDS + 1}, "refused"),
+    ({"boot_timeout_seconds": KEYGEN_SECONDS + REQUEST_SECONDS + 2}, "launched"),
     # ...or its run deadline.
-    ({"max_run_hours": (REQUEST_SECONDS + 1) / 3600}, "refused"),
+    ({"max_run_hours": (KEYGEN_SECONDS + REQUEST_SECONDS + 1) / 3600}, "refused"),
 ], ids=["boot", "boot-with-room", "run"])
 def test_a_later_create_waits_for_no_run_past_its_deadline(tmp_path, monkeypatch, capsys,
                                                            settings, second):
@@ -415,9 +417,10 @@ def test_a_later_create_waits_for_no_run_past_its_deadline(tmp_path, monkeypatch
 
 def test_a_later_create_that_blocks_is_cut_off_at_one_requests_time_and_held_for_its_step(
         tmp_path):
-    # r1's boot timeout has room for one later create's time and a poll, and little more.
+    # r1's boot timeout has room for a later run's host key, its create's time and a poll,
+    # and little more.
     cloud = parallel(tmp_path, "play", workers=3, poll_seconds=1,
-                     boot_timeout_seconds=REQUEST_SECONDS + 10)
+                     boot_timeout_seconds=KEYGEN_SECONDS + REQUEST_SECONDS + 10)
     provider = cloud.provider.provider
     create = provider.create_droplet
 
@@ -465,6 +468,104 @@ def test_a_launch_is_refused_whole_while_a_recovered_run_near_its_deadline_is_su
     record = cloud.assert_torn_down("r0", "deadline")
     late = record.teardown_started_at - record.deadline
     assert timedelta(0) <= late <= timedelta(seconds=cloud.settings.poll_seconds)
+
+
+def test_a_later_host_key_that_could_overtake_a_short_deadline_is_never_begun(tmp_path):
+    # r1's boot timeout is shorter than a host key's own time limit.
+    cloud = parallel(tmp_path, "play", workers=2, poll_seconds=1, boot_timeout_seconds=20)
+    keygen, keys = cloud.transport.keygen, []
+
+    def slow_keygen(argv):
+        # Every host key after the first takes its whole time limit.
+        keys.append(argv)
+        if len(keys) > 1:
+            cloud.clock.advance(KEYGEN_SECONDS)
+        return keygen(argv)
+
+    cloud.transport.keygen = slow_keygen
+    controller = cloud.controller()
+    results = controller.launch_batch(["r1", "r2"])
+    assert results[1] == {"outcome": "refused", "run_id": "r2",
+                          "reasons": ["DEADLINE_TOO_NEAR"]}
+    # r2's key was never made or pinned, and nothing of it recorded.
+    assert (len(keys), known_hosts_path(cloud.root, "r2").exists(), cloud.ledger.get("r2")) == (
+        1, False, None)
+    cloud.channel.finish("r1")
+    controller.supervise()
+    # So r1's first step came before its boot deadline, and r1 ran to its end.
+    cloud.assert_torn_down("r1", cloud.finished_reason)
+
+
+def assert_closed_unsent(cloud, run_id):
+    """The run's create made nothing, so its run ended at once, settled at no cost, without
+    an unresolved hold, and nothing looked for a Droplet of its."""
+    record = cloud.ledger.get(run_id)
+    assert (record.state, record.teardown_reason, record.settled_usd, record.resources) == (
+        "torn_down", "create_not_sent", 0.0, [])
+    assert [entry.state for entry in record.history] == ["provisioning", "torn_down"]
+    assert not [call for call in cloud.provider.calls
+                if call[0] in ("list", "name") and call[1] in (run_tag(run_id), f"bh-{run_id}")]
+    assert "actions" not in [call[0] for call in cloud.provider.calls]
+
+
+def test_a_later_create_is_checked_again_once_its_run_is_durable_and_never_sent_late(tmp_path):
+    # r1's boot timeout has room for a later run's host key, its create's time and a poll.
+    cloud = parallel(tmp_path, "play", workers=3, poll_seconds=1,
+                     boot_timeout_seconds=KEYGEN_SECONDS + REQUEST_SECONDS + 6)
+    save, slow = cloud.ledger.save, ["r2"]
+
+    def saving(record):
+        # r2's first durable write takes 40 seconds, which leaves too little for its create.
+        if record.run_id in slow:
+            slow.remove(record.run_id)
+            cloud.clock.advance(40)
+        return save(record)
+
+    cloud.ledger.save = saving
+    controller = cloud.controller()
+    results = controller.launch_batch(["r1", "r2", "r3"])
+    assert results[1:] == [
+        {"outcome": "refused", "run_id": "r2", "state": "torn_down", "batch_id": "r1",
+         "reasons": ["DEADLINE_TOO_NEAR"]},
+        {"outcome": "refused", "run_id": "r3", "reasons": ["DEADLINE_TOO_NEAR"]}]
+    # r2's create was never sent: the batch's last provider call was r1's create.
+    assert cloud.provider.calls[-1][:2] == ("create", "bh-r1")
+    cloud.channel.finish("r1")
+    controller.supervise()
+    cloud.assert_torn_down("r1", cloud.finished_reason)
+    assert_closed_unsent(cloud, "r2")
+    assert [call[1] for call in cloud.creates()] == ["bh-r1"]
+    # r2 holds no slot, reservation or alert.
+    report = status_report(Ledger(cloud.root), cloud.settings, cloud.clock())
+    assert (report["workers"]["live"], report["alerts"], report["launches"]) == (
+        0, [], "ALLOWED")
+
+
+def test_a_later_create_whose_every_attempt_was_turned_away_ends_its_run_unsent(tmp_path):
+    cloud = parallel(tmp_path, "play", workers=3, poll_seconds=1)
+    provider = cloud.provider.provider
+    create = provider.create_droplet
+
+    def create_droplet(spec, **options):
+        # The API answers each of r2's attempts 429, before acting, until its create's time
+        # is gone; the fake then finds none left for another attempt.
+        if spec.name == "bh-r2":
+            cloud.clock.advance(REQUEST_SECONDS)
+        return create(spec, **options)
+
+    provider.create_droplet = create_droplet
+    controller, began = cloud.controller(), cloud.clock()
+    results = controller.launch_batch(["r1", "r2", "r3"])
+    assert results[1:] == [
+        {"outcome": "refused", "run_id": "r2", "state": "torn_down", "batch_id": "r1",
+         "reasons": ["NO_TIME_LEFT"]},
+        {"outcome": "refused", "run_id": "r3", "reasons": ["NO_TIME_LEFT"]}]
+    assert cloud.clock() - began == timedelta(seconds=REQUEST_SECONDS)
+    cloud.channel.finish("r1")
+    controller.supervise()
+    cloud.assert_torn_down("r1", cloud.finished_reason)
+    assert_closed_unsent(cloud, "r2")
+    assert [call[1] for call in cloud.creates()] == ["bh-r1", "bh-r2"]
 
 
 def test_an_error_that_escapes_the_creates_tears_down_each_run_created_and_is_raised(

@@ -609,10 +609,40 @@ def test_a_budgeted_create_fits_its_attempts_and_waits_in_the_time_left():
         clock.advance(seconds)
 
     client = DigitalOceanClient(TOKEN, transport=httpx.MockTransport(handler), sleep=wait)
-    with pytest.raises(ProviderError, match="NO_TIME_LEFT"):
+    with pytest.raises(ProviderError, match="NO_TIME_LEFT") as caught:
         client.create_droplet(droplet_spec(),
                               time_left=lambda: 25 - (clock() - started).total_seconds())
-    assert (seen, waits) == ([25], [25])
+    # The API answered the one attempt before acting, so the create made nothing.
+    assert (seen, waits, caught.value.may_have_acted) == ([25], [25], False)
+
+
+@pytest.mark.parametrize(("answer", "acted"), [
+    (httpx.Response(429, headers={"retry-after": "30"}), False),
+    (httpx.Response(503, headers={"retry-after": "30"}), True),
+    (httpx.ConnectError("reset"), True),
+], ids=["429", "503", "transport_error"])
+def test_a_budgeted_read_that_runs_out_says_whether_an_attempt_may_have_acted(answer, acted):
+    # The one attempt is answered, or fails, at once on a fake clock that only the waits
+    # move, and the wait before its retry takes the time left. Only a 429 is answered
+    # before the API acts.
+    clock, seen, waits = FakeClock(), [], []
+    started = clock()
+
+    def handler(request):
+        seen.append(request)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def wait(seconds):
+        waits.append(seconds)
+        clock.advance(seconds)
+
+    client = DigitalOceanClient(TOKEN, transport=httpx.MockTransport(handler), sleep=wait,
+                                base_seconds=30)
+    with pytest.raises(ProviderError, match="NO_TIME_LEFT") as caught:
+        client.get_droplet(7, time_left=lambda: 25 - (clock() - started).total_seconds())
+    assert (len(seen), waits, caught.value.may_have_acted) == (1, [25], acted)
 
 
 def test_persistent_server_errors_exhaust_retries():
@@ -667,11 +697,12 @@ def test_a_budgeted_read_ends_at_its_budget_though_each_phase_is_in_time(steps):
     try:
         outcome = client.get_droplet(7, time_left=lambda: started + BUDGET - time.monotonic())
     except ProviderError as error:
-        outcome = str(error)
+        # Cut off in flight, the attempt may have reached the API and acted.
+        outcome = str(error), error.may_have_acted
     elapsed = time.monotonic() - started
     pauses = [steps[0], *(pause for pause, _ in steps[1])]
     assert (outcome, BUDGET - EARLY <= elapsed < BUDGET + LATE, max(pauses) < seen[0][1]) == (
-        "NO_TIME_LEFT", True, True)
+        ("NO_TIME_LEFT", True), True, True)
 
 
 def test_a_cleanup_read_waits_for_the_whole_answer_on_the_calling_thread():
