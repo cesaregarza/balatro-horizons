@@ -15,6 +15,7 @@ import tarfile
 import tempfile
 import threading
 import uuid
+from concurrent.futures import wait
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -541,11 +542,14 @@ class Cloud:
 
     def launched(self, run_id="r1", controller=None, choice=None):
         """Launch one run, with `choice` if given, and tick until its worker reports its job
-        started and the run is running."""
+        started and the run is running. A step still going after its tick's wait, as one
+        may be under a short poll, ends before the run is read."""
         controller = controller or self.controller()
         assert controller.launch(run_id, choice=choice)["outcome"] == "launched"
         for _ in range(5):
             controller.tick()
+            wait(list(controller.steps.values()))
+            controller.collect()
             if self.ledger.get(run_id).state != "provisioning":
                 break
         assert self.ledger.get(run_id).state == "running"

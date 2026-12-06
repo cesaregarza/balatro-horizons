@@ -186,8 +186,7 @@ def test_an_error_in_one_runs_step_tears_down_only_that_run(tmp_path, job_kind):
                          ids=["teardown-stops-the-link", "teardown-leaves-the-link"])
 def test_an_error_in_a_model_runs_step_stops_its_link_at_once_and_seals_its_spend(
         tmp_path, teardown_stops_it):
-    # The suite's usual poll, so a tick waits out the install step that starts the proxy.
-    cloud = parallel(tmp_path, "play", poll_seconds=10)
+    cloud = parallel(tmp_path, "play")
     links = ModelLinks(cloud.root, cloud.transport,
                        AccessSettings.model_validate(cloud.access_file()), environ=KEYED)
     seen = []
