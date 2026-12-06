@@ -275,16 +275,27 @@ class Controller:
         record = self.persist_new(run_id, kind, harness, certificate, config_path, model_run,
                                   batch_id)
         try:
-            droplet = self.provider.create_droplet(self.spec(run_id, host_key))
+            droplet = self.send_create(self.spec(run_id, host_key), earlier)
         except Exception as error:
             return self.create_failed(record, error, deferred=bool(earlier))
         record.remember(droplet.id)
         self.ledger.save(record)
         return created("launched", record)
 
+    def send_create(self, spec, earlier):
+        """Send the create. When runs were created before it, its whole call, retries and
+        waits included, must fit in one request's time from its start, so those runs wait
+        no longer for their first step; one cut off raises, its outcome unknown."""
+        if not earlier:
+            return self.provider.create_droplet(spec)
+        ends = self.clock() + timedelta(seconds=REQUEST_SECONDS)
+        return self.provider.create_droplet(
+            spec, time_left=lambda: (ends - self.clock()).total_seconds())
+
     def too_near(self, run_ids):
-        """Whether one more create request and a poll could carry one of these runs past its
-        boot or run deadline before its first step."""
+        """Whether one more create, its whole call held to one request's time, and a poll
+        could carry one of these runs past its boot or run deadline before its first
+        step."""
         ends = min(min(boot_deadline(record, self.settings), record.deadline)
                    for record in map(self.ledger.get, run_ids))
         margin = timedelta(seconds=REQUEST_SECONDS + self.settings.poll_seconds)

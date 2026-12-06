@@ -27,6 +27,8 @@ class FakeProvider:
     fail_create_code: str = "HTTP_422"
     # Create the Droplet, then fail the call, as a timeout after acceptance would.
     partial_create: bool = False
+    # A create takes this many seconds on the clock, which must then be one that advances.
+    create_seconds: float = 0
     boot: bool = True
     delete_failures: int = 0
     # Delete answers success but the Droplet stays, so only verification catches it.
@@ -96,10 +98,12 @@ class FakeProvider:
             self.crash_at.discard(point)
             raise SimulatedCrash(point)
 
-    def create_droplet(self, spec):
+    def create_droplet(self, spec, *, time_left=None):
         self.calls.append(("create", spec.name, spec.tags))
         self.specs.append(spec)
         self.crash("before_create")
+        # A create cut off by `time_left` makes nothing here, though a real one may have.
+        self.take(self.create_seconds, time_left)
         if self.fail_create:
             raise ProviderError(self.fail_create_code)
         created = self.clock() if self.clock else None
@@ -166,14 +170,18 @@ class FakeProvider:
         self.calls.append(("destroys", since))
         self.read_actions()
         for _ in range(self.destroy_pages):
-            # As in the client, with `time_left` no page starts once no time is left, and a
-            # page that needs more than is left runs until none is, then raises.
-            left = None if time_left is None else time_left()
-            if left is not None and (left <= 0 or self.destroy_page_seconds > left):
-                self.spend(max(left, 0))
-                raise ProviderError("NO_TIME_LEFT")
-            self.spend(self.destroy_page_seconds)
+            self.take(self.destroy_page_seconds, time_left)
         return [action for action in self.destroys if action.started_at >= since]
+
+    def take(self, seconds, time_left):
+        """A call's `seconds` on the clock. As in the client, with `time_left` no call starts
+        once no time is left, and one that needs more than is left runs until none is, then
+        raises."""
+        left = None if time_left is None else time_left()
+        if left is not None and (left <= 0 or seconds > left):
+            self.spend(max(left, 0))
+            raise ProviderError("NO_TIME_LEFT")
+        self.spend(seconds)
 
     def spend(self, seconds):
         if seconds:

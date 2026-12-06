@@ -594,6 +594,27 @@ def test_create_transport_error_is_not_retried():
     assert len(seen) == 1
 
 
+def test_a_budgeted_create_fits_its_attempts_and_waits_in_the_time_left():
+    # Every attempt is rate limited with a 30 second retry-after, on a fake clock that
+    # only the waits move.
+    clock, seen, waits = FakeClock(), [], []
+    started = clock()
+
+    def handler(request):
+        seen.append(request.extensions["timeout"]["read"])
+        return httpx.Response(429, headers={"retry-after": "30"})
+
+    def wait(seconds):
+        waits.append(seconds)
+        clock.advance(seconds)
+
+    client = DigitalOceanClient(TOKEN, transport=httpx.MockTransport(handler), sleep=wait)
+    with pytest.raises(ProviderError, match="NO_TIME_LEFT"):
+        client.create_droplet(droplet_spec(),
+                              time_left=lambda: 25 - (clock() - started).total_seconds())
+    assert (seen, waits) == ([25], [25])
+
+
 def test_persistent_server_errors_exhaust_retries():
     handler, seen = replies(*[httpx.Response(502)] * 5)
     with pytest.raises(ProviderError, match="HTTP_502"):

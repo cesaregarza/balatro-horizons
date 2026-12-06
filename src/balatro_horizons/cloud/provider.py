@@ -64,7 +64,13 @@ class Size:
 
 
 class Provider(Protocol):
-    def create_droplet(self, spec: DropletSpec) -> Droplet: ...
+    def create_droplet(self, spec: DropletSpec, *,
+                       time_left: Callable[[], float] | None = None) -> Droplet:
+        """`time_left`, when given, returns the seconds the create may still take. No
+        attempt starts once none is left, each attempt and each wait before a retry fits in
+        what is left, and a create that runs out raises NO_TIME_LEFT, its outcome unknown.
+        Without it, the create keeps its retry policy.
+        """
 
     def get_droplet(self, droplet_id: int, *,
                     time_left: Callable[[], float] | None = None) -> Droplet | None:

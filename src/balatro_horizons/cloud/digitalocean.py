@@ -59,13 +59,15 @@ class DigitalOceanClient:
     def __repr__(self):
         return "DigitalOceanClient()"
 
-    def create_droplet(self, spec: DropletSpec) -> Droplet:
+    def create_droplet(self, spec: DropletSpec, *, time_left=None) -> Droplet:
         body = {"name": spec.name, "region": spec.region, "size": spec.size,
                 "image": spec.image, "tags": list(spec.tags), "ssh_keys": [spec.ssh_key],
                 "user_data": spec.user_data}
         # A 5xx or dropped connection may follow a successful create, so only a
-        # 429, which the API rejects before acting, is retried here.
-        response = self.request("POST", "/droplets", json=body, retry_server_errors=False)
+        # 429, which the API rejects before acting, is retried here. A create cut off by
+        # `time_left` may have succeeded too.
+        response = self.request("POST", "/droplets", json=body, retry_server_errors=False,
+                                time_left=time_left)
         return parse_droplet(expect(response, 202).get("droplet"))
 
     def get_droplet(self, droplet_id, *, time_left=None):

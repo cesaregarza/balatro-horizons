@@ -299,11 +299,11 @@ def test_a_batch_is_admitted_whole_and_the_launch_ends_once_both_runs_are_import
     printed, locked, imports = [], [], []
     create, import_store = provider.create_droplet, controller_module.import_store
 
-    def create_droplet(spec):
+    def create_droplet(spec, **options):
         if spec.name == "bh-r2":
             printed.append(capsys.readouterr().out)
             locked.append(controller_busy(ledger))
-        return create(spec)
+        return create(spec, **options)
 
     def first_call(run_id, step):
         if (run_id, step) == ("r1", "probe"):
@@ -433,10 +433,10 @@ def test_an_unresolved_second_create_leaves_the_first_run_supervised_and_blocks_
     serve_runs(monkeypatch, ledger, provider, "r1", "r2")
     create = provider.create_droplet
 
-    def create_droplet(spec):
+    def create_droplet(spec, **options):
         # The second create's answer is lost: it may have made a Droplet.
         provider.fail_create, provider.fail_create_code = spec.name == "bh-r2", "HTTP_503"
-        return create(spec)
+        return create(spec, **options)
 
     provider.create_droplet = create_droplet
     launch = ["--allow-provider-calls", *access_flags, *flags]
@@ -460,10 +460,10 @@ def test_a_rejected_later_create_is_torn_down_on_its_own_step_and_stops_the_crea
     serve_runs(monkeypatch, ledger, provider, "r1")
     create = provider.create_droplet
 
-    def create_droplet(spec):
+    def create_droplet(spec, **options):
         # The API refuses r2's create outright: nothing was made.
         provider.fail_create, provider.fail_create_code = spec.name == "bh-r2", "HTTP_422"
-        return create(spec)
+        return create(spec, **options)
 
     provider.create_droplet = create_droplet
     launch = ["launch", "r1", "r2", "r3", "--allow-provider-calls", *access_flags, *flags]

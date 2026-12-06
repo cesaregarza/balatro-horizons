@@ -358,10 +358,10 @@ def test_a_later_create_left_unresolved_waits_for_its_own_step_and_stops_the_cre
     provider = cloud.provider.provider
     create, listing, slow = provider.create_droplet, provider.list_droplets, [run_tag("r2")]
 
-    def create_droplet(spec):
+    def create_droplet(spec, **options):
         # r2's answer is lost: its create may have made a Droplet.
         provider.fail_create, provider.fail_create_code = spec.name == "bh-r2", "HTTP_503"
-        return create(spec)
+        return create(spec, **options)
 
     def list_droplets(tag):
         # The first look for r2's Droplet takes as long as the boot timeout.
@@ -407,6 +407,38 @@ def test_a_later_create_waits_for_no_run_past_its_deadline(tmp_path, monkeypatch
         assert (code, lines[1]["reasons"], created) == (1, ["DEADLINE_TOO_NEAR"], ["bh-r1"])
     else:
         assert (code, created) == (0, ["bh-r1", "bh-r2"])
+
+
+def test_a_later_create_that_blocks_is_cut_off_at_one_requests_time_and_held_for_its_step(
+        tmp_path):
+    # r1's boot timeout has room for one later create's time and a poll, and little more.
+    cloud = parallel(tmp_path, "play", workers=3, poll_seconds=1,
+                     boot_timeout_seconds=REQUEST_SECONDS + 10)
+    provider = cloud.provider.provider
+    create = provider.create_droplet
+
+    def create_droplet(spec, **options):
+        # r2's create would block for ten times that, far past r1's boot timeout.
+        provider.create_seconds = 10 * REQUEST_SECONDS if spec.name == "bh-r2" else 0
+        return create(spec, **options)
+
+    provider.create_droplet = create_droplet
+    controller, began = cloud.controller(), cloud.clock()
+    results = controller.launch_batch(["r1", "r2", "r3"])
+    assert [result["outcome"] for result in results] == [
+        "launched", "create_unresolved", "refused"]
+    assert results[2]["reasons"] == ["CREATE_UNRESOLVED"]
+    # r2's create was cut off at one request's time, and nothing has looked for its Droplet.
+    assert cloud.clock() - began == timedelta(seconds=REQUEST_SECONDS)
+    assert cloud.provider.calls[-1][:2] == ("create", "bh-r2")
+    cloud.channel.finish("r1")
+    controller.supervise()
+    # So r1's first step came before its boot deadline, and r1 ran to its end.
+    cloud.assert_torn_down("r1", cloud.finished_reason)
+    record = cloud.ledger.get("r2")
+    assert (record.state, record.resources, record.reserved_usd) == (
+        "create_unresolved", [], cloud.settings.worst_case_usd)
+    assert [call[1] for call in cloud.creates()] == ["bh-r1", "bh-r2"]
 
 
 def crashed_and_restarted(tmp_path, monkeypatch, capsys, crash):
@@ -459,13 +491,13 @@ def test_a_crash_once_the_second_create_may_have_succeeded_holds_it_and_never_se
     def after_its_create(cloud):
         create = cloud.provider.create_droplet
 
-        def create_droplet(spec):
+        def create_droplet(spec, **options):
             # r2's Droplet is made, and listed nowhere yet; the process dies before the
             # answer is read.
             if spec.name == "bh-r2":
                 cloud.provider.crash_at.add("after_create")
                 cloud.provider.listing_lag, cloud.provider.pending_creates = 10**9, True
-            return create(spec)
+            return create(spec, **options)
 
         cloud.provider.create_droplet = create_droplet
 
