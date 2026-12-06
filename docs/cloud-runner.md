@@ -1124,7 +1124,8 @@ when it was found if that time is missing or unparseable.
 
 The dashboard's Cloud runs tab shows the same report. `bh cloud status` and
 `GET /api/cloud/status` call one function, so the alerts, refusals, budget and
-per-run costs cannot disagree. A report reads each kind of record once, without a
+per-run costs cannot disagree. That holds when both read the same data directory and
+settings file. A report reads each kind of record once, without a
 lock, and every field built from a kind of record comes from that one read. It is
 not a snapshot across files: a write that lands while the report is being read can
 show in it or only in the next report.

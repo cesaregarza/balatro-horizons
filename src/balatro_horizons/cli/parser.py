@@ -61,6 +61,12 @@ def add_review_commands(sub):
     )
     # Left to the top-level option: a default here would override `bh --data-dir DIR review`.
     parser.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
+    # No default: the checked-in file belongs to no particular controller, so an unbound
+    # dashboard says so rather than reporting another system's budget and price.
+    parser.add_argument(
+        "--cloud-config", type=Path,
+        help="The cloud controller's settings file, as its bh cloud --cloud-config names it",
+    )
     for name in ("replay", "branch"):
         add_intervention_parser(sub, name)
 

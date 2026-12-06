@@ -28,7 +28,8 @@ ALERT_MESSAGES = {
 
 
 class CloudStatusError(Exception):
-    """A record or the settings could not be read; the code names which."""
+    """No settings file was given, or a record or the settings could not be read; the code
+    names which."""
 
     def __init__(self, code):
         super().__init__(code)
@@ -93,14 +94,20 @@ def status_report(ledger, settings, now):
     }
 
 
-def read_status(data_dir):
-    """The report for a data directory, read fresh from disk on every call.
+def read_status(data_dir, settings_path):
+    """The report for a data directory and a settings file, both read fresh from disk on
+    every call, as `bh cloud status --data-dir DATA_DIR --cloud-config SETTINGS_PATH` reads them.
 
-    A record or settings file that cannot be read is an error with a named code. It is
-    never reported as an empty list, which would read as "nothing is running".
+    A missing settings path, or a record or settings file that cannot be read, is an error
+    with a named code. It is never reported as an empty list, which would read as "nothing
+    is running".
     """
+    if settings_path is None:
+        # load_settings would fall back to the checked-in file, whose budget, price and run
+        # hours belong to no particular controller: its report would look healthy and be wrong.
+        raise CloudStatusError("CLOUD_SETTINGS_UNBOUND")
     try:
-        settings = load_settings()
+        settings = load_settings(settings_path)
     except (OSError, ValueError, yaml.YAMLError) as error:
         raise CloudStatusError("CLOUD_SETTINGS_INVALID") from error
     try:

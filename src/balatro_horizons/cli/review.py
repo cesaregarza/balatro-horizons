@@ -13,6 +13,7 @@ def run_review_command(args):
             bind_host=args.host,
             workbench_enabled=args.workbench,
             view_only=args.view_only,
+            cloud_config=args.cloud_config,
         ),
         host=args.host,
         port=args.port,

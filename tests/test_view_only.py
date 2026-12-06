@@ -11,7 +11,7 @@ from balatro_horizons.api import create_app
 from balatro_horizons.cli import main
 from balatro_horizons.cli.credentials import ALLOWED as MODEL_KEYS
 from balatro_horizons.cloud import digitalocean
-from balatro_horizons.cloud.settings import TOKEN_VARIABLE
+from balatro_horizons.cloud.settings import DEFAULT_PATH, TOKEN_VARIABLE
 from balatro_horizons.config import Config
 from balatro_horizons.harness.transport.base import Transport
 from balatro_horizons.service import RunService
@@ -137,7 +137,8 @@ def test_no_view_only_route_builds_a_provider_client_or_reads_a_secret(
     monkeypatch.setattr(Transport, "__init__", refuse("model client"))
     for method in ("start", "policy", "create_game", "run_batch"):
         monkeypatch.setattr(RunService, method, refuse("game or run " + method))
-    app = view_only_app(store, served)
+    # Bound to a settings file, so the cloud route reads its settings and records.
+    app = view_only_app(store, served, "--cloud-config", str(DEFAULT_PATH))
     visited = set()
     with TestClient(app, raise_server_exceptions=False) as client:
         headers = operator(client) | {"X-Review-Token": SENTINEL[::-1]}

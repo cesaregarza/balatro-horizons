@@ -73,10 +73,15 @@ non-game endings and failures that were retried.
 ## Cloud runs
 
 The Cloud runs tab shows the report `bh cloud status` prints, from the same
-function, so the page works out nothing itself. `GET /api/cloud/status` needs the
-operator token, reads the cloud records under the data directory and the default
-cloud settings file on every request, and keeps nothing between requests. It takes
-no lock and creates no directory or lock file.
+function, so the page works out nothing itself. Serve the dashboard with the
+controller's own data directory and settings file, the `--data-dir` and
+`--cloud-config` its `bh cloud` commands use:
+`bh --data-dir DIR review --cloud-config FILE` then shows what
+`bh cloud status --data-dir DIR --cloud-config FILE` prints.
+`GET /api/cloud/status` needs the operator token, reads the cloud records under the
+data directory and that settings file on every request, so an edited file shows on
+the next read, and keeps nothing between requests. It takes no lock and creates no
+directory or lock file.
 
 The screen shows, from the top: each active alert with its message and the time it
 started; whether launches are allowed and every refusal code; the budget total,
@@ -89,9 +94,12 @@ The server states when it read the records, and the screen refreshes every five
 seconds.
 
 With nothing recorded the screen says so, and still shows launches, alerts and the
-budget. A record that cannot be read answers 503 with `CLOUD_LEDGER_UNREADABLE`,
-and missing or invalid settings answer 503 with `CLOUD_SETTINGS_INVALID`. The
-screen shows the code in place of the report; it never shows an empty list.
+budget. Served without `--cloud-config`, the route answers 503 with
+`CLOUD_SETTINGS_UNBOUND`: it never falls back to `configs/cloud.yaml`, whose budget,
+price and run hours belong to no particular controller. A record that cannot be read
+answers 503 with `CLOUD_LEDGER_UNREADABLE`, and a missing or invalid settings file
+answers 503 with `CLOUD_SETTINGS_INVALID`. The screen shows the code in place of the
+report; it never shows an empty list.
 
 ## Runtime and safety
 
