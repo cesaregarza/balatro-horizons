@@ -616,8 +616,12 @@ def test_a_later_create_is_checked_again_once_its_run_is_durable_and_never_sent_
         0, [], "ALLOWED")
 
 
-def test_a_later_create_whose_every_attempt_was_turned_away_ends_its_run_unsent(tmp_path):
+@pytest.mark.parametrize("model", [False, True], ids=["heuristic", "model"])
+def test_a_later_create_whose_every_attempt_was_turned_away_ends_its_run_unsent(tmp_path,
+                                                                                 model):
     cloud = parallel(tmp_path, "play", workers=3, poll_seconds=1)
+    links = ModelLinks(cloud.root, cloud.transport,
+                       AccessSettings.model_validate(cloud.access_file()), environ=KEYED)
     provider = cloud.provider.provider
     create = provider.create_droplet
 
@@ -629,13 +633,17 @@ def test_a_later_create_whose_every_attempt_was_turned_away_ends_its_run_unsent(
         return create(spec, **options)
 
     provider.create_droplet = create_droplet
-    controller, began = cloud.controller(), cloud.clock()
-    results = controller.launch_batch(["r1", "r2", "r3"])
+    controller, began = cloud.controller(models=links), cloud.clock()
+    # A model batch's cap has room for all three runs.
+    choice = EpisodeChoice("luna6", LUNA, True, 1.0, 3.0) if model else None
+    results = controller.launch_batch(["r1", "r2", "r3"], "play", choice)
     assert results[1:] == [
         {"outcome": "refused", "run_id": "r2", "state": "torn_down", "batch_id": "r1",
          "reasons": ["NO_TIME_LEFT"]},
         {"outcome": "refused", "run_id": "r3", "reasons": ["NO_TIME_LEFT"]}]
     assert cloud.clock() - began == timedelta(seconds=REQUEST_SECONDS)
+    # A model run's key and token went with its run, and r1 still holds its own.
+    assert (links.holds("r1"), links.holds("r2")) == (model, False)
     cloud.channel.finish("r1")
     controller.supervise()
     cloud.assert_torn_down("r1", cloud.finished_reason)

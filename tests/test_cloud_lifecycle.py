@@ -147,7 +147,10 @@ def test_second_concurrent_launch_is_refused(cloud):
     # run, still supervised, refuses the launch before any slot is counted.
     controller = cloud.restarted()
     controller.recover()
+    calls = len(cloud.provider.calls)
     assert controller.launch("r2")["reasons"] == ["RECOVERED_RUN_LIVE"]
+    # Nothing was read from the provider, not even the inventory sweep's list.
+    assert cloud.provider.calls[calls:] == []
 
 
 def test_repeated_launch_for_a_run_id_creates_nothing(cloud):
