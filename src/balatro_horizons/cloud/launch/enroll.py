@@ -139,9 +139,13 @@ class Ceremony:
 
 
 async def small_json(request):
-    data = await request.body()
-    if len(data) > BODY_BYTES:
-        return {}
+    """The body as a JSON object, or nothing when it isn't one. Anyone who reaches the page can
+    send a body before any code is checked, so reading stops once it runs past the cap."""
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > BODY_BYTES:
+            return {}
     try:
         body = json.loads(data)
     except ValueError:

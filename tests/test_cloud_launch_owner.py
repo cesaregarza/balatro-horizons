@@ -3,6 +3,7 @@ launcher will and files only one that passes; the launcher checks it again befor
 and only notes one that fails. The passkey is enrolled once, in person, at the owner's
 terminal."""
 
+import asyncio
 import json
 import os
 import re
@@ -23,6 +24,8 @@ from cloud_launch_support import (
 )
 from cloud_support import snapshot
 from fastapi.testclient import TestClient
+
+from balatro_horizons.cloud.launch.enroll import BODY_BYTES
 
 
 def bad_confirmations(launch, challenge):
@@ -297,6 +300,58 @@ def test_five_wrong_codes_end_the_ceremony(launch, monkeypatch):
 
     assert enroll(launch, monkeypatch, steps) == (1, [{"error": "OWNER_NOT_ENROLLED"}])
     assert answers == [403] * 5 + [True, 403]
+    assert owner_file(launch) == before
+
+
+CHUNK = 4096
+
+
+def streamed(app, path, body):
+    """POST `body` straight to the ceremony's app a chunk at a time, as a client streams it,
+    and count the bytes the app asks for: TestClient hands over the whole body first. The
+    status, the answer and the bytes read."""
+    chunks = [body[start:start + CHUNK] for start in range(0, len(body), CHUNK)]
+    handed, sent = [], []
+
+    async def receive():
+        if sent or len(handed) == len(chunks):
+            return {"type": "http.disconnect"}
+        handed.append(chunks[len(handed)])
+        return {"type": "http.request", "body": handed[-1],
+                "more_body": len(handed) < len(chunks)}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+             "http_version": "1.1", "method": "POST", "scheme": "https", "path": path,
+             "raw_path": path.encode(), "root_path": "", "query_string": b"",
+             "headers": [(b"host", RP_ID.encode()), (b"origin", ORIGIN.encode()),
+                         (b"content-type", b"application/json")]}
+    asyncio.run(app(scope, receive, send))
+    status = next(message["status"] for message in sent
+                  if message["type"] == "http.response.start")
+    answer = b"".join(message.get("body", b"") for message in sent
+                      if message["type"] == "http.response.body")
+    return status, json.loads(answer), sum(map(len, handed))
+
+
+def test_an_oversized_enrollment_body_is_read_only_to_its_cap(launch, monkeypatch):
+    """Anyone who reaches the page can send a body before any code is checked. Reading stops
+    at the first chunk past the cap, and the body is answered as a wrong code, even with the
+    right one inside, and counted as an attempt: four more wrong codes end the ceremony."""
+    before, answers = owner_file(launch), []
+
+    def steps(client, code, server):
+        body = b'{"code": "' + code.encode() + b'"' + b" " * (4 * BODY_BYTES) + b"}"
+        answers.append(streamed(server.app, "/enroll/options", body))
+        wrong = f"{(int(code) + 1) % 10**8:08d}"
+        for _ in range(4):
+            client.post("/enroll/options", json={"code": wrong}, headers={"Origin": ORIGIN})
+        answers.append(server.should_exit)
+
+    assert enroll(launch, monkeypatch, steps) == (1, [{"error": "OWNER_NOT_ENROLLED"}])
+    assert answers == [(403, {"error": "ENROLL_CODE_INVALID"}, BODY_BYTES + CHUNK), True]
     assert owner_file(launch) == before
 
 

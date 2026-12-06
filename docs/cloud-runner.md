@@ -1668,7 +1668,7 @@ against anything running as the controller host's shared account.
   ask for challenges. That can stop a launch, but never start one or change its
   terms. The provider and model keys stay readable by the account, as the command
   line needs today. The dashboard never reads them, as the tests' sentinel sweep
-  proves. Removing agents' root is what would close the rest.
+  shows. Removing agents' root is what would close the rest.
 - **Spend.** A game's deadline isn't Droplet deletion, and the reservation is an
   estimate that assumes teardown runs. If the launcher and cleanup are both
   unavailable, a Droplet keeps billing until someone reconciles it. The card says
