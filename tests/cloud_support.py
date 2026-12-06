@@ -221,11 +221,21 @@ class FakeGit:
 
 class KindController(Controller):
     """A controller whose launches take the test's kind unless they name one, and which
-    dies as a process does at a SimulatedCrash."""
+    dies as a process does at a SimulatedCrash. Each sleep of its loop first waits out the
+    step in flight of each of the `settled` runs. A test's sleep moves the clock without
+    waiting, so while no new step starts, each pass of the loop moves it a poll at once;
+    without the wait, a slow step would see far more time go by than it took."""
 
-    def __init__(self, *arguments, kind, **wiring):
+    def __init__(self, *arguments, kind, settled=(), **wiring):
         super().__init__(*arguments, **wiring)
-        self.kind = kind
+        self.kind, self.settled, self.pause = kind, settled, self.sleep
+        self.sleep = self.settle_then_pause
+
+    def settle_then_pause(self, seconds):
+        # A settled run's step must not be one the test holds until the loop goes on: that
+        # hold goes on after HOLD_SECONDS, listed, so the test fails rather than hangs.
+        wait([self.steps[run_id] for run_id in self.settled if run_id in self.steps])
+        self.pause(seconds)
 
     def launch(self, run_id, kind=None, choice=None):
         return super().launch(run_id, kind or self.kind, choice)

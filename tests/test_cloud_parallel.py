@@ -111,8 +111,9 @@ def test_a_held_push_stops_no_other_runs_reads_heartbeat_or_deadline(tmp_path, j
         with probing:
             free.append(ledger_free(cloud))
 
-    controller = cloud.controller(channel=None, sleep=between_ticks(cloud, r2_ended,
-                                                                    released.set))
+    # r2's steps are settled, so its deadline is judged to the poll however slowly one runs.
+    controller = cloud.controller(channel=None, settled=["r2"],
+                                  sleep=between_ticks(cloud, r2_ended, released.set))
     assert controller.launch("r1")["outcome"] == "launched"
     seed_running(cloud, "r2", deadline=cloud.clock() + timedelta(seconds=3))
     cloud.transport.holds[("r1", "push_harness")] = released
@@ -138,7 +139,8 @@ def test_a_held_archive_copy_stops_no_other_runs_heartbeat_judgment(tmp_path, jo
         # r2's worker stops counting.
         "r2": [worker_status(stage=stage, beats=1)]}
     released = threading.Event()
-    controller = cloud.controller(channel=None, sleep=between_ticks(
+    # r2's steps are settled, so its heartbeat is judged to the poll however slowly one runs.
+    controller = cloud.controller(channel=None, settled=["r2"], sleep=between_ticks(
         cloud, lambda: cloud.ledger.get("r2").state == "torn_down", released.set))
     cloud.launched("r1", controller)
     seed_running(cloud, "r2")
@@ -322,9 +324,10 @@ def test_the_reconciler_leaves_a_run_alone_while_a_step_holds_its_lock(cloud):
     cloud.assert_torn_down("r1", "deadline")
 
 
-def wired(cloud, monkeypatch, sleep=None):
-    """`bh cloud launch` over the cloud's fakes and clock. Its access settings, and the
-    model links the launch's process holds."""
+def wired(cloud, monkeypatch, sleep=None, settled=()):
+    """`bh cloud launch` over the cloud's fakes and clock, its loop's sleeps waiting out the
+    steps of the `settled` runs. Its access settings, and the model links the launch's
+    process holds."""
     access = AccessSettings.model_validate(cloud.access_file())
     links = ModelLinks(cloud.root, cloud.transport, access, environ=KEYED)
     checkout = cloud.wiring()["checkout"]
@@ -333,7 +336,7 @@ def wired(cloud, monkeypatch, sleep=None):
     monkeypatch.setattr(cloud_cli, "ModelLinks", lambda *arguments: links)
     monkeypatch.setattr(cloud_cli, "Controller", lambda *arguments, **wiring: KindController(
         *arguments, **wiring, kind=cloud.kind, clock=cloud.clock,
-        sleep=sleep or cloud.clock.advance, checkout=checkout))
+        sleep=sleep or cloud.clock.advance, checkout=checkout, settled=settled))
     return access, links
 
 
@@ -350,9 +353,10 @@ def launch(cloud, *arguments):
 def test_a_later_create_left_unresolved_waits_for_its_own_step_and_stops_the_creates(
         tmp_path, monkeypatch, capsys):
     # A short boot timeout, which a look for r2's Droplet before supervision would spend.
+    # r1's steps are settled, so a slow install doesn't spend it either.
     cloud = parallel(tmp_path, "play", workers=3, boot_timeout_seconds=60)
     released = threading.Event()
-    wired(cloud, monkeypatch, sleep=between_ticks(
+    wired(cloud, monkeypatch, settled=["r1"], sleep=between_ticks(
         cloud, lambda: cloud.ledger.get("r1").state == "torn_down", released.set))
     cloud.transport.statuses = {"r1": [worker_status("finished", beats=1)]}
     provider = cloud.provider.provider
