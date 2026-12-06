@@ -176,11 +176,13 @@ class Reading:
         elif state == "issued" and not within_expiry(record, self.now):
             state = "expired"
         issued = state == "issued" and self.owner is not None
+        final = record.final_at is not None or state == "expired"
         return {
-            "request_id": request_id, "state": state,
-            "final": record.final_at is not None or state == "expired",
+            "request_id": request_id, "state": state, "final": final,
             "code": record.reasons[0] if record.reasons else None, "reasons": record.reasons,
-            "reconciliation_needed": record.reconciliation_needed_at is not None,
+            # Needed now: a final request's record keeps its note for audit, with nothing left
+            # to reconcile.
+            "reconciliation_needed": record.reconciliation_needed_at is not None and not final,
             "notes": [note.model_dump(mode="json") for note in record.notes],
             "terms": public_terms(record.terms and record.terms["plan"]),
             "plan_code": record.plan_hash and record.plan_hash[:8],

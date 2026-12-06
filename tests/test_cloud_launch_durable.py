@@ -485,6 +485,26 @@ def test_while_cleanup_pends_the_dashboard_shows_the_request_open_and_refuses_ne
     assert shown() == ("refused", "CREATE_UNRESOLVED", False, 409, BUSY)
 
 
+def test_a_reconciliation_is_shown_as_needed_only_until_the_request_is_final(launch):
+    request_id, _ = refused_while_cleanup_pends(launch)
+
+    def shown():
+        """Whether the dashboard shows the request final, and a reconciliation needed."""
+        with launch.browser() as client:
+            view = launch.view(client, request_id)
+        return view["final"], view["reconciliation_needed"]
+
+    launch.started()
+    noted = launch.record(request_id)["reconciliation_needed_at"]
+    assert noted is not None and shown() == (False, True)
+    launch.provider.hidden.clear()
+    launch.started("--allow-provider-calls")
+    assert launch.ledger.get(run_id(request_id)).state == "torn_down"
+    assert shown() == (True, False)
+    # The note stays on the record, as it was written.
+    assert launch.record(request_id)["reconciliation_needed_at"] == noted
+
+
 class TakeWrite:
     """The take's one write, ended one way: refused before its rename ("unwritten"), the
     process dying just after it ("crashed"), the same with the power then cut so the rename
