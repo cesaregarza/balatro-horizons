@@ -12,6 +12,7 @@ import pytest
 from cloud_support import (
     HOLD_SECONDS,
     Cloud,
+    KindController,
     OneAtATime,
     cloud_settings,
     launch_lines,
@@ -331,9 +332,9 @@ def wired(cloud, monkeypatch, sleep=None):
     monkeypatch.setattr(cloud_cli, "load_access", lambda path: access)
     monkeypatch.setattr(cloud_cli, "OpenSsh", lambda: cloud.transport)
     monkeypatch.setattr(cloud_cli, "ModelLinks", lambda *arguments: links)
-    monkeypatch.setattr(cloud_cli, "Controller", lambda *arguments, **wiring: Controller(
-        *arguments, **wiring, clock=cloud.clock, sleep=sleep or cloud.clock.advance,
-        checkout=checkout))
+    monkeypatch.setattr(cloud_cli, "Controller", lambda *arguments, **wiring: KindController(
+        *arguments, **wiring, kind=cloud.kind, clock=cloud.clock,
+        sleep=sleep or cloud.clock.advance, checkout=checkout))
     return access, links
 
 
@@ -439,6 +440,32 @@ def test_a_later_create_that_blocks_is_cut_off_at_one_requests_time_and_held_for
     assert (record.state, record.resources, record.reserved_usd) == (
         "create_unresolved", [], cloud.settings.worst_case_usd)
     assert [call[1] for call in cloud.creates()] == ["bh-r1", "bh-r2"]
+
+
+def test_an_error_that_escapes_the_creates_tears_down_each_run_created_and_is_raised(
+        tmp_path):
+    cloud = parallel(tmp_path, "play", workers=3)
+    save, provider, free = cloud.ledger.save, cloud.provider.provider, []
+    delete = provider.delete_droplet
+
+    def saving(record):
+        # r2's first durable write fails once r1 is created.
+        if record.run_id == "r2":
+            raise OSError("NO_SPACE")
+        return save(record)
+
+    def deleting(droplet_id):
+        free.append(ledger_free(cloud))
+        return delete(droplet_id)
+
+    cloud.ledger.save, provider.delete_droplet = saving, deleting
+    with pytest.raises(OSError, match="NO_SPACE"):
+        cloud.controller().launch_batch(["r1", "r2", "r3"])
+    # r1 was torn down once the ledger lock was let go, and no other create was sent.
+    cloud.assert_torn_down("r1", "controller_error")
+    assert free == [True]
+    assert (cloud.ledger.get("r2"), cloud.ledger.get("r3")) == (None, None)
+    assert [call[1] for call in cloud.creates()] == ["bh-r1"]
 
 
 def crashed_and_restarted(tmp_path, monkeypatch, capsys, crash):

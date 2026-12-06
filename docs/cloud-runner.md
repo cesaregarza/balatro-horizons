@@ -574,6 +574,11 @@ teardown begins, or the run is held as an unresolved create, which refuses launc
 The run's own step then finishes the teardown, or looks for the Droplet, once
 supervision begins, so the runs created before it never wait on those calls.
 
+Any other error, or an interrupt, that escapes the creates ends them, and no create
+is sent after it. Once the ledger lock is let go, every supervised run is torn down
+as `controller_error`, as on an error in the shared loop (see Supervision below), so
+no run the batch created is left unsupervised, and the error is then raised.
+
 **Time before supervision.** Supervision begins once the creates end, and each run's
 boot timeout runs from its own create, so the runs created first wait on the rest.
 Each later create adds a host key, which `ssh-keygen` must make within 30 seconds,

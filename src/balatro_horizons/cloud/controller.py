@@ -155,16 +155,23 @@ class Controller:
     def launch_batch(self, run_ids, kind="play", choice=None, report=None):
         """Launch the runs in `run_ids`, all with the same kind and choice. The batch is
         admitted as a whole before anything is recorded, then each run is created in turn.
-        One result a run, in order, each given to `report` as soon as it is known."""
+        One result a run, in order, each given to `report` as soon as it is known. Any
+        error that escapes tears every supervised run down, as on the shared loop, so no
+        run created here is left unsupervised, and is then raised."""
         for run_id in run_ids:
             require_run_id(run_id)
         choice = choice or EpisodeChoice()
         results = []
-        with self.ledger.lock(LOCK_WAIT_SECONDS):
-            for result in self.batch_results(run_ids, kind, choice):
-                results.append(result)
-                if report is not None:
-                    report(result)
+        try:
+            with self.ledger.lock(LOCK_WAIT_SECONDS):
+                for result in self.batch_results(run_ids, kind, choice):
+                    results.append(result)
+                    if report is not None:
+                        report(result)
+        except BaseException:
+            # Once the ledger lock is let go, so the teardowns hold up no other writer.
+            self.abandon()
+            raise
         return results
 
     def batch_results(self, run_ids, kind, choice):

@@ -10,6 +10,7 @@ import re
 import shlex
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -26,7 +27,12 @@ from balatro_horizons.cloud.access import AccessSettings
 from balatro_horizons.cloud.controller import Controller
 from balatro_horizons.cloud.digitalocean import parse_time
 from balatro_horizons.cloud.durable import durable_bytes, durable_json
-from balatro_horizons.cloud.fake import DeleteNotRecorded, FakeChannel, FakeProvider
+from balatro_horizons.cloud.fake import (
+    DeleteNotRecorded,
+    FakeChannel,
+    FakeProvider,
+    SimulatedCrash,
+)
 from balatro_horizons.cloud.harness import Checkout
 from balatro_horizons.cloud.install import CERTIFICATE_NAME, HARNESS_NAME, TOKEN_NAME
 from balatro_horizons.cloud.ledger import Ledger
@@ -213,7 +219,8 @@ class FakeGit:
 
 
 class KindController(Controller):
-    """A controller whose launches take the test's kind unless they name one."""
+    """A controller whose launches take the test's kind unless they name one, and which
+    dies as a process does at a SimulatedCrash."""
 
     def __init__(self, *arguments, kind, **wiring):
         super().__init__(*arguments, **wiring)
@@ -221,6 +228,11 @@ class KindController(Controller):
 
     def launch(self, run_id, kind=None, choice=None):
         return super().launch(run_id, kind or self.kind, choice)
+
+    def abandon(self):
+        # A dead process tears nothing down: the restart finds every run as it was left.
+        if not isinstance(sys.exception(), SimulatedCrash):
+            super().abandon()
 
 
 class FakeClock:

@@ -11,7 +11,9 @@ from .provider import CreateAction, DestroyAction, Droplet, ProviderError, Worke
 
 
 class SimulatedCrash(BaseException):
-    """Stands in for the controller process dying; nothing in the controller catches it."""
+    """Stands in for the controller process dying. The controller raises it again wherever
+    it catches every error, and the tests' controller skips the teardown it would run
+    first, since a dead process runs none."""
 
 
 class DeleteNotRecorded(BaseException):
