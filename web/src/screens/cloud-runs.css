@@ -21,3 +21,60 @@
 .cloud-runs td {
   white-space: nowrap;
 }
+.launch-presets {
+  border: 0;
+  padding: 0;
+  margin: 0 0 14px;
+  display: grid;
+  gap: 8px;
+}
+.launch-presets legend {
+  padding: 0;
+  margin-bottom: 6px;
+  color: #92a5bd;
+  font-size: 12px;
+}
+.launch-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+}
+.launch-counts button[aria-pressed="true"] {
+  background: #ebaa62;
+  color: #20170e;
+  border-color: #ebaa62;
+}
+.launch-refused,
+.launch-runs {
+  margin: 8px 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
+.launch-reason + .launch-reason {
+  margin-left: 6px;
+}
+.launch-spend {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 18px;
+  margin: 14px 0;
+}
+.launch-spend h4 {
+  margin: 0 0 8px;
+}
+.launch-spend-line {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #c3d1df;
+}
+.launch-card {
+  border: 1px solid #435971;
+  border-radius: 10px;
+  padding: 16px;
+  margin: 14px 0;
+  overflow-wrap: anywhere;
+}
+.launch-card h3 {
+  margin-top: 0;
+}
