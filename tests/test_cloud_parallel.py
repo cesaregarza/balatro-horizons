@@ -27,6 +27,7 @@ from balatro_horizons.cloud.controller import Controller
 from balatro_horizons.cloud.digitalocean import REQUEST_SECONDS
 from balatro_horizons.cloud.fake import SimulatedCrash
 from balatro_horizons.cloud.hostkey import KEYGEN_SECONDS, known_hosts_path
+from balatro_horizons.cloud.install import boot_deadline
 from balatro_horizons.cloud.ledger import Ledger, LedgerBusy, ModelRun
 from balatro_horizons.cloud.model_run import EpisodeChoice, ModelLinks
 from balatro_horizons.cloud.model_spend import SpendBook, read_spend, spend_path, totals
@@ -648,17 +649,19 @@ def assert_closed_unsent(cloud, run_id):
     assert "actions" not in [call[0] for call in cloud.provider.calls]
 
 
-def test_a_later_create_is_checked_again_once_its_run_is_durable_and_never_sent_late(tmp_path):
+def test_a_record_write_that_stalls_past_a_deadline_sends_no_create_and_the_run_steps_next(
+        tmp_path):
     # r1's boot timeout has room for a later run's host key, its create's time and a poll.
     cloud = parallel(tmp_path, "play", workers=3, poll_seconds=1,
                      boot_timeout_seconds=KEYGEN_SECONDS + REQUEST_SECONDS + 6)
     save, slow = cloud.ledger.save, ["r2"]
 
     def saving(record):
-        # r2's first durable write takes 40 seconds, which leaves too little for its create.
+        # r2's record write stalls for all of r1's boot timeout. Local work has no bound, so
+        # nothing cuts it short.
         if record.run_id in slow:
             slow.remove(record.run_id)
-            cloud.clock.advance(40)
+            cloud.clock.advance(cloud.settings.boot_timeout_seconds)
         return save(record)
 
     cloud.ledger.save = saving
@@ -668,11 +671,17 @@ def test_a_later_create_is_checked_again_once_its_run_is_durable_and_never_sent_
         {"outcome": "refused", "run_id": "r2", "state": "torn_down", "batch_id": "r1",
          "reasons": ["DEADLINE_TOO_NEAR"]},
         {"outcome": "refused", "run_id": "r3", "reasons": ["DEADLINE_TOO_NEAR"]}]
-    # r2's create was never sent: the batch's last provider call was r1's create.
+    # r2's create was never sent: the batch's last provider call was r1's create. r1's boot
+    # deadline passed during the stall.
+    calls, ended = len(cloud.provider.calls), cloud.clock()
     assert cloud.provider.calls[-1][:2] == ("create", "bh-r1")
-    cloud.channel.finish("r1")
+    assert ended >= boot_deadline(cloud.ledger.get("r1"), cloud.settings)
     controller.supervise()
-    cloud.assert_torn_down("r1", cloud.finished_reason)
+    # r1's first step came next, at once, and ended it as it ends any run past its boot
+    # deadline. Its teardown made the first provider call after r1's create.
+    record = cloud.assert_torn_down("r1", "boot_failed")
+    assert (record.teardown_started_at, cloud.provider.calls[calls][:2]) == (
+        ended, ("list", run_tag("r1")))
     assert_closed_unsent(cloud, "r2")
     assert [call[1] for call in cloud.creates()] == ["bh-r1"]
     # r2 holds no slot, reservation or alert.

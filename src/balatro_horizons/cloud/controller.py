@@ -272,10 +272,14 @@ class Controller:
 
     def create(self, run_id, kind, choice, shared, batch_id=None, earlier=()):
         """Pin a fresh host key, persist the run, and create its Droplet. `earlier` names the
-        runs this batch created before it, which get no step until the creates end. Before
-        the key, the key's time limit, the create's and a poll must fit before their next
-        deadline; right before the send, once the local work is done, the create's and a
-        poll still must. A create known to have made nothing ends its run at once."""
+        runs this batch created before it, which get no step until the creates end. Only the
+        key and the create are bounded: before the key, both their time limits and a poll
+        must fit before those runs' next deadline. The local work between them, the pin, a
+        model run's token and the run's record, is not, so a write that stalls can carry
+        those runs past a deadline before their first step, which then ends them as it ends
+        any run past one. Right before the send, the create's limit and a poll must still
+        fit, so this create is never sent late. A create known to have made nothing ends its
+        run at once."""
         harness, certificate, model = shared
         if earlier and self.too_near(earlier, KEYGEN_SECONDS + REQUEST_SECONDS):
             return refused(run_id, ["DEADLINE_TOO_NEAR"])

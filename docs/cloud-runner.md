@@ -595,13 +595,13 @@ boot timeout runs from its record, written just before its create, so the runs
 created first wait on the rest. No other run is supervised meanwhile, since admission
 refuses a batch while any is. Each later run adds three steps: a host key, which
 `ssh-keygen` must make within 30 seconds; local work, which is the pin, a model run's
-token and the run's durable record; and one create call, held to 30 seconds from its
-start, so no attempt starts once that time is gone, and each phase of an attempt, and
-each wait before retrying a 429, is cut to fit. The batch's first create, like a
-single launch's, keeps the client's own limits: 30 seconds on each phase of a
-request, connecting, sending and each read, not on the whole request, and at most
-four retries of a 429, which the API answers before acting, after waits of up to 30
-seconds each.
+token and the run's durable record, with no time limit; and one create call, held to
+30 seconds from its start, so no attempt starts once that time is gone, and each phase
+of an attempt, and each wait before retrying a 429, is cut to fit. The batch's first
+create, like a single launch's, keeps the client's own limits: 30 seconds on each
+phase of a request, connecting, sending and each read, not on the whole request, and
+at most four retries of a 429, which the API answers before acting, after waits of up
+to 30 seconds each.
 
 Each later run is checked twice against the earliest boot or run deadline of the runs
 this batch has created, as `boot_timeout_seconds` and `max_run_hours` set them.
@@ -611,12 +611,18 @@ durable, the create's 30 seconds and one poll must still fit, however long the k
 and the local work took. A run that fails the first check is refused with
 `DEADLINE_TOO_NEAR`, with no key made and nothing recorded. One that fails the second
 is refused with the same code, its create never sent, and ends as `create_not_sent`.
-Either way every run after it is refused with that code. So between a later run's
-second check and the next run's first check, or the start of supervision, only its
-create call, at most 30 seconds, and the local write of its outcome can pass, while
-the earlier runs' deadlines were at least those 30 seconds and a poll away at the
-check. Neither a host key nor a create can carry an earlier run past a deadline
-before its first step.
+Either way every run after it is refused with that code.
+
+The checks bound only the host key and the create call, the steps that wait on
+another process or the network, so neither can carry an earlier run past a deadline
+before its first step. Local work is not bounded: the pin, a model run's token and
+the run's record before the create, and the record of its outcome after it, which
+must be durable before the next step. A local write that stalls can carry an earlier
+run past its boot or run deadline before its first step. That step then ends the run
+as it ends any run past a deadline, as `deadline` or `boot_failed`, and the second
+check still keeps the create after the stall from being sent. This is deliberate:
+supervision's steps write to the same ledger, so a stalled disk would hold them up
+wherever the batch's local work ran.
 
 A create cut off with an attempt in flight may still have made a Droplet, so its run
 is held as an unresolved create, as above. One that ran out with none in flight, each
