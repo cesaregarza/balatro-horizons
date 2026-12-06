@@ -145,8 +145,11 @@ refuses to start with `CLOUD_LAUNCH_NEEDS_VIEW_ONLY`,
    refusal whose cleanup is unverified, as after a create that may have made a
    Droplet, says that no game started and a worker may exist until its cleanup is
    verified. The panel keeps following it and offers Start again only once it's
-   final; until then every new start is refused `CLOUD_LAUNCH_BUSY`. The runs appear
-   in the list as they do today.
+   final; until then every new start is refused `CLOUD_LAUNCH_BUSY`. Once a request
+   is final the panel no longer shows a reconciliation as needed, though the record
+   keeps the note, and `CREATE_UNRESOLVED` reads as a create whose outcome was
+   unknown at first and whose cleanup has since been verified. The runs appear in the
+   list as they do today.
 
 Dismissing the passkey sheet files nothing: the panel says nothing started, and the
 owner can confirm again until the expiry. If the confirmation expires or a term

@@ -332,16 +332,33 @@ test("a batch left running with provider calls off is said to need an operator",
   await expect(panel.getByRole("button", { name: "Start again" })).toHaveCount(0);
 });
 
-test("a batch refused while a worker's cleanup is unverified is followed until it is, and only then can start again", async ({ page }) => {
+test("a batch refused while a worker's cleanup is unverified is followed until it is, then says so and can start again", async ({ page }) => {
+  const unknown = "A create may have made a Droplet that nobody has found yet.";
+  const verified = "The create's outcome was unknown at first. Its cleanup has since been verified.";
   const server = new Server();
-  const run = { run_id: "d0123456789ab-1", outcome: "create_unresolved", state: "create_unresolved", reasons: [] };
-  const panel = await stored(page, server, { state: "refused", code: "CREATE_UNRESOLVED", reasons: ["CREATE_UNRESOLVED"], runs: [run] });
+  // Two games: the first create's outcome unknown, so the second run was stopped by it.
+  const unresolved = { run_id: "d0123456789ab-1", outcome: "create_unresolved", state: "create_unresolved", reasons: [] };
+  const stopped = { run_id: "d0123456789ab-2", outcome: "refused", state: null, reasons: ["CREATE_UNRESOLVED"] };
+  const panel = await stored(page, server, {
+    state: "refused", reconciliation_needed: true, code: "CREATE_UNRESOLVED", reasons: ["CREATE_UNRESOLVED"], runs: [unresolved, stopped],
+  });
+  const reasons = panel.getByRole("list", { name: "Why it was refused" });
+  const runs = panel.getByRole("list", { name: "Run outcomes" }).getByRole("listitem");
   await expect(panel.getByText("Refused: no game started. A worker may still exist until its cleanup is verified.")).toBeVisible();
+  await expect(panel.getByRole("alert")).toContainText("A batch was left running while provider calls are off. An operator must reconcile it from the command line before anything else starts.");
+  await expect(reasons).toContainText(unknown);
+  await expect(runs.nth(1)).toContainText(unknown);
   await expect(panel.getByRole("button", { name: "Start again" })).toHaveCount(0);
+  // The next poll finds the request final: every run it recorded torn down.
   const [requestId] = server.views.keys();
-  server.change(requestId, { final: true, runs: [{ ...run, state: "torn_down" }] });
-  await expect(panel.getByText("Refused: nothing was launched.")).toBeVisible({ timeout: 10000 });
-  await expect(panel.getByRole("button", { name: "Start again" })).toBeVisible();
+  server.change(requestId, { final: true, reconciliation_needed: false, runs: [{ ...unresolved, state: "torn_down" }, stopped] });
+  await expect(panel.getByRole("button", { name: "Start again" })).toBeVisible({ timeout: 10000 });
+  await expect(panel.getByText("Refused: nothing was launched.")).toBeVisible();
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+  await expect(reasons).toContainText(verified);
+  await expect(runs.nth(0)).toContainText("create unresolved · torn_down");
+  await expect(runs.nth(1)).toContainText(verified);
+  await expect(panel).not.toContainText(unknown);
 });
 
 // Every code a refused request or an answer can show, the first as a real record's first.

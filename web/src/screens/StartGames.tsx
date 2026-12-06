@@ -174,13 +174,16 @@ function Following({ view, onChange, onDone }: { view: LaunchView | null; onChan
   if (!view) return <p role="status">Reading the request…</p>;
   const ended = view.final && ["launched", "interrupted"].includes(view.state);
   const pending = view.state === "refused" && !view.final;
+  // A final request has every run it recorded torn down, so a create it names as unresolved,
+  // in its reasons or in the runs that create stopped, has had its cleanup verified. Those
+  // runs were never recorded, so their own state never says so.
   return <>
     <p role="status">{pending ? CLEANUP_PENDING : STATES[view.state] ?? view.state}{ended && " Every run has ended."}</p>
     {view.reconciliation_needed && <p role="alert" className="error"><Reason code="CLOUD_LAUNCH_RECONCILIATION_NEEDED" /></p>}
-    {view.state === "refused" && <ul className="launch-refused" aria-label="Why it was refused">{view.reasons.map((code) => <li key={code}><Reason code={code} /></li>)}</ul>}
+    {view.state === "refused" && <ul className="launch-refused" aria-label="Why it was refused">{view.reasons.map((code) => <li key={code}><Reason code={code} settled={view.final} /></li>)}</ul>}
     {view.terms && <LaunchCard view={view} onChange={onChange} />}
     {view.runs.length > 0 && <ul className="launch-runs" aria-label="Run outcomes">{view.runs.map((run) => <li key={run.run_id}>
-      <code>{run.run_id}</code> {run.outcome.replace(/_/g, " ")}{run.state && ` · ${run.state}`} {run.reasons.map((code) => <Reason key={code} code={code} />)}
+      <code>{run.run_id}</code> {run.outcome.replace(/_/g, " ")}{run.state && ` · ${run.state}`} {run.reasons.map((code) => <Reason key={code} code={code} settled={view.final} />)}
     </li>)}</ul>}
     {view.final && <div className="actions"><button onClick={onDone}>Start again</button></div>}
   </>;
