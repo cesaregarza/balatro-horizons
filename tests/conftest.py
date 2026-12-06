@@ -47,6 +47,14 @@ def cloud(tmp_path, job_kind):
 
 
 @pytest.fixture
+def launch(tmp_path, monkeypatch, capsys):
+    """A deployment for starting games from the dashboard, with the owner's passkey enrolled."""
+    from cloud_launch_support import Launch
+
+    return Launch(tmp_path, monkeypatch, capsys)
+
+
+@pytest.fixture
 def episode(store, config):
     private = {"seed": "DO_NOT_EXPORT_THIS_SEED", "config": config.model_dump()}
     return Runner(

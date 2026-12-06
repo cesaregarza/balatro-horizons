@@ -1,6 +1,7 @@
 """The dashboard's cloud route and `bh cloud status` print one report, read fresh and honestly."""
 
 import json
+import shutil
 from datetime import UTC, datetime
 
 import pytest
@@ -87,6 +88,25 @@ def test_nothing_recorded_is_said_plainly_and_nothing_is_created(store, cloud, t
     assert (report["runs"], report["inventory"]) == ([], None)
     assert report["budget_usd"]["total"] == cloud.settings.infrastructure_budget_usd
     assert not cloud.root.exists()
+
+
+def test_the_report_names_the_ledger_only_while_it_is_where_it_was_minted(
+        store, cloud, tmp_path, capsys):
+    with TestClient(bound_app(store, tmp_path)) as client:
+        assert served(client).get("ledger") == {"id": None, "state": "CLOUD_LEDGER_UNIDENTIFIED"}
+    assert not cloud.root.exists()
+    capsys.readouterr()
+    flags = ["--data-dir", str(store.root), "--cloud-config", str(tmp_path / "cloud.yaml")]
+    assert main(["cloud", "mint-identity", *flags]) == 0
+    ledger_id = json.loads(capsys.readouterr().out)["ledger_id"]
+    with TestClient(bound_app(store, tmp_path)) as client:
+        assert served(client)["ledger"] == {"id": ledger_id, "state": "IDENTIFIED"}
+    # A copy, identity file and all, is another store.
+    copy = tmp_path / "copy"
+    shutil.copytree(store.root, copy)
+    app = create_app(copy, Config(), cloud_config=tmp_path / "cloud.yaml")
+    with TestClient(app) as client:
+        assert served(client)["ledger"] == {"id": None, "state": "CLOUD_LEDGER_IDENTITY_MOVED"}
 
 
 def test_reading_existing_records_creates_no_directory_or_lock(store, cloud, tmp_path):

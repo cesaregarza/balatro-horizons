@@ -46,7 +46,8 @@ test("phone cloud screen shows alerts first, absolute times and no sideways scro
   expect(alertBox!.y).toBeLessThan(budgetBox!.y);
   await expect(page.getByRole("region", { name: "Launches" })).toContainText("Launches are refused");
   await expect(page.getByRole("region", { name: "Launches" })).toContainText("CLEANUP_UNVERIFIED");
-  await expect(page.getByRole("region", { name: "Launches" })).toContainText("started from the command line, not from this dashboard");
+  await expect(page.getByRole("region", { name: "Launches" })).toContainText("Launches from the dashboard are off.");
+  await expect(page.getByRole("region", { name: "Start games" })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Launches" })).toContainText("estimates from the hourly price");
   const budget = page.getByRole("region", { name: "Budget" });
   await expect(budget).toContainText("$10.0000");
