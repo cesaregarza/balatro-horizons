@@ -9,6 +9,7 @@ from pathlib import Path
 import yaml
 
 from .gate import blockers, exposure_usd, launch_refusals, remaining_budget_usd
+from .launch.identity import ledger_view
 from .ledger import Ledger
 from .model_spend import read_spend, spend_path, totals
 from .settings import load_settings, utc_now
@@ -79,6 +80,8 @@ def status_report(ledger, settings, now):
     refusals = launch_refusals(records, settings, now)
     return {
         "read_at": now.isoformat(),
+        # Which store this is, so the dashboard and the launcher can be checked against it.
+        "ledger": ledger_view(ledger.root),
         "launches": "REFUSED" if refusals else "ALLOWED",
         "refusals": refusals,
         "alerts": active_alerts(records),

@@ -1,10 +1,13 @@
 """Cloud runner settings, loaded from their own file rather than the run config."""
 
+import hashlib
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import Annotated
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from balatro_horizons.config import ROOT
 
@@ -13,6 +16,57 @@ DEFAULT_PATH = ROOT / "configs/cloud.yaml"
 ACCESS_PATH = ROOT / "private/cloud-access.yaml"
 # The token is read at the moment a client is built and is never stored.
 TOKEN_VARIABLE = "DIGITALOCEAN_TOKEN"
+
+
+class LaunchPreset(BaseModel):
+    """A launch the dashboard may offer: an agent, a run config inside the harness, and
+    whether it's paid. A paid preset names its model cap per game, in USD as the file's other
+    money settings are written, and that cap must be whole micro-dollars."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    agent: str = Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
+    config: str = Field(min_length=1, max_length=900)
+    paid: bool = False
+    max_episode_cost_usd: Decimal | None = Field(default=None, gt=0, allow_inf_nan=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def exact_cap(cls, data):
+        # A float has already lost the digits the file wrote; only the loader's Decimal, or
+        # an int, says exactly what the cap is.
+        if isinstance(data, dict) and isinstance(data.get("max_episode_cost_usd"), float):
+            raise ValueError("LAUNCH_CAP_NOT_EXACT")
+        return data
+
+    @model_validator(mode="after")
+    def cap_when_paid(self):
+        if self.paid != (self.max_episode_cost_usd is not None):
+            raise ValueError("LAUNCH_CAP_ONLY_WHEN_PAID")
+        if self.paid:
+            micro_usd(self.max_episode_cost_usd)
+        return self
+
+    @property
+    def episode_micro_usd(self):
+        return None if self.max_episode_cost_usd is None else micro_usd(self.max_episode_cost_usd)
+
+
+def micro_usd(amount: Decimal) -> int:
+    """`amount` in whole micro-dollars, from its own digits and exponent, so no float and no
+    rounding context touches it. A value finer than one micro-dollar is refused."""
+    sign, digits, exponent = amount.as_tuple()
+    number, shift = int("".join(map(str, digits)) or "0"), exponent + 6
+    if shift < 0:
+        number, rest = divmod(number, 10 ** -shift)
+        if rest:
+            raise ValueError("LAUNCH_CAP_FINER_THAN_A_MICRO_DOLLAR")
+    else:
+        number *= 10 ** shift
+    return -number if sign else number
+
+
+PresetName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")]
 
 
 class CloudSettings(BaseModel):
@@ -37,6 +91,8 @@ class CloudSettings(BaseModel):
     retry_base_seconds: float = Field(default=2, gt=0)
     retry_max_seconds: float = Field(default=60, gt=0)
     poll_seconds: float = Field(default=15, gt=0)
+    # What the dashboard may start, by name; none unless the file names some.
+    launch_presets: dict[PresetName, LaunchPreset] = {}
 
     @property
     def owner_tag(self):
@@ -65,5 +121,29 @@ def run_id_from_tags(tags):
     return found[0] if len(found) == 1 else None
 
 
+class ExactLoader(yaml.SafeLoader):
+    """Reads each float as the Decimal its text names, so a cap becomes whole micro-dollars
+    from the digits written. The settings model turns every other one back into a float."""
+
+
+def exact_float(loader, node):
+    try:
+        return Decimal(loader.construct_scalar(node).replace("_", ""))
+    except InvalidOperation:
+        # .inf, .nan and base-60 forms, as YAML reads them; finite fields refuse the first two.
+        return loader.construct_yaml_float(node)
+
+
+ExactLoader.add_constructor("tag:yaml.org,2002:float", exact_float)
+
+
+def read_settings(path: Path | None = None) -> tuple[CloudSettings, str]:
+    """The settings and the SHA256 of the file's bytes, both from one read, so the digest
+    names exactly what was parsed."""
+    data = Path(path or DEFAULT_PATH).read_bytes()
+    return CloudSettings.model_validate(yaml.load(data, Loader=ExactLoader)), hashlib.sha256(
+        data).hexdigest()
+
+
 def load_settings(path: Path | None = None) -> CloudSettings:
-    return CloudSettings.model_validate(yaml.safe_load(Path(path or DEFAULT_PATH).read_text()))
+    return read_settings(path)[0]
