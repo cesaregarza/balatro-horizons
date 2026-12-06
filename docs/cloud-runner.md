@@ -1043,10 +1043,12 @@ Each start, in order:
    again, which must still equal the record. It launches the batch with the agent,
    config, count and caps from the record, from a checkout held to the signed
    harness commit and native fingerprint, and supervises it to teardown. Each run's
-   outcome goes into the record as soon as it's known. Any other valid confirm item
-   in the same start is refused `CLOUD_LAUNCH_BUSY`.
+   outcome goes into the record as soon as it's known. A batch that launched no run
+   is refused at once, with its first run's codes, but it stays the restart trigger
+   and becomes final only once every run it recorded is torn down. Any other valid
+   confirm item in the same start is refused `CLOUD_LAUNCH_BUSY`.
 
-A refusal under the controller lock is final, `CONTROLLER_BUSY` included. A refused
+A refusal before the take is final, `CONTROLLER_BUSY` included. A refused
 prepare gets a refused record. A confirm that fails a check, or that an answer to
 every item covers, only adds a note to the record, so a forged item can't cancel the
 owner's request; each note is also a JSON line on stderr. Every start answers each
@@ -1058,11 +1060,12 @@ builds a provider client and never recovers, supervises or tears down, on any pa
 A confirmed request is admitted exactly once.
 
 **Unfinished work.** The take is one durable write, and it's also the restart
-trigger: every start first looks for a taken record with no final state, whether an
-inbox item, a restart or the boot started it. A record becomes final only when its
-batch is resolved: none of its runs was recorded, or every recorded run is torn down,
-as the ledger shows. In either mode such a record is made final from disk at once,
-and one that never launched reads `interrupted`. Otherwise:
+trigger: every start first looks for a taken record not yet final, whatever its
+state says since, a refused one included, whether an inbox item, a restart or the
+boot started it. A record becomes final only when its batch is resolved: none of its
+runs was recorded, or every recorded run is torn down, as the ledger shows. In either
+mode such a record is made final from disk at once, and one taken but never launched
+or refused reads `interrupted`. Otherwise:
 
 - With provider calls on, the launcher answers every item `CLOUD_LAUNCH_BUSY`, then
   recovers and supervises the runs under the controller lock, as any restarted

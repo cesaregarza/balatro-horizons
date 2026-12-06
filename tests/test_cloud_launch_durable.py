@@ -1,7 +1,8 @@
 """A launch survives a lost answer, a crash, a power cut, a stop and a second controller: the
 take is one durable write, a request launches at most once, and every item leaves the inbox.
-With provider calls off the launcher builds no client, and leaves a request whose runs are
-still live for an operator to reconcile."""
+A request refused after its take stays the restart trigger until its runs' cleanup is
+verified. With provider calls off the launcher builds no client, and leaves a request whose
+runs are still live for an operator to reconcile."""
 
 import json
 import os
@@ -17,6 +18,7 @@ from cloud_support import snapshot
 from balatro_horizons.cloud import durable
 from balatro_horizons.cloud.controller import Controller
 from balatro_horizons.cloud.fake import SimulatedCrash
+from balatro_horizons.cloud.launch.records import LaunchFiles
 from balatro_horizons.cloud.ledger import exclusive
 
 RECONCILE = "CLOUD_LAUNCH_RECONCILIATION_NEEDED"
@@ -388,6 +390,99 @@ def test_a_start_after_a_crash_finds_the_taken_request_and_never_launches_it_aga
                 for outcome in record["runs"]] == [(run_id(request_id), "recovered",
                                                     "torn_down")]
         assert len(launch.creates()) == 1
+
+
+def refused_while_cleanup_pends(launch):
+    """A one-game batch whose create fails as a timeout after acceptance would, its Droplet
+    then missing from every listing: no read shows it was made, or that it wasn't, so the
+    run is held unresolved. The request's ID, and the start's exit status."""
+    launch.provider.partial_create, launch.provider.listing_lag = True, 1000
+    with launch.browser() as client:
+        request_id = launch.issued(client)
+        launch.confirmed(client, request_id)
+    return request_id, launch.launcher("--allow-provider-calls")[0]
+
+
+def batches_launched(monkeypatch):
+    """The run IDs of each batch any controller launches from here on."""
+    launched, real = [], Controller.launch_batch
+
+    def launch_batch(self, run_ids, *arguments, **options):
+        launched.append(run_ids)
+        return real(self, run_ids, *arguments, **options)
+
+    monkeypatch.setattr(Controller, "launch_batch", launch_batch)
+    return launched
+
+
+def test_a_batch_refused_while_its_create_is_unresolved_stays_the_restart_trigger(launch):
+    request_id, code = refused_while_cleanup_pends(launch)
+    record = LaunchFiles(launch.ledger_root).get(request_id)
+    assert (code, record.state, record.reasons, record.final_at) == (
+        1, "refused", ["CREATE_UNRESOLVED"], None)
+    assert record.unfinished
+    assert [step.state for step in record.history] == ["issued", "taken", "refused"]
+    assert launch.ledger.get(run_id(request_id)).state == "create_unresolved"
+
+
+def test_with_provider_calls_off_a_refusal_pending_cleanup_is_left_for_an_operator(launch):
+    request_id, _ = refused_while_cleanup_pends(launch)
+    calls, files = list(launch.provider.calls), LaunchFiles(launch.ledger_root)
+    launch.started()
+    noted = files.get(request_id).reconciliation_needed_at
+    launch.started()
+    record = files.get(request_id)
+    assert noted is not None and record.reconciliation_needed_at == noted
+    assert record.unfinished
+    assert (launch.clients, launch.provider.calls) == (["built"], calls)
+
+
+def test_a_restart_that_still_cannot_find_the_droplet_leaves_the_refusal_open(launch,
+                                                                              monkeypatch):
+    request_id, _ = refused_while_cleanup_pends(launch)
+    launched = batches_launched(monkeypatch)
+    launch.started("--allow-provider-calls", code=1)
+    assert LaunchFiles(launch.ledger_root).get(request_id).unfinished
+    assert launch.ledger.get(run_id(request_id)).state == "create_unresolved"
+    assert (launched, len(launch.creates())) == ([], 1)
+
+
+def test_a_restart_that_finds_the_droplet_tears_it_down_and_ends_the_refusal(launch,
+                                                                             monkeypatch):
+    request_id, _ = refused_while_cleanup_pends(launch)
+    launched = batches_launched(monkeypatch)
+    launch.provider.hidden.clear()
+    launch.started("--allow-provider-calls")
+    record, run = launch.record(request_id), launch.ledger.get(run_id(request_id))
+    assert (run.state, run.teardown_reason) == ("torn_down", "create_failed")
+    assert (record["state"], record["reasons"]) == ("refused", ["CREATE_UNRESOLVED"])
+    assert datetime.fromisoformat(record["final_at"]) >= run.verified_at
+    assert [step["state"] for step in record["history"]] == ["issued", "taken", "refused"]
+    assert [(outcome["outcome"], outcome["state"]) for outcome in record["runs"]] == [
+        ("create_unresolved", "torn_down")]
+    assert (launched, len(launch.creates())) == ([], 1)
+
+
+def test_while_cleanup_pends_the_dashboard_shows_the_request_open_and_refuses_new_starts(
+        launch):
+    request_id, _ = refused_while_cleanup_pends(launch)
+
+    def shown():
+        """The request as the dashboard shows it, and its answer to a new start."""
+        with launch.browser() as client:
+            view = launch.view(client, request_id)
+            response = launch.start(client, launch.preview(client))
+        return (view["state"], view["code"], view["final"], response.status_code,
+                response.json().get("error"))
+
+    assert shown() == ("refused", "CREATE_UNRESOLVED", False, 409, BUSY)
+    # A command-line controller finds the Droplet and deletes it. Until the launcher's next
+    # start reads that, the request alone, with no run live, still blocks new starts.
+    launch.provider.hidden.clear()
+    with launch.ledger.controller_lock():
+        Controller(launch.ledger, launch.provider, launch.settings, **launch.wiring).recover()
+    assert launch.ledger.get(run_id(request_id)).state == "torn_down"
+    assert shown() == ("refused", "CREATE_UNRESOLVED", False, 409, BUSY)
 
 
 class TakeWrite:

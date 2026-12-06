@@ -108,18 +108,26 @@ class LaunchRecord(Model):
     history: list[Transition] = []
 
     @property
+    def taken(self):
+        return any(step.state == "taken" for step in self.history)
+
+    @property
     def unfinished(self):
-        """Taken, and not yet resolved: the restart trigger."""
-        return self.state in ("taken", "launched") and self.final_at is None
+        """Taken, and not yet final, whatever its state says since: the restart trigger."""
+        return self.taken and self.final_at is None
 
     @property
     def run_ids(self):
         return [] if self.terms is None else list(self.terms["plan"]["run_ids"])
 
-    def move(self, state, at, final=False):
+    def move(self, state, at, final=None):
+        """`final` says whether the move ends the request; without it, a state in
+        FINAL_STATES does."""
         self.state = state
         self.history.append(Transition(state=state, at=at))
-        if final or state in FINAL_STATES:
+        if final is None:
+            final = state in FINAL_STATES
+        if final:
             self.final_at = at
 
     def note(self, code, at, check=None):

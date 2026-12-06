@@ -192,11 +192,15 @@ class Launcher:
         self.files.save(self.refused(record, reasons, assertion))
 
     def refused(self, record, reasons, assertion=None):
+        """Refuse the request with `reasons`, which ends a request never taken. After the take
+        a refusal is the batch's outcome only: the record stays the restart trigger until
+        finish() finds the batch resolved."""
         record.reasons = list(reasons)
         if assertion is not None:
             record.assertion_sha256 = assertion_digest(assertion)
         expired = reasons[0] == "CLOUD_LAUNCH_EXPIRED"
-        record.move("expired" if expired else "refused", self.clock())
+        record.move("expired" if expired else "refused", self.clock(),
+                    final=False if record.taken else None)
         return record
 
     # Step 3: a request taken before the last exit ------------------------------------------
@@ -430,7 +434,8 @@ class Launcher:
         """Steps 5.8 to 5.12, under the controller lock the take holds, so neither recovery
         nor supervision takes it a second time. Recovery runs first; the batch's controller
         is then built from the settings and access the last rebuild checked against the
-        signed plan, and from nothing read before it."""
+        signed plan, and from nothing read before it. With provider calls on it returns 0 only
+        once finish() makes the record final, and 1 while it stays the restart trigger."""
         if not self.provider_calls:
             record.move("admitted", self.clock())
             try:
@@ -455,12 +460,13 @@ class Launcher:
         except Exception as error:
             log({"request_id": record.request_id, "batch": type(error).__name__,
                  "code": str(error)[:100]})
-        return 0 if record.final_at is not None or self.finish(record) else 1
+        return 0 if self.finish(record) else 1
 
     def batch(self, controller, record):
         """The launch, through a checkout pinned to the signed harness, then supervision,
-        as on the command line. A batch that launched no run is refused with its first
-        run's codes, or its outcome when it has none."""
+        as on the command line. A batch that launched no run is refused at once with its
+        first run's codes, or its outcome when it has none, but stays the restart trigger
+        until every run it recorded is torn down."""
         plan = record.terms["plan"]
         controller.checkout = PinnedCheckout(controller.checkout, plan["harness"])
         results = controller.launch_batch(plan["run_ids"], "play", choice_from(plan),
