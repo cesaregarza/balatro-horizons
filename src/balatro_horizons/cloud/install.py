@@ -184,8 +184,9 @@ class Install:
             source = (WORKER_SOURCE / name).read_bytes()
             yield "push_worker", push_command(name), source, CALL_SECONDS
         yield "push_bundle", push_command(bundle.name), bundle.path, BUNDLE_SECONDS
+        # A batch's runs share the archive, named after its first run.
         yield ("push_harness", push_command(HARNESS_NAME),
-               harness_path(self.ledger.root, record.run_id), BUNDLE_SECONDS)
+               harness_path(self.ledger.root, record.batch), BUNDLE_SECONDS)
         certificate = record.certificate_used
         if certificate is not None:
             yield ("push_certificate", push_command(CERTIFICATE_NAME),

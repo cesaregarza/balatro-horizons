@@ -14,6 +14,7 @@ import re
 import secrets
 import subprocess
 import tarfile
+import threading
 from dataclasses import dataclass
 from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
@@ -65,8 +66,9 @@ class EpisodeChoice:
         return self.agent != DEFAULT_AGENT
 
 
-def choice_refusal(choice, kind):
-    """The checks of the choice itself, before anything is read or recorded."""
+def choice_refusal(choice, kind, size=1):
+    """The checks of the choice itself, for a batch of `size` runs that each take it, before
+    anything is read or recorded."""
     if kind != "play" and choice != EpisodeChoice():
         return "EPISODE_OPTIONS_NEED_PLAY"
     if not CONFIG_PATH.fullmatch(choice.config):
@@ -82,8 +84,11 @@ def choice_refusal(choice, kind):
         validate_caps(*caps)
     except ValueError as error:
         return str(error)
-    # The harness doesn't check this pair itself.
-    if choice.max_batch_cost_usd < choice.max_episode_cost_usd:
+    # The harness doesn't check this pair itself. The batch cap must cover every run's
+    # episode cap, in the whole micro-dollars the proxies hold caps in.
+    if (choice.max_batch_cost_usd < choice.max_episode_cost_usd
+            or cap_micro_usd(choice.max_batch_cost_usd)
+            < size * cap_micro_usd(choice.max_episode_cost_usd)):
         return "MODEL_RUN_NOT_PAID"
     return None
 
@@ -172,6 +177,10 @@ class ModelLinks:
         self.upstream = upstream
         self.prepared = {}
         self.links = {}
+        # Set by a shared stop: no link opens again in this process. The lock keeps each
+        # open apart from the fence, so no link starts once the fence has passed.
+        self.fenced = False
+        self.lock = threading.Lock()
 
     def check(self, run_id):
         """The controller's side of a model run, checked before anything is recorded: the
@@ -199,7 +208,12 @@ class ModelLinks:
 
     def open(self, record):
         """Start the run's proxy over its spend file, then the tunnel to it; a link already
-        open stays as it is. None once both started, else the failure that stops the run."""
+        open stays as it is. None once both started, else the failure that stops the run,
+        which a fence makes every open. A fence waits while a link starts."""
+        with self.lock:
+            return "model_link_unavailable" if self.fenced else self.start_link(record)
+
+    def start_link(self, record):
         if record.run_id in self.links:
             return None
         prepared = self.prepared[record.run_id]
@@ -231,8 +245,9 @@ class ModelLinks:
         """Stop the run's proxy, which writes its final snapshot, then its tunnel, and keep
         the final spend on the record. With no proxy in this process, as after a restart,
         the final snapshot is written from the file. Never raises: the teardown goes on."""
-        self.prepared.pop(record.run_id, None)
-        link = self.links.pop(record.run_id, None)
+        with self.lock:
+            self.prepared.pop(record.run_id, None)
+            link = self.links.pop(record.run_id, None)
         try:
             if link is not None:
                 stop(link)
@@ -240,6 +255,27 @@ class ModelLinks:
         except Exception:
             # The spend file keeps what was written; the teardown must not wait on it.
             pass
+
+    def fence(self):
+        """On a shared stop, at once: close every proxy's admission for good, so no run's
+        link sends another request upstream, stop every tunnel, and refuse every later
+        open, so no run still installing starts one. Each link, key and token stays until
+        its run's teardown closes it, which waits out an attempt in flight, takes the final
+        snapshot and keeps the final spend on the record."""
+        with self.lock:
+            self.fenced = True
+            for link in self.links.values():
+                try:
+                    # Admission closes before the book writes, so a write that fails
+                    # still leaves every request refused.
+                    link.proxy.book.close()
+                except Exception:
+                    pass
+                try:
+                    if link.tunnel is not None and link.tunnel.poll() is None:
+                        link.tunnel.terminate()
+                except Exception:
+                    pass
 
     def close_all(self):
         """On the process's exit: stop every proxy and tunnel still running."""

@@ -112,22 +112,22 @@ def test_a_report_takes_no_lock_and_creates_nothing(cloud, monkeypatch):
 def test_the_launch_gate_takes_its_time_before_its_own_reads(cloud):
     now = cloud.clock()
     # A run still live after three hours has outgrown its reservation: it costs 0.3, and 0.1
-    # more each hour.
-    overdue = RunRecord(run_id="r2", state="running", created_at=now - timedelta(hours=3),
+    # more each hour. Its teardown isn't verified yet, so it holds its slot.
+    overdue = RunRecord(run_id="r2", state="tearing_down", created_at=now - timedelta(hours=3),
                         deadline=now - timedelta(hours=1),
                         reserved_usd=cloud.settings.worst_case_usd)
-    overdue.move("running", now)
+    overdue.move("tearing_down", now, "deadline")
     cloud.ledger.save(overdue)
     # The budget leaves a worst case (0.2) and 0.0001 to spare, which is under 4 seconds of that
     # run's cost.
     cloud.settings = cloud.settings.model_copy(update={"infrastructure_budget_usd": 0.5001})
-    read_runs = cloud.ledger.runs
+    read_records = cloud.ledger.read
 
-    def slow_runs():
-        records = read_runs()
+    def slow_read():
+        records = read_records()
         cloud.clock.advance(10)
         return records
 
-    # Only the launch gate reads the runs here, and each of its reads takes 10 seconds.
-    cloud.ledger.runs = slow_runs
+    # Only the launch gate reads every record here, and each of its reads takes 10 seconds.
+    cloud.ledger.read = slow_read
     assert cloud.controller().launch("r3")["reasons"] == ["CONCURRENCY_LIMIT"]

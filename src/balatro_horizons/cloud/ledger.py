@@ -203,9 +203,12 @@ class RunRecord(LaterFields):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     LATER = ("kind", "harness", "beats_seen", "certificate", "certificate_used",
              "store_import", "episode_summary", "config", "model_run", "model_link",
-             "model_spend")
+             "model_spend", "batch_id")
 
     run_id: str
+    # The batch launched with the run, named by its first run, for a batch of two or more.
+    # Unset, as on a run launched alone or recorded before batches, the run is its own.
+    batch_id: str | None = Field(default=None, pattern=RUN_ID_PATTERN)
     # What the worker does: run one harness episode, or certify the runtime. A record written
     # before kinds existed reads as play.
     kind: Literal["play", "certify"] = "play"
@@ -266,6 +269,10 @@ class RunRecord(LaterFields):
     @property
     def live(self):
         return self.state in LIVE_STATES
+
+    @property
+    def batch(self):
+        return self.batch_id or self.run_id
 
     @property
     def import_pending(self):
@@ -373,9 +380,28 @@ class Ledger:
 
     @contextmanager
     def lock(self, wait_seconds=0.0):
-        """Serialize every ledger mutation between the controller and the reconciler."""
+        """Serialize every ledger mutation between the controller and the reconciler, except
+        a controller step's writes to its own run, which the run lock covers."""
         with exclusive(self.root / "ledger.lock", wait_seconds, "LEDGER_BUSY"):
             yield
+
+    @contextmanager
+    def run_lock(self, run_id, wait_seconds=0.0):
+        """Held by a controller step, which holds no other lock, and by any other writer
+        that acts on a live run, so one writer at a time changes it. Only a writer holding
+        no ledger lock may wait for it, so a step's network waits never hold up the ledger.
+        The file is never deleted: a waiter may have it open, and would lock a file no one
+        else sees."""
+        with exclusive(self.root / "locks" / f"{run_id}.lock", wait_seconds, "RUN_BUSY"):
+            yield
+
+    def claim(self, held, run_id):
+        """Take the run lock into `held`, an ExitStack, if no one holds it; else False."""
+        try:
+            held.enter_context(self.run_lock(run_id))
+        except LedgerBusy:
+            return False
+        return True
 
     @contextmanager
     def import_lock(self):

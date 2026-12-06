@@ -16,7 +16,7 @@ adopted orphan, which always has its Droplet ID recorded first.
 import re
 from datetime import timedelta
 
-from .provider import ProviderError
+from .provider import NoTimeLeft, ProviderError
 from .settings import droplet_name, run_tag
 
 # Our clock and the provider's can disagree; read the action log this far further back.
@@ -26,6 +26,12 @@ CLOCK_SKEW_SECONDS = 300
 def definite_rejection(error):
     """A 4xx means the API refused the request before acting; nothing was made."""
     return isinstance(error, ProviderError) and re.fullmatch(r"HTTP_4\d\d", str(error))
+
+
+def never_acted(error):
+    """A call that ran out of time before any attempt the API may have acted on: none was
+    sent, or each was answered 429. Nothing was made, and nothing needs looking for."""
+    return isinstance(error, NoTimeLeft) and not error.may_have_acted
 
 
 def create_outcome_unknown(record):
@@ -51,12 +57,14 @@ class CreateResolver:
             return self.hold(record, reason)
         return self.teardown.run(record, reason)
 
-    def hold(self, record, reason):
+    def hold(self, record, reason, resolve=True):
+        """Hold the create, then look for its Droplet; with `resolve` false, the run's next
+        step looks instead."""
         now = self.clock()
         record.teardown_reason = reason
         record.move("create_unresolved", now, reason)
         self.ledger.save(record)
-        return self.resolve(record)
+        return self.resolve(record) if resolve else record
 
     def resolve(self, record):
         """Tear down what is found; anything less, including nothing, keeps the hold."""

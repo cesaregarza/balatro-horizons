@@ -26,8 +26,9 @@ class CloudSettings(BaseModel):
     image: str = "ubuntu-24-04-x64"
     max_run_hours: float = Field(default=4, gt=0, le=72)
     hourly_price_usd: float = Field(default=0.063, gt=0)
-    # Parallel runs are a later slice; one controller supervises one worker.
-    max_concurrent_workers: int = Field(default=1, ge=1, le=1)
+    # A batch's creates run one after another before any of its runs is supervised, and
+    # its runs' proxies share one key's rate limits: four keeps both small.
+    max_concurrent_workers: int = Field(default=1, ge=1, le=4)
     infrastructure_budget_usd: float = Field(gt=0)
     # From the create until the worker reports the game ready.
     boot_timeout_seconds: int = Field(default=1200, gt=0)

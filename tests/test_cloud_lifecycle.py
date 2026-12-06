@@ -142,8 +142,15 @@ def test_settled_spend_reduces_the_budget_for_later_launches(tmp_path, job_kind)
 
 
 def test_second_concurrent_launch_is_refused(cloud):
-    controller = cloud.launched()
-    assert controller.launch("r2")["reasons"] == ["CONCURRENCY_LIMIT"]
+    cloud.launched()
+    # The second launch's controller first recovers the run, as `bh cloud launch` does; the
+    # run, still supervised, refuses the launch before any slot is counted.
+    controller = cloud.restarted()
+    controller.recover()
+    calls = len(cloud.provider.calls)
+    assert controller.launch("r2")["reasons"] == ["RECOVERED_RUN_LIVE"]
+    # Nothing was read from the provider, not even the inventory sweep's list.
+    assert cloud.provider.calls[calls:] == []
 
 
 def test_repeated_launch_for_a_run_id_creates_nothing(cloud):

@@ -22,6 +22,7 @@ from .provider import (
     DropletSpec,
     Firewall,
     InboundRule,
+    NoTimeLeft,
     ProviderError,
     Size,
 )
@@ -59,13 +60,15 @@ class DigitalOceanClient:
     def __repr__(self):
         return "DigitalOceanClient()"
 
-    def create_droplet(self, spec: DropletSpec) -> Droplet:
+    def create_droplet(self, spec: DropletSpec, *, time_left=None) -> Droplet:
         body = {"name": spec.name, "region": spec.region, "size": spec.size,
                 "image": spec.image, "tags": list(spec.tags), "ssh_keys": [spec.ssh_key],
                 "user_data": spec.user_data}
         # A 5xx or dropped connection may follow a successful create, so only a
-        # 429, which the API rejects before acting, is retried here.
-        response = self.request("POST", "/droplets", json=body, retry_server_errors=False)
+        # 429, which the API rejects before acting, is retried here. A create cut off by
+        # `time_left` may have succeeded too, unless it says no attempt may have acted.
+        response = self.request("POST", "/droplets", json=body, retry_server_errors=False,
+                                time_left=time_left)
         return parse_droplet(expect(response, 202).get("droplet"))
 
     def get_droplet(self, droplet_id, *, time_left=None):
@@ -165,22 +168,28 @@ class DigitalOceanClient:
     def request(self, method, path, *, retry_server_errors=True, time_left=None, **kwargs):
         """Send with the retries `should_retry` allows. With `time_left`, which returns the
         seconds left, no attempt starts or is waited on once none is left, and the limit on
-        each phase of an attempt and each wait before a retry are cut to fit."""
+        each phase of an attempt and each wait before a retry are cut to fit. A call that
+        runs out says whether an attempt the provider may have acted on was made: one cut
+        off in flight, or one before that ended with no answer or an answer other than 429."""
+        may_have_acted = False
         for attempt in range(MAX_ATTEMPTS):
             if time_left is not None:
                 left = time_left()
                 if left <= 0:
-                    raise ProviderError("NO_TIME_LEFT")
+                    raise NoTimeLeft(may_have_acted)
                 kwargs["timeout"] = min(REQUEST_SECONDS, left)
             try:
                 response = self.send(method, path, kwargs, time_left)
             except httpx.TransportError:
                 if not retry_server_errors or attempt == MAX_ATTEMPTS - 1:
                     raise ProviderError("TRANSPORT_ERROR") from None
+                may_have_acted = True
                 self.wait(self.delay(attempt, None), time_left)
                 continue
             if not self.should_retry(response, retry_server_errors, attempt):
                 return response
+            # Only a 429 is answered before the API acts.
+            may_have_acted = may_have_acted or response.status_code != 429
             self.wait(self.delay(attempt, response), time_left)
         raise AssertionError("unreachable")
 
@@ -188,8 +197,9 @@ class DigitalOceanClient:
         """Make one attempt. Without `time_left` it runs here, as cleanup's by-ID and tag reads do.
         With it, since httpx limits each phase of a request but not the whole, it runs on a
         daemon thread: once `time_left` finds no time left while it still runs, it is
-        abandoned and NO_TIME_LEFT raised. An abandoned attempt uses only the HTTP client,
-        which threads may share, and its result, if one comes, is dropped."""
+        abandoned and NoTimeLeft raised, since it may have reached the API and acted. An
+        abandoned attempt uses only the HTTP client, which threads may share, and its
+        result, if one comes, is dropped."""
         if time_left is None:
             return self._client.request(method, path, **kwargs)
         outcome = {}
@@ -205,7 +215,7 @@ class DigitalOceanClient:
         while worker.is_alive():
             left = time_left()
             if left <= 0:
-                raise ProviderError("NO_TIME_LEFT")
+                raise NoTimeLeft(may_have_acted=True)
             worker.join(left)
         if "error" in outcome:
             raise outcome["error"]

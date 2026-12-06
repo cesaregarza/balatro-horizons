@@ -30,8 +30,10 @@ def configure_parser(parser):
         "from OPENAI_API_KEY, kept on this machine, and never printed or stored."
     )
     operations = parser.add_subparsers(dest="cloud_operation", required=True)
-    launch = operations.add_parser("launch", help="Start the controller and launch one run")
-    launch.add_argument("run_id")
+    launch = operations.add_parser("launch", help="Start the controller and launch a batch")
+    launch.add_argument("run_ids", nargs="+", metavar="RUN_ID",
+                        help="Each run of the batch, on a Droplet of its own; all take the "
+                             "options below")
     launch.add_argument("--kind", choices=("play", "certify"), default="play",
                         help="Run one harness episode, or certify the Linux runtime")
     launch.add_argument("--agent", default=DEFAULT_AGENT,
@@ -43,7 +45,7 @@ def configure_parser(parser):
     launch.add_argument("--max-episode-cost-usd", type=float,
                         help="A model run's episode cap, which its proxy holds it to")
     launch.add_argument("--max-batch-cost-usd", type=float,
-                        help="A model run's batch cap, at least the episode cap")
+                        help="A model batch's cap, at least the episode cap for every run")
     # Only launch reads the private values, so every teardown path works without them.
     launch.add_argument("--access-config", type=Path, default=ACCESS_PATH,
                         help="The private SSH key, firewall and bundle settings")
@@ -91,12 +93,17 @@ def launch_command(args, ledger, settings, provider):
                            args.max_episode_cost_usd, args.max_batch_cost_usd)
     with ledger.controller_lock():
         controller.recover()
-        result = controller.launch(args.run_id, args.kind, choice)
-        print(json.dumps(result, sort_keys=True), flush=True)
+        # Each run's line is printed once its outcome is known, before supervision begins.
+        results = controller.launch_batch(args.run_ids, args.kind, choice, report=print_line)
         controller.supervise()
     # Any cleanup left unverified, or any other active alert, makes the launch a failure.
     status_code = show_status(ledger, settings)
-    return status_code or (0 if result["outcome"] in ("launched", "duplicate") else 1)
+    ok = all(result["outcome"] in ("launched", "duplicate") for result in results)
+    return status_code or (0 if ok else 1)
+
+
+def print_line(result):
+    print(json.dumps(result, sort_keys=True), flush=True)
 
 
 def cancel_command(args, ledger, settings, provider):

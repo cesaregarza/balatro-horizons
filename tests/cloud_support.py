@@ -10,9 +10,12 @@ import re
 import shlex
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
+import threading
 import uuid
+from concurrent.futures import wait
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -23,8 +26,14 @@ import pytest
 from balatro_horizons.cli.cloud import status_report
 from balatro_horizons.cloud.access import AccessSettings
 from balatro_horizons.cloud.controller import Controller
+from balatro_horizons.cloud.digitalocean import parse_time
 from balatro_horizons.cloud.durable import durable_bytes, durable_json
-from balatro_horizons.cloud.fake import FakeChannel, FakeProvider
+from balatro_horizons.cloud.fake import (
+    DeleteNotRecorded,
+    FakeChannel,
+    FakeProvider,
+    SimulatedCrash,
+)
 from balatro_horizons.cloud.harness import Checkout
 from balatro_horizons.cloud.install import CERTIFICATE_NAME, HARNESS_NAME, TOKEN_NAME
 from balatro_horizons.cloud.ledger import Ledger
@@ -54,6 +63,8 @@ REFUSED = {
 OPERATOR_FILES = tempfile.TemporaryDirectory(prefix="bh-operator-")
 # A test of the play job alone, which a certify run never reaches.
 play_only = pytest.mark.parametrize("job_kind", ["play"])
+# The real seconds a held call waits for its release before it goes on regardless.
+HOLD_SECONDS = 5
 
 
 def packed(files):
@@ -209,25 +220,44 @@ class FakeGit:
 
 
 class KindController(Controller):
-    """A controller whose launches take the test's kind unless they name one."""
+    """A controller whose launches take the test's kind unless they name one, and which
+    dies as a process does at a SimulatedCrash. Each sleep of its loop first waits out the
+    step in flight of each of the `settled` runs. A test's sleep moves the clock without
+    waiting, so while no new step starts, each pass of the loop moves it a poll at once;
+    without the wait, a slow step would see far more time go by than it took."""
 
-    def __init__(self, *arguments, kind, **wiring):
+    def __init__(self, *arguments, kind, settled=(), **wiring):
         super().__init__(*arguments, **wiring)
-        self.kind = kind
+        self.kind, self.settled, self.pause = kind, settled, self.sleep
+        self.sleep = self.settle_then_pause
+
+    def settle_then_pause(self, seconds):
+        # A settled run's step must not be one the test holds until the loop goes on: that
+        # hold goes on after HOLD_SECONDS, listed, so the test fails rather than hangs.
+        wait([self.steps[run_id] for run_id in self.settled if run_id in self.steps])
+        self.pause(seconds)
 
     def launch(self, run_id, kind=None, choice=None):
         return super().launch(run_id, kind or self.kind, choice)
+
+    def abandon(self):
+        # A dead process tears nothing down: the restart finds every run as it was left.
+        if not isinstance(sys.exception(), SimulatedCrash):
+            super().abandon()
 
 
 class FakeClock:
     def __init__(self):
         self.now = datetime(2026, 11, 24, 12, 0, tzinfo=UTC)
+        # Runs' steps, each on a thread of its own, advance it as the controller's sleep does.
+        self.lock = threading.Lock()
 
     def __call__(self):
         return self.now
 
     def advance(self, seconds):
-        self.now += timedelta(seconds=seconds)
+        with self.lock:
+            self.now += timedelta(seconds=seconds)
 
 
 def cloud_settings(**overrides):
@@ -268,7 +298,14 @@ class FakeTransport:
         # ("unreachable") on every call.
         self.failures = {}
         # Status files the worker reports in turn, as dicts or raw bytes; the last repeats.
+        # A dict gives each run, by its ID, a list of its own.
         self.statuses = [worker_status()]
+        # A run's SSH call, by run ID and step, held until its event is set; one that waits
+        # HOLD_SECONDS instead goes on, listed here, so the test fails rather than hangs.
+        self.holds = {}
+        self.held_out = []
+        # Called with each SSH call's run ID and step before it answers.
+        self.on_call = None
         # What a read of the run's archive streams, and the files it went to.
         self.evidence = EPISODE_ARCHIVE
         self.streamed = []
@@ -291,8 +328,13 @@ class FakeTransport:
     def run(self, argv, *, stdin=None, stdout=None, timeout):
         if argv[0] == "ssh-keygen":
             return self.keygen(argv)
-        step = step_of(argv[-1], stdin)
+        step, run_id = step_of(argv[-1], stdin), run_of(argv)
         self.calls.append((step, list(argv), stdin, timeout))
+        if self.on_call is not None:
+            self.on_call(run_id, step)
+        held = self.holds.pop((run_id, step), None)
+        if held is not None and not held.wait(HOLD_SECONDS):
+            self.held_out.append((run_id, step))
         timed_out = not self.refusals and self.failures.get(step) == "timed_out"
         if self.clock is not None:
             self.clock.advance(timeout if timed_out else self.durations.get(step, 0))
@@ -311,7 +353,8 @@ class FakeTransport:
             return finished(argv, 0)
         if step != "status":
             return finished(argv, 0)
-        status = self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
+        statuses = self.statuses[run_id] if isinstance(self.statuses, dict) else self.statuses
+        status = statuses.pop(0) if len(statuses) > 1 else statuses[0]
         return finished(argv, 0, stdout=status if isinstance(status, bytes)
                         else json.dumps(status).encode())
 
@@ -326,6 +369,21 @@ class FakeTransport:
 
     def steps(self):
         return [call[0] for call in self.calls]
+
+    def runs_steps(self):
+        """Each SSH call's run ID and step, in order; a tunnel names no run."""
+        return [(run_of(call[1]), call[0]) for call in self.calls if call[0] != "tunnel"]
+
+
+def run_of(argv):
+    """The run an SSH call is for, named by the file that pins its host key, if any."""
+    option = next((arg for arg in argv if arg.startswith("UserKnownHostsFile=")), None)
+    return None if option is None else Path(option.split("=", 1)[1].strip('"')).name
+
+
+def launch_lines(out):
+    """A launch's result lines, one a run, without the status report printed after them."""
+    return [json.loads(line) for line in out.split("\n") if line.startswith('{"')]
 
 
 class FakeTunnel:
@@ -492,13 +550,16 @@ class Cloud:
         tags = {self.settings.owner_tag, run_tag(run_id)}
         return [d.id for d in self.provider.inventory.values() if tags <= set(d.tags)]
 
-    def launched(self, run_id="r1", controller=None):
-        """Launch one run and tick until its worker reports its job started and the run is
-        running."""
+    def launched(self, run_id="r1", controller=None, choice=None):
+        """Launch one run, with `choice` if given, and tick until its worker reports its job
+        started and the run is running. A step still going after its tick's wait, as one
+        may be under a short poll, ends before the run is read."""
         controller = controller or self.controller()
-        assert controller.launch(run_id)["outcome"] == "launched"
+        assert controller.launch(run_id, choice=choice)["outcome"] == "launched"
         for _ in range(5):
             controller.tick()
+            wait(list(controller.steps.values()))
+            controller.collect()
             if self.ledger.get(run_id).state != "provisioning":
                 break
         assert self.ledger.get(run_id).state == "running"
@@ -516,6 +577,45 @@ class Cloud:
         assert self.owned_ids(run_id) == []
         self.assert_unrelated_survive()
         return record
+
+
+class OneAtATime:
+    """The fake provider behind a lock, so runs' steps on threads of their own reach it one
+    call at a time, as requests reach the real API. A call held by its method and first
+    argument waits for its event first, outside the lock. Each DELETE must find its attempt
+    recorded, stamped no later than the call: another run's step may move the shared clock
+    between that record and the call, so the exact stamp can't be required."""
+
+    def __init__(self, provider, ledger_root, clock):
+        provider.ledger_root = None
+        self.provider, self.ledger_root, self.clock = provider, Path(ledger_root), clock
+        self.lock = threading.Lock()
+        self.holds = {}
+        self.held_out = []
+
+    def __getattr__(self, name):
+        attribute = getattr(self.provider, name)
+        if not callable(attribute):
+            return attribute
+
+        def call(*arguments, **keywords):
+            held = self.holds.pop((name, *arguments[:1]), None)
+            if held is not None and not held.wait(HOLD_SECONDS):
+                self.held_out.append((name, *arguments[:1]))
+            with self.lock:
+                if name == "delete_droplet":
+                    self.require_recorded(arguments[0])
+                return attribute(*arguments, **keywords)
+
+        return call
+
+    def require_recorded(self, droplet_id):
+        stamps = [parse_time(resource["delete_requested_at"])
+                  for path in (self.ledger_root / "runs").glob("*.json")
+                  for resource in json.loads(path.read_text())["resources"]
+                  if resource["id"] == droplet_id and resource.get("delete_requested_at")]
+        if not any(stamp <= self.clock() for stamp in stamps):
+            raise DeleteNotRecorded(droplet_id)
 
 
 class DigitalOceanStub:

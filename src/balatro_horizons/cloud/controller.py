@@ -1,13 +1,17 @@
 """The run lifecycle: persist, create, supervise, always tear down, then import.
 
-Every operation reads the ledger from disk under the ledger lock, so the ledger is
-the only state and a reconciler can interleave between ticks without racing. A play
-run's import is local work, so it runs once the run is torn down, outside that lock.
+Every operation reads the ledger from disk under a lock before it writes: a run's step
+under that run's lock, any other operation under the ledger lock. The ledger is the only
+state, so a reconciler can interleave with the steps without racing. Each run's step runs
+on a thread of its own, so one run's slow step holds up no other run. A play run's import
+is local work, so it runs once the run is torn down, outside both locks.
 """
 
 import re
 import tarfile
+import threading
 import time
+from concurrent.futures import FIRST_COMPLETED, Future, wait
 from contextlib import ExitStack
 from datetime import timedelta
 
@@ -15,17 +19,19 @@ from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES
 
 from .certificates import CertificateRefused, selected_certificate, store_certificate
 from .channel import SshChannel
-from .creation import CreateResolver, definite_rejection
+from .creation import CreateResolver, definite_rejection, never_acted
+from .digitalocean import REQUEST_SECONDS
 from .gate import launch_refusals
 from .harness import Checkout, HarnessRefused, harness_path
 from .hostkey import (
+    KEYGEN_SECONDS,
     HostKeyError,
     generate_host_key,
     known_hosts_path,
     pin_host_key,
     user_data,
 )
-from .install import CALL_SECONDS, Install, WorkerLink, stop_reason
+from .install import CALL_SECONDS, Install, WorkerLink, boot_deadline, stop_reason
 from .ledger import RUN_ID_PATTERN, LedgerBusy, ModelRun, RunRecord
 from .model_run import (
     DEFAULT_CONFIG,
@@ -62,9 +68,17 @@ def grew(count, seen):
     return count is not None and count > seen
 
 
-def refused(run_id, reason):
-    """Nothing is recorded or created yet, so this refuses like the preflight."""
-    return {"outcome": "refused", "run_id": run_id, "reasons": [reason]}
+def refused(run_id, reasons, record=None):
+    """Nothing is created for the run, so this refuses like the preflight. An ID recorded
+    already shows its record's state."""
+    state = {} if record is None else {"state": record.state}
+    return {"outcome": "refused", "run_id": run_id, "reasons": reasons} | state
+
+
+def created(outcome, record):
+    """A recorded run's result: its outcome and state, and its batch if it has one."""
+    batch = {} if record.batch_id is None else {"batch_id": record.batch_id}
+    return {"outcome": outcome, "run_id": record.run_id, "state": record.state} | batch
 
 
 def seal_spend(ledger, runs, models=None):
@@ -131,30 +145,94 @@ class Controller:
         self.link = WorkerLink(transport, access, ledger.root)
         self.install = Install(ledger, provider, self.link, settings, clock, models)
         self.channel = channel or SshChannel(ledger, self.link)
+        # Each run's step in flight, one a run at most, and the error each failed run's
+        # step was contained with: that run gets no further steps.
+        self.steps = {}
+        self.failures = {}
 
     def launch(self, run_id, kind="play", choice=None):
-        require_run_id(run_id)
-        choice = choice or EpisodeChoice()
-        with self.ledger.lock(LOCK_WAIT_SECONDS):
-            existing = self.ledger.get(run_id)
-            if existing is not None:
-                return {"outcome": "duplicate", "run_id": run_id, "state": existing.state}
-            reason = self.choice_refusal(run_id, kind, choice)
-            if reason:
-                return refused(run_id, reason)
-            reasons = self.admission_refusals()
-            if reasons:
-                return {"outcome": "refused", "run_id": run_id, "reasons": reasons}
-            return self.create(run_id, kind, choice)
+        return self.launch_batch([run_id], kind, choice)[0]
 
-    def choice_refusal(self, run_id, kind, choice):
-        """The episode choice's own checks, then a model run's key and socket path."""
-        reason = choice_refusal(choice, kind)
+    def launch_batch(self, run_ids, kind="play", choice=None, report=None):
+        """Launch the runs in `run_ids`, all with the same kind and choice. The batch is
+        admitted as a whole before anything is recorded, then each run is created in turn.
+        One result a run, in order, each given to `report` as soon as it is known. Any
+        error that escapes tears every supervised run down, as on the shared loop, so no
+        run created here is left unsupervised, and is then raised."""
+        for run_id in run_ids:
+            require_run_id(run_id)
+        choice = choice or EpisodeChoice()
+        results = []
+        try:
+            with self.ledger.lock(LOCK_WAIT_SECONDS):
+                for result in self.batch_results(run_ids, kind, choice):
+                    results.append(result)
+                    if report is not None:
+                        report(result)
+        except BaseException:
+            # Once the ledger lock is let go, so the teardowns hold up no other writer.
+            self.abandon()
+            raise
+        return results
+
+    def batch_results(self, run_ids, kind, choice):
+        """Each run's result, in order. A batch whose runs are all recorded already reports
+        each as a duplicate. The harness is packed once, so every run carries the same
+        commit and certificate. The creates stop at the first run not launched, and every
+        run after it is refused, with that run's codes or its failed create's. So a batch's
+        first run is recorded before any other, and as its ID is then taken, no later launch
+        packs over the archive the batch shares. Nothing is retried."""
+        existing = [self.ledger.get(run_id) for run_id in run_ids]
+        if all(existing) and len(set(run_ids)) == len(run_ids):
+            for record in existing:
+                yield {"outcome": "duplicate", "run_id": record.run_id, "state": record.state}
+            return
+        reasons, shared = self.batch_refusals(run_ids, kind, choice, existing), None
+        if not reasons:
+            reason, shared = self.pack(run_ids[0], kind, choice)
+            reasons = [reason] if reason else []
+        batch_id = run_ids[0] if len(run_ids) > 1 else None
+        launched = []
+        for run_id, record in zip(run_ids, existing, strict=True):
+            result = (refused(run_id, reasons, record) if reasons
+                      else self.create(run_id, kind, choice, shared, batch_id, launched))
+            if result["outcome"] == "launched":
+                launched.append(run_id)
+            elif not reasons:
+                reasons = result.get("reasons") or [result["outcome"].upper()]
+            yield result
+
+    def batch_refusals(self, run_ids, kind, choice, existing):
+        """Why the batch can't launch as a whole: a repeated or recorded run ID, a certify
+        batch of more than one, the choice, a run still under supervision, or the admission
+        checks for all its runs."""
+        if len(set(run_ids)) < len(run_ids):
+            return ["RUN_ID_REPEATED"]
+        if any(existing):
+            return ["RUN_ID_EXISTS"]
+        if kind == "certify" and len(run_ids) > 1:
+            return ["CERTIFY_TAKES_ONE_RUN"]
+        reason = self.choice_refusal(run_ids, kind, choice)
+        if reason:
+            return [reason]
+        # A run still supervised, such as a running run the launch's recovery kept, gets no
+        # step until the creates end, and their checks count only the batch's own runs, so
+        # the batch is refused before anything is read or created.
+        if any(record.state in SUPERVISED_STATES for record in self.ledger.runs()):
+            return ["RECOVERED_RUN_LIVE"]
+        return self.admission_refusals(len(run_ids))
+
+    def choice_refusal(self, run_ids, kind, choice):
+        """The episode choice's own checks for a batch of these runs, then each model run's
+        key and socket path."""
+        reason = choice_refusal(choice, kind, len(run_ids))
         if reason or not choice.model:
             return reason
-        return "MODEL_KEY_MISSING" if self.models is None else self.models.check(run_id)
+        if self.models is None:
+            return "MODEL_KEY_MISSING"
+        return next(filter(None, map(self.models.check, run_ids)), None)
 
-    def admission_refusals(self):
+    def admission_refusals(self, size=1):
         # Admit nothing until what we already own is accounted for.
         reconcile_inventory(self.ledger, self.provider, self.settings, self.teardown,
                             self.clock)
@@ -164,20 +242,20 @@ class Controller:
         # The preflight only reads, and runs before the run is recorded, so its refusal
         # leaves no record. It runs only once the gate admits the launch.
         # The checkout must be clean, so the harness's commit names what runs.
-        return (launch_refusals(self.ledger.read(), self.settings, now)
+        return (launch_refusals(self.ledger.read(), self.settings, now, size)
                 or preflight_refusals(self.provider, self.settings, self.access)
                 + self.checkout.refusals())
 
-    def create(self, run_id, kind="play", choice=None):
-        """Pack the harness; for a play run, load the episode's config from it, check a
-        model run's model, and read the selected certificate for the config's deck and
-        stake. Then pin a fresh host key, persist the run, and create its Droplet."""
-        choice = choice or EpisodeChoice()
+    def pack(self, run_id, kind, choice):
+        """Pack the harness once for the batch, named after its first run; for a play batch,
+        load the episode's config from it, check a model run's model, and read the selected
+        certificate for the config's deck and stake. The code that refuses the batch, or
+        what every run shares: the harness, the certificate and the model."""
         packed = harness_path(self.ledger.root, run_id)
         try:
             harness = self.checkout.pack(packed)
         except (HarnessRefused, OSError, tarfile.TarError):
-            return refused(run_id, "HARNESS_UNAVAILABLE")
+            return "HARNESS_UNAVAILABLE", None
         certificate = model = None
         if kind == "play":
             try:
@@ -187,13 +265,29 @@ class Controller:
                     self.ledger.root, self.access.bundle.sha256, harness,
                     (config.environment.deck, config.environment.stake))
             except (ChoiceRefused, CertificateRefused) as refusal:
+                # No run is recorded yet; once one is, its install pushes this archive.
                 packed.unlink(missing_ok=True)
-                return refused(run_id, str(refusal))
+                return str(refusal), None
+        return None, (harness, certificate, model)
+
+    def create(self, run_id, kind, choice, shared, batch_id=None, earlier=()):
+        """Pin a fresh host key, persist the run, and create its Droplet. `earlier` names the
+        runs this batch created before it, which get no step until the creates end. Only the
+        key and the create are bounded: before the key, both their time limits and a poll
+        must fit before those runs' next deadline. The local work between them, the pin, a
+        model run's token and the run's record, is not, so a write that stalls can carry
+        those runs past a deadline before their first step, which then ends them as it ends
+        any run past one. Right before the send, the create's limit and a poll must still
+        fit, so this create is never sent late. A create known to have made nothing ends its
+        run at once."""
+        harness, certificate, model = shared
+        if earlier and self.too_near(earlier, KEYGEN_SECONDS + REQUEST_SECONDS):
+            return refused(run_id, ["DEADLINE_TOO_NEAR"])
         try:
             host_key = generate_host_key(self.transport)
             pin_host_key(known_hosts_path(self.ledger.root, run_id), host_key)
         except (HostKeyError, OSError):
-            return refused(run_id, "HOST_KEY_UNAVAILABLE")
+            return refused(run_id, ["HOST_KEY_UNAVAILABLE"])
         model_run = None
         if model is not None:
             self.models.prepare(run_id, *model)
@@ -201,34 +295,83 @@ class Controller:
                                  max_episode_cost_usd=choice.max_episode_cost_usd,
                                  max_batch_cost_usd=choice.max_batch_cost_usd)
         config_path = None if choice.config == DEFAULT_CONFIG else choice.config
-        record = self.persist_new(run_id, kind, harness, certificate, config_path, model_run)
+        record = self.persist_new(run_id, kind, harness, certificate, config_path, model_run,
+                                  batch_id)
+        if earlier and self.too_near(earlier, REQUEST_SECONDS):
+            return self.close_unsent(record, "DEADLINE_TOO_NEAR")
         try:
-            droplet = self.provider.create_droplet(self.spec(run_id, host_key))
+            droplet = self.send_create(self.spec(run_id, host_key), earlier)
         except Exception as error:
-            return self.create_failed(record, error)
+            if never_acted(error):
+                return self.close_unsent(record, "NO_TIME_LEFT")
+            return self.create_failed(record, error, deferred=bool(earlier))
         record.remember(droplet.id)
         self.ledger.save(record)
-        return {"outcome": "launched", "run_id": run_id, "state": record.state}
+        return created("launched", record)
 
-    def create_failed(self, record, error):
-        if definite_rejection(error):
+    def send_create(self, spec, earlier):
+        """Send the create. When runs were created before it, its whole call, retries and
+        waits included, must fit in one request's time from its start, so those runs wait
+        no longer for their first step; one cut off raises NoTimeLeft, its outcome unknown
+        unless no attempt may have acted."""
+        if not earlier:
+            return self.provider.create_droplet(spec)
+        ends = self.clock() + timedelta(seconds=REQUEST_SECONDS)
+        return self.provider.create_droplet(
+            spec, time_left=lambda: (ends - self.clock()).total_seconds())
+
+    def too_near(self, run_ids, seconds):
+        """Whether `seconds` more and a poll could carry one of these runs past its boot or
+        run deadline before its first step."""
+        ends = min(min(boot_deadline(record, self.settings), record.deadline)
+                   for record in map(self.ledger.get, run_ids))
+        margin = timedelta(seconds=seconds + self.settings.poll_seconds)
+        return self.clock() + margin >= ends
+
+    def close_unsent(self, record, code):
+        """End a run whose create made nothing: it was never sent, or the API answered each
+        attempt 429. There is nothing to look for or delete, so the run settles at once at
+        no cost, with its model run's key and token let go, and is refused with `code`."""
+        self.close_link(record)
+        now = self.clock()
+        record.teardown_reason = "create_not_sent"
+        record.teardown_started_at = record.verified_at = now
+        record.settled_usd = 0.0
+        record.move("torn_down", now, record.teardown_reason)
+        self.ledger.save(record)
+        return created("refused", record) | {"reasons": [code]}
+
+    def create_failed(self, record, error, deferred=False):
+        """Tear down a create the API rejected, or hold one that may have succeeded. When
+        `deferred`, only the first step is taken here, durably, and the run's own step takes
+        the rest, as for any teardown it resumes."""
+        rejected = definite_rejection(error)
+        if rejected:
             record.create_rejected = True
+        if deferred:
+            # Runs created before it get no step until the creates end, so its step resolves it.
+            if rejected:
+                self.teardown.begin(record, "create_failed")
+            else:
+                self.resolver.hold(record, "create_failed", resolve=False)
+        elif rejected:
             record = self.resolver.tear_down(record, "create_failed")
         else:
             # The create may have succeeded; only positive evidence may release it.
             record = self.resolver.hold(record, "create_failed")
         outcome = "create_unresolved" if record.state == "create_unresolved" else "create_failed"
-        return {"outcome": outcome, "run_id": record.run_id, "state": record.state}
+        return created(outcome, record)
 
     def persist_new(self, run_id, kind="play", harness=None, certificate=None, config=None,
-                    model_run=None):
-        """Write the run, its kind and absolute deadline, its harness, a play run's
+                    model_run=None, batch_id=None):
+        """Write the run, its kind, batch and absolute deadline, its harness, a play run's
         certificate and config, and a model run's agent, model and caps, before the
         create."""
         now = self.clock()
         record = RunRecord(
-            run_id=run_id, kind=kind, harness=harness, certificate_used=certificate,
-            config=config, model_run=model_run, state="provisioning", created_at=now,
+            run_id=run_id, kind=kind, batch_id=batch_id, harness=harness,
+            certificate_used=certificate, config=config, model_run=model_run,
+            state="provisioning", created_at=now,
             deadline=now + timedelta(hours=self.settings.max_run_hours),
             reserved_usd=self.settings.worst_case_usd, create_attempted_at=now,
         )
@@ -244,20 +387,96 @@ class Controller:
         )
 
     def tick(self):
-        """Evaluate every live run once; True while any run still needs supervision. A
-        model run that left supervision another way, such as a cancel from another
-        process, has its link stopped here, and any other model run that left supervision
-        has its spend sealed."""
-        with self.ledger.lock(LOCK_WAIT_SECONDS):
-            for record in self.ledger.runs():
-                if record.live:
+        """Start a step for each live run with none in flight, and for each run whose link
+        this process still holds, then wait up to one poll for the steps just started. A
+        step still going then runs on beside the loop, and the run gets no other step
+        until it ends. Seal the spend of each model run that left supervision. True while
+        any run still needs supervision or has a step in flight."""
+        started = []
+        for record in self.ledger.runs():
+            if (record.run_id not in self.steps and record.run_id not in self.failures
+                    and (record.live or (self.models is not None
+                                         and self.models.holds(record.run_id)))):
+                # Tracked before the next start is tried, so if that one fails, the
+                # shared stop still waits on this step.
+                self.steps[record.run_id] = self.start(self.step, record.run_id)
+                started.append(self.steps[record.run_id])
+        wait(started, timeout=self.settings.poll_seconds)
+        self.collect()
+        runs = self.seal_idle()
+        return bool(self.steps) or any(record.state in SUPERVISED_STATES for record in runs)
+
+    def start(self, work, run_id):
+        """`work` for the run, its step or its teardown, on a thread of its own; its outcome
+        lands in the future returned. A thread that can't be started raises here, and
+        nothing tracks its future."""
+        future = Future()
+
+        def run():
+            try:
+                future.set_result(work(run_id))
+            except BaseException as error:
+                future.set_exception(error)
+
+        # Not a daemon, so a teardown under way finishes before the process exits.
+        threading.Thread(target=run, name=f"{work.__name__}-{run_id}").start()
+        return future
+
+    def step(self, run_id):
+        """Evaluate the run under its run lock alone, then stop the link of a run that left
+        supervision, such as by a cancel from another process. An error tears this run
+        down alone, stops its link, and is returned. Anything else escapes to the shared
+        loop."""
+        with ExitStack() as held:
+            if not self.ledger.claim(held, run_id):
+                # Another writer, such as a cancel, has the run; the next tick tries again.
+                return None
+            record = self.ledger.get(run_id)
+            if record.live:
+                try:
                     self.evaluate(record)
-            runs = self.ledger.runs()
-            for record in runs:
-                if record.state not in SUPERVISED_STATES:
-                    self.close_link(record, held_only=True)
-            seal_spend(self.ledger, runs, self.models)
-            return any(record.state in SUPERVISED_STATES for record in runs)
+                except Exception as error:
+                    record = self.ledger.get(run_id)
+                    if record.state in SUPERVISED_STATES:
+                        # If this teardown fails too, its error escapes to the shared loop,
+                        # whose teardown of every supervised run is the last resort.
+                        self.resolver.tear_down(record, "controller_error")
+                    # The run gets no further steps, so its link stops now, whatever the
+                    # teardown left; an error stopping it escapes to the shared loop.
+                    self.close_link(self.ledger.get(run_id), held_only=True)
+                    return error
+                record = self.ledger.get(run_id)
+            if record.state not in SUPERVISED_STATES:
+                self.close_link(record, held_only=True)
+        return None
+
+    def collect(self):
+        """Take in each step that ended: a returned error is its run's failure, and one
+        that escaped the step is raised here, on the shared loop."""
+        for run_id, future in list(self.steps.items()):
+            if future.done():
+                del self.steps[run_id]
+                error = future.result()
+                if error is not None:
+                    self.failures[run_id] = error
+
+    def seal_idle(self):
+        """Seal the spend of each model run that left supervision and has no step in flight,
+        and return the runs as read. The ledger lock is taken only when there is such a run,
+        and never waited for: a cancel or a reconcile holding it across a teardown must not
+        stall the loop, and the next tick tries again."""
+        runs = self.ledger.runs()
+        idle = [record.run_id for record in runs if record.model_run is not None
+                and record.state not in SUPERVISED_STATES and record.run_id not in self.steps]
+        if idle:
+            with ExitStack() as held:
+                try:
+                    held.enter_context(self.ledger.lock())
+                except LedgerBusy:
+                    return runs
+                seal_spend(self.ledger, [self.ledger.get(run_id) for run_id in idle],
+                           self.models)
+        return runs
 
     def evaluate(self, record):
         if record.state in ("create_unresolved", "tearing_down", "cleanup_unverified"):
@@ -294,6 +513,12 @@ class Controller:
             # The teardown follows the copy and a certify run's store. A copied play run's
             # import follows the teardown, and its result then replaces this reason.
             self.copy_home(record, report.status)
+            # A copy that succeeds only once the deadline has passed keeps what it brought
+            # home, and the deadline names the run. One the deadline cut off is named in
+            # the copy's outcome, and the run by what is missing.
+            reason = stop_reason(record, self.settings, self.clock())
+            if reason and record.results_copy == "copied":
+                return reason
             return IMPORT_PENDING if record.import_pending else finished_reason(record)
         if grew(report.actions, record.actions_seen) or grew(report.beats, record.beats_seen):
             record.actions_seen = max(report.actions or 0, record.actions_seen)
@@ -371,12 +596,17 @@ class Controller:
                                                    self.ledger.root)
 
     def cancel(self, run_id, *, now=False):
-        """Record the request; with now=True also tear down in this call."""
+        """Record the request; with now=True also tear down in this call. A step in flight
+        would save over the request, so cancel first waits for the run lock, then takes the
+        ledger lock: waiting on a step while holding the ledger lock would hold up every
+        other writer for as long as the step waits on the network."""
         require_run_id(run_id)
-        with self.ledger.lock(LOCK_WAIT_SECONDS):
+        if self.ledger.get(run_id) is None:
+            # Before the run lock, so a run that doesn't exist gets no lock file.
+            raise ValueError("UNKNOWN_RUN")
+        with (self.ledger.run_lock(run_id, LOCK_WAIT_SECONDS),
+              self.ledger.lock(LOCK_WAIT_SECONDS)):
             record = self.ledger.get(run_id)
-            if record is None:
-                raise ValueError("UNKNOWN_RUN")
             if record.live and not record.cancel_requested:
                 record.cancel_requested = True
                 self.ledger.save(record)
@@ -408,9 +638,11 @@ class Controller:
         return self.resolver.tear_down(record, "restart_while_provisioning")
 
     def supervise(self):
-        """Tick until no run needs supervision, then import what is pending; any error in a
-        tick tears live runs down first. Before the imports, or on the way out after an
-        error, every model run's link this process still holds stops."""
+        """Tick until no run needs supervision and no step is in flight, then import what
+        is pending, then raise the first error a run's step was contained with. Any other
+        error tears every supervised run down first. Before the imports, or on the way out
+        after an error, every model run's link this process still holds stops."""
+        self.failures = {}
         try:
             while self.tick():
                 self.sleep(self.settings.poll_seconds)
@@ -421,12 +653,60 @@ class Controller:
             if self.models is not None:
                 self.models.close_all()
         self.import_stores()
+        if self.failures:
+            raise next(iter(self.failures.values()))
 
     def abandon(self):
-        with self.ledger.lock(LOCK_WAIT_SECONDS):
+        """Fence every model run's link at once and for good, then start each supervised
+        run's teardown on a thread of its own, so none waits on another: a run with no step
+        in flight at once, and one whose step is in flight once that step returns, since a
+        step can't be cut off part way. A run whose thread can't be started, as when the
+        process is out of threads, is torn down on this thread instead, once every other
+        start in that pass was tried. Each teardown runs under its run lock, within its
+        own time bound, and is tried once. The first error, in the order the teardowns
+        began, is raised once every teardown and step has ended, and a run whose teardown
+        failed is left as it stands, for the reconciler."""
+        if self.models is not None:
+            self.models.fence()
+        teardowns = {}
+        while True:
+            # Taken before the runs are read, so a step that ends meanwhile is waited on,
+            # which returns at once, and its run is read again.
+            flying = [run_id for run_id, future in self.steps.items() if not future.done()]
+            unstarted = []
             for record in self.ledger.runs():
+                if (record.state in SUPERVISED_STATES and record.run_id not in flying
+                        and record.run_id not in teardowns):
+                    try:
+                        teardowns[record.run_id] = self.start(self.abandon_run, record.run_id)
+                    except Exception:
+                        unstarted.append(record.run_id)
+            for run_id in unstarted:
+                # Kept with the threads' teardowns, in the order the teardowns began.
+                teardowns[run_id] = Future()
+                teardowns[run_id].set_result(self.abandon_run(run_id))
+            pending = [self.steps[run_id] for run_id in flying] + [
+                future for future in teardowns.values() if not future.done()]
+            if not pending:
+                break
+            wait(pending, return_when=FIRST_COMPLETED)
+        self.steps = {}
+        errors = [error for error in (future.result() for future in teardowns.values())
+                  if error is not None]
+        if errors:
+            raise errors[0]
+
+    def abandon_run(self, run_id):
+        """Tear the run down as `controller_error` under its run lock, if it is still
+        supervised; an error is returned, not raised."""
+        try:
+            with self.ledger.run_lock(run_id, LOCK_WAIT_SECONDS):
+                record = self.ledger.get(run_id)
                 if record.state in SUPERVISED_STATES:
                     self.resolver.tear_down(record, "controller_error")
+        except Exception as error:
+            return error
+        return None
 
     def import_stores(self):
         """Import each pending store outside the ledger lock, so local work never holds up a
