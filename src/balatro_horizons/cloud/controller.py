@@ -254,7 +254,9 @@ class Controller:
         packed = harness_path(self.ledger.root, run_id)
         try:
             harness = self.checkout.pack(packed)
-        except (HarnessRefused, OSError, tarfile.TarError):
+        except HarnessRefused as refusal:
+            return str(refusal), None
+        except (OSError, tarfile.TarError):
             return "HARNESS_UNAVAILABLE", None
         certificate = model = None
         if kind == "play":
