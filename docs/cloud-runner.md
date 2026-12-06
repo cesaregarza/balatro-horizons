@@ -665,16 +665,19 @@ each proxy's admission closes for good, so no request it takes from then on is s
 upstream, and each tunnel stops. No link opens again in that process, so a run still
 installing ends `model_link_unavailable` at its start. Each proxy still waits out an
 attempt in flight, at most 10 seconds, and writes its final snapshot at its run's
-teardown, as on every teardown path. Then each run with no step in flight is torn
-down as `controller_error` at once, without waiting on any step, and each run with a
-step in flight when that step returns, as `controller_error` if it is still
-supervised then: a step can't be cut off part way, and each has a time bound of its
-own. Each run's teardown is tried once, and the launch raises once all were tried.
-So only a run with a step in flight waits, and only on its own step: for a run still
-installing, up to the time left before its boot deadline, since the bundle and
-harness pushes may take all of it; for an archive copy, 15 minutes; for a teardown,
-its cleanup window. A teardown that can't be verified stays unverified, its exposure
-kept, and holds launches, as on every teardown path.
+teardown, as on every teardown path. Then each run is torn down as
+`controller_error`, each teardown on a thread of its own under its run lock, so none
+waits on another to start or end: a run with no step in flight at once, without
+waiting on any step, and a run with a step in flight when that step returns, if it is
+still supervised then, since a step can't be cut off part way and each has a time
+bound of its own. Each run's teardown is tried once, within its own cleanup window,
+and the launch raises once every teardown and step has ended. So only a run with a
+step in flight waits, and only on its own step: for a run still installing, up to
+the time left before its boot deadline, since the bundle and harness pushes may take
+all of it; for an archive copy, 15 minutes; for a teardown, its cleanup window. A
+slow teardown, such as one still retrying its verification reads, holds up only its
+own run. A teardown that can't be verified stays unverified, its exposure kept, and
+holds launches, as on every teardown path.
 
 **Spend.** Each run's proxy holds its run to the episode cap, and the batch cap only
 has to cover those caps together. Each run's spend file is its own, so the books of

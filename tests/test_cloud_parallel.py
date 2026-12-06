@@ -378,6 +378,71 @@ def test_a_shared_stop_fences_every_link_and_ends_each_idle_run_before_a_held_st
         cloud.assert_torn_down("r1", "controller_error")
 
 
+def test_a_shared_stop_starts_each_runs_teardown_without_waiting_on_a_held_one(tmp_path):
+    cloud = parallel(tmp_path, "play", workers=3)
+    runs = ("r1", "r2", "r3")
+    # Each worker's heartbeat count grows with every read.
+    cloud.transport.statuses = {run_id: [worker_status(beats=beats) for beats in range(1, 100)]
+                                for run_id in runs}
+    deleting, stepping, holding, seen = (threading.Event(), threading.Event(),
+                                         threading.Event(), [])
+    # The loop's sleeps wait out the steps of these runs, so their states are current
+    # there. r3's held step is never among them.
+    stage, settled = [0], list(runs)
+
+    def noting(run_id, step):
+        # Called before the call takes its hold, so r3's held call has begun.
+        if (run_id, step) in cloud.transport.holds:
+            holding.set()
+
+    def failing(seconds):
+        # Once all three run, r3's next status read and r1's DELETE are held. The shared
+        # loop then fails, once, with r1 and r2 idle and r3's held read begun.
+        cloud.clock.advance(seconds)
+        if stage[0] == 0 and all(cloud.ledger.get(run_id).state == "running"
+                                 for run_id in runs):
+            stage[0] = 1
+            settled.remove("r3")
+            cloud.transport.holds[("r3", "status")] = stepping
+            (droplet,) = cloud.ledger.get("r1").resource_ids()
+            cloud.provider.holds[("delete_droplet", droplet)] = deleting
+        elif stage[0] == 1 and holding.wait(HOLD_SECONDS):
+            stage[0] = 2
+            raise RuntimeError("LOOP_FAILED")
+
+    save = cloud.ledger.save
+
+    def saving(record):
+        # r2's verified teardown lets r3's held read go. Once r3's teardown is verified too,
+        # r2's state, the runs whose DELETE was sent and the holds that timed out are
+        # noted, and only then is r1's DELETE let go.
+        save(record)
+        if record.state != "torn_down":
+            return
+        if record.run_id == "r2":
+            stepping.set()
+        elif record.run_id == "r3" and not seen:
+            deleted = set(cloud.provider.deleted())
+            seen.append((cloud.ledger.get("r2").state,
+                         [run_id for run_id in runs
+                          if deleted & set(cloud.ledger.get(run_id).resource_ids())],
+                         list(cloud.provider.held_out), list(cloud.transport.held_out)))
+            deleting.set()
+
+    controller = cloud.controller(channel=None, settled=settled, sleep=failing)
+    assert [result["outcome"] for result in controller.launch_batch(list(runs))] == [
+        "launched"] * 3
+    cloud.transport.on_call, cloud.ledger.save = noting, saving
+    with pytest.raises(RuntimeError, match="LOOP_FAILED"):
+        controller.supervise()
+    # While r1's teardown waited at its held DELETE, r2's was sent and verified beside it,
+    # r3's step ended, and r3's teardown began and was verified too.
+    assert seen == [("torn_down", ["r2", "r3"], [], [])]
+    for run_id in runs:
+        cloud.assert_torn_down(run_id, "controller_error")
+    assert (cloud.provider.held_out, cloud.transport.held_out) == ([], [])
+
+
 def test_a_single_launch_records_no_batch_and_reads_as_a_batch_of_its_own(cloud):
     assert cloud.controller().launch("r1")["outcome"] == "launched"
     assert "batch_id" not in json.loads((cloud.root / "runs" / "r1.json").read_text())

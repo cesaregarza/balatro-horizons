@@ -388,27 +388,30 @@ class Controller:
         step still going then runs on beside the loop, and the run gets no other step
         until it ends. Seal the spend of each model run that left supervision. True while
         any run still needs supervision or has a step in flight."""
-        started = [self.start(record.run_id) for record in self.ledger.runs()
+        started = {record.run_id: self.start(self.step, record.run_id)
+                   for record in self.ledger.runs()
                    if record.run_id not in self.steps and record.run_id not in self.failures
                    and (record.live or (self.models is not None
-                                        and self.models.holds(record.run_id)))]
-        wait(started, timeout=self.settings.poll_seconds)
+                                        and self.models.holds(record.run_id)))}
+        self.steps |= started
+        wait(started.values(), timeout=self.settings.poll_seconds)
         self.collect()
         runs = self.seal_idle()
         return bool(self.steps) or any(record.state in SUPERVISED_STATES for record in runs)
 
-    def start(self, run_id):
-        """The run's step, on a thread of its own; its outcome lands in the future."""
-        future = self.steps[run_id] = Future()
+    def start(self, work, run_id):
+        """`work` for the run, its step or its teardown, on a thread of its own; its outcome
+        lands in the future returned."""
+        future = Future()
 
         def run():
             try:
-                future.set_result(self.step(run_id))
+                future.set_result(work(run_id))
             except BaseException as error:
                 future.set_exception(error)
 
         # Not a daemon, so a teardown under way finishes before the process exits.
-        threading.Thread(target=run, name=f"step-{run_id}").start()
+        threading.Thread(target=run, name=f"{work.__name__}-{run_id}").start()
         return future
 
     def step(self, run_id):
@@ -646,41 +649,46 @@ class Controller:
             raise next(iter(self.failures.values()))
 
     def abandon(self):
-        """Fence every model run's link at once and for good, then tear down every supervised
-        run without waiting on the slowest step: a run with no step in flight at once, and
-        one whose step is in flight once that step returns, since a step can't be cut off
-        part way and each has a time bound of its own. Each run's teardown is tried once,
-        the first error is raised once all were, and a run whose teardown failed is left as
-        it stands, for the reconciler."""
+        """Fence every model run's link at once and for good, then start each supervised
+        run's teardown on a thread of its own, so none waits on another: a run with no step
+        in flight at once, and one whose step is in flight once that step returns, since a
+        step can't be cut off part way. Each teardown runs under its run lock, within its
+        own time bound, and is tried once. The first error, in the order the teardowns
+        began, is raised once every teardown and step has ended, and a run whose teardown
+        failed is left as it stands, for the reconciler."""
         if self.models is not None:
             self.models.fence()
-        tried, errors = set(), []
+        teardowns = {}
         while True:
             # Taken before the runs are read, so a step that ends meanwhile is waited on,
             # which returns at once, and its run is read again.
             flying = [run_id for run_id, future in self.steps.items() if not future.done()]
             for record in self.ledger.runs():
                 if (record.state in SUPERVISED_STATES and record.run_id not in flying
-                        and record.run_id not in tried):
-                    tried.add(record.run_id)
-                    self.abandon_run(record.run_id, errors)
-            if not flying:
+                        and record.run_id not in teardowns):
+                    teardowns[record.run_id] = self.start(self.abandon_run, record.run_id)
+            pending = [self.steps[run_id] for run_id in flying] + [
+                future for future in teardowns.values() if not future.done()]
+            if not pending:
                 break
-            wait([self.steps[run_id] for run_id in flying], return_when=FIRST_COMPLETED)
+            wait(pending, return_when=FIRST_COMPLETED)
         self.steps = {}
+        errors = [error for error in (future.result() for future in teardowns.values())
+                  if error is not None]
         if errors:
             raise errors[0]
 
-    def abandon_run(self, run_id, errors):
+    def abandon_run(self, run_id):
         """Tear the run down as `controller_error` under its run lock, if it is still
-        supervised; an error is kept in `errors`."""
+        supervised; an error is returned, not raised."""
         try:
             with self.ledger.run_lock(run_id, LOCK_WAIT_SECONDS):
                 record = self.ledger.get(run_id)
                 if record.state in SUPERVISED_STATES:
                     self.resolver.tear_down(record, "controller_error")
         except Exception as error:
-            errors.append(error)
+            return error
+        return None
 
     def import_stores(self):
         """Import each pending store outside the ledger lock, so local work never holds up a
