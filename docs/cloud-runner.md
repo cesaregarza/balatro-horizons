@@ -654,11 +654,13 @@ runs together; see [Status in the dashboard](#status-in-the-dashboard).
 **Supervision.** Each run is supervised on its own. Each tick starts a step for each
 live run that has none in flight, on a thread of its own, and a step holds only its
 run's lock; see [Ledger](#ledger). So a slow call in one run, such as a long push or
-archive copy, holds up no other run's status reads, heartbeat or deadline. A tick
-waits up to `poll_seconds` for the steps it started; a step still going then runs on
-beside the loop, and no later tick waits for it. So a step that turns long can hold
-other runs' next steps back by one poll, once. A play run's import waits until no run
-is live, so a batch's stores are imported once its last run is torn down.
+archive copy, holds up no other run's status reads, heartbeat or deadline. Each step
+is tracked from the moment its thread starts, so if a later step's thread can't be
+started, the shared stop below still waits on it. A tick waits up to `poll_seconds`
+for the steps it started; a step still going then runs on beside the loop, and no
+later tick waits for it. So a step that turns long can hold other runs' next steps
+back by one poll, once. A play run's import waits until no run is live, so a batch's
+stores are imported once its last run is torn down.
 
 An error in one run's step tears that run down alone, as `controller_error`, and
 stops its model link at once, whatever the teardown left. That run gets no further
@@ -666,24 +668,28 @@ steps, and the launch raises the first such error once the other runs have ended
 the imports have run.
 
 An error or interrupt on the shared loop tears every supervised run down. First,
-before waiting on any step, the launch's process fences every model link at once:
-each proxy's admission closes for good, so no request it takes from then on is sent
+before waiting on any step, the launch's process fences every model link at once: each
+proxy's admission closes for good, so no request it takes from then on is sent
 upstream, and each tunnel stops. No link opens again in that process, so a run still
 installing ends `model_link_unavailable` at its start. Each proxy still waits out an
 attempt in flight, at most 10 seconds, and writes its final snapshot at its run's
-teardown, as on every teardown path. Then each run is torn down as
-`controller_error`, each teardown on a thread of its own under its run lock, so none
-waits on another to start or end: a run with no step in flight at once, without
-waiting on any step, and a run with a step in flight when that step returns, if it is
-still supervised then, since a step can't be cut off part way and each has a time
-bound of its own. Each run's teardown is tried once, within its own cleanup window,
-and the launch raises once every teardown and step has ended. So only a run with a
-step in flight waits, and only on its own step: for a run still installing, up to
-the time left before its boot deadline, since the bundle and harness pushes may take
-all of it; for an archive copy, 15 minutes; for a teardown, its cleanup window. A
-slow teardown, such as one still retrying its verification reads, holds up only its
-own run. A teardown that can't be verified stays unverified, its exposure kept, and
-holds launches, as on every teardown path.
+teardown, as on every teardown path. Then each run is torn down as `controller_error`,
+each teardown on a thread of its own under its run lock, so none waits on another to
+start or end: a run with no step in flight at once, without waiting on any step, and a
+run with a step in flight when that step returns, if it is still supervised then,
+since a step can't be cut off part way and each has a time bound of its own. A run
+whose teardown thread can't be started, as when the process is out of threads, is torn
+down on the loop's own thread instead, once the loop has tried to start each other
+teardown that can begin then. Each run's teardown is tried once, within its own
+cleanup window, and the launch raises once every teardown and step has ended. So,
+while threads can be started, only a run with a step in flight waits, and only on its
+own step: for a run still installing, up to the time left before its boot deadline,
+since the bundle and harness pushes may take all of it; for an archive copy, 15
+minutes; for a teardown, its cleanup window. A slow teardown, such as one still
+retrying its verification reads, holds up only its own run, unless it runs on the
+loop's thread, where teardowns run one after another and hold up the loop meanwhile. A
+teardown that can't be verified stays unverified, its exposure kept, and holds
+launches, as on every teardown path.
 
 **Spend.** Each run's proxy holds its run to the episode cap, and the batch cap only
 has to cover those caps together. Each run's spend file is its own, so the books of

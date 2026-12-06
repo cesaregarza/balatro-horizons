@@ -7,6 +7,7 @@ import fcntl
 import json
 import threading
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from cloud_support import (
@@ -22,6 +23,7 @@ from model_support import FAKE_KEY, LUNA
 
 from balatro_horizons.cli import cloud as cloud_cli
 from balatro_horizons.cli.parser import build_parser
+from balatro_horizons.cloud import controller as cloud_controller
 from balatro_horizons.cloud.access import AccessSettings
 from balatro_horizons.cloud.controller import Controller
 from balatro_horizons.cloud.digitalocean import REQUEST_SECONDS
@@ -442,6 +444,120 @@ def test_a_shared_stop_starts_each_runs_teardown_without_waiting_on_a_held_one(t
     for run_id in runs:
         cloud.assert_torn_down(run_id, "controller_error")
     assert (cloud.provider.held_out, cloud.transport.held_out) == ([], [])
+
+
+def refusing_threads(monkeypatch):
+    """The controller's threads, which start as usual until a count goes in the first list
+    returned. Then that many more start and every later start is refused, as when the
+    process can start no more threads. Each start tried from then on is noted in the
+    second list, by thread name, with whether it started."""
+    left, tried = [], []
+
+    class Thread(threading.Thread):
+        def start(self):
+            if left:
+                tried.append((self.name, left[0] > 0))
+                if not left[0]:
+                    raise RuntimeError("can't start new thread")
+                left[0] -= 1
+            super().start()
+
+    monkeypatch.setattr(cloud_controller, "threading", SimpleNamespace(Thread=Thread))
+    return left, tried
+
+
+def test_a_shared_stop_tears_down_on_the_loop_each_run_whose_thread_cant_start(
+        tmp_path, monkeypatch):
+    cloud = parallel(tmp_path, "play", workers=3)
+    runs = ("r1", "r2", "r3")
+    # Each worker's heartbeat count grows with every read.
+    cloud.transport.statuses = {run_id: [worker_status(beats=beats) for beats in range(1, 100)]
+                                for run_id in runs}
+    left, tried = refusing_threads(monkeypatch)
+    seen = []
+
+    def failing(seconds):
+        # Once all three run, with no step in flight, one more thread may start, and the
+        # shared loop fails.
+        cloud.clock.advance(seconds)
+        if all(cloud.ledger.get(run_id).state == "running" for run_id in runs):
+            left.append(1)
+            raise RuntimeError("LOOP_FAILED")
+
+    controller = cloud.controller(channel=None, settled=list(runs), sleep=failing)
+    assert [result["outcome"] for result in controller.launch_batch(list(runs))] == [
+        "launched"] * 3
+    sweep = controller.teardown.sweep
+
+    def sweeping(record, give_up):
+        # r2's teardown, the first on the loop's own thread, notes the starts tried by then
+        # and fails before its DELETE.
+        if record.run_id == "r2":
+            seen.append(list(tried))
+            raise RuntimeError("SWEEP_FAILED")
+        return sweep(record, give_up)
+
+    controller.teardown.sweep = sweeping
+    with pytest.raises(RuntimeError, match="SWEEP_FAILED"):
+        controller.supervise()
+    # r1's teardown took the one thread left. r2's and r3's starts were both refused before
+    # either teardown ran on the loop, and r3's DELETE was sent although r2's failed first.
+    starts = [("abandon_run-r1", True), ("abandon_run-r2", False), ("abandon_run-r3", False)]
+    assert (seen, tried) == ([starts], starts)
+    cloud.assert_torn_down("r1", "controller_error")
+    cloud.assert_torn_down("r3", "controller_error")
+    # r2's teardown began and was never verified: it stays live, its Droplet listed and
+    # still there, for the reconciler.
+    record = cloud.ledger.get("r2")
+    (droplet,) = record.resource_ids()
+    assert (record.state, cloud.owned_ids("r2")) == ("tearing_down", [droplet])
+
+
+def test_a_step_started_before_a_start_that_fails_is_waited_on_by_the_shared_stop(
+        tmp_path, monkeypatch):
+    cloud = parallel(tmp_path, "play", workers=2)
+    runs = ("r1", "r2")
+    # Each worker's heartbeat count grows with every read.
+    cloud.transport.statuses = {run_id: [worker_status(beats=beats) for beats in range(1, 100)]
+                                for run_id in runs}
+    left, tried = refusing_threads(monkeypatch)
+    stepping, seen, settled = threading.Event(), [], list(runs)
+
+    def arming(seconds):
+        # Once both run, with no step in flight or left to take in, r1's next status read
+        # is held and one more thread may start: r1's next step takes it, and r2's is
+        # refused.
+        cloud.clock.advance(seconds)
+        if not left and not controller.steps and all(
+                cloud.ledger.get(run_id).state == "running" for run_id in runs):
+            settled.remove("r1")
+            cloud.transport.holds[("r1", "status")] = stepping
+            left.append(1)
+
+    save = cloud.ledger.save
+
+    def saving(record):
+        # Once r2's teardown is verified, r1's state and the holds that timed out are noted,
+        # and only then is r1's held read let go.
+        save(record)
+        if record.run_id == "r2" and record.state == "torn_down" and not seen:
+            seen.append((cloud.ledger.get("r1").state, list(cloud.transport.held_out)))
+            stepping.set()
+
+    controller = cloud.controller(channel=None, settled=settled, sleep=arming)
+    assert [result["outcome"] for result in controller.launch_batch(list(runs))] == [
+        "launched"] * 2
+    cloud.ledger.save = saving
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        controller.supervise()
+    # r1's step took the one thread left, and every later start was refused. So r2's
+    # teardown ran on the loop while r1's step still waited, and r1's only once it returned.
+    assert tried == [("step-r1", True), ("step-r2", False), ("abandon_run-r2", False),
+                     ("abandon_run-r1", False)]
+    assert seen == [("running", [])]
+    for run_id in runs:
+        cloud.assert_torn_down(run_id, "controller_error")
+    assert cloud.transport.held_out == []
 
 
 def test_a_single_launch_records_no_batch_and_reads_as_a_batch_of_its_own(cloud):

@@ -392,20 +392,24 @@ class Controller:
         step still going then runs on beside the loop, and the run gets no other step
         until it ends. Seal the spend of each model run that left supervision. True while
         any run still needs supervision or has a step in flight."""
-        started = {record.run_id: self.start(self.step, record.run_id)
-                   for record in self.ledger.runs()
-                   if record.run_id not in self.steps and record.run_id not in self.failures
-                   and (record.live or (self.models is not None
-                                        and self.models.holds(record.run_id)))}
-        self.steps |= started
-        wait(started.values(), timeout=self.settings.poll_seconds)
+        started = []
+        for record in self.ledger.runs():
+            if (record.run_id not in self.steps and record.run_id not in self.failures
+                    and (record.live or (self.models is not None
+                                         and self.models.holds(record.run_id)))):
+                # Tracked before the next start is tried, so if that one fails, the
+                # shared stop still waits on this step.
+                self.steps[record.run_id] = self.start(self.step, record.run_id)
+                started.append(self.steps[record.run_id])
+        wait(started, timeout=self.settings.poll_seconds)
         self.collect()
         runs = self.seal_idle()
         return bool(self.steps) or any(record.state in SUPERVISED_STATES for record in runs)
 
     def start(self, work, run_id):
         """`work` for the run, its step or its teardown, on a thread of its own; its outcome
-        lands in the future returned."""
+        lands in the future returned. A thread that can't be started raises here, and
+        nothing tracks its future."""
         future = Future()
 
         def run():
@@ -656,7 +660,9 @@ class Controller:
         """Fence every model run's link at once and for good, then start each supervised
         run's teardown on a thread of its own, so none waits on another: a run with no step
         in flight at once, and one whose step is in flight once that step returns, since a
-        step can't be cut off part way. Each teardown runs under its run lock, within its
+        step can't be cut off part way. A run whose thread can't be started, as when the
+        process is out of threads, is torn down on this thread instead, once every other
+        start in that pass was tried. Each teardown runs under its run lock, within its
         own time bound, and is tried once. The first error, in the order the teardowns
         began, is raised once every teardown and step has ended, and a run whose teardown
         failed is left as it stands, for the reconciler."""
@@ -667,10 +673,18 @@ class Controller:
             # Taken before the runs are read, so a step that ends meanwhile is waited on,
             # which returns at once, and its run is read again.
             flying = [run_id for run_id, future in self.steps.items() if not future.done()]
+            unstarted = []
             for record in self.ledger.runs():
                 if (record.state in SUPERVISED_STATES and record.run_id not in flying
                         and record.run_id not in teardowns):
-                    teardowns[record.run_id] = self.start(self.abandon_run, record.run_id)
+                    try:
+                        teardowns[record.run_id] = self.start(self.abandon_run, record.run_id)
+                    except Exception:
+                        unstarted.append(record.run_id)
+            for run_id in unstarted:
+                # Kept with the threads' teardowns, in the order the teardowns began.
+                teardowns[run_id] = Future()
+                teardowns[run_id].set_result(self.abandon_run(run_id))
             pending = [self.steps[run_id] for run_id in flying] + [
                 future for future in teardowns.values() if not future.done()]
             if not pending:
