@@ -215,9 +215,9 @@ class Controller:
         reason = self.choice_refusal(run_ids, kind, choice)
         if reason:
             return [reason]
-        # A run still supervised, such as a running run the launch's recovery found healthy,
-        # gets no step until the creates end, and their checks count only the batch's own
-        # runs, so the batch is refused before anything is read or created.
+        # A run still supervised, such as a running run the launch's recovery kept, gets no
+        # step until the creates end, and their checks count only the batch's own runs, so
+        # the batch is refused before anything is read or created.
         if any(record.state in SUPERVISED_STATES for record in self.ledger.runs()):
             return ["RECOVERED_RUN_LIVE"]
         return self.admission_refusals(len(run_ids))

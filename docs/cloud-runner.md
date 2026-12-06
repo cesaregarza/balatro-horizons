@@ -548,8 +548,8 @@ in these steps, and the first step that fails refuses every run with its codes:
    must be at least its episode cap times its runs, in whole micro-dollars, and
    every run's proxy socket path must fit.
 4. Any run still under supervision refuses with `RECOVERED_RUN_LIVE`. The launch's
-   recovery runs first, so this is a running run it found healthy, left by a
-   controller that died. The refusal comes before admission reads anything from the
+   recovery runs first, so this is a running run it kept, left by a controller
+   that died. The refusal comes before admission reads anything from the
    provider, and the launch then supervises that run to its end, as it supervises
    whatever its recovery leaves. The checks before each create count only the runs
    the batch creates, so no create waits on a run they can't see.
@@ -669,7 +669,7 @@ teardown, as on every teardown path. Then each run with no step in flight is tor
 down as `controller_error` at once, without waiting on any step, and each run with a
 step in flight when that step returns, as `controller_error` if it is still
 supervised then: a step can't be cut off part way, and each has a time bound of its
-own. Each run's teardown is tried once, and the error is raised once all were tried.
+own. Each run's teardown is tried once, and the launch raises once all were tried.
 So only a run with a step in flight waits, and only on its own step: for a run still
 installing, up to the time left before its boot deadline, since the bundle and
 harness pushes may take all of it; for an archive copy, 15 minutes; for a teardown,
