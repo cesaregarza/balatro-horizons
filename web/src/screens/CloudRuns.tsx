@@ -1,6 +1,9 @@
 import { useState } from "react";
 import { cloudStatus, type CloudAlert, type CloudRun, type CloudStatus } from "../api/client";
 import { usePolling } from "../usePolling";
+import { when } from "./cloudFormat";
+import { ledgerWords } from "./launchMessages";
+import { StartGames } from "./StartGames";
 import "./cloud-runs.css";
 
 const REFRESH_MS = 5000;
@@ -8,16 +11,12 @@ const READ_FAILURES: Record<string, string> = {
   CLOUD_LEDGER_UNREADABLE: "A cloud record on the server could not be read, so no run list is shown.",
   CLOUD_SETTINGS_INVALID: "The cloud settings file is missing or invalid, so no status is shown.",
 };
-// Absolute UTC, so every device reads a record at the same time the server wrote it.
-const utcTime = new Intl.DateTimeFormat("en-GB", {
-  year: "numeric", month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
-  hourCycle: "h23", timeZone: "UTC", timeZoneName: "short",
-});
-const when = (value: string) => { const date = new Date(value); return Number.isNaN(date.getTime()) ? value : utcTime.format(date); };
 const usd = (value: number) => `$${value.toFixed(4)}`;
 
-// The browser shows what the server reports and works out nothing itself.
-export function CloudRuns() {
+// The browser shows what the server reports and works out nothing itself. With launches on,
+// the Start games panel stays mounted through a failed status read, so a choice or a passkey
+// prompt in progress is never lost to one.
+export function CloudRuns({ launches }: { launches: boolean }) {
   const [status, setStatus] = useState<CloudStatus | null>(null);
   const [failure, setFailure] = useState("");
   usePolling(true, REFRESH_MS, cloudStatus,
@@ -28,17 +27,19 @@ export function CloudRuns() {
     <h1>Cloud runs</h1>
     {failure && <div role="alert" className="error"><p>{READ_FAILURES[failure] ?? "The cloud status could not be read."}</p><code>{failure}</code></div>}
     {!status && !failure && <p role="status">Reading the cloud records…</p>}
-    {status && <Report status={status} />}
+    {status && status.alerts.length > 0 && <section className="cloud-alerts" aria-label="Active alerts">{status.alerts.map((alert) => <Alert key={`${alert.code}-${alert.run_id}-${alert.droplet_id}`} alert={alert} />)}</section>}
+    {launches && <StartGames />}
+    {status && <Report status={status} launches={launches} />}
   </>;
 }
 
-function Report({ status }: { status: CloudStatus }) {
+function Report({ status, launches }: { status: CloudStatus; launches: boolean }) {
   return <>
-    {status.alerts.length > 0 && <section className="cloud-alerts" aria-label="Active alerts">{status.alerts.map((alert) => <Alert key={`${alert.code}-${alert.run_id}-${alert.droplet_id}`} alert={alert} />)}</section>}
     <p className="muted">Read by the server at {when(status.read_at)}. Refreshed every {REFRESH_MS / 1000} seconds.</p>
     <section className="panel" aria-label="Launches">
       <h2>{status.launches === "ALLOWED" ? "Launches are allowed" : "Launches are refused"}</h2>
-      <p className="muted">This is the launch gate's status. Cloud runs are started from the command line, not from this dashboard, and dollar amounts are estimates from the hourly price.</p>
+      <p className="muted">This is the launch gate's status. Dollar amounts are estimates from the hourly price.{!launches && " Launches from the dashboard are off."}</p>
+      {status.ledger && <p className="muted">{ledgerWords(status.ledger)}</p>}
       {status.refusals.length > 0 && <ul className="cloud-refusals">{status.refusals.map((code) => <li key={code}><code>{code}</code></li>)}</ul>}
     </section>
     <section className="panel" aria-label="Budget">

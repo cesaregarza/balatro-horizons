@@ -34,7 +34,8 @@ does not mount the routes that start a run (`POST /api/runs`), stop the worker
 run or export a batch (`POST /api/panels`, `POST /api/batches`,
 `POST /api/batches/{id}/run`, `POST /api/batches/{id}/export`), or write an
 annotation (`POST /api/explore/annotations`). Each answers 404 or 405, and 19
-routes are mounted. Combining `--view-only` with `--workbench` is refused at
+routes are mounted; `--cloud-launch` adds the four of [Start games](#start-games).
+Combining `--view-only` with `--workbench` is refused at
 startup with `VIEW_ONLY_EXCLUDES_WORKBENCH`.
 
 `/api/bootstrap` reports `view_only`, and the browser reads it as it reads the
@@ -48,7 +49,9 @@ The server still writes its own bookkeeping to the data directory: the store's
 index at startup, exposure records when a run is revealed, explorer sessions and
 generated batch reports. Nothing the mode mounts builds a model or cloud provider
 client, reads the cloud token, starts a game or spends; the bootstrap still
-reports only whether each model key exists, never its value.
+reports only whether each model key exists, never its value. With launches on, two
+routes file requests for the launcher, which acts on one only with the owner's
+passkey.
 
 The mode carries no authentication of its own. The bootstrap hands out the
 operator token, so anyone who can reach the URL can read everything it serves.
@@ -87,7 +90,10 @@ The screen shows, from the top: each active alert with its message and the time 
 started; whether launches are allowed and every refusal code; the budget total,
 the remainder and the worst case per run; when the inventory was last read and
 whether that read was complete; and each run with its ID, state, creation time,
-original deadline, teardown reason, cost, reservation and settled amount. A run's
+original deadline, teardown reason, cost, reservation and settled amount. With
+launches on, the Start games panel follows the alerts. The Launches section shows the
+ledger's ID, its first 8 characters, or why it has none, in plain words; without
+launches it says that launches from the dashboard are off. A run's
 cost is the launch gate's own estimate ([Budget](cloud-runner.md#budget)).
 The costs add up to the budget total less the remainder. Times are absolute UTC.
 The server states when it read the records, and the screen refreshes every five
@@ -100,6 +106,69 @@ price and run hours belong to no particular controller. A record that cannot be 
 answers 503 with `CLOUD_LEDGER_UNREADABLE`, and a missing or invalid settings file
 answers 503 with `CLOUD_SETTINGS_INVALID`. The screen shows the code in place of the
 report; it never shows an empty list.
+
+## Start games
+
+`bh review --view-only --cloud-config FILE --public-origin ORIGIN --cloud-launch`
+adds a Start games panel to the Cloud runs tab, and four routes:
+`GET /api/cloud/launch/preview`, `GET /api/cloud/launch/requests/{request_id}`,
+`POST /api/cloud/launch/start` and `POST /api/cloud/launch/confirm`. Launches need
+view-only, the controller's settings file and the exact HTTPS origin the owner's
+passkey is bound to, written as a browser sends it. If one is missing, the server
+refuses to start with `CLOUD_LAUNCH_NEEDS_VIEW_ONLY`,
+`CLOUD_LAUNCH_NEEDS_CLOUD_CONFIG` or `CLOUD_LAUNCH_NEEDS_PUBLIC_ORIGIN`.
+
+1. **Pick.** A preset and a number of games, from 1 up to the slot limit, at most 4.
+   With several presets none is chosen for the owner. The count starts at 1 and
+   changes only when the owner changes it. A count that can't launch now is
+   disabled, with the controller's reasons in plain words and, for money, the
+   shortfall.
+2. **Preview.** Infrastructure and model spend, apart. Infrastructure covers the
+   region, size, hourly rate, maximum hours, the reservation per game and for the
+   batch, and the budget left after; model spend covers the agent and its cap per
+   game and for the batch. Any refusal for the count is listed, and the panel says
+   what only the launcher checks: the provider preflight, its checkout, the bundle,
+   the certificate and the model key.
+3. **Start N games.** The dashboard files one request; within a few seconds the
+   launcher answers with its exact terms. A card shows the game count, the run IDs,
+   the infrastructure reservation, the model cap, the preset and model, the harness
+   commit, the bundle and certificate, a short plan code and the expiry time. Under
+   the reservation it reads: "Estimate, not a cap: a Droplet bills until it's
+   deleted, and a game's deadline doesn't delete it."
+4. **Confirm with your passkey.** The phone shows its own passkey sheet, which names
+   only the site, so the terms are on the card, and asks for user verification. The
+   dashboard checks the answer as the launcher will, and files it once.
+5. **After.** The panel follows the request: confirming, launched with each run's
+   outcome, admitted with provider calls off, refused with the reasons in plain
+   words, refused with a run's cleanup still unverified, interrupted, or needing
+   reconciliation when a batch was left running while provider calls are off. A
+   refusal whose cleanup is unverified, as after a create that may have made a
+   Droplet, says that no game started and a worker may exist until its cleanup is
+   verified. The panel keeps following it and offers Start again only once it's
+   final; until then every new start is refused `CLOUD_LAUNCH_BUSY`. The runs appear
+   in the list as they do today.
+
+Dismissing the passkey sheet files nothing: the panel says nothing started, and the
+owner can confirm again until the expiry. If the confirmation expires or a term
+changes, the panel drops the card and shows a new preview, which needs a new start
+and a new confirmation. The browser keeps the request ID through a refresh. A retry
+after a lost answer shows the same request, never a second one: the server answers a
+request ID it already holds with that request, and refuses it with other terms
+(`CLOUD_LAUNCH_REQUEST_REUSED`).
+
+The routes never read a key, never build a provider client and never authorize a
+launch; the operator token only reads and files. Start checks, in order, for a
+request with the same ID, then for a launch already in flight (`CLOUD_LAUNCH_BUSY`:
+a live run, a taken request not yet resolved, an item still waiting for the launcher,
+or 4 open challenges), then the plan, rebuilt from the settings file and the ledger.
+A different plan answers `CLOUD_LAUNCH_PLAN_CHANGED` with a new preview, and a
+refusal for the count answers its codes; neither writes anything. The answer says
+filed only once the item and the inbox are synced, and `CLOUD_LAUNCH_NOT_FILED`
+otherwise. The launcher, the enrollment ceremony and what a confirmation checks are
+described in the [cloud runner guide](cloud-runner.md#launches-from-the-dashboard).
+What this guards against, and what it doesn't, is under
+[Dashboard launches](cloud-runner.md#dashboard-launches) in its Limits, with what
+the reservation does and doesn't cover.
 
 ## Runtime and safety
 

@@ -18,6 +18,13 @@ export default defineConfig({
       use: { baseURL: "http://127.0.0.1:8766" },
     },
     {
+      // A passkey's RP ID is a domain, never an IP address, and the browser treats localhost
+      // as a secure context, so the passkey tests reach the dashboard's server by that name.
+      name: "passkey",
+      testMatch: /start-games\.spec\.ts/,
+      use: { baseURL: "http://localhost:8766" },
+    },
+    {
       name: "workbench",
       testMatch: /(?:budget-continuation|branch-cost|workbench|restore)\.spec\.ts/,
       use: { baseURL: "http://127.0.0.1:8767" },

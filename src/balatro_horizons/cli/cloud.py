@@ -7,6 +7,7 @@ from pathlib import Path
 from balatro_horizons.cloud.access import load_access
 from balatro_horizons.cloud.controller import Controller, seal_spend, utc_now
 from balatro_horizons.cloud.digitalocean import client_from_environment
+from balatro_horizons.cloud.launch.identity import load_deployment, mint_identity
 from balatro_horizons.cloud.ledger import Ledger, LedgerBusy
 from balatro_horizons.cloud.model_run import (
     DEFAULT_AGENT,
@@ -25,7 +26,7 @@ PROVIDER_FLAG_HELP = "Required for any call that can reach DigitalOcean and cost
 def configure_parser(parser):
     parser.description = (
         "Run each game on a throwaway Droplet that is always deleted and verified gone. "
-        "Only status works without --allow-provider-calls; the token is read from "
+        "Nothing calls DigitalOcean without --allow-provider-calls; the token is read from "
         "DIGITALOCEAN_TOKEN and is never printed or stored. A model run's key is read "
         "from OPENAI_API_KEY, kept on this machine, and never printed or stored."
     )
@@ -53,13 +54,26 @@ def configure_parser(parser):
     cancel = operations.add_parser("cancel", help="Request cancellation; tear down now with the flag")
     cancel.add_argument("run_id")
     operations.add_parser("reconcile", help="Tear down expired runs and orphans, then verify")
+    operations.add_parser("mint-identity",
+                          help="Give the ledger its identity, once; prints its ledger ID")
     for name, sub in operations.choices.items():
         sub.add_argument("--cloud-config", type=Path, default=DEFAULT_PATH)
         sub.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
-        if name != "status":
+        if name not in ("status", "mint-identity"):
             sub.add_argument("--allow-provider-calls", action="store_true",
                              help=PROVIDER_FLAG_HELP)
         sub.set_defaults(operation_handler=run, operation_parser=sub)
+    # These two read every path from the deployment file the deploy writes.
+    launcher = operations.add_parser(
+        "launcher", help="Act on the dashboard's launch requests; run by its user service")
+    launcher.add_argument("--allow-provider-calls", action="store_true", help=PROVIDER_FLAG_HELP)
+    launcher.add_argument("--check", action="store_true",
+                          help="Check the ledger's identity only, and print its ledger ID")
+    enroll = operations.add_parser(
+        "owner-enroll", help="Enroll the owner's passkey, in person, with the dashboard stopped")
+    for sub in (launcher, enroll):
+        sub.add_argument("--deployment", type=Path, required=True)
+        sub.set_defaults(operation_handler=run_deployed, operation_parser=sub)
 
 
 def run(args):
@@ -69,6 +83,9 @@ def run(args):
         operation = args.cloud_operation
         if operation == "status":
             return show_status(ledger, settings)
+        if operation == "mint-identity":
+            identity = mint_identity(ledger.root, settings.controller_id, utc_now())
+            return emit({"ledger_id": identity.ledger_id})
         if operation == "cancel" and not args.allow_provider_calls:
             # Recording the request needs no provider; the controller acts on it.
             return emit(Controller(ledger, None, settings).cancel(args.run_id))
@@ -84,11 +101,36 @@ def error_code(error):
     return code if code.isupper() and len(code) < 100 else type(error).__name__
 
 
-def launch_command(args, ledger, settings, provider):
-    access = load_access(args.access_config)
+def run_deployed(args):
+    """The launcher and the enrollment ceremony. Each reads the names in this module when it
+    calls them, as `bh cloud launch` does, so both build what the command line builds."""
+    from balatro_horizons.cloud.launch.enroll import enroll
+    from balatro_horizons.cloud.launch.launcher import Launcher
+
+    try:
+        deployment = load_deployment(args.deployment)
+    except ValueError as error:
+        return emit({"error": error_code(error)}, 1)
+    if args.cloud_operation == "owner-enroll":
+        return enroll(deployment, clock=lambda: utc_now())
+    launcher = Launcher(
+        deployment, provider_calls=args.allow_provider_calls,
+        client=lambda: client_from_environment(),
+        controller=lambda *arguments: launch_controller(*arguments),
+        load_access=lambda path: load_access(path), clock=lambda: utc_now())
+    return launcher.check() if args.check else launcher.start()
+
+
+def launch_controller(ledger, provider, settings, access):
+    """The controller a batch runs with, from the command line or the launcher: SSH through
+    OpenSSH, and the model runs' links held in this process."""
     transport = OpenSsh()
-    controller = Controller(ledger, provider, settings, access=access, transport=transport,
-                            models=ModelLinks(ledger.root, transport, access))
+    return Controller(ledger, provider, settings, access=access, transport=transport,
+                      models=ModelLinks(ledger.root, transport, access))
+
+
+def launch_command(args, ledger, settings, provider):
+    controller = launch_controller(ledger, provider, settings, load_access(args.access_config))
     choice = EpisodeChoice(args.agent, args.config, args.allow_paid,
                            args.max_episode_cost_usd, args.max_batch_cost_usd)
     with ledger.controller_lock():

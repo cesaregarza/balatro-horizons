@@ -67,6 +67,11 @@ def add_review_commands(sub):
         "--cloud-config", type=Path,
         help="The cloud controller's settings file, as its bh cloud --cloud-config names it",
     )
+    parser.add_argument(
+        "--cloud-launch", action="store_true",
+        help="Start games from Cloud runs, each confirmed with the owner's passkey; needs "
+             "--view-only, --cloud-config and --public-origin",
+    )
     for name in ("replay", "branch"):
         add_intervention_parser(sub, name)
 

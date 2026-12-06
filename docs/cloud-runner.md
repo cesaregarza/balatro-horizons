@@ -30,10 +30,14 @@ records them.
 | `bh cloud launch RUN_ID [RUN_ID ...] --allow-provider-calls [--kind KIND] [--config CONFIG] [--agent AGENT --allow-paid --max-episode-cost-usd USD --max-batch-cost-usd USD] [--access-config FILE]` | yes | Start the controller, re-evaluate existing runs and the owned inventory, run the preflight, launch a batch of one or more runs, each on a Droplet of its own, supervise until every run is torn down, then import any pending store. See [Batches](#batches). `KIND` is `play`, the default, which runs one harness episode, or `certify`; see [The episode](#the-episode) and [Certification job](#certification-job). A play run's episode runs `CONFIG`, a path inside the harness, `configs/smoke.yaml` unless named. Any `AGENT` but `heuristic` makes a model run, which needs `--allow-paid` and both caps; see [Model runs](#model-runs). Prints one line for each run named. Exits nonzero if any line is neither `launched` nor `duplicate`, or if any alert is active at the end. |
 | `bh cloud cancel RUN_ID [--allow-provider-calls]` | only with the flag | Without the flag, record the request for the controller. With it, also tear down now, then seal any model run's spend that no proxy holds; see [The spend file](#the-spend-file). |
 | `bh cloud reconcile --allow-provider-calls` | yes | Tear down expired runs and orphans, look for the Droplets of unresolved creates, and verify each, then seal any model run's spend that no proxy holds. Safe from a timer while the controller is down. |
+| `bh cloud mint-identity` | none | Give the ledger its identity, once, and print its ledger ID. See [The ledger's identity](#the-ledgers-identity). |
+| `bh cloud launcher --deployment FILE [--allow-provider-calls] [--check]` | only with the flag | One start of the launcher that acts on the dashboard's launch requests. See [The launcher](#the-launcher). |
+| `bh cloud owner-enroll --deployment FILE` | none | Enroll the owner's passkey, in person, with the dashboard stopped. See [The enrollment ceremony](#the-enrollment-ceremony). |
 
 Every command that can reach DigitalOcean refuses with
 `PROVIDER_CALLS_NOT_ALLOWED` unless `--allow-provider-calls` is given, as
-`--allow-paid` does for model calls. The token is read from `DIGITALOCEAN_TOKEN`
+`--allow-paid` does for model calls. The launcher instead runs with provider calls
+off; see [The launcher](#the-launcher). The token is read from `DIGITALOCEAN_TOKEN`
 when the client is built and is held only in the HTTP client's headers. It is
 never logged, written to the ledger, sent as user data or printed.
 
@@ -932,6 +936,210 @@ upstream, the refusals by code, `reservation_exceeded` and whether the figures a
 final. `cap_usd` is always the run's episode cap; a batch's cap is checked at the
 launch and not shown.
 
+## Launches from the dashboard
+
+With launches on, the dashboard's Cloud runs tab can start 1 to 4 games, each launch
+confirmed with the owner's passkey; the [dashboard guide](dashboard.md#start-games)
+describes the panel. The dashboard holds no key and never calls the provider. It
+previews a launch from the ledger and the settings file with the controller's own
+admission checks, and files requests in an inbox. The launcher, a separate user
+service of the dashboard's account, is the only process that acts on them, and only
+its unit's environment holds the provider and model keys. The command line is
+unchanged: a launch from either side holds the same controller lock, so each finds
+the other `CONTROLLER_BUSY`. [Dashboard launches](#dashboard-launches), under Limits,
+says what this guards against and what it doesn't.
+
+### Presets
+
+The dashboard offers only the presets named in the settings file's
+`launch_presets`. The browser sends a preset's name and a count, and never sees a
+path. Each preset names an `agent`, a run `config` inside the harness and whether
+it's `paid`. A paid preset also names `max_episode_cost_usd`, its model cap per
+game, in USD as the file's other money settings are written. The cap is read exactly
+from the digits written, so it must be whole micro-dollars: a finer cap, a cap on an
+unpaid preset, or a paid preset without one makes the settings file invalid. A
+batch's model cap is the count times the cap per game, computed in whole
+micro-dollars, so it meets the batch-cap check exactly. The checked-in file carries
+only `baseline`: the heuristic agent on `configs/smoke.yaml`, with no model spend.
+Each preset's full definition and the settings file's SHA256 are part of the plan the
+owner signs, so changing either needs a new confirmation.
+
+### The ledger's identity
+
+`bh cloud mint-identity` gives the ledger its identity, once, in
+`cloud/identity.json`: a random ledger ID, the controller ID, and the filesystem and
+inode of the directory it was minted in. It prints the ledger ID, and refuses with
+`CLOUD_LEDGER_ALREADY_IDENTIFIED` when the ledger has one. A copy of the ledger,
+identity file and all, reads as moved, `CLOUD_LEDGER_IDENTITY_MOVED`, and a ledger
+without a valid file as `CLOUD_LEDGER_UNIDENTIFIED`. Either refuses every launch from
+the dashboard. The filesystem is named by statvfs's ID, which stays the same when a
+disk comes back under another device number; only where a filesystem reports none
+does the device number stand in. `bh cloud status` and the dashboard report the
+ledger as `ledger: {id, state}`, with the ID only while the ledger is where it was
+minted. The dashboard shows the ID's first 8 characters, to check against the
+launcher's.
+
+### The deployment file
+
+The launcher and the enrollment ceremony read every path from one JSON file the
+deploy writes, named by `--deployment`; the dashboard never reads it. A file that
+doesn't parse, repeats a key, or has an unknown, missing or invalid field is refused
+with `CLOUD_LAUNCH_DEPLOYMENT_INVALID`.
+
+| Field | Meaning |
+| --- | --- |
+| `data_dir` | The absolute data directory. The ledger is its `cloud/`. |
+| `settings` | The absolute path of the controller's settings file. |
+| `access` | The absolute path of the [access settings](#access-settings). |
+| `ledger_id` | The ledger ID `mint-identity` printed. |
+| `origin` | The dashboard's exact HTTPS origin, as a browser sends it: a lower-case host, no path or trailing slash, and a port only when it isn't 443. |
+| `rp_id` | The passkey's relying party: the origin's host name. |
+| `dashboard_port` | The dashboard's loopback port, where the enrollment ceremony serves its page. |
+
+The dashboard runs with `--view-only --cloud-config FILE --public-origin ORIGIN
+--cloud-launch`, where `ORIGIN` is the deployment's `origin`; see the
+[dashboard guide](dashboard.md#start-games).
+
+### The launcher
+
+`bh cloud launcher --deployment FILE [--allow-provider-calls]` is one start: it acts
+on the inbox and exits. Its files are in the ledger's `cloud/launch/`:
+
+| Path | Holds |
+| --- | --- |
+| `inbox/` | The items the dashboard files: `<request_id>.prepare.json` when the owner presses Start, and `<request_id>.confirm.json` with the passkey's answer. |
+| `records/` | One record per request, written only by the launcher: the signed terms once issued, the take, each run's outcome, the last 8 notes and the final state. |
+| `rejected/` | Anything in the inbox that isn't an item, kept up to 64; past that it's deleted, with one line on stderr. |
+| `owner/owner.json` | The owner's passkey, written only by the enrollment ceremony. |
+| `launcher.lock` | The launcher's lock. |
+
+Each start, in order:
+
+1. Without the ledger's identity file it exits with `CONTROLLER_IDENTITY_MISMATCH`,
+   creating nothing.
+2. It takes the launcher's lock. If another start holds it, it exits 0 with
+   `LAUNCHER_BUSY` and leaves the items to that start.
+3. It reads the settings file and checks that the identity file, the deployment and
+   the settings name one ledger. If not, it answers every item with
+   `CLOUD_SETTINGS_INVALID` or `CONTROLLER_IDENTITY_MISMATCH`.
+4. It looks for a request it took before its last exit; see Unfinished work below.
+5. For each prepare item, it rebuilds the plan from its own files under the
+   controller lock, and issues or refuses it. Issued terms hold the plan, a nonce and
+   a five-minute expiry by the launcher's own clock. The challenge the passkey signs
+   is the SHA256 of those terms as the record holds them, so the signature covers
+   the request and ledger IDs, the plan with its spend limits, and the expiry. At
+   most 4 unexpired challenges are open at once; past that a prepare is refused
+   `CLOUD_LAUNCH_BUSY`.
+6. It takes at most one confirmed request. The owner's passkey is checked first, as
+   the dashboard checked it; see [What a confirmation checks](#what-a-confirmation-checks).
+   Then, under the controller lock: the expiry, read once the lock is held
+   (`CLOUD_LAUNCH_EXPIRED`); the ledger's identity, and that none of the request's
+   run IDs is recorded (`CONTROLLER_IDENTITY_MISMATCH`, `RUN_ID_EXISTS`); and the
+   plan, rebuilt, equal to the record (`CLOUD_LAUNCH_PLAN_CHANGED`, with the gate's
+   codes kept as reasons). Then the take: the record says taken, synced with its
+   directory, before the item is removed and before any provider call. With provider
+   calls off the request is then admitted and final, and nothing is created. With
+   them on, the launcher recovers as `bh cloud launch` does and rebuilds the plan
+   again, which must still equal the record. It launches the batch with the agent,
+   config, count and caps from the record, from a checkout held to the signed
+   harness commit and native fingerprint, and supervises it to teardown. Each run's
+   outcome goes into the record as soon as it's known. A batch that launched no run
+   is refused at once, with its first run's codes, but it stays the restart trigger
+   and becomes final only once every run it recorded is torn down. Any other valid
+   confirm item in the same start is refused `CLOUD_LAUNCH_BUSY`.
+
+A refusal before the take is final, `CONTROLLER_BUSY` included. A refused
+prepare gets a refused record. A confirm that fails a check, or that an answer to
+every item covers, only adds a note to the record, so a forged item can't cancel the
+owner's request; each note is also a JSON line on stderr. Every start answers each
+item it reads and removes it, or moves it aside, so no item makes the path unit fire
+again.
+
+**Provider calls off**, the default, is the mode for a dry run. The launcher never
+builds a provider client and never recovers, supervises or tears down, on any path.
+A confirmed request is admitted exactly once.
+
+**Unfinished work.** The take is one durable write, and it's also the restart
+trigger: every start first looks for a taken record not yet final, whatever its
+state says since, a refused one included, whether an inbox item, a restart or the
+boot started it. A record becomes final only when its batch is resolved: none of its
+runs was recorded, or every recorded run is torn down, as the ledger shows. In either
+mode such a record is made final from disk at once, and one taken but never launched
+or refused reads `interrupted`. Otherwise:
+
+- With provider calls on, the launcher answers every item `CLOUD_LAUNCH_BUSY`, then
+  recovers and supervises the runs under the controller lock, as any restarted
+  controller does. A provisioning run is torn down, never adopted; a create that may
+  have succeeded is held as unresolved; a running run is supervised to teardown. The
+  record becomes final only once every teardown is verified.
+- With provider calls off, nothing is touched. The record gets a reconciliation note,
+  once, and every item is answered `CLOUD_LAUNCH_RECONCILIATION_NEEDED`. An operator
+  reconciles the runs from the command line.
+
+A taken request never starts a second batch.
+
+**Exit rule.** The launcher exits 0, `LAUNCHER_BUSY` included, except with provider
+calls on and a taken request left unfinished, when it exits 1 so the service tries
+again later. With provider calls on, the first SIGTERM makes the shared stop: every
+run of the batch is torn down, and the record is final only if every teardown is
+verified. A later SIGTERM waits for that. A SIGTERM outside a batch exits 1 and
+leaves any unanswered item for the next start. With provider calls off the launcher
+installs no handler, and a stop just ends it. `--check` checks only the ledger's
+identity, with no lock and no inbox: it prints the ledger ID, and exits 1 on a
+mismatch.
+
+**Environment.** The launcher reads `DIGITALOCEAN_TOKEN` only with provider calls
+on, as `bh cloud launch` does. A paid preset needs `OPENAI_API_KEY` in either mode,
+the dry run included: without it the preset is refused `MODEL_KEY_MISSING`, and when
+a model run's proxy socket path wouldn't fit, `MODEL_SOCKET_PATH_TOO_LONG`, at the
+prepare and again at the take. The dashboard needs neither key in any mode.
+
+**Units.** The repository ships no unit files; the deploy writes them. A user service
+of the dashboard's account runs `bh cloud launcher`, with the keys in its own
+environment only. It's started three ways:
+
+- by a path unit, whenever an item lands: `PathExistsGlob=` on the inbox's `*.json`;
+- once at boot (`WantedBy=default.target`), so a start finds a request taken before
+  a crash or a power cut even with an empty inbox;
+- by systemd after a non-zero exit (`Restart=on-failure`, with a `RestartSec=`
+  delay), since that means a taken request is unfinished.
+
+A clean exit isn't restarted, and a crash loop backs off instead of spinning. While
+the launcher is down an item just waits: the panel says the launcher hasn't answered
+and nothing started. The five minutes to confirm count from issue, so a late answer
+still gives the owner all of them.
+
+### The enrollment ceremony
+
+The owner enrolls the passkey in person, at the owner's own terminal, with the
+dashboard stopped for a few minutes: `bh cloud owner-enroll --deployment FILE`. It
+binds the dashboard's loopback port first, so the phone reaches it at the dashboard's
+usual address, and stops with `OWNER_ENROLL_PORT_BUSY` if the port is taken. It
+prints a one-time code in the terminal only and serves one page. The phone opens that
+address, enters the code and creates a passkey with user verification: Face ID, or
+the device passcode. The command checks the code, 5 tries at most, the exact origin,
+the RP ID and the user-verified flag. It stops after one registration it verified,
+shows the new passkey's ID, and asks for a yes in the terminal before it saves
+`owner/owner.json` and prints `{"saved": true}` with the credential ID. Any other
+answer saves nothing and prints `{"saved": false}`. A ceremony that ends with no
+verified registration, after 5 wrong codes or a stop from the terminal, prints
+`OWNER_NOT_ENROLLED`. Both exit 1. Running it again replaces the passkey, which is
+also how one is revoked. A synced passkey carries no attestation, so nothing here can
+tell a phone's key from a software one: what stands behind the passkey is the owner
+being there, with the code and the phone. The page says each refusal in plain words,
+with its code: `ENROLL_CODE_INVALID`, `OWNER_REGISTRATION_INVALID` with the failed
+check, and `ORIGIN_FORBIDDEN`.
+
+### What a confirmation checks
+
+The dashboard and the launcher check a confirmation in one fixed order and name the
+first check that fails: its shape, its type, the challenge, the full origin, compared
+exactly with its port, the RP ID, the user-present and user-verified flags, the
+credential, and the signature. The signature counter is never read: a synced passkey
+commonly reports zero every time. The dashboard answers a failure 403
+`OWNER_CONFIRMATION_INVALID` with the check's name and files nothing; the launcher
+drops an item that fails, with a note.
+
 ## Certification job
 
 A certify run, `bh cloud launch RUN_ID --kind certify`, runs the evidence battery on
@@ -1434,6 +1642,40 @@ still unproven.
 - **Everything beyond one scripted run.** The reconciler on its own timer, recovery
   after a crash, model-driven play and parallel runs have never run live. The only
   completed live run is one scripted game, with the controller in the foreground.
+
+### Dashboard launches
+
+Launches from the dashboard guard against accidental and unconfirmed launches, not
+against anything running as the controller host's shared account.
+
+- **In scope**, and stopped:
+  - anyone who reaches the dashboard over the network, including a caller holding
+    the dashboard token;
+  - any local process that uses the dashboard's API or writes inbox items without
+    the owner's passkey;
+  - automated or accidental launches: a script, a retry, a stray inbox item, a
+    restart or a double tap.
+
+  None of these can start a game, change a confirmed plan's terms, or launch twice on
+  one confirmation. The tests show each, with no provider action.
+- **Out of scope:** an agent on the controller host that deliberately edits the
+  dashboard, the launcher's files or its settings, or that uses root. All agents run
+  as the account that owns those files and has passwordless sudo and docker, so no
+  file permission on the host can stop them. Such an agent could already launch from
+  the command line. Rules and approvals hold that today, not permissions.
+- **What that leaves.** An agent that changes the dashboard could show one plan on
+  the card and get the phone to sign another. If it changes only the dashboard, the
+  launch still can't go beyond the launcher's own presets, four games, the caps in
+  its settings, one batch at a time and one launch per confirmation. Any local
+  process can delete or flood inbox items, and anyone who reaches the dashboard can
+  ask for challenges. That can stop a launch, but never start one or change its
+  terms. The provider and model keys stay readable by the account, as the command
+  line needs today. The dashboard never reads them, as the tests' sentinel sweep
+  shows. Removing agents' root is what would close the rest.
+- **Spend.** A game's deadline isn't Droplet deletion, and the reservation is an
+  estimate that assumes teardown runs. If the launcher and cleanup are both
+  unavailable, a Droplet keeps billing until someone reconciles it. The card says
+  so under the reservation.
 
 ### Other limits
 

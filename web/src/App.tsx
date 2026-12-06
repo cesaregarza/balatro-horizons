@@ -28,6 +28,8 @@ export default function App() {
   const [credentials, setCredentials] = useState<Record<string, boolean>>({});
   // The server serves no route that acts, so no control for one is shown.
   const [viewOnly, setViewOnly] = useState(false);
+  // The two launch routes, start and confirm, file items only the owner's passkey authorizes.
+  const [cloudLaunch, setCloudLaunch] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -163,6 +165,7 @@ export default function App() {
       setConfig(data.config); setCredentials(data.paid_credentials);
       workbenchReady.current = Boolean(data.config.workbench);
       viewOnlyReady.current = Boolean(data.view_only); setViewOnly(viewOnlyReady.current);
+      setCloudLaunch(Boolean(data.cloud_launch));
       await refresh();
       if (active) await applyRoute(readRoute());
     }).catch((caught) => { if (active) setError(String(caught)); });
@@ -215,7 +218,7 @@ export default function App() {
       {workbench && <section hidden={tab !== "human"}><HumanControl human={human} setHuman={setHuman} run={run} /></section>}
       <section hidden={tab !== "batches"}><BatchesAndReports viewOnly={viewOnly} config={config} setConfig={setConfig} panels={panels} setPanels={setPanels} batches={batches} setBatches={setBatches} report={report} setReport={setReport} offline={true} busy={busy} run={run} /></section>
       {!viewOnly && <section hidden={tab !== "models"}><ModelsAndBudgets config={config} setConfig={setConfig} run={run} setNotice={setNotice} credentials={credentials} busy={busy} /></section>}
-      {tab === "cloud" && <section aria-label="Cloud workspace"><CloudRuns /></section>}
+      {tab === "cloud" && <section aria-label="Cloud workspace"><CloudRuns launches={cloudLaunch} /></section>}
       {tab === "comparison" && !opening && (comparison && sessions.current.comparisonId === currentRoute.current.episodeId ? <Comparison data={comparison} onExplore={(id: string) => openRun(id, true)} onBack={() => selectTab("runs")} /> : <ChooseRun onChoose={() => selectTab("runs")} title="Choose runs to compare" />)}
       <footer>Balatro Horizons · Original runs remain immutable. Assisted branches are separate diagnostic evidence.</footer>
     </main>

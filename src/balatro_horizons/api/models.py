@@ -136,3 +136,16 @@ class SettingsInput(Input):
         require_capped_defaults(self.budgets.get("max_episode_cost_usd"),
                                 self.budgets.get("max_batch_cost_usd"))
         return self
+
+
+class LaunchStart(Input):
+    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    preset: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")
+    count: int = Field(ge=1, le=4, strict=True)
+    preview_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class LaunchConfirm(Input):
+    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    # The passkey's answer in the standard JSON form; the routes check its shape.
+    assertion: dict

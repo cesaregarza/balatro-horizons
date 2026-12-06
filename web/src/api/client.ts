@@ -230,6 +230,7 @@ export type Bootstrap = {
   config: any;
   workbench: boolean;
   view_only: boolean;
+  cloud_launch?: boolean;
   paid_credentials: Record<string, boolean>;
 };
 export type CloudAlert = { code: string; message: string; since: string; run_id: string | null; droplet_id: number | null };
@@ -245,12 +246,63 @@ export type CloudRun = {
 };
 export type CloudStatus = {
   read_at: string;
+  ledger?: { id: string | null; state: string };
   launches: "ALLOWED" | "REFUSED";
   refusals: string[];
   alerts: CloudAlert[];
   inventory: { complete: boolean; checked_at: string } | null;
   budget_usd: { total: number; remaining: number; worst_case_per_run: number };
   runs: CloudRun[];
+};
+export type LaunchPreset = { name: string; agent: string; paid: boolean; per_game_cap_usd: number | null };
+export type LaunchCount = { count: number; refusals: string[]; shortfall_usd: number };
+export type LaunchTerms = {
+  count: number;
+  run_ids: string[];
+  preset: { name: string; agent: string; paid: boolean; per_game_cap_usd: number | null };
+  infrastructure: {
+    region: string; size: string; hourly_price_usd: number; max_run_hours: number;
+    per_game_usd: number; batch_usd: number; remaining_after_usd: number;
+  };
+  model: { agent: string; per_game_cap_usd: number; batch_cap_usd: number; model?: string } | null;
+  // Only in the launcher's signed plan, never in a preview.
+  harness?: { commit: string; native_fingerprint: string };
+  bundle?: { name: string; sha256: string };
+  certificate?: { generation: string; sha256: string } | null;
+};
+export type LaunchPreview = {
+  request_id: string;
+  ledger: { id: string | null; state: string };
+  owner_enrolled: boolean;
+  slots: number;
+  presets: LaunchPreset[];
+  preset: string | null;
+  count: number | null;
+  counts: LaunchCount[];
+  terms: LaunchTerms | null;
+  refusals: string[];
+  preview_hash: string | null;
+};
+export type LaunchOptions = {
+  challenge: string;
+  rpId: string;
+  allowCredentials: { type: "public-key"; id: string }[];
+  userVerification: "required";
+  timeout: number;
+};
+export type LaunchView = {
+  request_id: string;
+  state: string;
+  final: boolean;
+  code: string | null;
+  reasons: string[];
+  reconciliation_needed: boolean;
+  notes: { at: string; code: string; check: string | null }[];
+  terms: LaunchTerms | null;
+  plan_code: string | null;
+  expires_at: string | null;
+  options: LaunchOptions | null;
+  runs: { run_id: string; outcome: string; state: string | null; reasons: string[] }[];
 };
 export type RuntimeConnection = {
   ready: boolean;
@@ -286,6 +338,18 @@ export type AnnotationInput = {
 };
 export type DecisionExportFormat = "json" | "jsonl";
 
+// A refusal from the server: its code as the message, with the status and the whole body,
+// which can carry more, such as a fresh preview or the name of a failed check.
+export class ApiError extends Error {
+  status: number;
+  body: Record<string, any>;
+  constructor(message: string, status: number, body: Record<string, any>) {
+    super(message);
+    this.status = status;
+    this.body = body;
+  }
+}
+
 let operatorToken = "";
 
 export function setOperatorToken(token: string) {
@@ -306,12 +370,22 @@ async function request<T>(path: string, method = "GET", body?: unknown, reviewTo
     signal,
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || data.detail || "Request failed");
+  if (!response.ok) throw new ApiError(data.error || data.detail || "Request failed", response.status, data);
   return data as T;
 }
 
 export const bootstrap = () => request<Bootstrap>("/bootstrap");
 export const cloudStatus = () => request<CloudStatus>("/cloud/status");
+export const launchPreview = (preset: string | null, count: number | null) => {
+  const query = new URLSearchParams();
+  if (preset !== null) query.set("preset", preset);
+  if (preset !== null && count !== null) query.set("count", String(count));
+  const text = query.toString();
+  return request<LaunchPreview>("/cloud/launch/preview" + (text ? "?" + text : ""));
+};
+export const launchRequest = (requestId: string) => request<LaunchView>("/cloud/launch/requests/" + requestId);
+export const startLaunch = (input: { request_id: string; preset: string; count: number; preview_hash: string }) => request<LaunchView>("/cloud/launch/start", "POST", input);
+export const confirmLaunch = (requestId: string, assertion: Record<string, unknown>) => request<LaunchView>("/cloud/launch/confirm", "POST", { request_id: requestId, assertion });
 export const listEpisodes = () => request<Episode[]>("/episodes");
 export const listOperatorEpisodes = (episodeIds: string[]) => request<OperatorEpisode[]>("/operator/episodes", "POST", { episode_ids: episodeIds });
 export const restorePreview = (episodeId: string) => request<RestorePreview>("/operator/episodes/" + episodeId + "/restore");

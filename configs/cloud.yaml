@@ -13,3 +13,10 @@ cleanup_verify_seconds: 600
 retry_base_seconds: 2
 retry_max_seconds: 60
 poll_seconds: 15
+# What the dashboard may start, by name. A paid preset names its cap per game in USD, and
+# the batch's cap is that times the count.
+launch_presets:
+  baseline:
+    agent: heuristic
+    config: configs/smoke.yaml
+    paid: false

@@ -1,0 +1,146 @@
+"""The plan a dashboard launch runs: what the dashboard previews and hashes from the ledger and
+the settings file, and what the launcher rebuilds from its own files and signs.
+
+The preview holds what the dashboard can work out with no key and no checkout: the preset's
+definition, the count and run IDs, the settings file's digest, the infrastructure estimate
+and the model caps. The plan adds what only the launcher finds: the harness commit and its
+native fingerprint, the bundle and the certificate, and the model the preset's config names.
+Infrastructure figures are the gate's worst-case reservations; model caps are hard limits.
+The two are kept apart and never added together.
+"""
+
+from balatro_horizons.storage.journal import digest
+
+from ..gate import launch_refusals, remaining_budget_usd
+from ..harness import HarnessRefused, harness_path
+from ..model_run import EpisodeChoice, choice_refusal
+
+COUNT_LIMIT = 4
+
+
+def run_ids(request_id, count):
+    """Short run IDs, so a model run's proxy socket path stays within a unix socket's limit."""
+    return [f"d{request_id[:12]}-{index}" for index in range(1, count + 1)]
+
+
+def usd(micro):
+    """Whole micro-dollars as a float. The quotient of two exact integers is the float nearest
+    the exact amount, which prints back as the same digits, so the controller's micro-dollar
+    checks read exactly the micro-dollars computed here."""
+    return micro / 1_000_000
+
+
+def choice_of(preset, count):
+    """The episode choice each run of a `count` batch takes. A paid preset's batch cap is
+    the count times the cap per game in whole micro-dollars, never a float product, which
+    can fall short of the batch-cap check by a fraction of one."""
+    if not preset.paid:
+        return EpisodeChoice(preset.agent, preset.config)
+    micro = preset.episode_micro_usd
+    return EpisodeChoice(preset.agent, preset.config, True, usd(micro), usd(count * micro))
+
+
+def preview_terms(settings, settings_sha256, name, count, runs, now, ledger_id, request_id):
+    """The terms both sides compute, and the preview hash covers."""
+    preset = settings.launch_presets[name]
+    worst = settings.worst_case_usd
+    model = None
+    if preset.paid:
+        micro = preset.episode_micro_usd
+        model = {"agent": preset.agent, "per_game_cap_usd": usd(micro),
+                 "batch_cap_usd": usd(count * micro)}
+    return {
+        "ledger_id": ledger_id, "request_id": request_id, "count": count,
+        "run_ids": run_ids(request_id, count), "settings_sha256": settings_sha256,
+        "preset": {"name": name, "agent": preset.agent, "config": preset.config,
+                   "paid": preset.paid, "per_game_cap_usd": model and model["per_game_cap_usd"]},
+        "infrastructure": {
+            "region": settings.region, "size": settings.size,
+            "hourly_price_usd": settings.hourly_price_usd, "max_run_hours": settings.max_run_hours,
+            "per_game_usd": round(worst, 6), "batch_usd": round(count * worst, 6),
+            "remaining_after_usd": round(remaining_budget_usd(runs, settings, now) - count * worst,
+                                         6),
+        },
+        "model": model,
+    }
+
+
+def public_terms(terms):
+    """The terms as the browser sees them: everything but the config's path."""
+    if terms is None:
+        return None
+    return terms | {"preset": {key: value for key, value in terms["preset"].items()
+                               if key != "config"}}
+
+
+def count_refusals(settings, name, count, records, now, request_id):
+    """The controller's own refusals for a batch of `count` from this preset: its durable
+    blockers, slots and budget, the batch's choice, and run IDs already recorded, which are
+    refused and never read as duplicates."""
+    preset = settings.launch_presets[name]
+    reasons = launch_refusals(records, settings, now, count)
+    reasons.append(choice_refusal(choice_of(preset, count), "play", count))
+    ids = set(run_ids(request_id, count))
+    if any(record.run_id in ids for record in records.runs):
+        reasons.append("RUN_ID_EXISTS")
+    return list(dict.fromkeys(filter(None, reasons)))
+
+
+def shortfall_usd(settings, count, runs, now):
+    short = count * settings.worst_case_usd - remaining_budget_usd(runs, settings, now)
+    return round(short, 6) if short > 0 else 0.0
+
+
+def build_plan(controller, settings, settings_sha256, request, request_id, ledger_id, now,
+               preview_hash=None):
+    """The plan rebuilt from the launcher's own files, with no provider call, and the reasons
+    it can't launch. Given the dashboard's `preview_hash`, terms that hash otherwise have
+    changed since the preview. The harness is packed as the batch will pack it, then the
+    archive is removed: only a launch keeps one."""
+    records = controller.ledger.read()
+    if request.preset not in settings.launch_presets:
+        return None, ["CLOUD_LAUNCH_PLAN_CHANGED"]
+    terms = preview_terms(settings, settings_sha256, request.preset, request.count,
+                          records.runs, now, ledger_id, request_id)
+    if preview_hash is not None and digest(terms) != preview_hash:
+        return None, ["CLOUD_LAUNCH_PLAN_CHANGED"]
+    ids, choice = terms["run_ids"], choice_of(settings.launch_presets[request.preset],
+                                              request.count)
+    reasons = count_refusals(settings, request.preset, request.count, records, now, request_id)
+    reasons += [controller.choice_refusal(ids, "play", choice), *controller.checkout.refusals()]
+    reasons = list(dict.fromkeys(filter(None, reasons)))
+    if reasons:
+        return None, reasons
+    reason, shared = controller.pack(ids[0], "play", choice)
+    harness_path(controller.ledger.root, ids[0]).unlink(missing_ok=True)
+    if reason:
+        return None, [reason]
+    harness, certificate, model = shared
+    bundle = controller.access.bundle
+    return terms | {
+        "harness": {"commit": harness.commit, "native_fingerprint": harness.native_fingerprint},
+        "bundle": {"name": bundle.name, "sha256": bundle.sha256},
+        "certificate": None if certificate is None else {
+            "generation": certificate.generation, "sha256": certificate.sha256},
+        "model": None if model is None else terms["model"] | {"model": model[0].model},
+    }, []
+
+
+class PinnedCheckout:
+    """The batch's checkout, held to the commit and native fingerprint the owner signed.
+    HEAD can move between the last rebuild and the batch's own pack; a pack of anything but
+    the signed harness is deleted and refused before any run is recorded."""
+
+    def __init__(self, checkout, harness):
+        self.checkout = checkout
+        self.signed = (harness["commit"], harness["native_fingerprint"])
+
+    def refusals(self):
+        return self.checkout.refusals()
+
+    def pack(self, path):
+        harness = self.checkout.pack(path)
+        if (harness.commit, harness.native_fingerprint) != self.signed:
+            path.unlink(missing_ok=True)
+            raise HarnessRefused("CLOUD_LAUNCH_PLAN_CHANGED")
+        return harness

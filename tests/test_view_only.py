@@ -27,6 +27,14 @@ BOOKKEEPING = {
     ("/api/operator/status", "post"), ("/api/operator/episodes", "post"),
     ("/api/explore/sessions", "post"), ("/api/explore/seek", "post"),
 }
+# What starting games from the dashboard adds: reads, and two routes that each file one item
+# for the launcher, which alone acts.
+LAUNCH = {
+    ("/api/cloud/launch/preview", "get"), ("/api/cloud/launch/requests/{request_id}", "get"),
+    ("/api/cloud/launch/start", "post"), ("/api/cloud/launch/confirm", "post"),
+}
+ORIGIN = "https://example.ts.net"
+LAUNCH_FLAGS = ("--cloud-config", str(DEFAULT_PATH), "--public-origin", ORIGIN, "--cloud-launch")
 SENTINEL = "sentinel-value-that-must-never-appear"
 SECRETS = (TOKEN_VARIABLE, *sorted(MODEL_KEYS))
 
@@ -70,6 +78,15 @@ def test_view_only_mounts_exactly_the_routes_that_do_not_act(store, served):
     assert ("/api/cloud/status", "get") in view_only
     assert {route for route in view_only if route[1] != "get"} == BOOKKEEPING
     assert len(view_only) == 19
+
+
+def test_launches_add_exactly_their_four_routes(store, served):
+    plain = routes_of(view_only_app(store, served))
+    served.clear()
+    launches = routes_of(view_only_app(store, served, *LAUNCH_FLAGS))
+    assert launches == plain | LAUNCH and len(launches) == 23
+    assert {route for route in launches if route[1] != "get"} == BOOKKEEPING | {
+        ("/api/cloud/launch/start", "post"), ("/api/cloud/launch/confirm", "post")}
 
 
 def test_every_excluded_route_answers_404_or_405(store, served):
@@ -119,11 +136,8 @@ def test_review_serves_the_data_directory_given_before_the_command(store, monkey
     assert seen == [store.root]
 
 
-def test_no_view_only_route_builds_a_provider_client_or_reads_a_secret(
-    store, episode, served, monkeypatch,
-):
-    for name in SECRETS:
-        monkeypatch.setenv(name, SENTINEL)
+def refused_clients(monkeypatch):
+    """Every provider, model and game client made unbuildable; each attempt is listed."""
     built = []
 
     def refuse(what):
@@ -137,10 +151,22 @@ def test_no_view_only_route_builds_a_provider_client_or_reads_a_secret(
     monkeypatch.setattr(Transport, "__init__", refuse("model client"))
     for method in ("start", "policy", "create_game", "run_batch"):
         monkeypatch.setattr(RunService, method, refuse("game or run " + method))
+    return built
+
+
+@pytest.mark.parametrize("flags,base_url", [
+    (("--cloud-config", str(DEFAULT_PATH)), "http://testserver"), (LAUNCH_FLAGS, ORIGIN)],
+    ids=["plain", "launches"])
+def test_no_view_only_route_builds_a_provider_client_or_reads_a_secret(
+    store, episode, served, monkeypatch, flags, base_url,
+):
+    for name in SECRETS:
+        monkeypatch.setenv(name, SENTINEL)
+    built = refused_clients(monkeypatch)
     # Bound to a settings file, so the cloud route reads its settings and records.
-    app = view_only_app(store, served, "--cloud-config", str(DEFAULT_PATH))
+    app = view_only_app(store, served, *flags)
     visited = set()
-    with TestClient(app, raise_server_exceptions=False) as client:
+    with TestClient(app, base_url=base_url, raise_server_exceptions=False) as client:
         headers = operator(client) | {"X-Review-Token": SENTINEL[::-1]}
         for path, method in sorted(routes_of(app)):
             url = re.sub(r"\{[^}]+\}", "0", path)
@@ -149,3 +175,18 @@ def test_no_view_only_route_builds_a_provider_client_or_reads_a_secret(
             visited.add((path, method))
     assert built == []
     assert visited == routes_of(app)
+
+
+def test_a_launch_with_provider_calls_off_builds_no_client_and_reads_no_secret(
+        launch, monkeypatch):
+    for name in SECRETS:
+        monkeypatch.setenv(name, SENTINEL)
+    built = refused_clients(monkeypatch)
+    with launch.browser() as client:
+        request_id = launch.issued(client)
+        launch.confirmed(client, request_id)
+        launch.started()
+        view = client.get(f"/api/cloud/launch/requests/{request_id}")
+    assert (view.status_code, view.json().get("state")) == (200, "admitted")
+    assert SENTINEL not in view.text
+    assert built == [] and launch.clients == []
