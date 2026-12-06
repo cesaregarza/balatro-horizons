@@ -185,7 +185,7 @@ class Controller:
             reasons = [reason] if reason else []
         batch_id = run_ids[0] if len(run_ids) > 1 else None
         launched = []
-        for run_id, record in zip(run_ids, existing):
+        for run_id, record in zip(run_ids, existing, strict=True):
             result = (refused(run_id, reasons, record) if reasons
                       else self.create(run_id, kind, choice, shared, batch_id, launched))
             if result["outcome"] == "launched":
