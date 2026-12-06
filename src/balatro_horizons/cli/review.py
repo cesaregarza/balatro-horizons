@@ -14,6 +14,7 @@ def run_review_command(args):
             workbench_enabled=args.workbench,
             view_only=args.view_only,
             cloud_config=args.cloud_config,
+            cloud_launch=args.cloud_launch,
         ),
         host=args.host,
         port=args.port,

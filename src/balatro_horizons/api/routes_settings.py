@@ -38,6 +38,7 @@ def bootstrap(request: Request):
         "config": public_config(config),
         "workbench": config.workbench_enabled,
         "view_only": request.app.state.view_only,
+        "cloud_launch": request.app.state.launch is not None,
         "paid_credentials": {
             name: bool(os.environ.get(key))
             for name, key in (("openai", "OPENAI_API_KEY"), ("anthropic", "ANTHROPIC_API_KEY"))

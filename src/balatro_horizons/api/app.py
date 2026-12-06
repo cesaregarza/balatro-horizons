@@ -35,8 +35,11 @@ def create_app(
     workbench_enabled=None,
     view_only=False,
     cloud_config=None,
+    cloud_launch=False,
 ):
     ensure_loopback(bind_host)
+    if cloud_launch:
+        require_launch_binding(view_only, cloud_config, public_origin)
     store = Store(data_dir or ROOT / "data")
     cfg, settings_path = load_runtime_config(store, config, workbench_enabled)
     if view_only and cfg.workbench_enabled:
@@ -54,8 +57,34 @@ def create_app(
     public_host, public_authority = validate_public_origin(public_origin, allowed_hosts)
     install_middleware(app, allowed_hosts, public_origin, public_host, public_authority)
     include_routes(app, cfg.workbench_enabled, view_only)
+    if cloud_launch:
+        mount_launch(app, store.root, cloud_config, public_origin)
     mount_static(app, app.state.output_root)
     return app
+
+
+def require_launch_binding(view_only, cloud_config, public_origin):
+    """Launches need a server that acts on nothing else, the controller's own settings file,
+    and the exact HTTPS origin a passkey is bound to, written as a browser sends it, since
+    the launcher compares the passkey's origin with it character for character."""
+    from balatro_horizons.cloud.launch.identity import browser_origin
+
+    if not view_only:
+        raise ValueError("CLOUD_LAUNCH_NEEDS_VIEW_ONLY")
+    if cloud_config is None:
+        raise ValueError("CLOUD_LAUNCH_NEEDS_CLOUD_CONFIG")
+    if not public_origin or browser_origin(public_origin) is None:
+        raise ValueError("CLOUD_LAUNCH_NEEDS_PUBLIC_ORIGIN")
+
+
+def mount_launch(app, data_root, cloud_config, public_origin):
+    from balatro_horizons.cloud.launch.identity import browser_origin
+
+    from . import routes_launch
+
+    origin, rp_id = browser_origin(public_origin)
+    app.state.launch = routes_launch.LaunchBinding(origin, rp_id, data_root, cloud_config)
+    app.include_router(routes_launch.router)
 
 
 def load_runtime_config(store, config, workbench_enabled):
@@ -86,6 +115,8 @@ def install_state(app, store, review, workbench, config, settings_path, output_r
     # The path, not the parsed settings: each Cloud runs read loads the file, so an edit
     # shows on the next read as a new record does. None leaves that route unbound.
     app.state.cloud_config = cloud_config
+    # Set by mount_launch when launches are on.
+    app.state.launch = None
     app.state.operator_token = secrets.token_hex(32)
 
 

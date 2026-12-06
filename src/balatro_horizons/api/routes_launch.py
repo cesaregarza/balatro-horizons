@@ -1,0 +1,345 @@
+"""Start games from the dashboard: mounted only with --cloud-launch, on a view-only server
+bound to the controller's settings file and its exact public origin.
+
+These routes read the ledger, the settings file, the launcher's records and the owner's
+passkey, and file one inbox item per step. They never read a key, never build a provider
+client, and never authorize a launch: the operator token only reads and files. Only the
+owner's passkey authorizes one, and the launcher checks it again, with its own clock and its
+own files, before it acts. One lock covers each check and the filing it allows, so two
+requests can't both pass a check that only one may.
+"""
+
+import re
+import secrets
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
+
+from balatro_horizons.cloud import durable
+from balatro_horizons.cloud.launch.identity import IDENTIFIED, read_identity
+from balatro_horizons.cloud.launch.owner import confirmation_refusal, read_owner, request_options
+from balatro_horizons.cloud.launch.plan import (
+    COUNT_LIMIT,
+    count_refusals,
+    preview_terms,
+    public_terms,
+    shortfall_usd,
+    usd,
+)
+from balatro_horizons.cloud.launch.records import (
+    ITEM,
+    OPEN_CHALLENGES,
+    ConfirmItem,
+    LaunchFiles,
+    PrepareItem,
+    assertion_digest,
+    open_challenges,
+    within_expiry,
+)
+from balatro_horizons.cloud.ledger import Ledger
+from balatro_horizons.cloud.settings import read_settings, utc_now
+from balatro_horizons.storage.journal import digest
+
+from .middleware import require_operator
+from .models import LaunchConfirm, LaunchStart
+
+router = APIRouter(dependencies=[Depends(require_operator)])
+BODY_BYTES = 1 << 16
+REQUEST_ID = re.compile(r"[0-9a-f]{32}")
+
+
+@dataclass
+class LaunchBinding:
+    """What the routes are bound to at startup. Tests may set the clock."""
+
+    origin: str
+    rp_id: str
+    data_root: Path
+    settings_path: Path
+    clock: Callable = utc_now
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+class Refusal(Exception):
+    def __init__(self, status, body):
+        super().__init__(body["error"])
+        self.status, self.body = status, body
+
+
+def refused(status, code, **extra):
+    return Refusal(status, {"error": code, **extra})
+
+
+class Reading:
+    """One read of everything a check needs, so every answer is made from one view."""
+
+    def __init__(self, binding):
+        self.binding = binding
+        try:
+            self.settings, self.settings_sha256 = read_settings(binding.settings_path)
+        except (OSError, ValueError, yaml.YAMLError):
+            raise refused(503, "CLOUD_SETTINGS_INVALID") from None
+        self.ledger = Ledger(binding.data_root / "cloud")
+        self.files = LaunchFiles(self.ledger.root)
+        try:
+            # Items first: the launcher saves a record before it removes the item it answers,
+            # so a request it answers between these reads is still found.
+            self.items = set(self.files.item_names())
+            self.records = self.ledger.read()
+            self.launches = {record.request_id: record for record in self.files.all()}
+        except (OSError, ValueError):
+            raise refused(503, "CLOUD_LEDGER_UNREADABLE") from None
+        self.ledger_state, identity = read_identity(self.ledger.root)
+        self.ledger_id = identity.ledger_id if self.ledger_state == IDENTIFIED else None
+        self.owner = read_owner(self.files.paths)
+        self.now = binding.clock()
+
+    def waiting(self, request_id, kind):
+        return f"{request_id}.{kind}.json" in self.items
+
+    def busy(self, kinds=("prepare", "confirm"), challenges=True):
+        """Whether a launch is in flight: a live run, a taken request not yet resolved, an
+        item of `kinds` still waiting for the launcher, or, with `challenges`, the open
+        challenges at their cap. A challenge nobody confirmed blocks nothing until then."""
+        return (any((match := ITEM.fullmatch(name)) and match.group(2) in kinds
+                    for name in self.items)
+                or any(run.live for run in self.records.runs)
+                or any(record.unfinished for record in self.launches.values())
+                or (challenges and open_challenges(self.launches.values(), self.now)
+                    >= OPEN_CHALLENGES))
+
+    def common_refusals(self):
+        """What stops every count alike: the ledger's identity, the owner's passkey, and a
+        launch already in flight."""
+        found = [] if self.ledger_state == IDENTIFIED else [self.ledger_state]
+        if self.owner is None:
+            found.append("OWNER_NOT_ENROLLED")
+        if self.busy():
+            found.append("CLOUD_LAUNCH_BUSY")
+        return found
+
+    def refusals(self, preset, count, request_id):
+        return self.common_refusals() + count_refusals(self.settings, preset, count, self.records,
+                                                       self.now, request_id)
+
+    def terms(self, preset, count, request_id):
+        return preview_terms(self.settings, self.settings_sha256, preset, count,
+                             self.records.runs, self.now, self.ledger_id, request_id)
+
+    def preview(self, preset, count):
+        presets = self.settings.launch_presets
+        if preset is not None and preset not in presets:
+            raise refused(400, "CLOUD_LAUNCH_PRESET_UNKNOWN")
+        if count is not None and not 1 <= count <= COUNT_LIMIT:
+            raise refused(400, "CLOUD_LAUNCH_COUNT_INVALID")
+        request_id = secrets.token_hex(16)
+        slots = min(self.settings.max_concurrent_workers, COUNT_LIMIT)
+        counts = []
+        if preset is not None:
+            for size in range(1, slots + 1):
+                reasons = self.refusals(preset, size, request_id)
+                short = (shortfall_usd(self.settings, size, self.records.runs, self.now)
+                         if "INFRASTRUCTURE_BUDGET" in reasons else 0.0)
+                counts.append({"count": size, "refusals": reasons, "shortfall_usd": short})
+        terms = None if preset is None or count is None else self.terms(preset, count, request_id)
+        return {
+            "request_id": request_id, "ledger": {"id": self.ledger_id, "state": self.ledger_state},
+            "owner_enrolled": self.owner is not None, "slots": slots,
+            "presets": [{"name": name, "agent": value.agent, "paid": value.paid,
+                         "per_game_cap_usd": usd(value.episode_micro_usd) if value.paid else None}
+                        for name, value in sorted(presets.items())],
+            "preset": preset, "count": count, "counts": counts, "terms": public_terms(terms),
+            "refusals": [] if terms is None else self.refusals(preset, count, request_id),
+            "preview_hash": None if terms is None else digest(terms),
+        }
+
+    def view(self, request_id):
+        """The request as the browser shows it. Expiry is read from the launcher's record;
+        the launcher decides it again with its own clock."""
+        record = self.launches.get(request_id)
+        if record is None:
+            if not self.waiting(request_id, "prepare"):
+                raise refused(404, "CLOUD_LAUNCH_REQUEST_UNKNOWN")
+            return {"request_id": request_id, "state": "preparing", "final": False, "code": None,
+                    "reasons": [], "reconciliation_needed": False, "notes": [], "terms": None,
+                    "plan_code": None, "expires_at": None, "options": None, "runs": []}
+        state = record.state
+        if state == "issued" and self.waiting(request_id, "confirm"):
+            state = "confirming"
+        elif state == "issued" and not within_expiry(record, self.now):
+            state = "expired"
+        issued = state == "issued" and self.owner is not None
+        return {
+            "request_id": request_id, "state": state,
+            "final": record.final_at is not None or state == "expired",
+            "code": record.reasons[0] if record.reasons else None, "reasons": record.reasons,
+            "reconciliation_needed": record.reconciliation_needed_at is not None,
+            "notes": [note.model_dump(mode="json") for note in record.notes],
+            "terms": public_terms(record.terms and record.terms["plan"]),
+            "plan_code": record.plan_hash and record.plan_hash[:8],
+            "expires_at": record.terms and record.terms["expires_at"],
+            "options": request_options(self.owner, record.terms, self.now) if issued else None,
+            "runs": [run.model_dump(mode="json") for run in record.runs],
+        }
+
+
+def answer(work):
+    try:
+        return work()
+    except Refusal as refusal:
+        return JSONResponse(refusal.body, status_code=refusal.status)
+
+
+async def body_of(request, model):
+    """The body, refused over the cap before it is all read."""
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > BODY_BYTES:
+            raise refused(413, "CLOUD_LAUNCH_BODY_TOO_LARGE")
+    try:
+        return model.model_validate_json(bytes(data))
+    except ValidationError:
+        raise refused(400, "INVALID_REQUEST") from None
+
+
+@router.get("/api/cloud/launch/preview")
+def preview(request: Request, preset: str | None = None, count: int | None = None):
+    """Counts and terms for a preset, with a fresh request ID; nothing is written."""
+    return answer(lambda: Reading(request.app.state.launch).preview(preset, count))
+
+
+@router.get("/api/cloud/launch/requests/{request_id}")
+def request_state(request: Request, request_id: str):
+    def work():
+        if not REQUEST_ID.fullmatch(request_id):
+            raise refused(404, "CLOUD_LAUNCH_REQUEST_UNKNOWN")
+        return Reading(request.app.state.launch).view(request_id)
+
+    return answer(work)
+
+
+@router.post("/api/cloud/launch/start")
+async def start(request: Request):
+    """File the prepare item, once: an existing request first, then busy, then the plan."""
+    try:
+        body = await body_of(request, LaunchStart)
+    except Refusal as refusal:
+        return JSONResponse(refusal.body, status_code=refusal.status)
+    binding = request.app.state.launch
+    return await run_in_threadpool(answer, lambda: filed_start(binding, body))
+
+
+def filed_start(binding, body):
+    with binding.lock:
+        reading = Reading(binding)
+        request_id = body.request_id
+        stored = reading.launches.get(request_id)
+        stored = stored.request if stored else waiting_request(reading, request_id)
+        if stored is not None:
+            if terms_of(stored) != terms_of(body):
+                raise refused(409, "CLOUD_LAUNCH_REQUEST_REUSED")
+            return synced(reading, request_id)
+        if reading.busy():
+            raise refused(409, "CLOUD_LAUNCH_BUSY")
+        if body.preset not in reading.settings.launch_presets:
+            raise refused(409, "CLOUD_LAUNCH_PLAN_CHANGED")
+        terms = reading.terms(body.preset, body.count, request_id)
+        if digest(terms) != body.preview_hash:
+            raise refused(409, "CLOUD_LAUNCH_PLAN_CHANGED",
+                          preview=reading.preview(body.preset, body.count))
+        reasons = reading.refusals(body.preset, body.count, request_id)
+        if reasons:
+            raise refused(409, reasons[0], reasons=reasons)
+        item = PrepareItem(request_id=request_id, ledger_id=reading.ledger_id,
+                           preset=body.preset, count=body.count, preview_hash=body.preview_hash)
+        filed(reading, request_id, "prepare", item)
+        return JSONResponse(reading.view(request_id), status_code=202)
+
+
+def terms_of(request):
+    return request.preset, request.count, request.preview_hash
+
+
+def waiting_request(reading, request_id):
+    if not reading.waiting(request_id, "prepare"):
+        return None
+    item = reading.files.read_item(f"{request_id}.prepare.json")
+    if item is None:
+        raise refused(409, "CLOUD_LAUNCH_REQUEST_REUSED")
+    return item
+
+
+def synced(reading, request_id):
+    """The request's view, for a retry: the inbox is synced again first, since the answer
+    that filed its item may have been lost before the inbox's sync."""
+    if reading.files.paths.inbox.is_dir():
+        try:
+            durable.sync_directory(reading.files.paths.inbox)
+        except OSError:
+            raise refused(503, "CLOUD_LAUNCH_NOT_FILED") from None
+    return reading.view(request_id)
+
+
+def filed(reading, request_id, kind, item):
+    """File the item, and answer only once it and the inbox are synced. A write that fails
+    takes its partial file with it; an item in place but not yet synced stays, and a retry
+    finds it. The answer's view shows the item as waiting."""
+    name = f"{request_id}.{kind}.json"
+    try:
+        reading.files.file_item(request_id, kind, item)
+    except OSError:
+        for partial in reading.files.paths.inbox.glob(f"{name}.*.tmp"):
+            partial.unlink(missing_ok=True)
+        raise refused(503, "CLOUD_LAUNCH_NOT_FILED") from None
+    reading.items.add(name)
+
+
+@router.post("/api/cloud/launch/confirm")
+async def confirm(request: Request):
+    """File the confirm item, once, after checking the assertion as the launcher will."""
+    try:
+        body = await body_of(request, LaunchConfirm)
+    except Refusal as refusal:
+        return JSONResponse(refusal.body, status_code=refusal.status)
+    binding = request.app.state.launch
+    return await run_in_threadpool(answer, lambda: filed_confirm(binding, body))
+
+
+def filed_confirm(binding, body):
+    with binding.lock:
+        reading = Reading(binding)
+        request_id = body.request_id
+        record = reading.launches.get(request_id)
+        sent = assertion_digest(body.assertion)
+        if reading.waiting(request_id, "confirm"):
+            item = reading.files.read_item(f"{request_id}.confirm.json")
+            earlier = None if item is None else assertion_digest(item.assertion)
+        else:
+            earlier = record and record.assertion_sha256
+        if earlier is not None:
+            if earlier != sent:
+                raise refused(409, "CLOUD_LAUNCH_REQUEST_REUSED")
+            return synced(reading, request_id)
+        if record is None or record.state != "issued":
+            raise refused(409, "CLOUD_LAUNCH_NOT_ISSUED")
+        if not within_expiry(record, reading.now):
+            raise refused(409, "CLOUD_LAUNCH_EXPIRED")
+        if reading.busy(kinds=("confirm",), challenges=False):
+            raise refused(409, "CLOUD_LAUNCH_BUSY")
+        if reading.owner is None:
+            raise refused(409, "OWNER_NOT_ENROLLED")
+        check = confirmation_refusal(reading.owner, binding.origin, binding.rp_id, record.terms,
+                                     body.assertion)
+        if check:
+            raise refused(403, "OWNER_CONFIRMATION_INVALID", check=check)
+        filed(reading, request_id, "confirm",
+              ConfirmItem(request_id=request_id, assertion=body.assertion))
+        return JSONResponse(reading.view(request_id), status_code=202)
