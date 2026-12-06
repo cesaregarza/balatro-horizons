@@ -27,7 +27,7 @@ records them.
 | Command | Provider calls | Purpose |
 | --- | --- | --- |
 | `bh cloud status` | none | Ledger, launch gate, budget, the last inventory read and active alerts. Exits 1 while an alert is active. |
-| `bh cloud launch RUN_ID --allow-provider-calls [--kind KIND] [--config CONFIG] [--agent AGENT --allow-paid --max-episode-cost-usd USD --max-batch-cost-usd USD] [--access-config FILE]` | yes | Start the controller, re-evaluate existing runs and the owned inventory, run the preflight, launch one run, supervise until every run is torn down, then import any pending store. `KIND` is `play`, the default, which runs one harness episode, or `certify`; see [The episode](#the-episode) and [Certification job](#certification-job). A play run's episode runs `CONFIG`, a path inside the harness, `configs/smoke.yaml` unless named. Any `AGENT` but `heuristic` makes a model run, which needs `--allow-paid` and both caps; see [Model runs](#model-runs). Exits nonzero if any alert is active at the end. |
+| `bh cloud launch RUN_ID [RUN_ID ...] --allow-provider-calls [--kind KIND] [--config CONFIG] [--agent AGENT --allow-paid --max-episode-cost-usd USD --max-batch-cost-usd USD] [--access-config FILE]` | yes | Start the controller, re-evaluate existing runs and the owned inventory, run the preflight, launch a batch of one or more runs, each on a Droplet of its own, supervise until every run is torn down, then import any pending store. See [Batches](#batches). `KIND` is `play`, the default, which runs one harness episode, or `certify`; see [The episode](#the-episode) and [Certification job](#certification-job). A play run's episode runs `CONFIG`, a path inside the harness, `configs/smoke.yaml` unless named. Any `AGENT` but `heuristic` makes a model run, which needs `--allow-paid` and both caps; see [Model runs](#model-runs). Prints one line for each run named. Exits nonzero if any line is neither `launched` nor `duplicate`, or if any alert is active at the end. |
 | `bh cloud cancel RUN_ID [--allow-provider-calls]` | only with the flag | Without the flag, record the request for the controller. With it, also tear down now, then seal any model run's spend that no proxy holds; see [The spend file](#the-spend-file). |
 | `bh cloud reconcile --allow-provider-calls` | yes | Tear down expired runs and orphans, look for the Droplets of unresolved creates, and verify each, then seal any model run's spend that no proxy holds. Safe from a timer while the controller is down. |
 
@@ -60,15 +60,16 @@ unknown field, with `CLOUD_ACCESS_INVALID`.
 
 ## Run lifecycle
 
-1. **Preflight.** Once the launch gate admits a launch, the controller reads the
-   provider, the bundle and its own checkout, and refuses with the codes listed
-   below. The preflight creates nothing and runs before the run is recorded, so a
-   refusal leaves no record. It is the one exception to persisting a run before any
-   provider call.
+1. **Preflight.** Once the launch gate admits a launch, a batch's runs all at
+   once, the controller reads the provider, the bundle and its own checkout, and
+   refuses with the codes listed below. The preflight creates nothing and runs
+   before the run is recorded, so a refusal leaves no record. It is the one
+   exception to persisting a run before any provider call.
 2. **Harness and certificate.** The controller packs its checkout's HEAD as the
-   run's harness; see [The harness](#the-harness). A play run then loads its
-   episode's config, checks a model run's model, and reads the certificate selected
-   for the bundle, and refuses unless that certificate can run the episode; see
+   run's harness, once for a batch; see [The harness](#the-harness). A play run
+   then loads its episode's config, checks a model run's model, and reads the
+   certificate selected for the bundle, and refuses unless that certificate can run
+   the episode; see
    [The certificate a play run uses](#the-certificate-a-play-run-uses) and
    [Model runs](#model-runs).
    These refusals leave no record either.
@@ -83,16 +84,20 @@ unknown field, with `CLOUD_ACCESS_INVALID`.
    share, the job's own stages and the pins, then the bundle, the harness, a play
    run's certificate and a model run's token. It opens a model run's link to its
    proxy, then starts the worker detached with `systemd-run`, so no tick waits on
-   the install. Each later tick reads the worker's status file over SSH.
+   the install. Each call starts only while time is left before the boot and run
+   deadlines, so a call that returns after one has passed is followed by the
+   teardown alone. Each later tick reads the worker's status file over SSH.
 6. **Start.** The run stays `provisioning` until the worker reports that the
    episode, or a certify run's battery, has started, or that it has already
    finished, then moves to `running`.
-7. **Supervise.** Each tick re-reads the ledger, reads the worker's status, and
-   tears the run down on the first reason that applies. See
-   [Progress and the heartbeat](#progress-and-the-heartbeat).
+7. **Supervise.** Each tick starts a step for each live run that has none in
+   flight, on a thread of its own. A step re-reads the run, reads the worker's
+   status, and tears the run down on the first reason that applies. See
+   [Progress and the heartbeat](#progress-and-the-heartbeat) and
+   [Batches](#batches).
 8. **Bring home.** Once a read finds the worker finished, or finds that it failed
    after its last stage began, the controller copies the worker's archive back. It
-   then stores a certify run's certificate, and tears the run down in the same tick.
+   then stores a certify run's certificate, and tears the run down in the same step.
    See [The archive copy](#the-archive-copy).
 9. **Tear down and settle.** Verified teardown settles the elapsed time against
    the infrastructure budget. The run record keeps the worker's latest report.
@@ -122,10 +127,11 @@ Once the preflight passes, the controller packs its checkout's HEAD with
 `git archive`: the commit's whole tree, which has what `uv sync`, the episode and
 the battery need. The preflight refuses a checkout with any change, so the commit
 names exactly what runs. The archive is kept owner-only in `cloud/harness/`, named
-after the run. The run records the commit, the archive's size and SHA256, and the
-native fingerprint of the source files inside it, read from the archive itself. The
-install pushes the archive after the bundle, and the start passes the kind and the
-archive's size and SHA256.
+after the run, or for a batch after its first run; see [Batches](#batches). The run
+records the commit, the archive's size and SHA256, and the native fingerprint of
+the source files inside it, read from the archive itself. The install pushes the
+archive after the bundle, and the start passes the kind and the archive's size and
+SHA256.
 
 ### The certificate a play run uses
 
@@ -299,7 +305,7 @@ ends as `heartbeat_lost`. The count comes from the worker's own wait, not from t
 episode's or the battery's progress. So a command that hangs while its process
 stays alive never loses the heartbeat: that run ends at its run deadline.
 
-Each tick of a running run, in order:
+Each step of a running run, in order:
 
 1. The stop check: a cancel, then the run deadline.
 2. The status read, which may take 60 seconds or the time left before the run
@@ -308,9 +314,9 @@ Each tick of a running run, in order:
    deadline that has passed by then wins over a finished report.
 4. A failed stage, or a status that does not parse, tears the run down at once. A
    failed stage whose status names an archive has it brought home first, in the
-   same tick.
+   same step.
 5. A finished worker: the archive's copy, then a certify run's certificate store,
-   then teardown, in the same tick, for the reason
+   then teardown, in the same step, for the reason
    [Teardown reasons](#teardown-reasons) gives. A play run's import follows the
    teardown.
 6. A higher count is recorded, and the grace restarts.
@@ -323,7 +329,7 @@ run provisions.
 
 ### The archive copy
 
-In the tick that ends the run, once the worker's status names an archive, the
+In the step that ends the run, once the worker's status names an archive, the
 controller streams it to an owner-only file beside `cloud/results/<run_id>.tar.gz`.
 The copy may take 15 minutes or the time left before the run deadline, whichever is
 less, and reads at most 1 GiB. Its size, then its SHA256, must match the status.
@@ -348,10 +354,13 @@ its results file.
 A copied play archive is imported after the teardown, whether the worker finished or
 failed; see [The store import](#the-store-import). A copied certify archive is stored
 before it, once its battery finished; see
-[The certificate store](#the-certificate-store). Teardown follows in the same tick
-whatever the copy's outcome, and a failed copy never delays it. A failure before the last stage began, or a cancelled, expired or
-heartbeat-lost run, is torn down with no copy, and its kept status holds the
-evidence tails as before.
+[The certificate store](#the-certificate-store). Teardown follows in the same step
+whatever the copy's outcome, and a failed copy never delays it. A copy that
+succeeds only once the run deadline has passed keeps what it brought home, and the
+deadline names the run: a play run's archive is still imported, and a certify run's
+certificate is still stored. A failure before the last stage began, or a cancelled,
+expired or heartbeat-lost run, is torn down with no copy, and its kept status holds
+the evidence tails as before.
 
 ### The store import
 
@@ -490,7 +499,7 @@ with no outcome.
 | The absolute deadline passes | `deadline` |
 | A cancel request | `cancelled` |
 | No higher heartbeat count, or committed-move count in a status kept from the scripted driver, within `heartbeat_grace_seconds`, whether or not the reads succeed | `heartbeat_lost` |
-| Any error or interrupt in the supervising loop | `controller_error` |
+| An error in the run's own step; or any error or interrupt in the supervising loop, which ends every supervised run | `controller_error` |
 | A run still provisioning when a controller starts | `restart_while_provisioning` |
 | An owner-tagged Droplet with no live ledger run | `orphan` |
 
@@ -520,6 +529,112 @@ whole owner-tag inventory, tears down orphans and records unmatched Droplets. If
 that read fails or is malformed, the launch is refused with
 `INVENTORY_UNVERIFIED`, and `status` shows the failed read.
 
+## Batches
+
+`bh cloud launch` takes one or more run IDs, and the runs it names are one batch:
+each runs on a Droplet of its own, and all take the same kind, config, agent and
+caps. A batch is admitted or refused as a whole, but it is not atomic: once the
+creates begin, the runs already created stay, whatever happens to the rest.
+
+**Admission.** Before anything is recorded, the launch checks the batch as a whole,
+in these steps, and the first step that fails refuses every run with its codes:
+
+1. A repeated ID refuses with `RUN_ID_REPEATED`. If every ID is recorded already,
+   each run is reported a `duplicate` and nothing is launched; if only some are,
+   the batch refuses with `RUN_ID_EXISTS`.
+2. A certify batch of more than one run refuses with `CERTIFY_TAKES_ONE_RUN`.
+3. The episode choice's checks, as in [The launch](#the-launch). A model batch's cap
+   must be at least its episode cap times its runs, in whole micro-dollars, and
+   every run's proxy socket path must fit.
+4. The owned inventory is read. The launch gate then checks every blocker, then room
+   for all the runs at once: the live runs and the batch within
+   `max_concurrent_workers`, and the worst case of every run in the batch within the
+   remaining budget; see [Budget](#budget). Then the preflight runs.
+5. The harness is packed once, named after the first run, and a play batch's config,
+   model and certificate checks run once against it.
+
+A refusal at any of these leaves no record. The archive is deleted only when a play
+batch's config, model or certificate check refuses; once any run of the batch is
+recorded, nothing deletes or rewrites it.
+
+**Creates.** The runs are then created one at a time, in the order named, all under
+the ledger lock, and each run's record is durable before its create is sent. The
+creates stop at the first run that isn't launched, and every run after it is refused:
+with that run's codes if it was refused, or with `CREATE_FAILED` or
+`CREATE_UNRESOLVED` once its create failed. Nothing is retried. A run whose host key
+can't be made or pinned is refused with `HOST_KEY_UNAVAILABLE`. So a batch's first
+run is recorded before any other, and as its ID is then taken, no later launch packs
+over the archive the batch shares.
+
+Only the batch's first create, like a single launch's, has its failure handled in full
+before supervision begins: a create the API rejected (4xx) is torn down, and one that
+may have succeeded is held while the controller looks for its Droplet. A later
+create's failure takes only its first step there, durably: a rejected create's
+teardown begins, or the run is held as an unresolved create, which refuses launches.
+The run's own step then finishes the teardown, or looks for the Droplet, once
+supervision begins, so the runs created before it never wait on those calls.
+
+**Time before supervision.** Supervision begins once the creates end, and each run's
+boot timeout runs from its own create, so the runs created first wait on the rest.
+Each later create adds a host key, which `ssh-keygen` must make within 30 seconds,
+durable writes, and one create request; a failed create adds only another durable
+write. The provider client limits each phase of a request, connecting, sending and
+each read, to 30 seconds, not the whole request, and retries a 429, which the API
+answers before acting, at most four times, after waits of up to 30 seconds each. A
+later create starts only while one create request, 30 seconds, and one poll fit
+before the earliest boot or run deadline of the runs this batch has created, as
+`boot_timeout_seconds` and `max_run_hours` set them. Otherwise that run and every run
+after it are refused with `DEADLINE_TOO_NEAR`. So a create answered within its 30
+seconds never carries an earlier run past a deadline before its first step; one that
+is slow in every phase, or rate limited, still can.
+
+**Lines and exit code.** The launch prints one JSON line for each run named, in
+order, as soon as its outcome is known and before supervision begins: `launched`,
+`duplicate`, `create_failed`, `create_unresolved`, or `refused` with its codes. A run
+stopped by an earlier run is `refused` with the codes above. An ID recorded already
+shows its record's state, as a `duplicate` or a `refused` line. A recorded run of a
+batch of two or more also carries its `batch_id`. The launch exits nonzero if any line
+is neither `launched` nor `duplicate`, or if any alert is active at the end.
+
+There is no record of a batch as a whole, and a line missing after the controller
+dies doesn't prove that no create was sent: the run records are the truth. A create
+is sent only once its run's record is durable, so an ID with no record was never
+created. A record whose create has no known outcome is ambiguous: the restart holds
+it as an unresolved create, which keeps its reservation and is released only as
+[Ambiguous creates](#ambiguous-creates) says, and its create is never sent again.
+
+**The batch ID.** Each run of a batch of two or more records the first run's ID as
+its `batch_id`. A run launched alone records none, and reads as a batch of its own, as
+do runs recorded before batches. Status shows each run's batch and lists each batch's
+runs together; see [Status in the dashboard](#status-in-the-dashboard).
+
+**Supervision.** Each run is supervised on its own. Each tick starts a step for each
+live run that has none in flight, on a thread of its own, and a step holds only its
+run's lock; see [Ledger](#ledger). So a slow call in one run, such as a long push or
+archive copy, holds up no other run's status reads, heartbeat or deadline. A tick
+waits up to `poll_seconds` for the steps it started; a step still going then runs on
+beside the loop, and no later tick waits for it. So a step that turns long can hold
+other runs' next steps back by one poll, once. A play run's import waits until no run
+is live, so a batch's stores are imported once its last run is torn down.
+
+An error in one run's step tears that run down alone, as `controller_error`. That run
+gets no further steps, and the launch raises the first such error once the other runs
+have ended and the imports have run. An error or interrupt on the shared loop tears
+every supervised run down: the controller first waits for every step in flight, then
+tries every run, and raises once all were tried. So stopping can take as long as the
+longest step in flight may: for a run still installing, the time left before its
+boot deadline, since the bundle and harness pushes may take all of it; for an archive
+copy, 15 minutes; for a teardown, its cleanup window. A teardown that can't be
+verified stays unverified and holds launches, as on every teardown path.
+
+**Spend.** Each run's proxy holds its run to the episode cap, and the batch cap only
+has to cover those caps together. Each run's spend file is its own, so the books of
+two runs never mix. Every proxy uses the one key, so a batch's runs share its rate
+limits, and N runs can send 30N count calls a minute; see
+[What the proxy forwards](#what-the-proxy-forwards). Infrastructure spend is reserved
+at admission, the batch's runs times the worst case, and is not a cap on the bill;
+see [Budget](#budget).
+
 ## Model runs
 
 A model run is a play run whose episode a model plays. Its provider key never leaves
@@ -538,7 +653,7 @@ refuses it. Those that need the harness run after the pack, before the certifica
 | --- | --- |
 | `EPISODE_OPTIONS_NEED_PLAY` | A certify launch names a config, an agent, paid execution or a cap. |
 | `CONFIG_OUTSIDE_HARNESS` | The config's path could leave the harness: it is absolute, or a part is empty, `..` or starts with a dot. Once the harness is packed, also a config that is not a regular file in it, or is over 1 MiB. |
-| `MODEL_RUN_NOT_PAID` | A model run without `--allow-paid` or without both caps, or with a batch cap below its episode cap; or a heuristic run with either. |
+| `MODEL_RUN_NOT_PAID` | A model run without `--allow-paid` or without both caps, or with a batch cap below its episode cap times the runs in the batch, in whole micro-dollars; or a heuristic run with either. |
 | `MODEL_AGENT_UNKNOWN` | The agent is not a name of letters, digits, `_` and `-`, or the config has no OpenAI model by that name. |
 | `PAID_EXECUTION_NOT_AUTHORIZED` | A cap the harness refuses: not positive, not finite or over 1,000,000. |
 | `MODEL_KEY_MISSING` | `OPENAI_API_KEY` is unset or empty in the controller's environment. |
@@ -604,7 +719,9 @@ text blocks, function calls and their outputs, and reasoning items. So the proxy
 refuses server-held context, compaction items, remote assets such as images and
 files, built-in tools and any separately billed feature. A count call from the
 worker must be exactly the count payload, the counted fields alone. Count calls are
-free: they reserve nothing, and at most 30 a minute go upstream.
+free: they reserve nothing, and at most 30 a minute go upstream from each run's
+proxy. Every proxy uses the one key, so a batch of N model runs shares its rate
+limits and can send 30N count calls a minute.
 
 | Code | Status | Refused when |
 | --- | --- | --- |
@@ -694,10 +811,11 @@ tunnel stops after it. Nothing writes the file again: a settlement that arrives 
 is dropped, and nothing goes upstream. The run keeps the final totals as
 `model_spend`. A spend write that fails doesn't stop the fence: the proxy still takes
 its final snapshot and closes its socket, the tunnel still stops, and the teardown
-goes on; the seal described below then finishes the run's accounting. A run that
-leaves supervision another way, such as a cancel from another process, has its link
-stopped at the launch's next tick, or at the latest when that process's supervision
-ends, before its imports.
+goes on; the seal described below then finishes the run's accounting. Until then,
+a final snapshot held only in memory is not final on disk, and status shows the
+file's figures as not final. A run that leaves supervision another way, such as a
+cancel from another process, has its link stopped at the launch's next tick, or at
+the latest when that process's supervision ends, before its imports.
 
 The fence has one boundary. A call that won its handoff may still reach the provider
 after the final snapshot, when its process paused between the handoff and the send,
@@ -716,8 +834,9 @@ run keeps the file's final totals as `model_spend`. Only a process that holds
 `controller.lock` seals, since holding it proves no launch's process is alive to
 hold a proxy over the file. A run still supervised is never sealed, a second seal
 changes nothing, and nothing goes upstream. The controller seals at its recovery,
-before the imports, and at every tick. `bh cloud reconcile` and
-`bh cloud cancel --allow-provider-calls` seal after their own teardown and
+before the imports, and at each tick that finds the ledger lock free.
+`bh cloud reconcile` and `bh cloud cancel --allow-provider-calls` seal after their
+own teardown and
 verification: each takes the lock without waiting, seals and lets go. Their output
 adds `model_spend`, which lists the runs `sealed` and those `unsealed`, whose file
 couldn't be read or written. While a controller holds the lock, `model_spend` gives
@@ -741,11 +860,13 @@ spend file is the record of what was dispatched.
 
 ### The status
 
-A model run's status adds `model`: its agent, model, episode cap and link, and its
-`spend`. That is the proxy's file as it stands while the run lasts, then the
-record's final copy. The spend shows provider-measured spend and held exposure
-apart, any reservation still open, the paid and count calls that went upstream, the
-refusals by code, `reservation_exceeded` and whether the figures are final.
+A model run's status adds `model`: its agent, model, episode cap as `cap_usd`, and
+link, and its `spend`. That is the proxy's file as it stands while the run lasts,
+then the record's final copy. The spend shows provider-measured spend and held
+exposure apart, any reservation still open, the paid and count calls that went
+upstream, the refusals by code, `reservation_exceeded` and whether the figures are
+final. `cap_usd` is always the run's episode cap; a batch's cap is checked at the
+launch and not shown.
 
 ## Certification job
 
@@ -808,7 +929,7 @@ answered action reads `rpc_method=bh_inspect` with no inner code. A record writt
 these fields has none of them.
 
 The controller copies it as [The archive copy](#the-archive-copy) says. The teardown
-follows in the same tick whatever the outcome: `succeeded` for a finished battery
+follows in the same step whatever the outcome: `succeeded` for a finished battery
 whose certificate is stored, `certificate_selection_uncertain` for one whose store
 returned `selection_uncertain`, `certificate_not_stored` for any other finished
 battery, or `worker_failed:battery`. A failed battery's status also says how each of
@@ -1134,11 +1255,14 @@ estimate ([Budget](#budget)), next to `reserved_usd`, `settled_usd` and
 `store_import`, unset until an import is tried, and `episode`, its imported
 episode's ID and outcome. While its import is pending, its `teardown_reason` reads
 `import_pending`. A model run also reports `model`; see
-[Model runs](#model-runs). The report also carries
-`read_at`. A ledger path of the wrong type, a directory that cannot be listed, a
-run record with no history or a last transition that names another state, a
-`torn_down` record with no settled amount, a time without a zone and a negative or
-non-finite amount all count as unreadable (`CLOUD_LEDGER_UNREADABLE`), so
+[Model runs](#model-runs). Each run reports `batch_id`, its batch's first run, or its
+own ID for a run launched alone, and each batch's runs are listed together. The
+report also carries `read_at`, and `workers`: the live runs, `live`, against
+`max_concurrent_workers`, `max`. A ledger path of the wrong type, a directory that
+cannot be listed, a run record with no history or a last transition that names
+another state, a `torn_down` record with no settled amount, a time without a zone
+and a negative or non-finite amount all count as unreadable
+(`CLOUD_LEDGER_UNREADABLE`), so
 `bh cloud status` fails with an error on a damaged ledger instead of printing an
 empty report. It builds no provider client and reads no token. See the
 [dashboard](dashboard.md#cloud-runs) for the screen, its read-per-request behavior,
@@ -1148,9 +1272,15 @@ error codes and view-only serving mode.
 
 Infrastructure spend is bounded separately from model spend. A launch is refused
 when its worst case, `max_run_hours × hourly_price_usd`, exceeds the remaining
-`infrastructure_budget_usd`. Live runs count at the larger of their reserved worst
-case and their elapsed hours at the hourly price; torn-down runs count at their settled cost.
-`max_concurrent_workers` is 1 until parallel runs arrive.
+`infrastructure_budget_usd`; a batch's worst case is that times its runs. Live runs
+count at the larger of their reserved worst case and their elapsed hours at the
+hourly price; torn-down runs count at their settled cost. The budget is a
+reservation checked at admission, not a cap on the bill: a Droplet whose deletion is
+never verified bills on past its reservation, while its run holds launches.
+
+`max_concurrent_workers`, from 1 to 4, is the most runs live at once, and the
+shipped settings keep 1. A batch's creates run one after another, and every model
+run's proxy uses the one key, so the limit stays small.
 
 ## Ledger
 
@@ -1159,15 +1289,24 @@ loss, not just a process crash: a temporary file in the same directory is writte
 flushed and synced, renamed into place, and then the directory is synced. A new
 directory is synced into its parent. A crash at any point leaves the previous
 version readable. The intent record written before a create holds the run ID,
-the original absolute deadline and the spend reservation. The controller
-and the reconciler serialize on `cloud/ledger.lock`. The controller holds it for
-one operation at a time and waits up to 30 minutes for it. The reconciler waits
-30 seconds and then exits with `LEDGER_BUSY`. A store's import runs outside it,
-under `cloud/import.lock`, which one import pass at a time holds and none waits for. Each run's pinned host key is in
+the original absolute deadline and the spend reservation; a batch has no record of
+its own. A controller's step for a run holds only that run's lock,
+`cloud/locks/<run_id>.lock`, so one run's network waits hold up neither the ledger
+nor another run. Every other write holds `cloud/ledger.lock`: the launch, recovery,
+cancel and the reconciler serialize on it. The controller waits up to 30 minutes for
+it. The reconciler waits 30 seconds and then exits with `LEDGER_BUSY`. Cancel and
+the reconciler keep the ledger lock across their teardowns. A cancel takes the run's
+lock first, waiting up to 30 minutes before it exits with `RUN_BUSY`, and only then
+the ledger lock, so no writer waits for a run's lock while it holds the ledger lock.
+The reconciler and the orphan sweep pass over a run whose lock is held, and leave it
+to the step that holds it or a later pass. Lock files are never deleted. A store's
+import runs outside these locks, under `cloud/import.lock`, which one import pass at
+a time holds and none waits for. Each run's pinned host key is in
 `cloud/known_hosts/`, in an owner-only file named after the run. Each run's harness
 archive is in `cloud/harness/` and each copied archive in `cloud/results/`,
-likewise. Each play run's imported store is in `cloud/stores/<run_id>/`, and each
-stored certificate under `cloud/certified/`. A model run's spend file and its
+likewise, though a batch's runs share the harness archive of its first run. Each
+play run's imported store is in `cloud/stores/<run_id>/`, and each stored
+certificate under `cloud/certified/`. A model run's spend file and its
 proxy's socket are in the owner-only `cloud/model/<run_id>/`.
 
 Each run may also have an owner-only file in `cloud/networks/`, named after the
