@@ -332,6 +332,18 @@ test("a batch left running with provider calls off is said to need an operator",
   await expect(panel.getByRole("button", { name: "Start again" })).toHaveCount(0);
 });
 
+test("a batch refused while a worker's cleanup is unverified is followed until it is, and only then can start again", async ({ page }) => {
+  const server = new Server();
+  const run = { run_id: "d0123456789ab-1", outcome: "create_unresolved", state: "create_unresolved", reasons: [] };
+  const panel = await stored(page, server, { state: "refused", code: "CREATE_UNRESOLVED", reasons: ["CREATE_UNRESOLVED"], runs: [run] });
+  await expect(panel.getByText("Refused: no game started. A worker may still exist until its cleanup is verified.")).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Start again" })).toHaveCount(0);
+  const [requestId] = server.views.keys();
+  server.change(requestId, { final: true, runs: [{ ...run, state: "torn_down" }] });
+  await expect(panel.getByText("Refused: nothing was launched.")).toBeVisible({ timeout: 10000 });
+  await expect(panel.getByRole("button", { name: "Start again" })).toBeVisible();
+});
+
 // Every code a refused request or an answer can show, the first as a real record's first.
 const CODES = [
   "CLOUD_LAUNCH_RECONCILIATION_NEEDED", "CLOUD_LAUNCH_BUSY", "CLOUD_LAUNCH_PLAN_CHANGED", "CLOUD_LAUNCH_EXPIRED", "CLOUD_LAUNCH_NOT_ISSUED",

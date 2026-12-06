@@ -11,6 +11,8 @@ const STORED = "cloud-launch-request";
 const LAUNCHER_CHECKS = "Only the launcher checks the provider preflight, its checkout, the bundle, the certificate and the model key. The card shows what it found.";
 const EXPIRED = "The confirmation expired, so nothing started. Below is a new preview: starting needs a new choice and a new confirmation.";
 const CHANGED = "The terms changed, so nothing started on the old ones. Below is a new preview: starting needs a new choice and a new confirmation.";
+// A refusal after the take stays open until every run it recorded is verified torn down.
+const CLEANUP_PENDING = "Refused: no game started. A worker may still exist until its cleanup is verified.";
 const STATES: Record<string, string> = {
   preparing: "Waiting for the launcher's exact terms. It hasn't answered yet, and nothing has started.",
   issued: "Check the terms on the card, then confirm with your passkey.",
@@ -171,8 +173,9 @@ function Picker({ preview, preset, count, choose, refusal, submitting, start }: 
 function Following({ view, onChange, onDone }: { view: LaunchView | null; onChange: (view: LaunchView) => void; onDone: () => void }) {
   if (!view) return <p role="status">Reading the request…</p>;
   const ended = view.final && ["launched", "interrupted"].includes(view.state);
+  const pending = view.state === "refused" && !view.final;
   return <>
-    <p role="status">{STATES[view.state] ?? view.state}{ended && " Every run has ended."}</p>
+    <p role="status">{pending ? CLEANUP_PENDING : STATES[view.state] ?? view.state}{ended && " Every run has ended."}</p>
     {view.reconciliation_needed && <p role="alert" className="error"><Reason code="CLOUD_LAUNCH_RECONCILIATION_NEEDED" /></p>}
     {view.state === "refused" && <ul className="launch-refused" aria-label="Why it was refused">{view.reasons.map((code) => <li key={code}><Reason code={code} /></li>)}</ul>}
     {view.terms && <LaunchCard view={view} onChange={onChange} />}

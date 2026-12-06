@@ -140,8 +140,13 @@ refuses to start with `CLOUD_LAUNCH_NEEDS_VIEW_ONLY`,
    dashboard checks the answer as the launcher will, and files it once.
 5. **After.** The panel follows the request: confirming, launched with each run's
    outcome, admitted with provider calls off, refused with the reasons in plain
-   words, interrupted, or needing reconciliation when a batch was left running while
-   provider calls are off. The runs appear in the list as they do today.
+   words, refused with a run's cleanup still unverified, interrupted, or needing
+   reconciliation when a batch was left running while provider calls are off. A
+   refusal whose cleanup is unverified, as after a create that may have made a
+   Droplet, says that no game started and a worker may exist until its cleanup is
+   verified. The panel keeps following it and offers Start again only once it's
+   final; until then every new start is refused `CLOUD_LAUNCH_BUSY`. The runs appear
+   in the list as they do today.
 
 Dismissing the passkey sheet files nothing: the panel says nothing started, and the
 owner can confirm again until the expiry. If the confirmation expires or a term
