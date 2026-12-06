@@ -203,9 +203,12 @@ class RunRecord(LaterFields):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     LATER = ("kind", "harness", "beats_seen", "certificate", "certificate_used",
              "store_import", "episode_summary", "config", "model_run", "model_link",
-             "model_spend")
+             "model_spend", "batch_id")
 
     run_id: str
+    # The batch launched with the run, named by its first run, for a batch of two or more.
+    # Unset, as on a run launched alone or recorded before batches, the run is its own.
+    batch_id: str | None = Field(default=None, pattern=RUN_ID_PATTERN)
     # What the worker does: run one harness episode, or certify the runtime. A record written
     # before kinds existed reads as play.
     kind: Literal["play", "certify"] = "play"
@@ -266,6 +269,10 @@ class RunRecord(LaterFields):
     @property
     def live(self):
         return self.state in LIVE_STATES
+
+    @property
+    def batch(self):
+        return self.batch_id or self.run_id
 
     @property
     def import_pending(self):

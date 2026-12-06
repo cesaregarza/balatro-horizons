@@ -65,8 +65,9 @@ class EpisodeChoice:
         return self.agent != DEFAULT_AGENT
 
 
-def choice_refusal(choice, kind):
-    """The checks of the choice itself, before anything is read or recorded."""
+def choice_refusal(choice, kind, size=1):
+    """The checks of the choice itself, for a batch of `size` runs that each take it, before
+    anything is read or recorded."""
     if kind != "play" and choice != EpisodeChoice():
         return "EPISODE_OPTIONS_NEED_PLAY"
     if not CONFIG_PATH.fullmatch(choice.config):
@@ -82,8 +83,11 @@ def choice_refusal(choice, kind):
         validate_caps(*caps)
     except ValueError as error:
         return str(error)
-    # The harness doesn't check this pair itself.
-    if choice.max_batch_cost_usd < choice.max_episode_cost_usd:
+    # The harness doesn't check this pair itself. The batch cap must cover every run's
+    # episode cap, in the whole micro-dollars the proxies hold caps in.
+    if (choice.max_batch_cost_usd < choice.max_episode_cost_usd
+            or cap_micro_usd(choice.max_batch_cost_usd)
+            < size * cap_micro_usd(choice.max_episode_cost_usd)):
         return "MODEL_RUN_NOT_PAID"
     return None
 

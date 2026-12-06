@@ -38,11 +38,12 @@ def blockers(records):
     return found
 
 
-def launch_refusals(records, settings, now):
-    """Every blocker's code, then the capacity limits, which are not alerts."""
+def launch_refusals(records, settings, now, size=1):
+    """Every blocker's code, then the capacity limits for `size` more runs, which are not
+    alerts."""
     reasons = list(dict.fromkeys(blocker["code"] for blocker in blockers(records)))
-    if sum(record.live for record in records.runs) >= settings.max_concurrent_workers:
+    if sum(record.live for record in records.runs) + size > settings.max_concurrent_workers:
         reasons.append("CONCURRENCY_LIMIT")
-    if settings.worst_case_usd > remaining_budget_usd(records.runs, settings, now):
+    if size * settings.worst_case_usd > remaining_budget_usd(records.runs, settings, now):
         reasons.append("INFRASTRUCTURE_BUDGET")
     return reasons

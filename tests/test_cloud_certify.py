@@ -607,11 +607,12 @@ def test_the_launch_command_passes_its_kind_and_play_is_the_default(tmp_path, mo
     cloud = Cloud(tmp_path / "cloud")
     launched = []
 
-    def launch(self, run_id, kind="play", choice=None):
-        launched.append((run_id, kind, choice))
-        return {"outcome": "refused", "run_id": run_id, "reasons": ["STAND_IN"]}
+    def launch_batch(self, run_ids, kind="play", choice=None, report=None):
+        launched.append((run_ids, kind, choice))
+        return [{"outcome": "refused", "run_id": run_id, "reasons": ["STAND_IN"]}
+                for run_id in run_ids]
 
-    monkeypatch.setattr(controller_module.Controller, "launch", launch)
+    monkeypatch.setattr(controller_module.Controller, "launch_batch", launch_batch)
     monkeypatch.setattr(cloud_cli, "client_from_environment", lambda: cloud.provider)
     monkeypatch.setattr(cloud_cli, "OpenSsh", FakeTransport, raising=False)
     access, config = tmp_path / "cloud-access.yaml", tmp_path / "cloud.yaml"
@@ -622,7 +623,7 @@ def test_the_launch_command_passes_its_kind_and_play_is_the_default(tmp_path, mo
     main(["cloud", "launch", "r1", "--kind", "certify", *flags])
     main(["cloud", "launch", "r2", *flags])
     # Without episode options, each launch takes the heuristic on the smoke config.
-    assert launched == [("r1", "certify", EpisodeChoice()), ("r2", "play", EpisodeChoice())]
+    assert launched == [(["r1"], "certify", EpisodeChoice()), (["r2"], "play", EpisodeChoice())]
 
 
 def git(repository, *arguments):

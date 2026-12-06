@@ -51,12 +51,14 @@ class CreateResolver:
             return self.hold(record, reason)
         return self.teardown.run(record, reason)
 
-    def hold(self, record, reason):
+    def hold(self, record, reason, resolve=True):
+        """Hold the create, then look for its Droplet; with `resolve` false, the run's next
+        step looks instead."""
         now = self.clock()
         record.teardown_reason = reason
         record.move("create_unresolved", now, reason)
         self.ledger.save(record)
-        return self.resolve(record)
+        return self.resolve(record) if resolve else record
 
     def resolve(self, record):
         """Tear down what is found; anything less, including nothing, keeps the hold."""

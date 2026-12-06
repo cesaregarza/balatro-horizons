@@ -20,6 +20,7 @@ from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES
 from .certificates import CertificateRefused, selected_certificate, store_certificate
 from .channel import SshChannel
 from .creation import CreateResolver, definite_rejection
+from .digitalocean import REQUEST_SECONDS
 from .gate import launch_refusals
 from .harness import Checkout, HarnessRefused, harness_path
 from .hostkey import (
@@ -29,7 +30,7 @@ from .hostkey import (
     pin_host_key,
     user_data,
 )
-from .install import CALL_SECONDS, Install, WorkerLink, stop_reason
+from .install import CALL_SECONDS, Install, WorkerLink, boot_deadline, stop_reason
 from .ledger import RUN_ID_PATTERN, LedgerBusy, ModelRun, RunRecord
 from .model_run import (
     DEFAULT_CONFIG,
@@ -66,9 +67,17 @@ def grew(count, seen):
     return count is not None and count > seen
 
 
-def refused(run_id, reason):
-    """Nothing is recorded or created yet, so this refuses like the preflight."""
-    return {"outcome": "refused", "run_id": run_id, "reasons": [reason]}
+def refused(run_id, reasons, record=None):
+    """Nothing is created for the run, so this refuses like the preflight. An ID recorded
+    already shows its record's state."""
+    state = {} if record is None else {"state": record.state}
+    return {"outcome": "refused", "run_id": run_id, "reasons": reasons} | state
+
+
+def created(outcome, record):
+    """A recorded run's result: its outcome and state, and its batch if it has one."""
+    batch = {} if record.batch_id is None else {"batch_id": record.batch_id}
+    return {"outcome": outcome, "run_id": record.run_id, "state": record.state} | batch
 
 
 def seal_spend(ledger, runs, models=None):
@@ -141,28 +150,73 @@ class Controller:
         self.failures = {}
 
     def launch(self, run_id, kind="play", choice=None):
-        require_run_id(run_id)
-        choice = choice or EpisodeChoice()
-        with self.ledger.lock(LOCK_WAIT_SECONDS):
-            existing = self.ledger.get(run_id)
-            if existing is not None:
-                return {"outcome": "duplicate", "run_id": run_id, "state": existing.state}
-            reason = self.choice_refusal(run_id, kind, choice)
-            if reason:
-                return refused(run_id, reason)
-            reasons = self.admission_refusals()
-            if reasons:
-                return {"outcome": "refused", "run_id": run_id, "reasons": reasons}
-            return self.create(run_id, kind, choice)
+        return self.launch_batch([run_id], kind, choice)[0]
 
-    def choice_refusal(self, run_id, kind, choice):
-        """The episode choice's own checks, then a model run's key and socket path."""
-        reason = choice_refusal(choice, kind)
+    def launch_batch(self, run_ids, kind="play", choice=None, report=None):
+        """Launch the runs in `run_ids`, all with the same kind and choice. The batch is
+        admitted as a whole before anything is recorded, then each run is created in turn.
+        One result a run, in order, each given to `report` as soon as it is known."""
+        for run_id in run_ids:
+            require_run_id(run_id)
+        choice = choice or EpisodeChoice()
+        results = []
+        with self.ledger.lock(LOCK_WAIT_SECONDS):
+            for result in self.batch_results(run_ids, kind, choice):
+                results.append(result)
+                if report is not None:
+                    report(result)
+        return results
+
+    def batch_results(self, run_ids, kind, choice):
+        """Each run's result, in order. A batch whose runs are all recorded already reports
+        each as a duplicate. The harness is packed once, so every run carries the same
+        commit and certificate. The creates stop at the first run not launched, and every
+        run after it is refused, with that run's codes or its failed create's. So a batch's
+        first run is recorded before any other, and as its ID is then taken, no later launch
+        packs over the archive the batch shares. Nothing is retried."""
+        existing = [self.ledger.get(run_id) for run_id in run_ids]
+        if all(existing) and len(set(run_ids)) == len(run_ids):
+            for record in existing:
+                yield {"outcome": "duplicate", "run_id": record.run_id, "state": record.state}
+            return
+        reasons, shared = self.batch_refusals(run_ids, kind, choice, existing), None
+        if not reasons:
+            reason, shared = self.pack(run_ids[0], kind, choice)
+            reasons = [reason] if reason else []
+        batch_id = run_ids[0] if len(run_ids) > 1 else None
+        launched = []
+        for run_id, record in zip(run_ids, existing):
+            result = (refused(run_id, reasons, record) if reasons
+                      else self.create(run_id, kind, choice, shared, batch_id, launched))
+            if result["outcome"] == "launched":
+                launched.append(run_id)
+            elif not reasons:
+                reasons = result.get("reasons") or [result["outcome"].upper()]
+            yield result
+
+    def batch_refusals(self, run_ids, kind, choice, existing):
+        """Why the batch can't launch as a whole: a repeated or recorded run ID, a certify
+        batch of more than one, the choice, or the admission checks for all its runs."""
+        if len(set(run_ids)) < len(run_ids):
+            return ["RUN_ID_REPEATED"]
+        if any(existing):
+            return ["RUN_ID_EXISTS"]
+        if kind == "certify" and len(run_ids) > 1:
+            return ["CERTIFY_TAKES_ONE_RUN"]
+        reason = self.choice_refusal(run_ids, kind, choice)
+        return [reason] if reason else self.admission_refusals(len(run_ids))
+
+    def choice_refusal(self, run_ids, kind, choice):
+        """The episode choice's own checks for a batch of these runs, then each model run's
+        key and socket path."""
+        reason = choice_refusal(choice, kind, len(run_ids))
         if reason or not choice.model:
             return reason
-        return "MODEL_KEY_MISSING" if self.models is None else self.models.check(run_id)
+        if self.models is None:
+            return "MODEL_KEY_MISSING"
+        return next(filter(None, map(self.models.check, run_ids)), None)
 
-    def admission_refusals(self):
+    def admission_refusals(self, size=1):
         # Admit nothing until what we already own is accounted for.
         reconcile_inventory(self.ledger, self.provider, self.settings, self.teardown,
                             self.clock)
@@ -172,20 +226,20 @@ class Controller:
         # The preflight only reads, and runs before the run is recorded, so its refusal
         # leaves no record. It runs only once the gate admits the launch.
         # The checkout must be clean, so the harness's commit names what runs.
-        return (launch_refusals(self.ledger.read(), self.settings, now)
+        return (launch_refusals(self.ledger.read(), self.settings, now, size)
                 or preflight_refusals(self.provider, self.settings, self.access)
                 + self.checkout.refusals())
 
-    def create(self, run_id, kind="play", choice=None):
-        """Pack the harness; for a play run, load the episode's config from it, check a
-        model run's model, and read the selected certificate for the config's deck and
-        stake. Then pin a fresh host key, persist the run, and create its Droplet."""
-        choice = choice or EpisodeChoice()
+    def pack(self, run_id, kind, choice):
+        """Pack the harness once for the batch, named after its first run; for a play batch,
+        load the episode's config from it, check a model run's model, and read the selected
+        certificate for the config's deck and stake. The code that refuses the batch, or
+        what every run shares: the harness, the certificate and the model."""
         packed = harness_path(self.ledger.root, run_id)
         try:
             harness = self.checkout.pack(packed)
         except (HarnessRefused, OSError, tarfile.TarError):
-            return refused(run_id, "HARNESS_UNAVAILABLE")
+            return "HARNESS_UNAVAILABLE", None
         certificate = model = None
         if kind == "play":
             try:
@@ -195,13 +249,22 @@ class Controller:
                     self.ledger.root, self.access.bundle.sha256, harness,
                     (config.environment.deck, config.environment.stake))
             except (ChoiceRefused, CertificateRefused) as refusal:
+                # No run is recorded yet; once one is, its install pushes this archive.
                 packed.unlink(missing_ok=True)
-                return refused(run_id, str(refusal))
+                return str(refusal), None
+        return None, (harness, certificate, model)
+
+    def create(self, run_id, kind, choice, shared, batch_id=None, earlier=()):
+        """Pin a fresh host key, persist the run, and create its Droplet. `earlier` names the
+        runs this batch created before it, which get no step until the creates end."""
+        harness, certificate, model = shared
         try:
             host_key = generate_host_key(self.transport)
             pin_host_key(known_hosts_path(self.ledger.root, run_id), host_key)
         except (HostKeyError, OSError):
-            return refused(run_id, "HOST_KEY_UNAVAILABLE")
+            return refused(run_id, ["HOST_KEY_UNAVAILABLE"])
+        if earlier and self.too_near(earlier):
+            return refused(run_id, ["DEADLINE_TOO_NEAR"])
         model_run = None
         if model is not None:
             self.models.prepare(run_id, *model)
@@ -209,34 +272,55 @@ class Controller:
                                  max_episode_cost_usd=choice.max_episode_cost_usd,
                                  max_batch_cost_usd=choice.max_batch_cost_usd)
         config_path = None if choice.config == DEFAULT_CONFIG else choice.config
-        record = self.persist_new(run_id, kind, harness, certificate, config_path, model_run)
+        record = self.persist_new(run_id, kind, harness, certificate, config_path, model_run,
+                                  batch_id)
         try:
             droplet = self.provider.create_droplet(self.spec(run_id, host_key))
         except Exception as error:
-            return self.create_failed(record, error)
+            return self.create_failed(record, error, deferred=bool(earlier))
         record.remember(droplet.id)
         self.ledger.save(record)
-        return {"outcome": "launched", "run_id": run_id, "state": record.state}
+        return created("launched", record)
 
-    def create_failed(self, record, error):
-        if definite_rejection(error):
+    def too_near(self, run_ids):
+        """Whether one more create request and a poll could carry one of these runs past its
+        boot or run deadline before its first step."""
+        ends = min(min(boot_deadline(record, self.settings), record.deadline)
+                   for record in map(self.ledger.get, run_ids))
+        margin = timedelta(seconds=REQUEST_SECONDS + self.settings.poll_seconds)
+        return self.clock() + margin >= ends
+
+    def create_failed(self, record, error, deferred=False):
+        """Tear down a create the API rejected, or hold one that may have succeeded. When
+        `deferred`, only the first step is taken here, durably, and the run's own step takes
+        the rest, as for any teardown it resumes."""
+        rejected = definite_rejection(error)
+        if rejected:
             record.create_rejected = True
+        if deferred:
+            # Runs created before it get no step until the creates end, so its step resolves it.
+            if rejected:
+                self.teardown.begin(record, "create_failed")
+            else:
+                self.resolver.hold(record, "create_failed", resolve=False)
+        elif rejected:
             record = self.resolver.tear_down(record, "create_failed")
         else:
             # The create may have succeeded; only positive evidence may release it.
             record = self.resolver.hold(record, "create_failed")
         outcome = "create_unresolved" if record.state == "create_unresolved" else "create_failed"
-        return {"outcome": outcome, "run_id": record.run_id, "state": record.state}
+        return created(outcome, record)
 
     def persist_new(self, run_id, kind="play", harness=None, certificate=None, config=None,
-                    model_run=None):
-        """Write the run, its kind and absolute deadline, its harness, a play run's
+                    model_run=None, batch_id=None):
+        """Write the run, its kind, batch and absolute deadline, its harness, a play run's
         certificate and config, and a model run's agent, model and caps, before the
         create."""
         now = self.clock()
         record = RunRecord(
-            run_id=run_id, kind=kind, harness=harness, certificate_used=certificate,
-            config=config, model_run=model_run, state="provisioning", created_at=now,
+            run_id=run_id, kind=kind, batch_id=batch_id, harness=harness,
+            certificate_used=certificate, config=config, model_run=model_run,
+            state="provisioning", created_at=now,
             deadline=now + timedelta(hours=self.settings.max_run_hours),
             reserved_usd=self.settings.worst_case_usd, create_attempted_at=now,
         )
