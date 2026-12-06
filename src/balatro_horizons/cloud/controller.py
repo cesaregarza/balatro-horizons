@@ -11,7 +11,7 @@ import re
 import tarfile
 import threading
 import time
-from concurrent.futures import Future, wait
+from concurrent.futures import FIRST_COMPLETED, Future, wait
 from contextlib import ExitStack
 from datetime import timedelta
 
@@ -646,25 +646,41 @@ class Controller:
             raise next(iter(self.failures.values()))
 
     def abandon(self):
-        """Tear down every supervised run once each step in flight has ended: a step can't be
-        cut off part way, and each has a time bound of its own. Every run's teardown is
-        tried, the first error is raised once all were, and a run whose teardown failed is
-        left as it stands, for the reconciler."""
-        wait(list(self.steps.values()))
+        """Fence every model run's link at once and for good, then tear down every supervised
+        run without waiting on the slowest step: a run with no step in flight at once, and
+        one whose step is in flight once that step returns, since a step can't be cut off
+        part way and each has a time bound of its own. Each run's teardown is tried once,
+        the first error is raised once all were, and a run whose teardown failed is left as
+        it stands, for the reconciler."""
+        if self.models is not None:
+            self.models.fence()
+        tried, errors = set(), []
+        while True:
+            # Taken before the runs are read, so a step that ends meanwhile is waited on,
+            # which returns at once, and its run is read again.
+            flying = [run_id for run_id, future in self.steps.items() if not future.done()]
+            for record in self.ledger.runs():
+                if (record.state in SUPERVISED_STATES and record.run_id not in flying
+                        and record.run_id not in tried):
+                    tried.add(record.run_id)
+                    self.abandon_run(record.run_id, errors)
+            if not flying:
+                break
+            wait([self.steps[run_id] for run_id in flying], return_when=FIRST_COMPLETED)
         self.steps = {}
-        errors = []
-        for record in self.ledger.runs():
-            if record.state not in SUPERVISED_STATES:
-                continue
-            try:
-                with self.ledger.run_lock(record.run_id, LOCK_WAIT_SECONDS):
-                    record = self.ledger.get(record.run_id)
-                    if record.state in SUPERVISED_STATES:
-                        self.resolver.tear_down(record, "controller_error")
-            except Exception as error:
-                errors.append(error)
         if errors:
             raise errors[0]
+
+    def abandon_run(self, run_id, errors):
+        """Tear the run down as `controller_error` under its run lock, if it is still
+        supervised; an error is kept in `errors`."""
+        try:
+            with self.ledger.run_lock(run_id, LOCK_WAIT_SECONDS):
+                record = self.ledger.get(run_id)
+                if record.state in SUPERVISED_STATES:
+                    self.resolver.tear_down(record, "controller_error")
+        except Exception as error:
+            errors.append(error)
 
     def import_stores(self):
         """Import each pending store outside the ledger lock, so local work never holds up a

@@ -305,6 +305,79 @@ def test_a_shared_error_tears_down_every_run_it_can_and_raises_once_all_were_tri
     assert cloud.ledger.get("r1").state == "running"
 
 
+@pytest.mark.parametrize("held", ["push_harness", "status"], ids=["installing", "running"])
+def test_a_shared_stop_fences_every_link_and_ends_each_idle_run_before_a_held_step_returns(
+        tmp_path, held):
+    cloud = parallel(tmp_path, "play", workers=2)
+    links = ModelLinks(cloud.root, cloud.transport,
+                       AccessSettings.model_validate(cloud.access_file()), environ=KEYED)
+    # Each worker's heartbeat count grows with every read.
+    cloud.transport.statuses = {run_id: [worker_status(beats=beats) for beats in range(1, 100)]
+                                for run_id in ("r1", "r2")}
+    released, holding, seen = threading.Event(), threading.Event(), []
+    installing = held == "push_harness"
+    # The loop's sleeps wait out the steps of these runs, so their states are current
+    # there. r1's held step is never among them.
+    armed, settled = [installing], ["r2"] if installing else ["r1", "r2"]
+    if installing:
+        cloud.transport.holds[("r1", held)] = released
+
+    def noting(run_id, step):
+        # Called before the call takes its hold, so r1's held call has begun.
+        if (run_id, step) in cloud.transport.holds:
+            holding.set()
+
+    def failing(seconds):
+        # The shared loop fails once r1's held call has begun and r2 runs, its link open.
+        cloud.clock.advance(seconds)
+        first, second = (cloud.ledger.get(run_id).state for run_id in ("r1", "r2"))
+        if not armed[0]:
+            if (first, second) == ("running", "running"):
+                # Both links are open; r1's next status read is held.
+                armed[0] = True
+                settled.remove("r1")
+                cloud.transport.holds[("r1", held)] = released
+        elif second == "running" and holding.wait(HOLD_SECONDS):
+            raise RuntimeError("LOOP_FAILED")
+
+    save = cloud.ledger.save
+
+    def saving(record):
+        # Noted once r2's teardown is verified, and only then is r1's held call let go: r1's
+        # state and last call, each tunnel's signals, whether each link still held has its
+        # admission closed, and the holds that timed out.
+        save(record)
+        if record.run_id == "r2" and record.state == "torn_down" and not seen:
+            seen.append((cloud.ledger.get("r1").state, calls_of(cloud, "r1")[-1],
+                         sorted(tunnel.signals for tunnel in cloud.transport.tunnels),
+                         [link.proxy.book.closed for link in links.links.values()],
+                         list(cloud.transport.held_out)))
+            released.set()
+
+    controller = cloud.controller(models=links, channel=None, settled=settled, sleep=failing)
+    assert [result["outcome"] for result in controller.launch_batch(
+        ["r1", "r2"], "play", MODEL)] == ["launched", "launched"]
+    cloud.transport.on_call, cloud.ledger.save = noting, saving
+    with pytest.raises(RuntimeError, match="LOOP_FAILED"):
+        controller.supervise()
+    # When r2's teardown was verified, r1's step still waited in its held call, and every
+    # link that had opened, r1's own among them, had stopped taking requests.
+    if installing:
+        assert seen == [("provisioning", held, [["terminate"]], [], [])]
+    else:
+        assert seen == [("running", held, [["terminate"], ["terminate"]], [True], [])]
+    assert cloud.transport.held_out == []
+    record = cloud.assert_torn_down("r2", "controller_error")
+    spend = read_spend(spend_path(cloud.root, "r2"))
+    assert spend.final and record.model_spend == totals(spend)
+    if installing:
+        # Once let go, r1's install found its link refused, and its worker never started.
+        assert ("start" not in calls_of(cloud, "r1"), len(cloud.transport.tunnels)) == (True, 1)
+        cloud.assert_torn_down("r1", "model_link_unavailable")
+    else:
+        cloud.assert_torn_down("r1", "controller_error")
+
+
 def test_a_single_launch_records_no_batch_and_reads_as_a_batch_of_its_own(cloud):
     assert cloud.controller().launch("r1")["outcome"] == "launched"
     assert "batch_id" not in json.loads((cloud.root / "runs" / "r1.json").read_text())

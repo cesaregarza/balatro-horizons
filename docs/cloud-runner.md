@@ -492,7 +492,7 @@ with no outcome.
 | The episode or the battery not started within `boot_timeout_seconds`, and the last SSH attempt met a host key other than the pinned one | `host_key_mismatch` |
 | The active Droplet has no public IPv4 address | `no_public_ipv4` |
 | The worker reports a failed stage, `certificate`, `model_link`, `episode` or `battery` included. Once the episode has begun, a play run's archive is still copied first and imported after the teardown | `worker_failed:<stage>` |
-| A model run's proxy or tunnel cannot start just before the worker's start, or a controller process other than the launch's reaches that start | `model_link_unavailable` |
+| A model run's proxy or tunnel cannot start just before the worker's start, a controller process other than the launch's reaches that start, or an error on the shared loop fenced every link before it | `model_link_unavailable` |
 | During boot, an SSH call fails, or it times out with time still left before the boot and run deadlines. The step is `probe`, `push_worker`, `push_bundle`, `push_harness`, `push_certificate`, `push_token`, `start` or `status`. A call that times out with no time left is named by the deadline instead: `deadline`, `boot_failed` or `host_key_mismatch`. The bundle and harness pushes may take all the time left, so neither gets `ssh_timed_out` | `ssh_failed:<step>` or `ssh_timed_out:<step>` |
 | The worker's status file does not parse, during boot or once the run runs | `worker_status_malformed` |
 | The create call is rejected with a 4xx, or an ambiguous create resolves | `create_failed` |
@@ -657,13 +657,24 @@ is live, so a batch's stores are imported once its last run is torn down.
 An error in one run's step tears that run down alone, as `controller_error`, and
 stops its model link at once, whatever the teardown left. That run gets no further
 steps, and the launch raises the first such error once the other runs have ended and
-the imports have run. An error or interrupt on the shared loop tears
-every supervised run down: the controller first waits for every step in flight, then
-tries every run, and raises once all were tried. So stopping can take as long as the
-longest step in flight may: for a run still installing, the time left before its
-boot deadline, since the bundle and harness pushes may take all of it; for an archive
-copy, 15 minutes; for a teardown, its cleanup window. A teardown that can't be
-verified stays unverified and holds launches, as on every teardown path.
+the imports have run.
+
+An error or interrupt on the shared loop tears every supervised run down. First,
+before waiting on any step, the launch's process fences every model link at once:
+each proxy's admission closes for good, so no request it takes from then on is sent
+upstream, and each tunnel stops. No link opens again in that process, so a run still
+installing ends `model_link_unavailable` at its start. Each proxy still waits out an
+attempt in flight, at most 10 seconds, and writes its final snapshot at its run's
+teardown, as on every teardown path. Then each run with no step in flight is torn
+down as `controller_error` at once, without waiting on any step, and each run with a
+step in flight when that step returns, as `controller_error` if it is still
+supervised then: a step can't be cut off part way, and each has a time bound of its
+own. Each run's teardown is tried once, and the error is raised once all were tried.
+So only a run with a step in flight waits, and only on its own step: for a run still
+installing, up to the time left before its boot deadline, since the bundle and
+harness pushes may take all of it; for an archive copy, 15 minutes; for a teardown,
+its cleanup window. A teardown that can't be verified stays unverified, its exposure
+kept, and holds launches, as on every teardown path.
 
 **Spend.** Each run's proxy holds its run to the episode cap, and the batch cap only
 has to cover those caps together. Each run's spend file is its own, so the books of
