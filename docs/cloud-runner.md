@@ -617,9 +617,10 @@ beside the loop, and no later tick waits for it. So a step that turns long can h
 other runs' next steps back by one poll, once. A play run's import waits until no run
 is live, so a batch's stores are imported once its last run is torn down.
 
-An error in one run's step tears that run down alone, as `controller_error`. That run
-gets no further steps, and the launch raises the first such error once the other runs
-have ended and the imports have run. An error or interrupt on the shared loop tears
+An error in one run's step tears that run down alone, as `controller_error`, and
+stops its model link at once, whatever the teardown left. That run gets no further
+steps, and the launch raises the first such error once the other runs have ended and
+the imports have run. An error or interrupt on the shared loop tears
 every supervised run down: the controller first waits for every step in flight, then
 tries every run, and raises once all were tried. So stopping can take as long as the
 longest step in flight may: for a run still installing, the time left before its

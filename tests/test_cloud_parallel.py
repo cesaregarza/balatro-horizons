@@ -26,7 +26,7 @@ from balatro_horizons.cloud.controller import Controller
 from balatro_horizons.cloud.digitalocean import REQUEST_SECONDS
 from balatro_horizons.cloud.fake import SimulatedCrash
 from balatro_horizons.cloud.ledger import Ledger, LedgerBusy, ModelRun
-from balatro_horizons.cloud.model_run import ModelLinks
+from balatro_horizons.cloud.model_run import EpisodeChoice, ModelLinks
 from balatro_horizons.cloud.model_spend import SpendBook, read_spend, spend_path, totals
 from balatro_horizons.cloud.settings import run_tag, utc_now
 from balatro_horizons.cloud.status import status_report
@@ -35,6 +35,7 @@ STAGE = {"play": "episode", "certify": "battery"}
 KEYED = {"OPENAI_API_KEY": FAKE_KEY}
 MODEL_RUN = ModelRun(agent="luna6", model="gpt-6-luna", max_episode_cost_usd=1.0,
                      max_batch_cost_usd=2.0)
+MODEL = EpisodeChoice("luna6", LUNA, True, 1.0, 2.0)
 
 
 def parallel(tmp_path, kind, workers=1, **settings):
@@ -156,11 +157,8 @@ def finishes_once(cloud, run_id, ready):
     return between_ticks(cloud, ready, lambda: cloud.channel.finish(run_id))
 
 
-def test_an_error_in_one_runs_step_tears_down_only_that_run(tmp_path, job_kind):
-    cloud = parallel(tmp_path, job_kind)
-    controller = cloud.launched("r1", cloud.controller(sleep=finishes_once(
-        cloud, "r2", lambda: cloud.ledger.get("r1").state == "torn_down")))
-    seed_running(cloud, "r2")
+def fail_r1s_reads(cloud):
+    """r1's status reads raise; r2's answer as before."""
     report = cloud.channel.report
 
     def failing(run_id, timeout):
@@ -169,9 +167,51 @@ def test_an_error_in_one_runs_step_tears_down_only_that_run(tmp_path, job_kind):
         return report(run_id, timeout)
 
     cloud.channel.report = failing
+
+
+def test_an_error_in_one_runs_step_tears_down_only_that_run(tmp_path, job_kind):
+    cloud = parallel(tmp_path, job_kind)
+    controller = cloud.launched("r1", cloud.controller(sleep=finishes_once(
+        cloud, "r2", lambda: cloud.ledger.get("r1").state == "torn_down")))
+    seed_running(cloud, "r2")
+    fail_r1s_reads(cloud)
     with pytest.raises(RuntimeError, match="REPORT_FAILED"):
         controller.supervise()
     cloud.assert_torn_down("r1", "controller_error")
+    cloud.assert_torn_down("r2", cloud.finished_reason)
+
+
+@pytest.mark.parametrize("teardown_stops_it", [True, False],
+                         ids=["teardown-stops-the-link", "teardown-leaves-the-link"])
+def test_an_error_in_a_model_runs_step_stops_its_link_at_once_and_seals_its_spend(
+        tmp_path, teardown_stops_it):
+    # The suite's usual poll, so a tick waits out the install step that starts the proxy.
+    cloud = parallel(tmp_path, "play", poll_seconds=10)
+    links = ModelLinks(cloud.root, cloud.transport,
+                       AccessSettings.model_validate(cloud.access_file()), environ=KEYED)
+    seen = []
+
+    def r1_failed():
+        # Noted once, as soon as r1's failed step has ended: r2 still runs.
+        if "r1" in controller.failures and not seen:
+            seen.append((links.holds("r1"), [t.signals[:] for t in cloud.transport.tunnels],
+                         cloud.ledger.get("r2").state))
+        return bool(seen)
+
+    controller = cloud.launched("r1", cloud.controller(
+        models=links, sleep=finishes_once(cloud, "r2", r1_failed)), choice=MODEL)
+    if not teardown_stops_it:
+        # A teardown path that stops no link, as a held create's doesn't, leaves the
+        # failed step's own stop to do it.
+        controller.teardown.before = lambda record: None
+    seed_running(cloud, "r2")
+    fail_r1s_reads(cloud)
+    with pytest.raises(RuntimeError, match="REPORT_FAILED"):
+        controller.supervise()
+    assert seen == [(False, [["terminate"]], "running")]
+    record = cloud.assert_torn_down("r1", "controller_error")
+    spend = read_spend(spend_path(cloud.root, "r1"))
+    assert spend.final and record.model_spend == totals(spend)
     cloud.assert_torn_down("r2", cloud.finished_reason)
 
 

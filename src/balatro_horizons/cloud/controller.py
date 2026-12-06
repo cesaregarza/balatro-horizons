@@ -367,7 +367,8 @@ class Controller:
     def step(self, run_id):
         """Evaluate the run under its run lock alone, then stop the link of a run that left
         supervision, such as by a cancel from another process. An error tears this run
-        down alone and is returned. Anything else escapes to the shared loop."""
+        down alone, stops its link, and is returned. Anything else escapes to the shared
+        loop."""
         with ExitStack() as held:
             if not self.ledger.claim(held, run_id):
                 # Another writer, such as a cancel, has the run; the next tick tries again.
@@ -382,6 +383,9 @@ class Controller:
                         # If this teardown fails too, its error escapes to the shared loop,
                         # whose teardown of every supervised run is the last resort.
                         self.resolver.tear_down(record, "controller_error")
+                    # The run gets no further steps, so its link stops now, whatever the
+                    # teardown left; an error stopping it escapes to the shared loop.
+                    self.close_link(self.ledger.get(run_id), held_only=True)
                     return error
                 record = self.ledger.get(run_id)
             if record.state not in SUPERVISED_STATES:

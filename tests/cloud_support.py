@@ -527,11 +527,11 @@ class Cloud:
         tags = {self.settings.owner_tag, run_tag(run_id)}
         return [d.id for d in self.provider.inventory.values() if tags <= set(d.tags)]
 
-    def launched(self, run_id="r1", controller=None):
-        """Launch one run and tick until its worker reports its job started and the run is
-        running."""
+    def launched(self, run_id="r1", controller=None, choice=None):
+        """Launch one run, with `choice` if given, and tick until its worker reports its job
+        started and the run is running."""
         controller = controller or self.controller()
-        assert controller.launch(run_id)["outcome"] == "launched"
+        assert controller.launch(run_id, choice=choice)["outcome"] == "launched"
         for _ in range(5):
             controller.tick()
             if self.ledger.get(run_id).state != "provisioning":
