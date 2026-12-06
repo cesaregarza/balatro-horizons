@@ -203,7 +203,8 @@ class Controller:
 
     def batch_refusals(self, run_ids, kind, choice, existing):
         """Why the batch can't launch as a whole: a repeated or recorded run ID, a certify
-        batch of more than one, the choice, or the admission checks for all its runs."""
+        batch of more than one, the choice, a run still under supervision, or the admission
+        checks for all its runs."""
         if len(set(run_ids)) < len(run_ids):
             return ["RUN_ID_REPEATED"]
         if any(existing):
@@ -211,7 +212,14 @@ class Controller:
         if kind == "certify" and len(run_ids) > 1:
             return ["CERTIFY_TAKES_ONE_RUN"]
         reason = self.choice_refusal(run_ids, kind, choice)
-        return [reason] if reason else self.admission_refusals(len(run_ids))
+        if reason:
+            return [reason]
+        # A run still supervised, such as a running run the launch's recovery found healthy,
+        # gets no step until the creates end, and their checks count only the batch's own
+        # runs, so the batch is refused before anything is read or created.
+        if any(record.state in SUPERVISED_STATES for record in self.ledger.runs()):
+            return ["RECOVERED_RUN_LIVE"]
+        return self.admission_refusals(len(run_ids))
 
     def choice_refusal(self, run_ids, kind, choice):
         """The episode choice's own checks for a batch of these runs, then each model run's

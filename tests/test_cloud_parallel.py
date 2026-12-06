@@ -445,6 +445,28 @@ def test_a_later_create_that_blocks_is_cut_off_at_one_requests_time_and_held_for
     assert [call[1] for call in cloud.creates()] == ["bh-r1", "bh-r2"]
 
 
+def test_a_launch_is_refused_whole_while_a_recovered_run_near_its_deadline_is_supervised(
+        tmp_path, monkeypatch, capsys):
+    # Room for the recovered run and the whole batch, so no slot refuses it.
+    cloud = parallel(tmp_path, "play", workers=3, poll_seconds=1)
+    # A dead controller's worker, still running ten seconds before its deadline.
+    seed_running(cloud, "r0", deadline=cloud.clock() + timedelta(seconds=10))
+    cloud.transport.statuses = {"r0": [worker_status(beats=beats) for beats in range(1, 100)]}
+    # A create would take a minute.
+    cloud.provider.provider.create_seconds = 60
+    # r0's steps are settled, so its deadline is judged to the poll however slowly one runs.
+    wired(cloud, monkeypatch, settled=["r0"])
+    assert launch(cloud, "r1", "r2") == 1
+    assert launch_lines(capsys.readouterr().out) == [
+        {"outcome": "refused", "run_id": run_id, "reasons": ["RECOVERED_RUN_LIVE"]}
+        for run_id in ("r1", "r2")]
+    # Nothing was recorded or created, and the recovered run was supervised to its deadline.
+    assert (cloud.creates(), cloud.ledger.get("r1"), cloud.ledger.get("r2")) == ([], None, None)
+    record = cloud.assert_torn_down("r0", "deadline")
+    late = record.teardown_started_at - record.deadline
+    assert timedelta(0) <= late <= timedelta(seconds=cloud.settings.poll_seconds)
+
+
 def test_an_error_that_escapes_the_creates_tears_down_each_run_created_and_is_raised(
         tmp_path):
     cloud = parallel(tmp_path, "play", workers=3)

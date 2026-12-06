@@ -133,11 +133,10 @@ def test_a_failed_read_refuses_as_unverified(cloud):
 
 
 def test_the_launch_gate_refuses_before_the_preflight_reads_anything(cloud):
-    cloud.launched()
-    calls = len(cloud.provider.calls)
-    assert [call[0] for call in cloud.provider.calls].count("ssh_key") == 1
-    assert cloud.controller().launch("r2")["reasons"] == ["CONCURRENCY_LIMIT"]
-    assert not [call for call in cloud.provider.calls[calls:]
+    # Two runs don't fit the one slot.
+    results = cloud.controller().launch_batch(["r1", "r2"])
+    assert [result["reasons"] for result in results] == [["CONCURRENCY_LIMIT"]] * 2
+    assert not [call for call in cloud.provider.calls
                 if call[0] in ("ssh_key", "firewall", "sizes")]
 
 

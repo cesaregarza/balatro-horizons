@@ -546,11 +546,17 @@ in these steps, and the first step that fails refuses every run with its codes:
 3. The episode choice's checks, as in [The launch](#the-launch). A model batch's cap
    must be at least its episode cap times its runs, in whole micro-dollars, and
    every run's proxy socket path must fit.
-4. The owned inventory is read. The launch gate then checks every blocker, then room
+4. Any run still under supervision refuses with `RECOVERED_RUN_LIVE`. The launch's
+   recovery runs first, so this is a running run it found healthy, left by a
+   controller that died. The refusal comes before admission reads anything from the
+   provider, and the launch then supervises that run to its end, as it supervises
+   whatever its recovery leaves. The checks before each create count only the runs
+   the batch creates, so no create waits on a run they can't see.
+5. The owned inventory is read. The launch gate then checks every blocker, then room
    for all the runs at once: the live runs and the batch within
    `max_concurrent_workers`, and the worst case of every run in the batch within the
    remaining budget; see [Budget](#budget). Then the preflight runs.
-5. The harness is packed once, named after the first run, and a play batch's config,
+6. The harness is packed once, named after the first run, and a play batch's config,
    model and certificate checks run once against it.
 
 A refusal at any of these leaves no record. The archive is deleted only when a play
