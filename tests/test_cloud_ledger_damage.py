@@ -12,17 +12,14 @@ import test_cloud_dashboard as dashboard
 import yaml
 from fastapi.testclient import TestClient
 
-from balatro_horizons.api import create_app
 from balatro_horizons.cli import main
-from balatro_horizons.cloud import settings as cloud_settings_module
-from balatro_horizons.config import Config
 
 cloud = dashboard.cloud
 LEDGER = {"error": "CLOUD_LEDGER_UNREADABLE"}
 
 
-def served_response(store):
-    with TestClient(create_app(store.root, Config()), raise_server_exceptions=False) as client:
+def served_response(store, tmp_path):
+    with TestClient(dashboard.bound_app(store, tmp_path), raise_server_exceptions=False) as client:
         return dashboard.fetch(client)
 
 
@@ -56,19 +53,20 @@ WRONG_TYPE = {
 
 
 @pytest.mark.parametrize("damage", WRONG_TYPE)
-def test_a_wrong_type_ledger_path_is_unreadable_and_creates_nothing(store, cloud, damage):
+def test_a_wrong_type_ledger_path_is_unreadable_and_creates_nothing(store, cloud, tmp_path,
+                                                                    damage):
     WRONG_TYPE[damage](cloud.root)
     before = cloud_paths(store)
-    assert_error(served_response(store), LEDGER)
+    assert_error(served_response(store, tmp_path), LEDGER)
     assert cloud_paths(store) == before
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can list any directory")
-def test_a_runs_directory_that_cannot_be_listed_is_unreadable(store, cloud):
+def test_a_runs_directory_that_cannot_be_listed_is_unreadable(store, cloud, tmp_path):
     dashboard.torn_down_run(cloud)
     (cloud.root / "runs").chmod(0)
     try:
-        response = served_response(store)
+        response = served_response(store, tmp_path)
     finally:
         (cloud.root / "runs").chmod(0o700)
     assert_error(response, LEDGER)
@@ -107,24 +105,24 @@ MALFORMED = {
 
 
 @pytest.mark.parametrize("damage", MALFORMED)
-def test_a_record_the_report_cannot_use_is_unreadable(store, cloud, damage):
+def test_a_record_the_report_cannot_use_is_unreadable(store, cloud, tmp_path, damage):
     cloud.launched("r1")
     rewrite(cloud, cloud.ledger.get("r1"), MALFORMED[damage])
     before = cloud_paths(store)
-    assert_error(served_response(store), LEDGER)
+    assert_error(served_response(store, tmp_path), LEDGER)
     assert cloud_paths(store) == before
 
 
-def test_a_torn_down_record_without_its_settled_amount_is_unreadable(store, cloud):
+def test_a_torn_down_record_without_its_settled_amount_is_unreadable(store, cloud, tmp_path):
     finished = dashboard.torn_down_run(cloud)
     rewrite(cloud, finished, set_fields(settled_usd=None))
-    assert_error(served_response(store), LEDGER)
+    assert_error(served_response(store, tmp_path), LEDGER)
 
 
-def test_a_negative_settled_amount_is_unreadable(store, cloud):
+def test_a_negative_settled_amount_is_unreadable(store, cloud, tmp_path):
     finished = dashboard.torn_down_run(cloud)
     rewrite(cloud, finished, set_fields(settled_usd=-0.5))
-    assert_error(served_response(store), LEDGER)
+    assert_error(served_response(store, tmp_path), LEDGER)
 
 
 @pytest.mark.parametrize("field,value", [
@@ -132,11 +130,10 @@ def test_a_negative_settled_amount_is_unreadable(store, cloud):
     ("infrastructure_budget_usd", float("nan")),
     ("hourly_price_usd", float("inf")),
 ])
-def test_non_finite_settings_are_invalid(store, cloud, tmp_path, monkeypatch, field, value):
-    path = tmp_path / "non-finite.yaml"
+def test_non_finite_settings_are_invalid(store, cloud, tmp_path, field, value):
+    path = tmp_path / "cloud.yaml"
     path.write_text(yaml.safe_dump(cloud.settings.model_dump() | {field: value}))
-    monkeypatch.setattr(cloud_settings_module, "DEFAULT_PATH", path)
-    assert_error(served_response(store), {"error": "CLOUD_SETTINGS_INVALID"})
+    assert_error(served_response(store, tmp_path), {"error": "CLOUD_SETTINGS_INVALID"})
 
 
 def test_status_command_fails_loudly_on_a_damaged_ledger(store, cloud, tmp_path, capsys):
