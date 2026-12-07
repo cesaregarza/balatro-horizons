@@ -31,6 +31,7 @@ const MESSAGES: Record<string, string> = {
   CLEANUP_UNVERIFIED: "A run's cleanup isn't verified yet.",
   UNMATCHED_DROPLET: "A Droplet that no run record accounts for was found.",
   INVENTORY_UNVERIFIED: "The last Droplet inventory was incomplete.",
+  RUN_OVERDUE: "A run is still live well past its deadline; its cleanup may have stalled.",
   CONCURRENCY_LIMIT: "Every run slot is in use.",
   INFRASTRUCTURE_BUDGET: "The infrastructure budget left can't cover this many games at their worst case.",
   // The preset and its model.
