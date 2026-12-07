@@ -22,6 +22,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from test_profile_only_pairs import good_audit, profile_hash
 
 from balatro_horizons.cli.cloud import status_report
 from balatro_horizons.cloud.access import AccessSettings
@@ -41,6 +42,7 @@ from balatro_horizons.cloud.reconcile import reconcile
 from balatro_horizons.cloud.results import EVIDENCE_NAME, RECEIPT_NAME
 from balatro_horizons.cloud.settings import CloudSettings, run_tag
 from balatro_horizons.config import ROOT
+from balatro_horizons.evidence.profile_pairs import PAIRS_ARTIFACT, PAIRS_SCOPE
 from balatro_horizons.evidence.provenance import native_implementation_fingerprint
 from balatro_horizons.storage.journal import Store, digest
 
@@ -105,22 +107,31 @@ LOCK = {"schema_version": 1, "platform": "linux", "identity": "BalatroHorizons",
         "bundle_sha256": BUNDLE_SHA256}
 
 
-def evidence_files(certificate=(), lock=(), record=()):
+def evidence_files(certificate=(), lock=(), record=(), audit=()):
     """A battery's evidence as the worker packs it, its certificate and lock changed by
     `certificate` and `lock`. The certificate's environment hash is the digest of the lock
     as changed, unless `certificate` names one. The record holds the certificate's bytes,
-    as publish writes both from one object, unless `record` changes its fields."""
+    as publish writes both from one object, unless `record` changes its fields. The pairs
+    audit is bound to the lock as changed and to the native fingerprint, then changed by
+    `audit`; the certificate reports its digest."""
     locked = LOCK | dict(lock)
+    audited = good_audit() | {"environment_hash": digest(locked),
+                              "native_implementation_hash": NATIVE_FINGERPRINT} | dict(audit)
     issued = {"status": "passed", "platform": "linux", "certificate_id": CERTIFICATE_ID,
               "environment_hash": digest(locked),
               "native_implementation_hash": NATIVE_FINGERPRINT,
-              "configurations": [["RED", "WHITE"]],
-              "profile_hashes": {"RED/WHITE": "a" * 64}} | dict(certificate)
+              "configurations": [["RED", "WHITE"], ["RED", "GOLD"]],
+              "profile_hashes": {"RED/WHITE": "a" * 64, "RED/GOLD": "b" * 64,
+                                 "BLUE/GOLD": profile_hash("a")},
+              "profile_only_pairs": {"pairs": [["BLUE", "GOLD"]], "artifact": PAIRS_ARTIFACT,
+                                     "report_hash": digest(audited), "scope": PAIRS_SCOPE,
+                                     "restoration_certified": False}} | dict(certificate)
     return {"private/environment.lock.json": json.dumps(locked, indent=2).encode(),
             "private/capability-certificate.json": json.dumps(issued, indent=2).encode(),
             f"private/capability-record-{issued['certificate_id']}.json":
                 json.dumps(issued | dict(record), indent=2).encode(),
-            "reports/verification/native-evidence.json": b"{}\n"}
+            "reports/verification/native-evidence.json": b"{}\n",
+            PAIRS_ARTIFACT: json.dumps(audited, indent=2).encode()}
 
 
 EVIDENCE_ARCHIVE = packed(evidence_files())

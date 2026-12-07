@@ -1,13 +1,14 @@
 """The certificate store: a passed battery's certificate, kept on the controller host under
 the bundle it certifies.
 
-Once a passed battery's evidence is copied, the controller reads exactly three members
-of the archive by name: the lock, the certificate and the certificate's record. Each read
-is capped, and the archive is never unpacked. They are stored only when all five checks
-hold, in this order: the record's bytes are the certificate's, as publish writes both
-from one object; the certificate passed on Linux; its environment hash is the lock's
-digest; the lock binds the bundle the controller pushed; and its native hash is the
-fingerprint recorded at launch.
+Once a passed battery's evidence is copied, the controller reads exactly four members
+of the archive by name: the lock, the certificate, the certificate's record and the pairs
+audit. Each read is capped, and the archive is never unpacked. They are stored only when
+all the checks hold, in this order: the record's bytes are the certificate's, as publish
+writes both from one object; the certificate passed on Linux; its environment hash is the lock's
+digest; the lock binds the bundle the controller pushed; its native hash is the
+fingerprint recorded at launch; and its profile-only pairs are the committed ones, backed
+by the audit.
 
 Each store makes a new generation under `certified/<bundle sha256>/generations/`, an
 owner-only directory holding the record, the lock and the certificate exactly as read.
@@ -36,7 +37,13 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-from balatro_horizons.evidence.profile_pairs import profile_only_pair
+from balatro_horizons.evidence.profile_pairs import (
+    PAIRS_ARTIFACT,
+    PAIRS_SCOPE,
+    profile_only_pair,
+    validate_pair_audit,
+)
+from balatro_horizons.evidence.stages import BASE_PAIRS, PROFILE_ONLY_PAIRS
 from balatro_horizons.storage.journal import digest
 
 from .durable import (
@@ -78,7 +85,7 @@ def store_certificate(archive_path, record, bundle_sha256, ledger_root):
     generation but a power loss may undo that; or the name of the check or write that
     failed, in which case nothing new is selected and any previous selection stands."""
     try:
-        (lock_data, lock), (certificate_data, certificate), record_member = read_members(
+        (lock_data, lock), (certificate_data, certificate), record_member, audit = read_members(
             archive_path)
         lock_digest = digest(lock)
     except (OSError, tarfile.TarError, ValueError, RecursionError):
@@ -94,6 +101,10 @@ def store_certificate(archive_path, record, bundle_sha256, ledger_root):
         return "bundle_mismatch"
     if certificate.get("native_implementation_hash") != record.harness.native_fingerprint:
         return "native_hash_mismatch"
+    refusal = profile_only_refusal(certificate, lock_digest, audit,
+                                   record.harness.native_fingerprint)
+    if refusal:
+        return refusal
     directory = certified_path(ledger_root, bundle_sha256)
     generations = directory / "generations"
     try:
@@ -117,21 +128,47 @@ def store_certificate(archive_path, record, bundle_sha256, ledger_root):
     return "stored"
 
 
+def profile_only_refusal(certificate, lock_digest, audit, native_fingerprint):
+    """The outcome that refuses a certificate whose profile-only pairs are not what the
+    battery measured, or None. `configurations` holds Red's pairs alone, so no run can play
+    a pair certified for its start and profile only; the listed pairs must be the committed
+    ones, and their profiles those of an audit that is the certificate's own report, taken
+    against this lock and native implementation."""
+    listed = certificate.get("profile_only_pairs")
+    if certificate.get("configurations") != [list(pair) for pair in BASE_PAIRS] or not (
+            isinstance(listed, dict)
+            and listed.get("pairs") == [list(pair) for pair in PROFILE_ONLY_PAIRS]
+            and listed.get("restoration_certified") is False
+            and listed.get("scope") == PAIRS_SCOPE and listed.get("artifact") == PAIRS_ARTIFACT):
+        return "pairs_mismatch"
+    if digest(audit) != listed.get("report_hash"):
+        return "pair_audit_mismatch"
+    try:
+        profiles = validate_pair_audit(audit, lock_digest, native_fingerprint)
+    except ValueError:
+        return "pair_audit_mismatch"
+    recorded = certificate.get("profile_hashes")
+    if not isinstance(recorded, dict) or any(recorded.get(k) != v for k, v in profiles.items()):
+        return "pair_audit_mismatch"
+    return None
+
+
 def read_members(path):
-    """The lock and the certificate, each as its bytes and its value, and the
-    certificate's record as its name and bytes. A member that is missing, repeated, not a
-    regular file, over the cap or not a JSON object raises ValueError."""
+    """The lock and the certificate, each as its bytes and its value, the certificate's
+    record as its name and bytes, and the pairs audit's value. A member that is missing,
+    repeated, not a regular file, over the cap or not a JSON object raises ValueError."""
     with tarfile.open(path, "r:gz") as archive:
         found = {}
         for member in archive:
-            if member.name in (LOCK, CERTIFICATE) or RECORD.fullmatch(member.name):
+            if member.name in (LOCK, CERTIFICATE, PAIRS_ARTIFACT) or RECORD.fullmatch(member.name):
                 if member.name in found:
                     raise ValueError("repeated member")
                 found[member.name] = member
         certificate = read_member(archive, found.get(CERTIFICATE))
         name = record_name(certificate[1])
         kept = read_member(archive, found.get(name))
-        return read_member(archive, found.get(LOCK)), certificate, (name, kept[0])
+        return (read_member(archive, found.get(LOCK)), certificate, (name, kept[0]),
+                read_member(archive, found.get(PAIRS_ARTIFACT))[1])
 
 
 def record_name(certificate):

@@ -440,6 +440,43 @@ def test_evidence_the_store_cannot_read_stores_nothing_and_is_named(cloud, evide
     assert not (cloud.root / "certified").exists()
 
 
+PAIRS = "reports/verification/runtime-audit-pairs.json"
+LISTED = json.loads(evidence_files()[CERTIFICATE])["profile_only_pairs"]
+PROFILES = json.loads(evidence_files()[CERTIFICATE])["profile_hashes"]
+BASE = [["RED", "WHITE"], ["RED", "GOLD"]]
+
+
+@pytest.mark.parametrize(("files", "named"), [
+    (evidence_files({"profile_only_pairs": LISTED | {"pairs": [["BLUE", "GOLD"], ["RED", "BLACK"]]}}),
+     "pairs_mismatch"),
+    (evidence_files({"profile_only_pairs": LISTED | {"pairs": [["BLUE", "WHITE"]]}}),
+     "pairs_mismatch"),
+    (evidence_files({"configurations": [*BASE, ["BLUE", "GOLD"]]}), "pairs_mismatch"),
+    (evidence_files({"profile_hashes": PROFILES | {"BLUE/GOLD": "c" * 64}}),
+     "pair_audit_mismatch"),
+    ({name: data for name, data in evidence_files().items() if name != PAIRS},
+     "evidence_unreadable"),
+    (evidence_files() | {PAIRS: evidence_files(audit={"profile_stable": {"BLUE/GOLD": False}})[PAIRS]},
+     "pair_audit_mismatch"),
+    (evidence_files(audit={"native_implementation_hash": "e" * 64}), "pair_audit_mismatch"),
+    (evidence_files({"profile_only_pairs": LISTED | {"report_hash": "d" * 64}}),
+     "pair_audit_mismatch"),
+    ({name: data for name, data in evidence_files().items() if name != CERTIFICATE},
+     "evidence_unreadable"),
+], ids=["extra_pair", "wrong_pair", "blue_gold_in_configurations", "profile_not_the_audits",
+        "audit_missing", "audit_edited", "audit_native_hash", "report_hash_not_the_audits",
+        "certificate_missing"])
+def test_a_certificate_whose_profile_only_pairs_fail_leaves_the_selection_whole(
+        cloud, files, named):
+    first_name, first_files = certified_once(cloud)
+    pointer = (folder(cloud) / "selected.json").read_bytes()
+    recertifies(cloud, files)
+    record = cloud.assert_torn_down("r2", "certificate_not_stored")
+    assert (record.results_copy, record.certificate) == ("copied", named)
+    assert (folder(cloud) / "selected.json").read_bytes() == pointer
+    assert generations(cloud) == {first_name: first_files}
+
+
 def test_a_member_over_its_cap_is_never_read(cloud, monkeypatch):
     monkeypatch.setattr(certificates, "MEMBER_BYTES", 64)
     finishes(cloud)
