@@ -2,10 +2,12 @@
 
 import json
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
-from cloud_support import PAIRS_LOCK, PAIRS_NATIVE, good_audit, profile_hash
+from cloud_support import PAIRS_LOCK, PAIRS_NATIVE, good_audit, profile_hash, three_process_audit
 
+from balatro_horizons.cli import main
 from balatro_horizons.config import Config
 from balatro_horizons.evidence import stages
 from balatro_horizons.evidence.collect import orchestrator, runtime
@@ -62,8 +64,13 @@ class World:
         return Game(self, environment)
 
 
-def configs():
-    return [SimpleNamespace(environment=Config().environment.model_copy(update={"deck": "RED", "stake": stake}))
+def linux(**update):
+    return Config().model_copy(update={"environment": Config().environment.model_copy(
+        update={"platform": "linux", **update})})
+
+
+def configs(platform="linux"):
+    return [SimpleNamespace(environment=linux(deck="RED", stake=stake, platform=platform).environment)
             for stake in ("WHITE", "GOLD")]
 
 
@@ -137,6 +144,8 @@ REFUSALS = {
     "other pairs": ("PROFILE_PAIRS_MISMATCH", edit(["pairs"], [["RED", "WHITE"]])),
     "other checks": ("PROFILE_PAIRS_MISMATCH", edit(["cases", 0, "checks"], ["selected_configuration"])),
     "bad hash": ("PROFILE_PAIRS_MISMATCH", edit(["cases", 0, "profile_hash"], "ABC")),
+    "three processes": ("PROFILE_DRIFT", lambda audit: three_process_audit()),
+    "extra stable key": ("PROFILE_PAIRS_MISMATCH", edit(["profile_stable", "RED/GOLD"], True)),
     "one process": ("PROFILE_DRIFT", lambda audit: audit.update(fresh_processes=1, cases=audit["cases"][:1])),
     "missing row": ("PROFILE_DRIFT", lambda audit: audit["cases"].pop() and None),
     "duplicate row": ("PROFILE_DRIFT", edit(["cases", 1, "process"], 1)),
@@ -162,11 +171,11 @@ def test_validator_refuses_each_mutation_with_its_code(code, mutate):
 
 
 def resume_callers(root):
-    smoke = SimpleNamespace(environment=None)
+    smoke = linux()
     return {
         "functional": lambda: orchestrator.collect(from_stage="functional collection", session_factory=World(),
                                                    root=root),
-        "actions": lambda: orchestrator._resume_actions(root, None, smoke, World(), "episode"),
+        "actions": lambda: orchestrator._resume_actions(root, smoke, smoke, World(), "episode"),
         "certification": lambda: orchestrator._resume_certification(root, smoke, World()),
     }
 
@@ -175,7 +184,7 @@ def resume_callers(root):
 @pytest.mark.parametrize("caller", ["functional", "actions", "certification"])
 def test_resume_refuses_before_any_session_opens(root, monkeypatch, caller, problem):
     monkeypatch.setattr(orchestrator, "implementation_fingerprint", lambda: "source")
-    monkeypatch.setattr(orchestrator, "load_config", lambda path: Config())
+    monkeypatch.setattr(orchestrator, "load_config", lambda path: linux())
     for stake in ("WHITE", "GOLD"):
         (root / "reports/verification").mkdir(parents=True, exist_ok=True)
         (root / f"reports/verification/runtime-audit-{stake}.json").write_text(
@@ -193,8 +202,23 @@ def test_resume_refuses_before_any_session_opens(root, monkeypatch, caller, prob
         caller()
 
 
-def test_the_plan_row_counts_the_extra_pairs_and_the_cold_total():
-    row = stages.plan()["stages"][0]
+def test_a_windows_resume_with_red_audits_alone_reaches_the_functional_stage(root, monkeypatch):
+    monkeypatch.setattr(orchestrator, "implementation_fingerprint", lambda: "source")
+    monkeypatch.setattr(orchestrator, "load_config", lambda path: linux(platform="windows"))
+    (root / "reports/verification").mkdir(parents=True)
+    for stake in ("WHITE", "GOLD"):
+        (root / f"reports/verification/runtime-audit-{stake}.json").write_text(
+            json.dumps({"environment_hash": LOCK_HASH, "profile_stable": True}))
+    monkeypatch.setattr(orchestrator, "_collect_functional_stage", Mock(side_effect=KeyError("reached")))
+    with pytest.raises(KeyError, match="reached"):
+        orchestrator.collect(from_stage="functional collection", session_factory=World(), root=root)
+    assert not (root / PAIRS_FILE).exists()
+
+
+def test_the_linux_plan_row_counts_the_extra_pairs_and_the_cold_total(capsys):
+    row = stages.plan(platform="linux")["stages"][0]
     assert (row["launches"], row["game_resets"]) == (2, 2 * (2 + len(PROFILE_ONLY_PAIRS))) == (2, 6)
     assert "runtime-audit-pairs.json" in row["artifact"]
-    assert stages.plan()["expected_game_resets"] == 24
+    assert stages.plan(platform="linux")["expected_game_resets"] == 24
+    assert main(["evidence", "plan", "--platform", "linux"]) == 0
+    assert json.loads(capsys.readouterr().out) == stages.plan(platform="linux")

@@ -123,6 +123,13 @@ def good_audit():
             "profile_stable": {"BLUE/GOLD": True}}
 
 
+def three_process_audit():
+    """A pairs audit consistent with itself, but from three fresh processes, not the two."""
+    audit = good_audit()
+    audit["cases"].append({**audit["cases"][0], "process": 3})
+    return audit | {"fresh_processes": 3}
+
+
 def evidence_files(certificate=(), lock=(), record=(), audit=()):
     """A battery's evidence as the worker packs it, its certificate and lock changed by
     `certificate` and `lock`. The certificate's environment hash is the digest of the lock

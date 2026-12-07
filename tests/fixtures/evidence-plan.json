@@ -3,13 +3,12 @@
     {
       "name": "startup profile stability",
       "launches": 2,
-      "game_resets": 6,
+      "game_resets": 4,
       "reasons": [
-        "two fresh-process profile repetitions",
-        "listed profile-only pairs: start and profile only"
+        "two fresh-process profile repetitions"
       ],
       "collector": "runtime",
-      "artifact": "runtime-audit-{stake}.json, runtime-audit-pairs.json"
+      "artifact": "runtime-audit-{stake}.json"
     },
     {
       "name": "functional collection",
@@ -52,7 +51,7 @@
     }
   ],
   "expected_physical_launches": 12,
-  "expected_game_resets": 24,
+  "expected_game_resets": 22,
   "native_evidence_collected": false,
   "release_certification_requested": true,
   "capability_activation_requested": false

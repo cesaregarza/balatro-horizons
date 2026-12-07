@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 import yaml
-from cloud_support import PAIRS_LOCK, PAIRS_NATIVE, good_audit
+from cloud_support import PAIRS_LOCK, PAIRS_NATIVE, good_audit, three_process_audit
 
 from balatro_horizons import config as config_module
 from balatro_horizons import service
@@ -117,7 +117,8 @@ def published(tmp_path, monkeypatch, machine_file):
 
     def run(platform, audit=None):
         root, lock = release_root(tmp_path, platform, machine_file)
-        atomic_json(root / PAIRS_ARTIFACT, audit or good_audit())
+        if platform == "linux":
+            atomic_json(root / PAIRS_ARTIFACT, audit or good_audit())
         assert publish.publish(root)["native_capability"] == "passed"
         certificate = json.loads((root / "private/capability-certificate.json").read_text())
         record = root / "private" / f"capability-record-{certificate['certificate_id']}.json"
@@ -141,12 +142,17 @@ def test_publish_on_linux_certifies_linux_with_what_does_not_apply(published):
                                                      "mods_sha256")}
 
 
-def test_publish_on_windows_certifies_windows_and_keeps_the_export(published):
+def test_publish_on_windows_certifies_windows_and_keeps_the_export(published, tmp_path):
     certificate, provenance, lock, bridges = published("windows")
     assert bridges == ["WindowsBridge"]
     assert certificate["platform"] == "windows"
     assert "not_applicable" not in certificate
     assert provenance == {key: lock[key] for key in WINDOWS_PROVENANCE}
+    # A Windows packet as it was before the pairs: Red's profiles alone, no pairs block.
+    assert certificate["profile_hashes"] == {"RED/WHITE": "white", "RED/GOLD": "gold"}
+    assert "profile_only_pairs" not in certificate
+    evidence = json.loads((tmp_path / "root/reports/verification/native-evidence.json").read_text())
+    assert "profile_only_pairs" not in evidence
 
 
 def test_publish_certifies_the_profile_only_pair_without_adding_it_to_configurations(published, tmp_path):
@@ -164,6 +170,12 @@ def test_publish_certifies_the_profile_only_pair_without_adding_it_to_configurat
         f"reports/verification/{name}.json" for name in (
             "native-release", "native-fixtures-final", "native-reorder", "native-settlement",
             "native-invalid", "native-faults", "runtime-audit-WHITE", "runtime-audit-GOLD")]
+
+
+def test_publish_refuses_a_pairs_audit_from_three_processes(published, tmp_path):
+    with pytest.raises(ValueError, match="PROFILE_DRIFT"):
+        published("linux", three_process_audit())
+    assert not (tmp_path / "root/private/capability-certificate.json").exists()
 
 
 @pytest.mark.parametrize("pairs", [[["BLUE", "GOLD"], ["RED", "WHITE"]], [], [["RED", "GOLD"]]],

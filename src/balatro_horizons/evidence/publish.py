@@ -179,8 +179,10 @@ def publish(root: Path | None = None):
     _validate_release(root, release, lock_hash, source)
     native_hash = native_implementation_fingerprint()
     profiles = _validate_functional(root, store, release, lock_hash)
-    pair_audit = _read(root, "runtime-audit-pairs.json")
-    profiles = {**profiles, **validate_pair_audit(pair_audit, lock_hash, native_hash)}
+    # Only the Linux battery measures the profile-only pairs; Windows certifies Red alone.
+    pair_audit = _read(root, "runtime-audit-pairs.json") if environment.platform == "linux" else None
+    if pair_audit is not None:
+        profiles = {**profiles, **validate_pair_audit(pair_audit, lock_hash, native_hash)}
     gold, child, phases = _validate_certificates(store, release)
     certificate = _certificate(
         lock_hash, source, native_hash, profiles, phases, environment.platform, pair_audit=pair_audit
@@ -197,10 +199,11 @@ def publish(root: Path | None = None):
     ]
     for key in ("AT-04", "AT-05", "AT-07", "AT-08", "AT-09", "AT-10", "AT-11", "AT-12", "AT-23"):
         evidence[key] = {"status": "passed", "evidence_kind": "NATIVE", "artifacts": artifacts}
-    evidence["profile_only_pairs"] = {
-        "status": "passed", "evidence_kind": "NATIVE", "artifacts": [PAIRS_ARTIFACT],
-        "scope": PAIRS_SCOPE, "restoration_certified": False,
-    }
+    if pair_audit is not None:
+        evidence["profile_only_pairs"] = {
+            "status": "passed", "evidence_kind": "NATIVE", "artifacts": [PAIRS_ARTIFACT],
+            "scope": PAIRS_SCOPE, "restoration_certified": False,
+        }
     public = _public(store, lock, gold, child, environment.platform)
     atomic_json(root / "reports/verification/public-native-diagnostic.json", public)
     summary = {

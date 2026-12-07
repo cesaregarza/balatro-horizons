@@ -18,13 +18,14 @@ uv run bh evidence plan --resume-certification
 uv run bh evidence plan --connection-only
 ```
 
-The cold plan has 12 physical launches and 24 resets, the sums of the first four
-stage rows below. Functional collection reuses the retained process. The
+The cold plan has 12 physical launches and 22 resets on Windows, the sums of the
+first four stage rows below. On Linux, `bh evidence plan --platform linux` shows 24:
+its startup row also measures the profile-only pairs, 2 / 6 with `runtime-audit-pairs.json`. Functional collection reuses the retained process. The
 gameplay-only plan (last row) does not certify restoration.
 
 | Stage | Launches / resets | Evidence artifact |
 | --- | --- | --- |
-| startup profile stability | 2 / 6 | `runtime-audit-{stake}.json`, `runtime-audit-pairs.json` |
+| startup profile stability | 2 / 4 | `runtime-audit-{stake}.json` |
 | functional collection | 0 / 8 | `native-fixtures-final.json` |
 | fresh-process restoration certification | 9 / 9 | `certificate-record-*.json` |
 | branch restoration | 1 / 1 | `native-release.json` |
@@ -423,9 +424,9 @@ makes no paid calls.
 
 ### Standard deck and stake coverage
 
-On both platforms the battery itself also measures the profile-only pairs listed in
-`evidence/stages.py`, now Blue Deck at Gold Stake. Each starts once in each of the two
-fresh profile processes, with this collector's start checks, and both must agree on its
+On Linux the battery itself also measures the profile-only pairs listed in
+`evidence/stages.py`, now Blue Deck at Gold Stake; Windows certifies Red alone, as
+before. Each starts once in each of exactly two fresh profile processes, with this collector's start checks, and both must agree on its
 profile; `runtime-audit-pairs.json` records them against the lock and the native
 implementation. Publish keeps them out of the certificate's `configurations` and lists
 them, with their profiles, in `profile_only_pairs`: certified for the starting

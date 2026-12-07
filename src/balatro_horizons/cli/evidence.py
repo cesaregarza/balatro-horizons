@@ -19,6 +19,7 @@ def run_evidence_command(args):
             configurations_only=args.configurations_only,
             resume_actions=getattr(args, "resume_actions", False),
             resume_certification=getattr(args, "resume_certification", False),
+            platform=getattr(args, "platform", "windows"),
         )
     if operation == "collect":
         if args.configurations_only:

@@ -4,7 +4,14 @@ import json
 from unittest.mock import Mock
 
 import pytest
-from cloud_support import Cloud, certificate_files, cloud_settings, seed_certificate
+from cloud_support import (
+    HEAD_FILES,
+    Cloud,
+    certificate_files,
+    cloud_settings,
+    packed,
+    seed_certificate,
+)
 from test_cloud_check import ARCHIVE, CONFIG, choice, refusal, seed_file
 from test_linux_platform import GATE_LOCK, LINUX, linux_certificate  # noqa: F401
 
@@ -77,6 +84,24 @@ def test_the_worker_gate_admits_a_listed_pair_only_inside_the_opt_in(linux_certi
             write(path, **changes)
             with pytest.raises(NativeFailure):
                 certification.require_environment_certificate(GATE_LOCK, BLUE_GOLD)
+
+
+# A certificate whose block lists a pair outside the committed list, with a profile for it.
+BLACK = {"profile_only_pairs": LISTED | {"pairs": [["BLACK", "GOLD"]]},
+         "profile_hashes": PROFILES | {"BLACK/GOLD": "c" * 64}}
+
+
+def test_a_listed_pair_outside_the_committed_list_is_refused_even_with_the_opt_in(
+        cloud, tmp_path, linux_certificate):  # noqa: F811
+    seed(cloud, **BLACK)
+    cloud.git.archive = packed(HEAD_FILES | {"configs/check/black.yaml":
+                                             b"environment:\n  deck: BLACK\n  stake: GOLD\n"})
+    selected = EpisodeChoice(config="configs/check/black.yaml", seed_file=seed_file(tmp_path))
+    assert refusal(cloud, "check", selected) == MISSING
+    write(linux_certificate[0], **BLACK)
+    with certification.profile_only_admission(), pytest.raises(NativeFailure):
+        certification.require_environment_certificate(
+            GATE_LOCK, BLUE_GOLD.model_copy(update={"deck": "BLACK"}))
 
 
 def test_the_dashboard_start_refuses_a_listed_pair(linux_certificate, monkeypatch):  # noqa: F811

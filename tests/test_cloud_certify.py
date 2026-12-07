@@ -29,6 +29,7 @@ from cloud_support import (
     described,
     evidence_files,
     packed,
+    three_process_audit,
     worker_status,
 )
 from test_cloud_worker_certify import fails_in_a_case, members
@@ -460,13 +461,15 @@ BASE = [["RED", "WHITE"], ["RED", "GOLD"]]
     (evidence_files() | {PAIRS: evidence_files(audit={"profile_stable": {"BLUE/GOLD": False}})[PAIRS]},
      "pair_audit_mismatch"),
     (evidence_files(audit={"native_implementation_hash": "e" * 64}), "pair_audit_mismatch"),
+    (evidence_files(audit={key: three_process_audit()[key] for key in ("fresh_processes", "cases")}),
+     "pair_audit_mismatch"),
     (evidence_files({"profile_only_pairs": LISTED | {"report_hash": "d" * 64}}),
      "pair_audit_mismatch"),
     ({name: data for name, data in evidence_files().items() if name != CERTIFICATE},
      "evidence_unreadable"),
 ], ids=["extra_pair", "wrong_pair", "blue_gold_in_configurations", "profile_not_the_audits",
         "extra_profile", "audit_missing", "audit_edited", "audit_native_hash",
-        "report_hash_not_the_audits", "certificate_missing"])
+        "three_processes", "report_hash_not_the_audits", "certificate_missing"])
 def test_a_certificate_whose_profile_only_pairs_fail_leaves_the_selection_whole(
         cloud, files, named):
     first_name, first_files = certified_once(cloud)
