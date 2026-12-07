@@ -210,7 +210,7 @@ class WorkerStatus(LaterFields):
     started_at: dict[Stage, AwareDatetime] = {}
     finished_at: AwareDatetime | None = None
     observed: dict[Literal["kernel", "packages_sha256", "steamrt4", "game_version",
-                           "renderer", "cloud_init", "game_unit", "game_units",
+                           "renderer", "cloud_init", "seed", "game_unit", "game_units",
                            "request_ledger_bytes", "game_log", "check_cleanup"],
                    Bounded | CheckCleanup] = {}
     # Capped log tails, written only on failure.

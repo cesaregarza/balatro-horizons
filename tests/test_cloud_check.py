@@ -282,8 +282,7 @@ def test_a_check_status_closes_its_stage_receipt_and_cleanup():
     assert status.receipt.bytes == 900 and status.observed["check_cleanup"].seed == "deleted"
     for bad in ({"receipt": {"bytes": 64 * 1024 + 1}},
                 {"observed": {"check_cleanup": CLEAN | {"seed": "incomplete"}}},
-                {"observed": {"check_cleanup": "done"}}, {"observed": {"kernel": CLEAN}},
-                {"observed": {"seed": SENTINEL}}):
+                {"observed": {"check_cleanup": "done"}}, {"observed": {"kernel": CLEAN}}):
         with pytest.raises(ValidationError):
             WorkerStatus.model_validate(base | bad)
 
