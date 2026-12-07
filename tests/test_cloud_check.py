@@ -30,6 +30,7 @@ from balatro_horizons.cloud.controller import finished_reason
 from balatro_horizons.cloud.install import WORKER_FILES
 from balatro_horizons.cloud.ledger import RunRecord, WorkerStatus
 from balatro_horizons.cloud.model_run import EpisodeChoice
+from balatro_horizons.cloud.seed_checks import REFUSED, store_receipt
 from balatro_horizons.cloud.status import status_report
 from balatro_horizons.config import ROOT
 
@@ -372,12 +373,15 @@ def test_a_ref_that_cannot_be_read_fails_the_install_with_a_code_and_pushes_noth
 
 @pytest.mark.parametrize("damage", [b"", b"{not json", b"[]", b'{"seed": 7}', b'{"seed": ""}',
                                     b'{"file": "x", "slot": 0}'])
-def test_a_malformed_ref_is_unavailable_and_refuses_the_receipt(cloud, tmp_path, damage):
+def test_a_malformed_ref_makes_the_status_malformed_and_refuses_the_receipt(
+        cloud, tmp_path, damage):
     controller = installed(cloud, seed_file(tmp_path))
     ref = cloud.ledger.get("r1").seed_ref
     (cloud.root.parent / "seed-checks" / "refs" / f"{ref}.json").write_bytes(damage)
-    record = finishes(cloud, controller, data=served())
-    assert record.receipt == "receipt_refused"
+    finishes(cloud, controller, data=served())
+    record = cloud.assert_torn_down("r1", "worker_status_malformed")
+    assert record.worker_status is None and record.receipt is None
+    assert store_receipt(cloud.root, record, served()) == REFUSED
     assert not (cloud.root.parent / "seed-checks" / "receipts").exists()
 
 
@@ -412,6 +416,44 @@ def test_a_check_status_with_anything_beyond_the_closed_fields_is_malformed_and_
     record = cloud.assert_torn_down("r1", "worker_status_malformed")
     assert record.worker_status is None and record.receipt is None
     assert SENTINEL not in path.read_text()
+
+
+SEEDED_STATUSES = {
+    "reason": {"state": "failed", "reason": f"unexpected {SENTINEL}"},
+    "kernel": {"observed": {"kernel": f"6.8 {SENTINEL}"}},
+}
+
+
+@pytest.mark.parametrize("seeded", SEEDED_STATUSES.values(), ids=SEEDED_STATUSES)
+@pytest.mark.parametrize("phase", ["boot", "running"])
+def test_a_check_status_holding_the_bound_seed_anywhere_is_malformed_and_never_kept(
+        cloud, tmp_path, seeded, phase):
+    controller = installed(cloud, seed_file(tmp_path))
+    if phase == "boot":
+        record = cloud.ledger.get("r1")
+        record.state, record.history = "provisioning", record.history[:1]
+        cloud.ledger.save(record)
+    path = cloud.root / "runs" / "r1.json"
+    cloud.transport.statuses = [worker_status("running", "check") | seeded]
+    assert controller.link.read_status(cloud.ledger.get("r1")).malformed
+    controller.tick()
+    settle(controller)
+    record = cloud.assert_torn_down("r1", "worker_status_malformed")
+    assert record.worker_status is None
+    assert SENTINEL not in path.read_text()
+
+
+@pytest.mark.parametrize("phase", ["boot", "running"])
+def test_a_clean_check_status_is_kept_through_either_reader(cloud, tmp_path, phase):
+    controller = installed(cloud, seed_file(tmp_path))
+    if phase == "boot":
+        record = cloud.ledger.get("r1")
+        record.state, record.history = "provisioning", record.history[:1]
+        cloud.ledger.save(record)
+    cloud.transport.statuses = [worker_status("running", "check", beats=1)]
+    controller.tick()
+    settle(controller)
+    assert cloud.ledger.get("r1").worker_status.stage == "check"
 
 
 def test_a_valid_check_status_reads_into_the_records_generic_status(cloud, tmp_path):

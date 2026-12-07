@@ -1293,7 +1293,8 @@ receipt. The record holds the `seed_ref` and the receipt's outcome (`reached_sho
 evidence tail or free text comes home. A check run's status must fit a closed model: its
 `observed` holds only the generic progress keys and `check_cleanup`, and any evidence,
 archive, seed or other key makes the status malformed (`worker_status_malformed`) and is
-never kept. The worker deletes the seed, its scratch folder, the game's request ledger, its
+never kept. So does the bound seed anywhere in the status's values, as for the receipt, or a
+reference that can't be read to check it. The worker deletes the seed, its scratch folder, the game's request ledger, its
 saves and the Lovely log whatever the result, and reports each as `deleted`, `absent` or
 `failed` in `observed.check_cleanup`.
 

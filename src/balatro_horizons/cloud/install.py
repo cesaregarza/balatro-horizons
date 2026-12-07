@@ -108,8 +108,10 @@ class WorkerLink:
 
     def read_status(self, record, timeout=CALL_SECONDS):
         """The one place a worker's status is parsed. A check run's must fit the closed
-        check model, whose data the record then keeps as the generic status; a play or
-        certify run's fits the generic one. A status that fits neither is malformed."""
+        check model and hold its bound seed nowhere, as the receipt is checked, and its data
+        the record then keeps as the generic status; a play or certify run's fits the generic
+        one. A status that fits neither, or whose seed can't be read to check it, is
+        malformed."""
         reply = self.call(record, STATUS_COMMAND, timeout=timeout)
         if not reply.ok or not reply.stdout.strip():
             return StatusRead(reply)
@@ -117,11 +119,14 @@ class WorkerLink:
             return StatusRead(reply, malformed=True)
         try:
             if record.kind == "check":
-                status = CheckStatus.model_validate_json(reply.stdout).as_worker_status()
+                check = CheckStatus.model_validate_json(reply.stdout)
+                if bound_seed(self.ledger_root, record.seed_ref) in check.model_dump_json():
+                    return StatusRead(reply, malformed=True)
+                status = check.as_worker_status()
             else:
                 status = WorkerStatus.model_validate_json(reply.stdout)
             return StatusRead(reply, status)
-        except ValidationError:
+        except (ValidationError, SeedRefUnavailable):
             return StatusRead(reply, malformed=True)
 
 
