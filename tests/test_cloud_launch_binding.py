@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 from contextlib import contextmanager
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -232,6 +233,11 @@ def take_a_slot(launch):
                                   reserved=launch.settings.worst_case_usd))
 
 
+def leave_a_run_overdue(launch):
+    # A command-line controller stopped mid-teardown, past the run's deadline and the grace.
+    launch.ledger.save(run_record("cli-run", "tearing_down", launch.clock() - timedelta(hours=2)))
+
+
 def remint(launch):
     (launch.ledger_root / "identity.json").unlink()
     assert launch.cloud("mint-identity", "--data-dir", str(launch.data), "--cloud-config",
@@ -241,6 +247,8 @@ def remint(launch):
 HANDOFFS = {
     "certificate": (store_certificate, [PLAN_CHANGED], "refused"),
     "slot": (take_a_slot, [PLAN_CHANGED, "CONCURRENCY_LIMIT"], "refused"),
+    "overdue": (leave_a_run_overdue, [PLAN_CHANGED, "RUN_OVERDUE", "CONCURRENCY_LIMIT"],
+                "refused"),
     "settings": (edit_settings(infrastructure_budget_usd=2.0), [PLAN_CHANGED], "refused"),
     "identity": (remint, ["CONTROLLER_IDENTITY_MISMATCH"], "refused"),
     "expiry": (lambda launch: launch.clock.advance(300), ["CLOUD_LAUNCH_EXPIRED"], "expired"),
