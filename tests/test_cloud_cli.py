@@ -109,28 +109,38 @@ def minted(flags, capsys):
     return json.loads(capsys.readouterr().out)["ledger_id"]
 
 
-@pytest.mark.parametrize("identity", ["missing", "another", "copied"])
+def contents(root):
+    """Every path under `root`, with each file's bytes."""
+    return {path: path.read_bytes() if path.is_file() else None for path in root.rglob("*")}
+
+
+@pytest.mark.parametrize("identity", ["missing", "another", "copied", "controller"])
 def test_reconcile_given_a_ledger_id_refuses_any_other_ledger_before_touching_anything(
         paths, tmp_path, monkeypatch, capsys, identity):
     flags, _, _ = paths
     ledger_id = "0" * 32
-    if identity in ("another", "copied"):
+    if identity != "missing":
         own = minted(flags, capsys)
         if identity == "copied":
             # A copy of the data directory, identity file and all, is another ledger.
             shutil.copytree(tmp_path / "cloud", tmp_path / "copy" / "cloud")
             flags, ledger_id = ["--data-dir", str(tmp_path / "copy"), *flags[2:]], own
+        if identity == "controller":
+            # The ledger named, but the settings of a controller it wasn't minted for: their
+            # owner tag would list that controller's Droplets, which this ledger can't match.
+            configure(flags, controller_id="other-ctl")
+            ledger_id = own
 
     def forbidden():
         raise AssertionError("no client may be built for another ledger")
 
     monkeypatch.setattr(cloud_cli, "client_from_environment", forbidden)
-    before = sorted(tmp_path.rglob("*"))
+    before = contents(tmp_path)
     code = run_cli(["reconcile", "--ledger-id", ledger_id, "--allow-provider-calls", *flags])
     out = capsys.readouterr().out
     assert (code, out and json.loads(out)) == (2, {"error": "CONTROLLER_IDENTITY_MISMATCH"})
-    # No lock file and no directory: the refusal wrote nothing.
-    assert sorted(tmp_path.rglob("*")) == before
+    # No lock file, no directory and no file changed: the refusal wrote nothing.
+    assert contents(tmp_path) == before
 
 
 def test_reconcile_given_its_own_ledger_id_runs_as_before(paths, capsys):

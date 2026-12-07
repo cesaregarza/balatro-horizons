@@ -29,7 +29,7 @@ records them.
 | `bh cloud status` | none | Ledger, launch gate, budget, the last inventory read and active alerts. Exits 1 while an alert is active. |
 | `bh cloud launch RUN_ID [RUN_ID ...] --allow-provider-calls [--kind KIND] [--config CONFIG] [--agent AGENT --allow-paid --max-episode-cost-usd USD --max-batch-cost-usd USD] [--access-config FILE]` | yes | Start the controller, re-evaluate existing runs and the owned inventory, run the preflight, launch a batch of one or more runs, each on a Droplet of its own, supervise until every run is torn down, then import any pending store. See [Batches](#batches). `KIND` is `play`, the default, which runs one harness episode, or `certify`; see [The episode](#the-episode) and [Certification job](#certification-job). A play run's episode runs `CONFIG`, a path inside the harness, `configs/smoke.yaml` unless named. Any `AGENT` but `heuristic` makes a model run, which needs `--allow-paid` and both caps; see [Model runs](#model-runs). Prints one line for each run named. Exits nonzero if any line is neither `launched` nor `duplicate`, or if any alert is active at the end. |
 | `bh cloud cancel RUN_ID [--allow-provider-calls]` | only with the flag | Without the flag, record the request for the controller. With it, also tear down now, then seal any model run's spend that no proxy holds; see [The spend file](#the-spend-file). |
-| `bh cloud reconcile --allow-provider-calls [--ledger-id ID]` | yes | Tear down expired runs and orphans, look for the Droplets of unresolved creates, and verify each, then seal any model run's spend that no proxy holds. Safe from a timer while the controller is down. Given `--ledger-id`, it refuses any other ledger first; see [Cleanup timer and phone alert](#cleanup-timer-and-phone-alert). |
+| `bh cloud reconcile --allow-provider-calls [--ledger-id ID]` | yes | Tear down expired runs and orphans, look for the Droplets of unresolved creates, and verify each, then seal any model run's spend that no proxy holds. Safe from a timer while the controller is down. Given `--ledger-id`, it first refuses any other ledger, or one minted for a controller other than the settings' `controller_id`; see [Cleanup timer and phone alert](#cleanup-timer-and-phone-alert). |
 | `bh cloud alert --ledger-id ID --cloud-config FILE` | none | Post the active alerts to the phone when they change. The URL and the token come from `BH_ALERT_URL` and `BH_ALERT_TOKEN`. See [The phone alert](#the-phone-alert). |
 | `bh cloud mint-identity` | none | Give the ledger its identity, once, and print its ledger ID. See [The ledger's identity](#the-ledgers-identity). |
 | `bh cloud launcher --deployment FILE [--allow-provider-calls] [--check]` | only with the flag | One start of the launcher that acts on the dashboard's launch requests. See [The launcher](#the-launcher). |
@@ -1598,7 +1598,8 @@ pass:
    `CLOUD_SETTINGS_UNBOUND` without `--cloud-config`, `CLOUD_SETTINGS_INVALID`,
    `CLOUD_LEDGER_UNREADABLE`, or `CLOUD_STATUS_FAILED`, whose error text is never sent.
    So is a report from any ledger but the one `--ledger-id` names, a moved one or one
-   with no identity included: its alerts are replaced by `CONTROLLER_IDENTITY_MISMATCH`.
+   with no identity included, or from one minted for a controller other than the
+   settings' `controller_id`: its alerts are replaced by `CONTROLLER_IDENTITY_MISMATCH`.
 2. Keys each alert by its code, with the run's ID or the Droplet's when it names one.
 3. Compares the keys with `cloud/alerts_sent.json`, the record of the last message the
    service accepted. With no readable record it posts the alerts as they stand, even
@@ -1699,9 +1700,10 @@ WantedBy=timers.target
 - **The ledger ID.** Pointed at another data directory, a reconcile would read the
   live runs it can't see as orphans and delete their Droplets, every 10 minutes. Given
   `--ledger-id`, it first checks the ledger's identity, and refuses any other ledger,
-  a moved one or one with none, with `CONTROLLER_IDENTITY_MISMATCH` and exit 2. It
-  then has taken no lock, created no directory and built no client. Pointed at
-  another ledger, the alert posts that code instead of the alerts.
+  a moved one or one with none, or one minted for a controller other than the
+  settings' `controller_id`, with `CONTROLLER_IDENTITY_MISMATCH` and exit 2. It then
+  has taken no lock, created no directory and built no client. The alert makes the
+  same check, and posts that code instead of the alerts.
 - **The environment files.** `EnvironmentFile=` has no `-` prefix, so a missing file
   fails the unit rather than running it without its keys.
 - **Start timeouts.** A oneshot service has no start timeout by default

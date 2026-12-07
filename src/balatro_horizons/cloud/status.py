@@ -114,6 +114,28 @@ def status_report(ledger, settings, now):
     }
 
 
+def read_settings(settings_path):
+    """The settings file, read fresh from disk. A missing path, or a file that cannot be read,
+    is an error with a named code."""
+    if settings_path is None:
+        # load_settings would fall back to the checked-in file, whose budget, price and run
+        # hours belong to no particular controller: its report would look healthy and be wrong.
+        raise CloudStatusError("CLOUD_SETTINGS_UNBOUND")
+    try:
+        return load_settings(settings_path)
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        raise CloudStatusError("CLOUD_SETTINGS_INVALID") from error
+
+
+def read_report(data_dir, settings, now):
+    """The report at `now` for a data directory, its records read fresh from disk. A record
+    that cannot be read is an error with a named code."""
+    try:
+        return status_report(Ledger(Path(data_dir) / "cloud"), settings, now)
+    except (OSError, ValueError) as error:
+        raise CloudStatusError("CLOUD_LEDGER_UNREADABLE") from error
+
+
 def read_status(data_dir, settings_path, now):
     """The report at `now` for a data directory and a settings file, both read fresh from disk
     on every call, as `bh cloud status --data-dir DATA_DIR --cloud-config SETTINGS_PATH` reads
@@ -123,15 +145,4 @@ def read_status(data_dir, settings_path, now):
     with a named code. It is never reported as an empty list, which would read as "nothing
     is running".
     """
-    if settings_path is None:
-        # load_settings would fall back to the checked-in file, whose budget, price and run
-        # hours belong to no particular controller: its report would look healthy and be wrong.
-        raise CloudStatusError("CLOUD_SETTINGS_UNBOUND")
-    try:
-        settings = load_settings(settings_path)
-    except (OSError, ValueError, yaml.YAMLError) as error:
-        raise CloudStatusError("CLOUD_SETTINGS_INVALID") from error
-    try:
-        return status_report(Ledger(Path(data_dir) / "cloud"), settings, now)
-    except (OSError, ValueError) as error:
-        raise CloudStatusError("CLOUD_LEDGER_UNREADABLE") from error
+    return read_report(data_dir, read_settings(settings_path), now)

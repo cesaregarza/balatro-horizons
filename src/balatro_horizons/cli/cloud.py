@@ -9,7 +9,7 @@ from balatro_horizons.cloud import alert
 from balatro_horizons.cloud.access import load_access
 from balatro_horizons.cloud.controller import Controller, seal_spend, utc_now
 from balatro_horizons.cloud.digitalocean import client_from_environment
-from balatro_horizons.cloud.launch.identity import ledger_view, load_deployment, mint_identity
+from balatro_horizons.cloud.launch.identity import ledger_refusal, load_deployment, mint_identity
 from balatro_horizons.cloud.ledger import Ledger, LedgerBusy
 from balatro_horizons.cloud.model_run import (
     DEFAULT_AGENT,
@@ -104,11 +104,13 @@ def run(args):
         if operation == "cancel" and not args.allow_provider_calls:
             # Recording the request needs no provider; the controller acts on it.
             return emit(Controller(ledger, None, settings).cancel(args.run_id))
-        if (operation == "reconcile" and args.ledger_id is not None
-                and ledger_view(ledger.root)["id"] != args.ledger_id):
-            # Pointed at another ledger, a reconcile would read the runs it can't see as
-            # orphans and delete their Droplets. The check reads only the identity file.
-            return emit({"error": "CONTROLLER_IDENTITY_MISMATCH"}, 2)
+        if operation == "reconcile" and args.ledger_id is not None:
+            # Pointed at another ledger, or given another controller's settings, a reconcile
+            # would read the runs it can't see as orphans and delete their Droplets. The check
+            # reads only the identity file.
+            refusal = ledger_refusal(ledger.root, args.ledger_id, settings.controller_id)
+            if refusal:
+                return emit({"error": refusal}, 2)
         if not args.allow_provider_calls:
             return emit({"error": "PROVIDER_CALLS_NOT_ALLOWED"}, 2)
         return OPERATIONS[operation](args, ledger, settings, client_from_environment())

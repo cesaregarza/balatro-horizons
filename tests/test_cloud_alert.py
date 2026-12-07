@@ -248,7 +248,7 @@ def test_a_report_that_cant_be_built_is_posted_as_its_code(timer, damage, code):
     assert timer.phone.bodies() == [f"Balatro cloud: 1 alert\n{code}"]
 
 
-@pytest.mark.parametrize("identity", ["another", "missing", "copied"])
+@pytest.mark.parametrize("identity", ["another", "missing", "copied", "controller"])
 def test_alerts_from_any_other_ledger_are_posted_as_the_mismatch_alone(timer, tmp_path,
                                                                        identity):
     timer.overdue()
@@ -259,6 +259,10 @@ def test_alerts_from_any_other_ledger_are_posted_as_the_mismatch_alone(timer, tm
         # A copy of the data directory, identity file and all, is another ledger.
         shutil.copytree(timer.data, tmp_path / "copy")
         timer.data = tmp_path / "copy"
+    if identity == "controller":
+        # The ledger named, but the settings of a controller it wasn't minted for.
+        other = timer.cloud.settings.model_dump() | {"controller_id": "other-ctl"}
+        timer.settings_path.write_text(json.dumps(other))
     keys = ["CONTROLLER_IDENTITY_MISMATCH"]
     assert timer.run(ledger_id) == (0, {"alert": "SENT", "keys": keys})
     assert timer.phone.bodies() == ["Balatro cloud: 1 alert\nCONTROLLER_IDENTITY_MISMATCH"]

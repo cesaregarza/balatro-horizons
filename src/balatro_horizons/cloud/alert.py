@@ -15,7 +15,8 @@ import httpx
 from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 from .durable import durable_json
-from .status import CloudStatusError, read_status
+from .launch.identity import ledger_refusal
+from .status import CloudStatusError, read_report, read_settings
 
 URL_VARIABLE = "BH_ALERT_URL"
 TOKEN_VARIABLE = "BH_ALERT_TOKEN"
@@ -25,7 +26,6 @@ REMINDER = timedelta(hours=24)
 # The limit on each phase of the post: connecting, writing, reading and waiting for a pooled
 # connection each get this long, and the unit's start timeout bounds the whole pass.
 SEND_SECONDS = 20
-MISMATCH = "CONTROLLER_IDENTITY_MISMATCH"
 
 
 class AlertsSent(BaseModel):
@@ -58,16 +58,19 @@ def line(alert):
 
 def report_lines(data_dir, settings_path, ledger_id, now):
     """Each alert's key and line, from the report status builds at `now`. A report that can't
-    be built, or one read from a ledger other than `ledger_id`, is a single alert: its code."""
+    be built, or one read from a ledger other than `ledger_id` or minted for a controller
+    other than the settings', is a single alert: its code."""
     try:
-        report = read_status(data_dir, settings_path, now)
+        settings = read_settings(settings_path)
+        report = read_report(data_dir, settings, now)
     except CloudStatusError as error:
         return {error.code: error.code}
     except Exception:
         # The error's text may name a path or a settings value, so only a code is sent.
         return {"CLOUD_STATUS_FAILED": "CLOUD_STATUS_FAILED"}
-    if report["ledger"]["id"] != ledger_id:
-        return {MISMATCH: MISMATCH}
+    refusal = ledger_refusal(Path(data_dir) / "cloud", ledger_id, settings.controller_id)
+    if refusal:
+        return {refusal: refusal}
     return {key(alert): line(alert) for alert in report["alerts"]}
 
 
