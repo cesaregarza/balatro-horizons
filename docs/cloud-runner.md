@@ -14,7 +14,7 @@ During teardown, the controller confirms that the provider no longer has the Dro
 before it marks the run torn down. If it cannot confirm that, the ledger keeps the
 run flagged, and the open cases listed under [Cases that hold](#cases-that-hold)
 hold new launches. Recovery while the controller is down needs the reconciler, which
-must run separately.
+must run separately; see [Cleanup timer and phone alert](#cleanup-timer-and-phone-alert).
 
 The laptop and desktop native path is unchanged. The package lives in
 `src/balatro_horizons/cloud/`, outside the execution manifest. A model run's
@@ -29,7 +29,8 @@ records them.
 | `bh cloud status` | none | Ledger, launch gate, budget, the last inventory read and active alerts. Exits 1 while an alert is active. |
 | `bh cloud launch RUN_ID [RUN_ID ...] --allow-provider-calls [--kind KIND] [--config CONFIG] [--agent AGENT --allow-paid --max-episode-cost-usd USD --max-batch-cost-usd USD] [--access-config FILE]` | yes | Start the controller, re-evaluate existing runs and the owned inventory, run the preflight, launch a batch of one or more runs, each on a Droplet of its own, supervise until every run is torn down, then import any pending store. See [Batches](#batches). `KIND` is `play`, the default, which runs one harness episode, or `certify`; see [The episode](#the-episode) and [Certification job](#certification-job). A play run's episode runs `CONFIG`, a path inside the harness, `configs/smoke.yaml` unless named. Any `AGENT` but `heuristic` makes a model run, which needs `--allow-paid` and both caps; see [Model runs](#model-runs). Prints one line for each run named. Exits nonzero if any line is neither `launched` nor `duplicate`, or if any alert is active at the end. |
 | `bh cloud cancel RUN_ID [--allow-provider-calls]` | only with the flag | Without the flag, record the request for the controller. With it, also tear down now, then seal any model run's spend that no proxy holds; see [The spend file](#the-spend-file). |
-| `bh cloud reconcile --allow-provider-calls` | yes | Tear down expired runs and orphans, look for the Droplets of unresolved creates, and verify each, then seal any model run's spend that no proxy holds. Safe from a timer while the controller is down. |
+| `bh cloud reconcile --allow-provider-calls [--ledger-id ID]` | yes | Tear down expired runs and orphans, look for the Droplets of unresolved creates, and verify each, then seal any model run's spend that no proxy holds. Safe from a timer while the controller is down. Given `--ledger-id`, it first refuses any other ledger, or one minted for a controller other than the settings' `controller_id`; see [Cleanup timer and phone alert](#cleanup-timer-and-phone-alert). |
+| `bh cloud alert --ledger-id ID --cloud-config FILE` | none | Post the active alerts to the phone when they change. The URL and the token come from `BH_ALERT_URL` and `BH_ALERT_TOKEN`. See [The phone alert](#the-phone-alert). |
 | `bh cloud mint-identity` | none | Give the ledger its identity, once, and print its ledger ID. See [The ledger's identity](#the-ledgers-identity). |
 | `bh cloud launcher --deployment FILE [--allow-provider-calls] [--check]` | only with the flag | One start of the launcher that acts on the dashboard's launch requests. See [The launcher](#the-launcher). |
 | `bh cloud owner-enroll --deployment FILE` | none | Enroll the owner's passkey, in person, with the dashboard stopped. See [The enrollment ceremony](#the-enrollment-ceremony). |
@@ -1509,9 +1510,14 @@ Status derives its alerts, and its exit code, from the durable records that bloc
 launches, through the same function the launch gate uses: each run in
 `create_unresolved` or `cleanup_unverified`, each unmatched Droplet, and an
 inventory read that did not complete. The run's transition history and the
-watch's `found_at` record when each began. No separate alert file is written, so a
-crash right after a blocker is committed cannot hide it. Capacity refusals, from
-the concurrency limit and the budget, are not alerts, and status exits 0 for them.
+watch's `found_at` record when each began. A run left live well past its deadline
+also raises one, `RUN_OVERDUE`, read from its record, the clock and
+`overdue_after_minutes`; see [Overdue runs](#overdue-runs). No separate alert file is
+written, so a crash right after a blocker is committed cannot hide it. The phone
+alert's `cloud/alerts_sent.json` is only that sender's memory of its last message:
+status and the gate never read it. Each alert names its run's Droplets, as the run's
+record holds them, in `droplet_ids`. Capacity refusals, from the concurrency limit and
+the budget, are not alerts, and status exits 0 for them.
 
 An orphan with no ledger run settles from the provider's `created_at`, or from
 when it was found if that time is missing or unparseable.
@@ -1521,7 +1527,8 @@ when it was found if that time is missing or unparseable.
 The dashboard's Cloud runs tab shows the same report. `bh cloud status` and
 `GET /api/cloud/status` call one function, so the alerts, refusals, budget and
 per-run costs cannot disagree. That holds when both read the same data directory and
-settings file. A report reads each kind of record once, without a
+settings file at the same time: a run can turn overdue between two reads. A report
+reads each kind of record once, without a
 lock, and every field built from a kind of record comes from that one read. It is
 not a snapshot across files: a write that lands while the report is being read can
 show in it or only in the next report.
@@ -1543,6 +1550,260 @@ and a negative or non-finite amount all count as unreadable
 empty report. It builds no provider client and reads no token. See the
 [dashboard](dashboard.md#cloud-runs) for the screen, its read-per-request behavior,
 error codes and view-only serving mode.
+
+## Cleanup timer and phone alert
+
+Two user timers keep cleanup going while no controller runs, and tell the owner when
+it stops. Each runs its command 10 minutes after its last pass ended:
+`bh cloud reconcile` tears down expired runs and orphans after the controller that
+launched them is gone, and `bh cloud alert` posts the alerts status shows to the
+owner's phone when they change. The repository ships neither unit; the deploy writes
+them from [the texts below](#the-units).
+
+### Overdue runs
+
+A run still live in `provisioning`, `running` or `tearing_down` more than
+`overdue_after_minutes` (10 to 240, and 30 unless set) past its deadline is overdue.
+Status then shows a `RUN_OVERDUE` alert and exits 1, and every launch is refused: the
+dashboard's preview, the launcher's plan and the controller's final admission read the
+same function. The alert is read from the run's record and the clock, and nothing is
+written for it, so it clears once the run is torn down. Its `since` is the deadline
+plus the grace, and it reports `minutes_past_deadline`. A run in `create_unresolved` or
+`cleanup_unverified` has an alert of its own instead.
+
+An overdue run means that whatever should have ended it has stopped: its controller,
+the reconcile timer, or a step still holding the run's lock, which reconcile passes
+over. The first reconcile pass that can claim the run ends it with the reason
+`deadline`.
+
+All three states count from the run deadline. A provisioning run is ended at its boot
+deadline, `boot_timeout_seconds` after its create, but flagged only from its run
+deadline: with the shipped settings, four and a half hours after its create.
+
+The grace should cover the reconcile timer's 10 minutes, the cleanup window
+(`cleanup_verify_seconds`) and the pass itself; the shipped 30 minutes leave 10 for the
+pass. Nothing enforces this, so raise the grace with the window. A finished run whose
+Droplet reappears is adopted under its old record, whose deadline has long passed, so
+it reads `RUN_OVERDUE` until that teardown ends: the phone may get an alert, then an
+all-clear.
+
+### The phone alert
+
+`bh cloud alert --ledger-id ID --cloud-config FILE` builds the report `bh cloud
+status` prints and posts at most one message a pass, to the push-notification topic at
+`BH_ALERT_URL`, with `BH_ALERT_TOKEN` as a bearer token. It makes no provider call. A
+pass:
+
+1. Builds the report. A report that can't be built is a single alert, its code:
+   `CLOUD_SETTINGS_UNBOUND` without `--cloud-config`, `CLOUD_SETTINGS_INVALID`,
+   `CLOUD_LEDGER_UNREADABLE`, or `CLOUD_STATUS_FAILED`, whose error text is never sent.
+   So is a report from any ledger but the one `--ledger-id` names, a moved one or one
+   with no identity included, or from one minted for a controller other than the
+   settings' `controller_id`: its alerts are replaced by `CONTROLLER_IDENTITY_MISMATCH`.
+2. Keys each alert by its code, with the run's ID or the Droplet's when it names one.
+3. Compares the keys with `cloud/alerts_sent.json`, the record of the last message the
+   service accepted. With no readable record it posts the alerts as they stand, even
+   none, so the first pass after a deploy posts one all-clear. It posts the new set
+   when the keys differ, an all-clear once there are none, and a reminder when the
+   same alerts are still active 24 hours after the last message. Otherwise it prints
+   `NOT_DUE`.
+4. Posts once, with no retry, and writes the record only after a 2xx answer.
+
+A message's first line counts the alerts, as in `Balatro cloud: 2 alerts`, or reads
+`Balatro cloud: all clear.`; a reminder adds `, still active after 24 hours`. Each alert
+then gets a line: its code, then its run and the Droplets the run's record holds, or
+the Droplet it names, as in `RUN_OVERDUE: run r1, Droplet 123`. Nothing else is sent:
+no path, time or settings value. A Droplet ID learned later doesn't change the key, so
+it shows on the next reminder, not in a new message. Alerts and reminders post with
+`Priority: high`; the all-clear doesn't.
+
+| Exit | Printed | Meaning |
+| --- | --- | --- |
+| 0 | `SENT` | The service accepted the message, and the record is written. |
+| 0 | `NOT_DUE` | Nothing to post. |
+| 1 | `ALERT_SEND_FAILED` | No answer: a connection, timeout or transport error. The record is unchanged, so the next pass posts again. |
+| 1 | `ALERT_SEND_REJECTED` and the status | Any answer but a 2xx, a redirect included. The record is unchanged. |
+| 1 | `SENT` and `ALERT_STATE_UNWRITTEN` | The message went out, but the record couldn't be written. Every pass then posts it again until a write succeeds; the repetition is the signal. |
+| 2 | `BH_ALERT_URL_MISSING`, `BH_ALERT_TOKEN_MISSING` | A variable is missing or empty. Nothing is posted. |
+| 2 | `BH_ALERT_URL_INVALID` | The URL isn't https with a host, so the token could travel in clear text. |
+| 2 | `BH_ALERT_TOKEN_INVALID` | The token isn't printable ASCII without spaces, as a header value must be. |
+
+The output holds only codes, keys and a status, never the URL or the token. The client
+follows no redirect, so the token goes to no other host, and reads no proxy or netrc
+setting. httpx logs each request's URL at INFO, so while posting the pass raises the
+`httpx` and `httpcore` loggers to WARNING. The 20-second timeout applies to each phase
+of the post, so one post can take about a minute; the unit's start timeout bounds the
+pass.
+
+### The units
+
+In the unit texts:
+
+- `<bh>` is the checkout's absolute `bh` path.
+- `<data_dir>`, `<settings>` and `<ledger_id>` are the deployment file's `data_dir`,
+  `settings` and `ledger_id`.
+- `<cleanup_env>` is an owner-only file holding `DIGITALOCEAN_TOKEN=`, with
+  [the cleanup token](#the-cleanup-token).
+- `<alert_env>` is an owner-only file holding `BH_ALERT_URL=` and `BH_ALERT_TOKEN=`.
+
+```ini
+# bh-cloud-reconcile.service
+[Unit]
+Description=Tear down expired cloud runs and orphans, then verify
+
+[Service]
+Type=oneshot
+EnvironmentFile=<cleanup_env>
+ExecStart=<bh> cloud reconcile --allow-provider-calls --ledger-id <ledger_id> --data-dir <data_dir> --cloud-config <settings>
+TimeoutStartSec=15min
+Nice=10
+```
+
+```ini
+# bh-cloud-reconcile.timer
+[Unit]
+Description=Reconcile the cloud ledger 10 minutes after each pass
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=10min
+
+[Install]
+WantedBy=timers.target
+```
+
+```ini
+# bh-cloud-alert.service
+[Unit]
+Description=Post the cloud alerts to the phone when they change
+
+[Service]
+Type=oneshot
+EnvironmentFile=<alert_env>
+ExecStart=<bh> cloud alert --ledger-id <ledger_id> --data-dir <data_dir> --cloud-config <settings>
+TimeoutStartSec=2min
+```
+
+```ini
+# bh-cloud-alert.timer
+[Unit]
+Description=Check the cloud alerts 10 minutes after each pass
+
+[Timer]
+OnBootSec=7min
+OnUnitInactiveSec=10min
+
+[Install]
+WantedBy=timers.target
+```
+
+- **The ledger ID.** Pointed at another data directory, a reconcile would read the
+  live runs it can't see as orphans and delete their Droplets, every 10 minutes. Given
+  `--ledger-id`, it first checks the ledger's identity, and refuses any other ledger,
+  a moved one or one with none, or one minted for a controller other than the
+  settings' `controller_id`, with `CONTROLLER_IDENTITY_MISMATCH` and exit 2. It then
+  has taken no lock, created no directory and built no client. The alert makes the
+  same check, and posts that code instead of the alerts.
+- **The environment files.** `EnvironmentFile=` has no `-` prefix, so a missing file
+  fails the unit rather than running it without its keys.
+- **Start timeouts.** A oneshot service has no start timeout by default
+  (`man systemd.service`), and a pass that hung would hold its timer for good, so both
+  services set one. Each run or orphan a reconcile pass tears down can take the
+  cleanup window plus the 60-second action-log lookup, about 11 minutes with the
+  shipped settings. With the 30-second wait for the ledger lock, the listings and a
+  margin, 15 minutes covers one slot; add about 11 minutes for each further slot.
+- **A pass that stops part way** leaves each record as its last durable write left
+  it, and the next pass carries on from there.
+- **A failed pass re-arms its timer.** In systemd's source, `timer_trigger_notify`
+  re-arms the timer when its service goes inactive or failed, and `unit_notify`
+  stamps `inactive_enter_timestamp`, which `OnUnitInactiveSec=` counts from, when the
+  service enters the failed state. That is read from the source; it hasn't been
+  observed on the controller host.
+- **Exit 1 is common for reconcile**: `LEDGER_BUSY` while a controller holds the
+  lock, an unmatched Droplet, an unverified cleanup. So a failed reconcile unit is not
+  the alarm; the phone alert is.
+- **Timers.** `timers.target` exists in the user manager (`man systemd.special`). Like
+  the launcher, the units run in the account's user manager, so lingering must stay on
+  for it.
+
+### The cleanup token
+
+The reconcile unit's `DIGITALOCEAN_TOKEN` is a custom-scoped token that can only read
+and delete Droplets and read actions. These are all the provider calls
+`bh cloud reconcile` makes, with the scope DigitalOcean's OpenAPI description gives
+each:
+
+| Call | Used for | Scope |
+| --- | --- | --- |
+| `GET /v2/droplets?tag_name=`, paged | the inventory by owner tag; the teardown's listing and absence check by run tag; create resolution | `droplet:read` |
+| `GET /v2/droplets?name=` | create resolution | `droplet:read` |
+| `GET /v2/droplets/{id}` | the tag check before a delete; the absence check; create resolution | `droplet:read` |
+| `DELETE /v2/droplets/{id}` | the delete | `droplet:delete` |
+| `GET /v2/actions`, paged | create resolution; the action-log evidence; the lookup after settling | `actions:read` |
+
+It needs no create, update, tag, SSH key, firewall or sizes scope: those calls belong
+to the launch's preflight. Building the client and sealing spend make no call. Two
+points are unverified: whether the live API also demands `tag:read` for a `tag_name`
+listing, which the description says it doesn't, and whether the token form requires
+`droplet:read` beside `droplet:delete` or adds it by itself. A missing scope fails
+closed: the calls it covers fail, and the runs they touch stay held and alerted.
+
+### Deploy checks
+
+Run them in this order, with launches off throughout: the launcher runs without
+`--allow-provider-calls`, or not at all, and no one runs `bh cloud launch` with that
+flag. Without it the launcher admits a confirmed request but builds no provider client
+and creates nothing, and `bh cloud launch` refuses before building one. A launch would
+add owned Droplets after check 4, and its own inventory sweep tears down orphans too.
+
+1. **Units in, timers off.** Write the four unit files above to the account's user
+   unit directory and run `systemctl --user daemon-reload`, but enable neither timer:
+   until check 7, the only reconcile is the one check 5 starts by hand.
+2. **The ledger IDs match.** `bh cloud launcher --deployment FILE --check` prints the
+   ledger ID. `bh cloud status --data-dir <data_dir> --cloud-config <settings>` shows
+   `ledger` with the state `IDENTIFIED` and the same ID. That ID is `<ledger_id>` in
+   both units.
+3. **The topic is private.** Reading it or publishing to it without the token is
+   refused, and publishing with the token is accepted.
+4. **No owned Droplet.** Before any reconcile runs, list the provider's Droplets that
+   carry the controller's owner tag, read-only, and find none. The tag is `bh-owner:`
+   followed by the `controller_id` in `<settings>`, the settings file both units pass;
+   the ledger's identity must name the same controller, or the reconcile refuses. List
+   them in the provider's console, filtered by that tag, or with the inventory's own
+   read, `GET /v2/droplets?tag_name=<owner tag>`, sent with a token that can only read
+   Droplets: its `meta.total` must be 0. A reconcile tears down an owned Droplet whose
+   run tag names no live run before it reports it, so if any appear, stop and
+   identify each one before the reconcile unit runs or its timer is enabled.
+5. **The reconcile dry pass.** With no live worker, `workers.live` at 0 in status,
+   start the reconcile service once by hand, as installed, with its cleanup token and
+   `--ledger-id`. The deploy records the pass's exit status and the result it printed,
+   from the unit's status and journal. It must exit 0 and print
+   `"orphan_scan": "COMPLETE"`; without both, stop before the drill. The first implies
+   the second: the pass exits 1 unless `orphan_scan` is `COMPLETE`, which it sets only
+   after reading the whole owner-tag inventory, and `LIST_FAILED` otherwise.
+   The pass is not read-only: it tears down, as an orphan, any Droplet with the owner
+   tag and a run tag that names no live run. So it expects `runs`, `orphans` and
+   `unmatched` to be empty, and a Droplet in `orphans` is one it tore down outside the
+   drill: stop and report it. With nothing to tear down, its only provider call is
+   that read, so the token's delete scope is still the drill's to show.
+6. **The alert dry pass.** Start the alert service once by hand. With no record yet it
+   posts one all-clear. The owner confirms it reached the phone, and the deploy
+   records that.
+7. **The timers.** Only after both dry passes, enable and start both timers with
+   `systemctl --user enable --now bh-cloud-reconcile.timer bh-cloud-alert.timer`.
+   `systemctl --user list-timers` then shows a next pass for both.
+
+### What they don't cover
+
+- Both timers run on the controller host. While it is down, nothing reconciles and
+  nothing alerts.
+- The push service may be unreachable. A failed post is tried again on the next pass;
+  nothing else reaches the phone.
+- A failed reconcile pass alerts only through what it leaves behind. With no live run
+  and no blocker, it shows only in the unit's status.
+- An alert that starts and clears between two alert passes never reaches the phone.
+- The cleanup token can delete any Droplet in the account; only the code limits
+  deletion to Droplets that carry both the owner tag and a run tag.
 
 ## Budget
 
@@ -1583,7 +1844,9 @@ archive is in `cloud/harness/` and each copied archive in `cloud/results/`,
 likewise, though a batch's runs share the harness archive of its first run. Each
 play run's imported store is in `cloud/stores/<run_id>/`, and each stored
 certificate under `cloud/certified/`. A model run's spend file and its
-proxy's socket are in the owner-only `cloud/model/<run_id>/`.
+proxy's socket are in the owner-only `cloud/model/<run_id>/`. The phone alert keeps
+the keys and time of its last message in `cloud/alerts_sent.json`; see
+[The phone alert](#the-phone-alert).
 
 Each run may also have an owner-only file in `cloud/networks/`, named after the
 run, with the shape of the provider's `networks` object. It comes from the first
@@ -1639,6 +1902,8 @@ still unproven.
   sshd must allow the tunnel's socket forward; only a live run confirms its
   defaults do. If it refuses the forward, the tunnel exits, nothing is dispatched,
   and the run stops at `model_link`.
+- **The phone alert.** It is tested offline only, against a fake HTTP transport. The
+  deploy's alert dry pass is its first real post.
 - **Everything beyond one scripted run.** The reconciler on its own timer, recovery
   after a crash, model-driven play and parallel runs have never run live. The only
   completed live run is one scripted game, with the controller in the foreground.

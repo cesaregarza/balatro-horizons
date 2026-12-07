@@ -1,7 +1,8 @@
 """The status report `bh cloud status` prints and the dashboard shows: one function, two readers.
 
 It reads only the durable records and the launch gate's own functions. It never builds a
-provider client, and reading creates no directory and no lock.
+provider client, and reading creates no directory and no lock. `bh cloud alert` posts the
+alerts of this same report to the phone.
 """
 
 from pathlib import Path
@@ -12,7 +13,7 @@ from .gate import blockers, exposure_usd, launch_refusals, remaining_budget_usd
 from .launch.identity import ledger_view
 from .ledger import Ledger
 from .model_spend import read_spend, spend_path, totals
-from .settings import load_settings, utc_now
+from .settings import load_settings
 
 ALERT_MESSAGES = {
     "CLEANUP_UNVERIFIED": "Cleanup of run {run_id} is unverified. New launches are refused "
@@ -25,6 +26,9 @@ ALERT_MESSAGES = {
                          "launches are refused, and no read clears it.",
     "INVENTORY_UNVERIFIED": "The last read of the owned inventory failed. New launches are "
                             "refused until a complete read.",
+    "RUN_OVERDUE": "Run {run_id} is still live {minutes_past_deadline} minutes past its "
+                   "deadline: neither its controller nor a reconcile has ended it. New "
+                   "launches are refused until it is torn down.",
 }
 
 
@@ -37,11 +41,14 @@ class CloudStatusError(Exception):
         self.code = code
 
 
-def active_alerts(records):
-    """One alert per durable blocker, from the same records the launch gate reads."""
+def active_alerts(records, settings, now):
+    """One alert per durable blocker, from the same records the launch gate reads. Each
+    names the Droplets its run's record holds, if it has a run."""
+    droplets = {record.run_id: sorted(record.resource_ids()) for record in records.runs}
     return [blocker | {"since": blocker["since"].isoformat(),
+                       "droplet_ids": droplets.get(blocker["run_id"], []),
                        "message": ALERT_MESSAGES[blocker["code"]].format(**blocker)}
-            for blocker in blockers(records)]
+            for blocker in blockers(records, settings, now)]
 
 
 def episode_of(record):
@@ -84,7 +91,7 @@ def status_report(ledger, settings, now):
         "ledger": ledger_view(ledger.root),
         "launches": "REFUSED" if refusals else "ALLOWED",
         "refusals": refusals,
-        "alerts": active_alerts(records),
+        "alerts": active_alerts(records, settings, now),
         "workers": {"live": sum(record.live for record in runs),
                     "max": settings.max_concurrent_workers},
         "inventory": None if inventory is None else {
@@ -107,23 +114,35 @@ def status_report(ledger, settings, now):
     }
 
 
-def read_status(data_dir, settings_path):
-    """The report for a data directory and a settings file, both read fresh from disk on
-    every call, as `bh cloud status --data-dir DATA_DIR --cloud-config SETTINGS_PATH` reads them.
-
-    A missing settings path, or a record or settings file that cannot be read, is an error
-    with a named code. It is never reported as an empty list, which would read as "nothing
-    is running".
-    """
+def read_settings(settings_path):
+    """The settings file, read fresh from disk. A missing path, or a file that cannot be read,
+    is an error with a named code."""
     if settings_path is None:
         # load_settings would fall back to the checked-in file, whose budget, price and run
         # hours belong to no particular controller: its report would look healthy and be wrong.
         raise CloudStatusError("CLOUD_SETTINGS_UNBOUND")
     try:
-        settings = load_settings(settings_path)
+        return load_settings(settings_path)
     except (OSError, ValueError, yaml.YAMLError) as error:
         raise CloudStatusError("CLOUD_SETTINGS_INVALID") from error
+
+
+def read_report(data_dir, settings, now):
+    """The report at `now` for a data directory, its records read fresh from disk. A record
+    that cannot be read is an error with a named code."""
     try:
-        return status_report(Ledger(Path(data_dir) / "cloud"), settings, utc_now())
+        return status_report(Ledger(Path(data_dir) / "cloud"), settings, now)
     except (OSError, ValueError) as error:
         raise CloudStatusError("CLOUD_LEDGER_UNREADABLE") from error
+
+
+def read_status(data_dir, settings_path, now):
+    """The report at `now` for a data directory and a settings file, both read fresh from disk
+    on every call, as `bh cloud status --data-dir DATA_DIR --cloud-config SETTINGS_PATH` reads
+    them.
+
+    A missing settings path, or a record or settings file that cannot be read, is an error
+    with a named code. It is never reported as an empty list, which would read as "nothing
+    is running".
+    """
+    return read_report(data_dir, read_settings(settings_path), now)

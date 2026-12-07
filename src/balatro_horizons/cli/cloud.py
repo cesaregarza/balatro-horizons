@@ -2,12 +2,14 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 
+from balatro_horizons.cloud import alert
 from balatro_horizons.cloud.access import load_access
 from balatro_horizons.cloud.controller import Controller, seal_spend, utc_now
 from balatro_horizons.cloud.digitalocean import client_from_environment
-from balatro_horizons.cloud.launch.identity import load_deployment, mint_identity
+from balatro_horizons.cloud.launch.identity import ledger_refusal, load_deployment, mint_identity
 from balatro_horizons.cloud.ledger import Ledger, LedgerBusy
 from balatro_horizons.cloud.model_run import (
     DEFAULT_AGENT,
@@ -28,7 +30,8 @@ def configure_parser(parser):
         "Run each game on a throwaway Droplet that is always deleted and verified gone. "
         "Nothing calls DigitalOcean without --allow-provider-calls; the token is read from "
         "DIGITALOCEAN_TOKEN and is never printed or stored. A model run's key is read "
-        "from OPENAI_API_KEY, kept on this machine, and never printed or stored."
+        "from OPENAI_API_KEY, kept on this machine, and never printed or stored. The phone "
+        "alert reads BH_ALERT_URL and BH_ALERT_TOKEN, and never prints either."
     )
     operations = parser.add_subparsers(dest="cloud_operation", required=True)
     launch = operations.add_parser("launch", help="Start the controller and launch a batch")
@@ -53,7 +56,10 @@ def configure_parser(parser):
     operations.add_parser("status", help="Ledger, launch gate and alerts; no provider call")
     cancel = operations.add_parser("cancel", help="Request cancellation; tear down now with the flag")
     cancel.add_argument("run_id")
-    operations.add_parser("reconcile", help="Tear down expired runs and orphans, then verify")
+    reconciler = operations.add_parser(
+        "reconcile", help="Tear down expired runs and orphans, then verify")
+    reconciler.add_argument("--ledger-id",
+                            help="Refuse unless the data directory's ledger has this ID")
     operations.add_parser("mint-identity",
                           help="Give the ledger its identity, once; prints its ledger ID")
     for name, sub in operations.choices.items():
@@ -74,6 +80,15 @@ def configure_parser(parser):
     for sub in (launcher, enroll):
         sub.add_argument("--deployment", type=Path, required=True)
         sub.set_defaults(operation_handler=run_deployed, operation_parser=sub)
+    sender = operations.add_parser(
+        "alert", help="Post the active alerts to the phone when they change; run by its timer")
+    # No default: a pass without the controller's settings sends CLOUD_SETTINGS_UNBOUND
+    # rather than reading the checked-in file.
+    sender.add_argument("--cloud-config", type=Path)
+    sender.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
+    sender.add_argument("--ledger-id", required=True,
+                        help="The ledger the alerts must come from; any other is an alert")
+    sender.set_defaults(operation_handler=run_alert, operation_parser=sender)
 
 
 def run(args):
@@ -89,6 +104,13 @@ def run(args):
         if operation == "cancel" and not args.allow_provider_calls:
             # Recording the request needs no provider; the controller acts on it.
             return emit(Controller(ledger, None, settings).cancel(args.run_id))
+        if operation == "reconcile" and args.ledger_id is not None:
+            # Pointed at another ledger, or given another controller's settings, a reconcile
+            # would read the runs it can't see as orphans and delete their Droplets. The check
+            # reads only the identity file.
+            refusal = ledger_refusal(ledger.root, args.ledger_id, settings.controller_id)
+            if refusal:
+                return emit({"error": refusal}, 2)
         if not args.allow_provider_calls:
             return emit({"error": "PROVIDER_CALLS_NOT_ALLOWED"}, 2)
         return OPERATIONS[operation](args, ledger, settings, client_from_environment())
@@ -119,6 +141,19 @@ def run_deployed(args):
         controller=lambda *arguments: launch_controller(*arguments),
         load_access=lambda path: load_access(path), clock=lambda: utc_now())
     return launcher.check() if args.check else launcher.start()
+
+
+def run_alert(args):
+    """One pass of the phone alert. The URL and the token are read from the environment here
+    and never printed; the pass makes no provider call."""
+    url = os.environ.get(alert.URL_VARIABLE)
+    token = os.environ.get(alert.TOKEN_VARIABLE)
+    refusal = alert.input_refusal(url, token)
+    if refusal:
+        return emit({"error": refusal}, 2)
+    result, code = alert.alert_pass(args.data_dir, args.cloud_config, args.ledger_id, url,
+                                    token, utc_now())
+    return emit(result, code)
 
 
 def launch_controller(ledger, provider, settings, access):

@@ -88,6 +88,10 @@ class CloudSettings(BaseModel):
     boot_timeout_seconds: int = Field(default=1200, gt=0)
     heartbeat_grace_seconds: int = Field(default=300, gt=0)
     cleanup_verify_seconds: int = Field(default=600, gt=0)
+    # How long a run may stay live past its deadline before it is overdue: status alerts on
+    # it and launches are refused until it is torn down. The grace leaves room for a teardown
+    # begun at the deadline to verify, and for the reconciler's next pass.
+    overdue_after_minutes: int = Field(default=30, ge=10, le=240)
     retry_base_seconds: float = Field(default=2, gt=0)
     retry_max_seconds: float = Field(default=60, gt=0)
     poll_seconds: float = Field(default=15, gt=0)

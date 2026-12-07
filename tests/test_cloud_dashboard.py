@@ -8,7 +8,8 @@ import pytest
 from cloud_support import Cloud, cloud_settings
 from fastapi.testclient import TestClient
 
-from balatro_horizons.api import create_app
+from balatro_horizons.api import create_app, routes_cloud
+from balatro_horizons.cli import cloud as cloud_cli
 from balatro_horizons.cli import main
 from balatro_horizons.cloud.settings import load_settings
 from balatro_horizons.config import Config
@@ -187,9 +188,14 @@ def test_bound_to_the_controllers_directory_the_dashboard_shows_its_runs(
     assert without_read_time(report) == without_read_time(printed(controller, config, capsys))
 
 
-def test_run_costs_add_up_to_the_budget_spent_in_both_reports(store, cloud, tmp_path, capsys):
+def test_run_costs_add_up_to_the_budget_spent_in_both_reports(
+    store, cloud, tmp_path, monkeypatch, capsys,
+):
     finished = torn_down_run(cloud)
     cloud.launched("r2")
+    # Both reports read the fake clock, so the live run is read within its deadline.
+    for module in (routes_cloud, cloud_cli):
+        monkeypatch.setattr(module, "utc_now", cloud.clock)
     with TestClient(bound_app(store, tmp_path)) as client:
         reports = [served(client), printed(store.root, tmp_path / "cloud.yaml", capsys)]
     for report in reports:

@@ -149,12 +149,19 @@ def mint_identity(ledger_root, controller_id, now: datetime):
     return identity
 
 
+def ledger_refusal(ledger_root, ledger_id, controller_id):
+    """CONTROLLER_IDENTITY_MISMATCH unless the ledger at `ledger_root` is the one named, still
+    where it was minted, and minted for this controller. Reading it creates nothing."""
+    state, identity = read_identity(ledger_root)
+    if (state != IDENTIFIED or identity.ledger_id != ledger_id
+            or identity.controller_id != controller_id):
+        return "CONTROLLER_IDENTITY_MISMATCH"
+    return None
+
+
 def identity_refusal(deployment, settings, ledger_id=None):
     """Whether the ledger's identity file, the deployment and the settings name one ledger,
     and, given one, the request's ledger too."""
-    state, identity = read_identity(deployment.ledger_root)
-    if (state != IDENTIFIED or identity.ledger_id != deployment.ledger_id
-            or identity.controller_id != settings.controller_id
-            or ledger_id not in (None, identity.ledger_id)):
+    if ledger_id not in (None, deployment.ledger_id):
         return "CONTROLLER_IDENTITY_MISMATCH"
-    return None
+    return ledger_refusal(deployment.ledger_root, deployment.ledger_id, settings.controller_id)
