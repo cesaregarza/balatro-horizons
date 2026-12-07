@@ -37,7 +37,6 @@ from balatro_horizons.config import ROOT
 SENTINEL = "ZZSENTNL"
 CONFIG = "configs/check/blue-gold.yaml"
 WHITE = "configs/check/white.yaml"
-PAIR = {"configurations": [["BLUE", "GOLD"]], "profile_hashes": {"BLUE/GOLD": "a" * 64}}
 ARCHIVE = packed(HEAD_FILES | {
     CONFIG: (ROOT / CONFIG).read_bytes(),
     WHITE: b"environment:\n  deck: BLUE\n  stake: WHITE\n",
@@ -75,7 +74,7 @@ def choice(path, **changes):
 @pytest.fixture
 def cloud(tmp_path):
     cloud = Cloud(tmp_path / "data" / "cloud")
-    seed_certificate(cloud.root, certificate_files(PAIR))
+    seed_certificate(cloud.root, certificate_files())
     cloud.seeded = True
     cloud.git.archive = ARCHIVE
     return cloud
@@ -159,12 +158,12 @@ def test_a_check_batch_of_more_than_one_run_is_refused(cloud, tmp_path):
     assert cloud.ledger.runs() == [] and cloud.creates() == []
 
 
-def test_a_check_whose_pair_has_no_certificate_is_refused_before_anything_is_recorded(
+def test_a_check_under_an_old_schema_certificate_is_refused_before_anything_is_recorded(
         cloud, tmp_path):
     cloud.root.joinpath("certified").rename(cloud.root.parent / "elsewhere")
-    seed_certificate(cloud.root, certificate_files({"profile_only_pairs": None}))
-    assert refusal(cloud, "check", choice(seed_file(tmp_path))) == (
-        "CERTIFICATE_CONFIGURATION_MISSING")
+    seed_certificate(cloud.root, certificate_files({"profile_hash": None, "profile_hashes": {
+        "BLUE/GOLD": "a" * 64}, "configurations": [["BLUE", "GOLD"]]}))
+    assert refusal(cloud, "check", choice(seed_file(tmp_path))) == "CERTIFICATE_PROFILE_MISSING"
 
 
 def test_the_command_takes_a_seed_file_and_slot_and_needs_the_provider_flag(

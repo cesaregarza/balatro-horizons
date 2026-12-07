@@ -2,13 +2,13 @@
 the bundle it certifies.
 
 Once a passed battery's evidence is copied, the controller reads exactly four members
-of the archive by name: the lock, the certificate, the certificate's record and the pairs
-audit. Each read is capped, and the archive is never unpacked. They are stored only when
+of the archive by name: the lock, the certificate, the certificate's record and the
+runtime audit. Each read is capped, and the archive is never unpacked. They are stored only when
 all the checks hold, in this order: the record's bytes are the certificate's, as publish
 writes both from one object; the certificate passed on Linux; its environment hash is the lock's
 digest; the lock binds the bundle the controller pushed; its native hash is the
-fingerprint recorded at launch; and its profile-only pairs are the committed ones, backed
-by the audit.
+fingerprint recorded at launch; and its one profile hash is the launch-state hash that
+every fresh process of the audit reported.
 
 Each store makes a new generation under `certified/<bundle sha256>/generations/`, an
 owner-only directory holding the record, the lock and the certificate exactly as read.
@@ -37,13 +37,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-from balatro_horizons.evidence.profile_pairs import (
-    PAIRS_ARTIFACT,
-    PAIRS_SCOPE,
-    profile_only_pair,
-    validate_pair_audit,
-)
-from balatro_horizons.evidence.stages import BASE_PAIRS, PROFILE_ONLY_PAIRS
+from balatro_horizons.run_configuration import OPTIONS
 from balatro_horizons.storage.journal import digest
 
 from .durable import (
@@ -58,6 +52,7 @@ from .ledger import CertificateUsed
 MEMBER_BYTES = 1 << 20
 LOCK = "private/environment.lock.json"
 CERTIFICATE = "private/capability-certificate.json"
+AUDIT = "reports/verification/runtime-audit.json"
 RECORD = re.compile(r"private/capability-record-[0-9a-f]{32}\.json")
 # The pointer naming the selected generation, beside the generations' directory.
 SELECTED = "selected.json"
@@ -101,10 +96,10 @@ def store_certificate(archive_path, record, bundle_sha256, ledger_root):
         return "bundle_mismatch"
     if certificate.get("native_implementation_hash") != record.harness.native_fingerprint:
         return "native_hash_mismatch"
-    refusal = profile_only_refusal(certificate, lock_digest, audit,
-                                   record.harness.native_fingerprint)
-    if refusal:
-        return refusal
+    hashes = audit.get("launch_profile_hashes")
+    if not (isinstance(hashes, list) and len(hashes) >= 2 and valid_profile(certificate)
+            and all(found == certificate["profile_hash"] for found in hashes)):
+        return "profile_evidence_mismatch"
     directory = certified_path(ledger_root, bundle_sha256)
     generations = directory / "generations"
     try:
@@ -128,42 +123,20 @@ def store_certificate(archive_path, record, bundle_sha256, ledger_root):
     return "stored"
 
 
-def profile_only_refusal(certificate, lock_digest, audit, native_fingerprint):
-    """The outcome that refuses a certificate whose profile-only pairs are not what the
-    battery measured, or None. `configurations` holds Red's pairs alone, so no run can play
-    a pair certified for its start and profile only; the listed pairs must be the committed
-    ones, and their profiles those of an audit that is the certificate's own report, taken
-    against this lock and native implementation. Its profiles are those pairs' and Red's,
-    and no others."""
-    listed = certificate.get("profile_only_pairs")
-    recorded = certificate.get("profile_hashes")
-    measured = {f"{deck}/{stake}" for deck, stake in (*BASE_PAIRS, *PROFILE_ONLY_PAIRS)}
-    if certificate.get("configurations") != [list(pair) for pair in BASE_PAIRS] or not (
-            isinstance(recorded, dict) and set(recorded) == measured) or not (
-            isinstance(listed, dict)
-            and listed.get("pairs") == [list(pair) for pair in PROFILE_ONLY_PAIRS]
-            and listed.get("restoration_certified") is False
-            and listed.get("scope") == PAIRS_SCOPE and listed.get("artifact") == PAIRS_ARTIFACT):
-        return "pairs_mismatch"
-    if digest(audit) != listed.get("report_hash"):
-        return "pair_audit_mismatch"
-    try:
-        profiles = validate_pair_audit(audit, lock_digest, native_fingerprint)
-    except ValueError:
-        return "pair_audit_mismatch"
-    if any(recorded.get(k) != v for k, v in profiles.items()):
-        return "pair_audit_mismatch"
-    return None
+def valid_profile(certificate):
+    """Whether the certificate carries one well-formed profile hash, as publish writes it."""
+    profile = certificate.get("profile_hash")
+    return isinstance(profile, str) and SHA256.fullmatch(profile) is not None
 
 
 def read_members(path):
     """The lock and the certificate, each as its bytes and its value, the certificate's
-    record as its name and bytes, and the pairs audit's value. A member that is missing,
+    record as its name and bytes, and the runtime audit's value. A member that is missing,
     repeated, not a regular file, over the cap or not a JSON object raises ValueError."""
     with tarfile.open(path, "r:gz") as archive:
         found = {}
         for member in archive:
-            if member.name in (LOCK, CERTIFICATE, PAIRS_ARTIFACT) or RECORD.fullmatch(member.name):
+            if member.name in (LOCK, CERTIFICATE, AUDIT) or RECORD.fullmatch(member.name):
                 if member.name in found:
                     raise ValueError("repeated member")
                 found[member.name] = member
@@ -171,7 +144,7 @@ def read_members(path):
         name = record_name(certificate[1])
         kept = read_member(archive, found.get(name))
         return (read_member(archive, found.get(LOCK)), certificate, (name, kept[0]),
-                read_member(archive, found.get(PAIRS_ARTIFACT))[1])
+                read_member(archive, found.get(AUDIT))[1])
 
 
 def record_name(certificate):
@@ -198,11 +171,10 @@ def json_object(data):
     return value
 
 
-def selected_certificate(ledger_root, bundle_sha256, harness, configuration, profile_only=False):
+def selected_certificate(ledger_root, bundle_sha256, harness, configuration):
     """The certificate selected for the bundle, read as the pointer, then only the
     generation it names: checked again as the store checked it, then as the run gate will
-    check it against `harness` and the episode's (deck, stake) `configuration`;
-    `profile_only` also admits a pair certified for its start and profile only. Returns
+    check it against `harness` and the episode's (deck, stake) `configuration`. Returns
     what the run records; refuses with the first check that fails."""
     directory = ("certified", bundle_sha256)
     try:
@@ -225,14 +197,12 @@ def selected_certificate(ledger_root, bundle_sha256, harness, configuration, pro
         raise CertificateRefused("CERTIFICATE_UNREADABLE") from None
     if record != data:
         raise CertificateRefused("CERTIFICATE_RECORD_MISMATCH")
-    check_selected(certificate, lock, lock_digest, bundle_sha256, harness, configuration,
-                   profile_only)
+    check_selected(certificate, lock, lock_digest, bundle_sha256, harness, configuration)
     return CertificateUsed(generation=generation, bytes=len(data),
                            sha256=hashlib.sha256(data).hexdigest())
 
 
-def check_selected(certificate, lock, lock_digest, bundle_sha256, harness, configuration,
-                   profile_only=False):
+def check_selected(certificate, lock, lock_digest, bundle_sha256, harness, configuration):
     """The store's checks after the record's, in its order, then the harness's and the
     episode's, which the run gate makes too; each refused by its own code."""
     if certificate.get("status") != "passed" or certificate.get("platform") != "linux":
@@ -242,13 +212,11 @@ def check_selected(certificate, lock, lock_digest, bundle_sha256, harness, confi
         raise CertificateRefused("CERTIFICATE_LOCK_MISMATCH")
     if certificate.get("native_implementation_hash") != harness.native_fingerprint:
         raise CertificateRefused("CERTIFICATE_HARNESS_MISMATCH")
-    configurations = certificate.get("configurations")
-    profiles = certificate.get("profile_hashes")
-    profile = profiles.get("/".join(configuration)) if isinstance(profiles, dict) else None
-    listed = isinstance(configurations, list) and list(configuration) in configurations
-    if (not (listed or (profile_only and profile_only_pair(certificate, configuration)))
-            or not isinstance(profile, str) or not SHA256.fullmatch(profile)):
+    deck, stake = configuration
+    if deck not in OPTIONS["decks"] or stake not in OPTIONS["stakes"]:
         raise CertificateRefused("CERTIFICATE_CONFIGURATION_MISSING")
+    if not valid_profile(certificate):
+        raise CertificateRefused("CERTIFICATE_PROFILE_MISSING")
 
 
 def read_capped(root, names):

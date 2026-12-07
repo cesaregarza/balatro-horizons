@@ -9,18 +9,16 @@ from unittest.mock import Mock
 
 import pytest
 import yaml
-from cloud_support import PAIRS_LOCK, PAIRS_NATIVE, good_audit, three_process_audit
 
 from balatro_horizons import config as config_module
 from balatro_horizons import service
 from balatro_horizons.cli import main
 from balatro_horizons.config import ROOT
 from balatro_horizons.evidence import certification, publish
-from balatro_horizons.evidence.profile_pairs import PAIRS_ARTIFACT, validate_pair_audit
 from balatro_horizons.evidence.publish import LINUX_NOT_APPLICABLE
 from balatro_horizons.game.environment import GAME_EXECUTABLE, VISIBLE_GAME_SPEED, instrument_hash
 from balatro_horizons.game.session import make_bridge
-from balatro_horizons.storage.journal import atomic_json, digest
+from balatro_horizons.storage.journal import atomic_json
 
 BUNDLE = "5f0c8e3a9d1b47e2a6c4f8091b3d5e7f2a4c6e8f0b1d3f5a7c9e1b3d5f7a9c0e"
 # The export's keys before platforms existed, which a Windows export keeps.
@@ -93,15 +91,15 @@ def release_root(tmp_path, platform, machine_file):
     return root, lock
 
 
+PROFILE = "a" * 64
+
+
 @pytest.fixture
 def published(tmp_path, monkeypatch, machine_file):
     """Publish with the evidence validators and the run export as stand-ins, so only the
     lock check, the certificate and the provenance export run as they are."""
     monkeypatch.setattr(publish, "_validate_release", Mock())
-    monkeypatch.setattr(publish, "_validate_functional",
-                        Mock(return_value={"RED/WHITE": "white", "RED/GOLD": "gold"}))
-    monkeypatch.setattr(publish, "validate_pair_audit",
-                        lambda audit, *_: validate_pair_audit(audit, digest(PAIRS_LOCK), PAIRS_NATIVE))
+    monkeypatch.setattr(publish, "_validate_functional", Mock())
     monkeypatch.setattr(publish, "_validate_certificates",
                         Mock(return_value=("gold", "child", {"SELECTING_HAND"})))
     monkeypatch.setattr(publish, "Store", Mock())
@@ -115,10 +113,11 @@ def published(tmp_path, monkeypatch, machine_file):
 
     monkeypatch.setattr(publish, "make_bridge", recording)
 
-    def run(platform, audit=..., absent=False):
+    def run(platform, hashes=(PROFILE,) * 2):
         root, lock = release_root(tmp_path, platform, machine_file)
-        if platform == "linux" and not absent:
-            atomic_json(root / PAIRS_ARTIFACT, good_audit() if audit is ... else audit)
+        for stake in ("WHITE", "GOLD"):
+            atomic_json(root / f"reports/verification/runtime-audit-{stake}.json",
+                        {"fresh_processes": 2, "launch_profile_hashes": list(hashes)})
         assert publish.publish(root)["native_capability"] == "passed"
         certificate = json.loads((root / "private/capability-certificate.json").read_text())
         record = root / "private" / f"capability-record-{certificate['certificate_id']}.json"
@@ -148,50 +147,24 @@ def test_publish_on_windows_certifies_windows_and_keeps_the_export(published, tm
     assert certificate["platform"] == "windows"
     assert "not_applicable" not in certificate
     assert provenance == {key: lock[key] for key in WINDOWS_PROVENANCE}
-    # A Windows packet as it was before the pairs: Red's profiles alone, no pairs block.
-    assert certificate["profile_hashes"] == {"RED/WHITE": "white", "RED/GOLD": "gold"}
-    assert "profile_only_pairs" not in certificate
-    evidence = json.loads((tmp_path / "root/reports/verification/native-evidence.json").read_text())
-    assert "profile_only_pairs" not in evidence
+    assert certificate["profile_hash"] == PROFILE
 
 
-def test_publish_certifies_the_profile_only_pair_without_adding_it_to_configurations(published, tmp_path):
-    certificate, *_ = published("linux")
-    assert certificate["configurations"] == [["RED", "WHITE"], ["RED", "GOLD"]]
-    assert certificate["profile_only_pairs"] == {
-        "pairs": [["BLUE", "GOLD"]], "artifact": PAIRS_ARTIFACT, "report_hash": digest(good_audit()),
-        "scope": "initial_configuration_and_profile", "restoration_certified": False}
-    assert set(certificate["profile_hashes"]) == {"RED/WHITE", "RED/GOLD", "BLUE/GOLD"}
+@pytest.mark.parametrize("platform", ["linux", "windows"])
+def test_publish_writes_one_profile_hash_and_no_pair_lists(published, tmp_path, platform):
+    certificate, *_ = published(platform)
+    assert certificate["profile_hash"] == PROFILE
+    assert not {"configurations", "profile_hashes", "profile_only_pairs"} & set(certificate)
     evidence = json.loads((tmp_path / "root/reports/verification/native-evidence.json").read_text())
-    assert evidence["profile_only_pairs"] == {
-        "status": "passed", "evidence_kind": "NATIVE", "artifacts": [PAIRS_ARTIFACT],
-        "scope": "initial_configuration_and_profile", "restoration_certified": False}
     assert evidence["AT-04"]["artifacts"] == [
         f"reports/verification/{name}.json" for name in (
             "native-release", "native-fixtures-final", "native-reorder", "native-settlement",
             "native-invalid", "native-faults", "runtime-audit-WHITE", "runtime-audit-GOLD")]
 
 
-@pytest.mark.parametrize(("audit", "absent", "raised", "code"), [
-    (..., True, FileNotFoundError, None), (None, False, ValueError, "PROFILE_PAIRS_MISMATCH")],
-    ids=["missing", "null"])
-def test_publish_on_linux_requires_the_pairs_audit(published, tmp_path, audit, absent, raised, code):
-    with pytest.raises(raised, match=code):
-        published("linux", audit, absent=absent)
-    assert not (tmp_path / "root/private/capability-certificate.json").exists()
-
-
-def test_publish_refuses_a_pairs_audit_from_three_processes(published, tmp_path):
+def test_publish_refuses_divergent_launch_hashes_and_writes_no_certificate(published, tmp_path):
     with pytest.raises(ValueError, match="PROFILE_DRIFT"):
-        published("linux", three_process_audit())
-    assert not (tmp_path / "root/private/capability-certificate.json").exists()
-
-
-@pytest.mark.parametrize("pairs", [[["BLUE", "GOLD"], ["RED", "WHITE"]], [], [["RED", "GOLD"]]],
-                         ids=["extra", "missing", "wrong"])
-def test_publish_refuses_a_pairs_audit_that_is_not_the_listed_pairs(published, tmp_path, pairs):
-    with pytest.raises(ValueError, match="PROFILE_PAIRS_MISMATCH"):
-        published("linux", {**good_audit(), "pairs": pairs})
+        published("linux", (PROFILE, "b" * 64))
     assert not (tmp_path / "root/private/capability-certificate.json").exists()
 
 
@@ -202,9 +175,6 @@ def test_the_evidence_doc_shows_the_not_applicable_table():
 
 
 COLLECTORS = [
-    ("balatro_horizons.evidence.collect.configurations",
-     ["--configurations-only", "--baseline-root", "baseline", "--offline-report", "offline",
-      "--report", "report"]),
     ("balatro_horizons.evidence.collect.session_expiry",
      ["--session-expiry-only", "--fixture-report", "fixture", "--report", "report"]),
     ("balatro_horizons.evidence.collect.continuation", ["--continuation-only", "--report", "r"]),

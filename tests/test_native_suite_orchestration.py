@@ -44,6 +44,7 @@ class FakeSession:
         self.games_created = 0
         self.games_closed = 0
         self.entered = False
+        self.launch_profile_hash = f"launch-{id(self)}"
 
     def __enter__(self):
         self.entered = True
@@ -307,7 +308,7 @@ def test_from_stage_dispatches_to_package_collector(monkeypatch, tmp_path):
     config = SimpleNamespace(environment=_environment("GOLD"))
     monkeypatch.setattr(orchestrator, "implementation_fingerprint", lambda: "source")
     monkeypatch.setattr(orchestrator, "load_config", lambda path: config)
-    monkeypatch.setattr(orchestrator, "_validate_prior_profiles", lambda root, linux: "environment")
+    monkeypatch.setattr(orchestrator, "_validate_prior_profiles", lambda root: "environment")
     monkeypatch.setattr(
         orchestrator,
         "_collect_functional_stage",
@@ -393,14 +394,12 @@ def test_profiles_and_functionals_reuse_processes_and_cleanup(monkeypatch):
         return {config.environment.stake: {"persist_rules": persist_rules} for config in configs}
 
     monkeypatch.setattr(runtime, "audit_session", audit)
-    # Windows measures Red alone; only Linux measures the profile-only pairs.
-    for name in ("audit_pairs", "write_pair_audits"):
-        monkeypatch.setattr(runtime, name, lambda *args: pytest.fail("Windows measured a pair"))
     monkeypatch.setattr(
         runtime,
         "write_profile_audits",
-        lambda configs, samples: {
-            config.environment.stake: {"fresh_processes": len(samples), "profile_stable": True}
+        lambda configs, samples, launch_hashes: {
+            config.environment.stake: {"fresh_processes": len(samples), "profile_stable": True,
+                                       "launch_profile_hashes": launch_hashes}
             for config in configs
         },
     )
@@ -415,6 +414,9 @@ def test_profiles_and_functionals_reuse_processes_and_cleanup(monkeypatch):
         configs, factory, collect_functional
     )
     assert set(profiles) == {"WHITE", "GOLD"}
+    # Each fresh startup process's own launch hash reaches the audits, in process order.
+    assert profiles["GOLD"]["launch_profile_hashes"] == [
+        session.launch_profile_hash for session in factory.sessions]
     assert [session.games_created for session in factory.sessions] == [2, 10]
     assert [session.games_closed for session in factory.sessions] == [2, 10]
     assert factory.sessions_closed == 2 and factory.total_games == 12

@@ -125,7 +125,7 @@ def migration(tmp_path, monkeypatch):
     baseline_hash = provenance.fingerprint_sources(source)
     old = {'schema_version': 1, 'certificate_id': 'a'*32, 'status': 'passed',
            'created_at': '2026-09-17T00:00:00Z', 'implementation_hash': baseline_hash,
-           'environment_hash': digest({'test': 'runtime'}), 'configurations': [['RED', 'GOLD']]}
+           'environment_hash': digest({'test': 'runtime'}), 'profile_hash': 'a' * 64}
     (root/'private').mkdir()
     for name, data in [('capability-certificate.json', old),
                        ('capability-record-' + old['certificate_id'] + '.json', old),

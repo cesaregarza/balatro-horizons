@@ -37,11 +37,6 @@ _FUNCTIONAL_CASES = (
     "unknown action status (last)",
 )
 
-# The battery measures the profile-only pairs for the starting configuration and
-# profile alone; restoration and ordinary runs stay on the base pairs.
-BASE_PAIRS = (("RED", "WHITE"), ("RED", "GOLD"))
-PROFILE_ONLY_PAIRS = (("BLUE", "GOLD"),)
-
 STARTUP_PROFILE_STABILITY = "startup profile stability"
 FUNCTIONAL_COLLECTION = "functional collection"
 RESTORATION_CERTIFICATION = "fresh-process restoration certification"
@@ -51,25 +46,10 @@ RESUMED_FUNCTIONAL_COLLECTION = "resumed functional collection"
 REORDER_ACCEPTANCE_FIXTURE = "reorder acceptance fixture"
 
 
-def _startup_stage(platform: str) -> Stage:
-    """Only the Linux battery measures the profile-only pairs as well as Red's."""
-    if platform != "linux":
-        return Stage(STARTUP_PROFILE_STABILITY, 2, 2 * len(BASE_PAIRS),
-                     ("two fresh-process profile repetitions",), "runtime",
-                     "runtime-audit-{stake}.json")
-    return Stage(
-        STARTUP_PROFILE_STABILITY,
-        2,
-        2 * (len(BASE_PAIRS) + len(PROFILE_ONLY_PAIRS)),
-        ("two fresh-process profile repetitions", "listed profile-only pairs: start and profile only"),
-        "runtime",
-        "runtime-audit-{stake}.json, runtime-audit-pairs.json",
-    )
-
-
-def _full_stages(platform: str = "windows") -> tuple[Stage, ...]:
+def _full_stages() -> tuple[Stage, ...]:
     return (
-        _startup_stage(platform),
+        Stage(STARTUP_PROFILE_STABILITY, 2, 4, ("two fresh-process profile repetitions",),
+              "runtime", "runtime-audit-{stake}.json"),
         Stage(
             FUNCTIONAL_COLLECTION,
             0,
@@ -160,25 +140,12 @@ def stage_list(
     continuation_only: bool = False,
     interruption_only: bool = False,
     session_expiry_only: bool = False,
-    configurations_only: bool = False,
-    platform: str = "windows",
 ) -> tuple[Stage, ...]:
     """Select a non-executing plan, rejecting incompatible resume modes."""
     selected = sum((resume_certification, resume_actions, gameplay_only, connection_only,
-                    continuation_only, interruption_only, session_expiry_only, configurations_only))
+                    continuation_only, interruption_only, session_expiry_only))
     if selected > 1:
         raise ValueError("RESUME_MODES_ARE_MUTUALLY_EXCLUSIVE")
-    if configurations_only:
-        from balatro_horizons.evidence.configurations import pairs
-
-        return (Stage(
-            "standard deck/stake startup coverage", 1, len(pairs()),
-            ("one owned calibration process; menu/start reuses it for every configuration",
-             "verify requested deck/stake, ready public observation and actual profile hash",
-             "no provider calls, gameplay actions, certificate writes or restoration certification"),
-            "bh evidence collect --configurations-only --baseline-root BASE --offline-report OFFLINE --report NEW",
-            "native-configurations-*.json",
-        ),)
     if session_expiry_only:
         return (Stage(
             "session expiry between repetitions", 1, 1,
@@ -209,7 +176,7 @@ def stage_list(
         return _resume_certification_stages()
     if resume_actions:
         return _resume_action_stages()
-    return _full_stages(platform)
+    return _full_stages()
 
 
 def plan(**options) -> dict:
@@ -226,7 +193,6 @@ def plan(**options) -> dict:
             or options.get("continuation_only", False)
             or options.get("interruption_only", False)
             or options.get("session_expiry_only", False)
-            or options.get("configurations_only", False)
         ),
         "capability_activation_requested": False,
     }

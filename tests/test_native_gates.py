@@ -65,7 +65,7 @@ def published(tmp_path, monkeypatch):
         "status": "passed", "environment_hash": digest(LOCK),
         "implementation_hash": source, "accepted_implementation_hash": source,
         "native_implementation_hash": native_implementation_fingerprint(),
-        "configurations": [["RED", "WHITE"], ["RED", "GOLD"]],
+        "profile_hash": "a" * 64,
     }
     path = tmp_path / "private/capability-certificate.json"
     atomic_json(path, certificate)
@@ -100,9 +100,10 @@ def test_changed_lock_refuses_runs(published):
         require_environment_certificate({**LOCK, "bridge_sha256": "changed"}, Environment())
 
 
-def test_uncertified_deck_and_stake_refuse_runs(published):
-    with pytest.raises(NativeFailure, match=MISMATCH):
-        require_environment_certificate(LOCK, Environment(deck="BLUE", stake="WHITE"))
+def test_a_deck_or_stake_off_the_standard_list_refuses_runs(published):
+    for deck, stake in (("NOT_A_DECK", "WHITE"), ("RED", "NOT_A_STAKE")):
+        with pytest.raises(NativeFailure, match=MISMATCH):
+            require_environment_certificate(LOCK, Environment(deck=deck, stake=stake))
 
 
 def test_unpassed_certificate_refuses_runs(published):

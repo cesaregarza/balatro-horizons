@@ -284,8 +284,7 @@ class Controller:
                 model = episode_model(config, choice)
                 certificate = selected_certificate(
                     self.ledger.root, self.access.bundle.sha256, harness,
-                    (config.environment.deck, config.environment.stake),
-                    profile_only=(kind == "check"))
+                    (config.environment.deck, config.environment.stake))
             except (ChoiceRefused, CertificateRefused) as refusal:
                 # No run is recorded yet; once one is, its install pushes this archive.
                 packed.unlink(missing_ok=True)
