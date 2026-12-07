@@ -1756,10 +1756,23 @@ closed: the calls it covers fail, and the runs they touch stay held and alerted.
    both units.
 2. **The topic is private.** Reading it or publishing to it without the token is
    refused, and publishing with the token is accepted.
-3. **The dry pass.** Start the alert service once by hand. With no record yet it posts
-   one all-clear. The owner confirms it reached the phone, and the deploy records that.
-4. **The timers.** After the dry pass, `systemctl --user list-timers` shows a next pass
-   for both timers.
+3. **The reconcile dry pass.** With no live worker, `workers.live` at 0 in status,
+   start the reconcile service once by hand, as installed, with its cleanup token and
+   `--ledger-id`. The deploy records the pass's exit status and the result it printed,
+   from the unit's status and journal. It must exit 0 and print
+   `"orphan_scan": "COMPLETE"`; without both, stop before the drill. The first implies
+   the second: the pass exits 1 unless `orphan_scan` is `COMPLETE`, which it sets only
+   after reading the whole owner-tag inventory, and `LIST_FAILED` otherwise.
+   The pass is not read-only: it tears down, as an orphan, any Droplet with the owner
+   tag and a run tag that names no live run. So it expects `runs`, `orphans` and
+   `unmatched` to be empty, and a Droplet in `orphans` is one it tore down outside the
+   drill: stop and report it. With nothing to tear down, its only provider call is
+   that read, so the token's delete scope is still the drill's to show.
+4. **The alert dry pass.** Start the alert service once by hand. With no record yet it
+   posts one all-clear. The owner confirms it reached the phone, and the deploy
+   records that.
+5. **The timers.** After both dry passes, `systemctl --user list-timers` shows a next
+   pass for both timers.
 
 ### What they don't cover
 
@@ -1871,7 +1884,7 @@ still unproven.
   defaults do. If it refuses the forward, the tunnel exits, nothing is dispatched,
   and the run stops at `model_link`.
 - **The phone alert.** It is tested offline only, against a fake HTTP transport. The
-  deploy's dry pass is its first real post.
+  deploy's alert dry pass is its first real post.
 - **Everything beyond one scripted run.** The reconciler on its own timer, recovery
   after a crash, model-driven play and parallel runs have never run live. The only
   completed live run is one scripted game, with the controller in the foreground.
