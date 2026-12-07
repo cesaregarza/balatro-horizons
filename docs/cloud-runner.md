@@ -1156,10 +1156,8 @@ certify launch reads no certificate. Apart from that, its own stage and what it
 brings home, everything from the launch gate to verified teardown is the same for
 both kinds.
 
-**The job has not run live yet.** It is tested offline only, and no offline fake can
-play the battery's games, so its first live run is its end-to-end check. If that
-run's `uv sync` cannot reach what it downloads, `harness` fails with a named reason
-and the run tears down.
+**The job first passed live on 2026-12-05.** If a run's `uv sync` cannot reach what it
+downloads, `harness` fails with a named reason and the run tears down.
 
 ### The battery
 
@@ -1215,11 +1213,11 @@ its game units ended, in `observed.game_units`; see
 
 ### The certificate store
 
-Once a finished battery's archive is copied, the controller reads three of its
-members by name, without unpacking it: the lock, the certificate and the
-certificate's record, `private/capability-record-<certificate_id>.json`. Each must be
-a JSON object of at most 1 MiB. They are stored only when all five checks hold, in
-this order:
+Once a finished battery's archive is copied, the controller reads four of its
+members by name, without unpacking it: the lock, the certificate, the
+certificate's record, `private/capability-record-<certificate_id>.json`, and the pairs
+audit, `reports/verification/runtime-audit-pairs.json`. Each must be a JSON object of at
+most 1 MiB. They are stored only when all six checks hold, in this order:
 
 1. The record's bytes are the certificate's: `publish` writes both as canonical JSON
    from one object.
@@ -1227,6 +1225,11 @@ this order:
 3. Its `environment_hash` is the lock's digest.
 4. The lock's `bundle_sha256` is the SHA256 of the bundle the controller pushed.
 5. Its `native_implementation_hash` is the fingerprint recorded at launch.
+6. Its `configurations` are exactly Red/White and Red/Gold, its `profile_only_pairs`
+   are exactly the committed list (Blue/Gold) with restoration not certified, and their
+   profiles are those of the pairs audit, whose digest the certificate records and which
+   was taken against this lock and native fingerprint
+   ([the evidence guide](evidence.md#standard-deck-and-stake-coverage)).
 
 Each store makes a new generation: an owner-only directory under
 `cloud/certified/<bundle sha256>/generations/`, its name starting with the run's ID.
@@ -1250,10 +1253,11 @@ see [The certificate a play run uses](#the-certificate-a-play-run-uses). The run
 
 | `certificate` | Meaning |
 | --- | --- |
-| `stored` | All five checks held, and the pointer names the new generation. |
-| `selection_uncertain` | All five checks held and the pointer names the new generation, but the sync of its directory failed after the replace, so a power loss may undo the selection. |
+| `stored` | All six checks held, and the pointer names the new generation. |
+| `selection_uncertain` | All six checks held and the pointer names the new generation, but the sync of its directory failed after the replace, so a power loss may undo the selection. |
 | `record_mismatch` | Check 1 failed: the record is not the certificate. |
 | `not_passed_on_linux`, `environment_hash_mismatch`, `bundle_mismatch`, `native_hash_mismatch` | Check 2, 3, 4 or 5 failed. |
+| `pairs_mismatch`, `pair_audit_mismatch` | Check 6 failed: the pairs are not the committed ones, or their profiles are not the audit's. |
 | `evidence_unreadable` | The archive cannot be read, or a member is missing, repeated, not a regular file, over 1 MiB or not a JSON object. |
 | `certificate_unwritable` | The controller could not write the generation, or the pointer failed before its replace. |
 
@@ -1279,7 +1283,11 @@ shop, and the worker writes a receipt: the deck, stake and version, whether the 
 reports the seed it was given, the ante 1 blinds and skip tags, the first hand, the
 actions taken, and the first shop. The run passes a play run's gates, the provider flag,
 the budget and the certificate for the config's deck and stake, and takes one run, no model
-and no paid call.
+and no paid call. The check alone may also start a pair the certificate lists in
+`profile_only_pairs`, certified for its start and profile only: the controller admits it
+for a check launch, and the opening check opts in at the worker's certificate gate for
+its one game creation. Play runs and batches admit only the certificate's
+`configurations`.
 
 `FILE` is `{"seeds": [...]}`, kept by the operator at mode 0600 outside any repository; a
 file others can read, or a slot that is not a string, is refused before anything is
@@ -1968,11 +1976,9 @@ still unproven.
   [Cases that hold](#cases-that-hold)), and both are tested offline only. Run 2's
   destroy entry shows that a matching entry is real. It does not show that these
   cases work live.
-- **The harness episode.** No play run has run it live. The certificate's install,
-  `bh run` under the run gate, the Linux bridge's game launch, the pack, the copy and
-  the import are tested offline only. So is a boot that runs the `harness` and `lock`
-  stages within `boot_timeout_seconds`. The first live play run needs a certificate
-  from a live certify run, which has not run either.
+- **The harness episode.** A certify run and a play run first passed live on
+  2026-12-05, so the certificate's install, `bh run` under the run gate, the Linux
+  bridge's game launch, the pack, the copy and the import have run live once.
 - **Model runs.** No model run has run live. The launch's checks, the token's
   push, the tunnel, the proxy and its spend file, the fence, the seal and the
   episode's ends are tested offline only, with a fake provider behind the proxy. The Droplet's

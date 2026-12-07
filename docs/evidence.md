@@ -18,13 +18,13 @@ uv run bh evidence plan --resume-certification
 uv run bh evidence plan --connection-only
 ```
 
-The cold plan has 12 physical launches and 22 resets, the sums of the first four
+The cold plan has 12 physical launches and 24 resets, the sums of the first four
 stage rows below. Functional collection reuses the retained process. The
 gameplay-only plan (last row) does not certify restoration.
 
 | Stage | Launches / resets | Evidence artifact |
 | --- | --- | --- |
-| startup profile stability | 2 / 4 | `runtime-audit-{stake}.json` |
+| startup profile stability | 2 / 6 | `runtime-audit-{stake}.json`, `runtime-audit-pairs.json` |
 | functional collection | 0 / 8 | `native-fixtures-final.json` |
 | fresh-process restoration certification | 9 / 9 | `certificate-record-*.json` |
 | branch restoration | 1 / 1 | `native-release.json` |
@@ -287,7 +287,7 @@ demonstrate control flow only, not Windows restoration fidelity.
 
 The battery's three commands also run on Linux, where the
 [Linux bridge](game-interface.md#linux-bridge) starts the game under Proton as an
-unprivileged user. The battery has not run on Linux yet.
+unprivileged user. It first passed on Linux on 2026-12-05.
 
 **The machine file.** `private/machine.yaml` sets where this machine's game runs:
 `platform`, `runtime` and `launch_timeout_seconds`, and nothing else. `load_config`
@@ -422,6 +422,15 @@ and scientific evaluation require separate evidence and budgets; this pipeline
 makes no paid calls.
 
 ### Standard deck and stake coverage
+
+On both platforms the battery itself also measures the profile-only pairs listed in
+`evidence/stages.py`, now Blue Deck at Gold Stake. Each starts once in each of the two
+fresh profile processes, with this collector's start checks, and both must agree on its
+profile; `runtime-audit-pairs.json` records them against the lock and the native
+implementation. Publish keeps them out of the certificate's `configurations` and lists
+them, with their profiles, in `profile_only_pairs`: certified for the starting
+configuration and profile only, not restoration. Only an opening check may start one;
+play, batches, restoration and ordinary runs stay on Red/White and Red/Gold.
 
 The dashboard offers every standard deck/stake pair, but native admission still
 checks the exact pair and its measured profile hash. Extend a candidate only from
