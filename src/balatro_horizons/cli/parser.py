@@ -139,6 +139,7 @@ def add_evidence_commands(sub):
     plan.add_argument("--configurations-only", action="store_true")
     plan.add_argument("--resume-actions", action="store_true")
     plan.add_argument("--resume-certification", action="store_true")
+    plan.add_argument("--platform", choices=("windows", "linux"), default="windows")
     collect = operations.add_parser("collect")
     collect.add_argument("--from-stage")
     collect.add_argument("--episode-id")

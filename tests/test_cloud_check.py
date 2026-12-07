@@ -162,7 +162,7 @@ def test_a_check_batch_of_more_than_one_run_is_refused(cloud, tmp_path):
 def test_a_check_whose_pair_has_no_certificate_is_refused_before_anything_is_recorded(
         cloud, tmp_path):
     cloud.root.joinpath("certified").rename(cloud.root.parent / "elsewhere")
-    seed_certificate(cloud.root)
+    seed_certificate(cloud.root, certificate_files({"profile_only_pairs": None}))
     assert refusal(cloud, "check", choice(seed_file(tmp_path))) == (
         "CERTIFICATE_CONFIGURATION_MISSING")
 

@@ -124,3 +124,25 @@ def test_configuration_extension_does_not_bypass_native_or_offline_identity(cove
     native.write_bytes(native.read_bytes() + b"\n# Changed native execution.\n")
     with pytest.raises(ValueError, match="NATIVE_GAME_SOURCE_CHANGED"):
         configurations.accept(root, "baseline", path, offline, apply=True)
+
+
+def test_extension_keeps_the_profile_only_pairs_and_compares_their_profile(coverage):
+    root, path, offline, old, report = coverage
+    block = {"pairs": [["BLUE", "GOLD"]], "scope": "initial_configuration_and_profile",
+             "restoration_certified": False}
+    old["profile_hashes"]["BLUE/GOLD"] = digest({"profile": "measured"})
+    old["profile_only_pairs"] = block
+    evidence = json.loads((root / "reports/verification/native-evidence.json").read_text())
+    evidence["profile_only_pairs"] = block
+    for name, value in (("capability-certificate.json", old), ("capability-record-" + old["certificate_id"] + ".json", old)):
+        (root / "private" / name).write_text(json.dumps(value))
+    (root / "reports/verification/native-evidence.json").write_text(json.dumps(evidence))
+    report["parent_certificate_hash"] = digest(old)
+    path.write_text(json.dumps(report))
+    certificate, derived, _ = configurations.prepare(root, "baseline", path, offline)
+    assert certificate["profile_only_pairs"] == derived["profile_only_pairs"] == block
+    assert certificate["profile_hashes"]["BLUE/GOLD"] == old["profile_hashes"]["BLUE/GOLD"]
+    next(row for row in report["cases"] if (row["deck"], row["stake"]) == ("BLUE", "GOLD"))["profile_hash"] = "b" * 64
+    path.write_text(json.dumps(report))
+    with pytest.raises(ValueError, match="CERTIFIED_PROFILE_CHANGED"):
+        configurations.prepare(root, "baseline", path, offline)

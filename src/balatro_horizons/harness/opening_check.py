@@ -60,6 +60,7 @@ def require_gold(raw):
 
 def check_opening(config: Config, seed: str, *, offline: bool = False) -> dict:
     """Play the heuristic baseline to the first shop and return the (unvalidated) receipt."""
+    from balatro_horizons.evidence.certification import profile_only_admission
     from balatro_horizons.service import RunService, require_session
 
     require_known_selection(config.environment)
@@ -67,7 +68,8 @@ def check_opening(config: Config, seed: str, *, offline: bool = False) -> dict:
         require_session(config.environment.platform)
     with _worker_lock(offline):
         # create_game reads no service state; it is the one place both run paths build a game.
-        game = RunService(None, None).create_game(config, seed, offline=offline)
+        with profile_only_admission():
+            game = RunService(None, None).create_game(config, seed, offline=offline)
         try:
             return _drive(game, seed)
         finally:

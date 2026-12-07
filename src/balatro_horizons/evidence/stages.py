@@ -37,6 +37,11 @@ _FUNCTIONAL_CASES = (
     "unknown action status (last)",
 )
 
+# The battery measures the profile-only pairs for the starting configuration and
+# profile alone; restoration and ordinary runs stay on the base pairs.
+BASE_PAIRS = (("RED", "WHITE"), ("RED", "GOLD"))
+PROFILE_ONLY_PAIRS = (("BLUE", "GOLD"),)
+
 STARTUP_PROFILE_STABILITY = "startup profile stability"
 FUNCTIONAL_COLLECTION = "functional collection"
 RESTORATION_CERTIFICATION = "fresh-process restoration certification"
@@ -46,16 +51,25 @@ RESUMED_FUNCTIONAL_COLLECTION = "resumed functional collection"
 REORDER_ACCEPTANCE_FIXTURE = "reorder acceptance fixture"
 
 
-def _full_stages() -> tuple[Stage, ...]:
+def _startup_stage(platform: str) -> Stage:
+    """Only the Linux battery measures the profile-only pairs as well as Red's."""
+    if platform != "linux":
+        return Stage(STARTUP_PROFILE_STABILITY, 2, 2 * len(BASE_PAIRS),
+                     ("two fresh-process profile repetitions",), "runtime",
+                     "runtime-audit-{stake}.json")
+    return Stage(
+        STARTUP_PROFILE_STABILITY,
+        2,
+        2 * (len(BASE_PAIRS) + len(PROFILE_ONLY_PAIRS)),
+        ("two fresh-process profile repetitions", "listed profile-only pairs: start and profile only"),
+        "runtime",
+        "runtime-audit-{stake}.json, runtime-audit-pairs.json",
+    )
+
+
+def _full_stages(platform: str = "windows") -> tuple[Stage, ...]:
     return (
-        Stage(
-            STARTUP_PROFILE_STABILITY,
-            2,
-            4,
-            ("two fresh-process profile repetitions",),
-            "runtime",
-            "runtime-audit-{stake}.json",
-        ),
+        _startup_stage(platform),
         Stage(
             FUNCTIONAL_COLLECTION,
             0,
@@ -147,6 +161,7 @@ def stage_list(
     interruption_only: bool = False,
     session_expiry_only: bool = False,
     configurations_only: bool = False,
+    platform: str = "windows",
 ) -> tuple[Stage, ...]:
     """Select a non-executing plan, rejecting incompatible resume modes."""
     selected = sum((resume_certification, resume_actions, gameplay_only, connection_only,
@@ -194,7 +209,7 @@ def stage_list(
         return _resume_certification_stages()
     if resume_actions:
         return _resume_action_stages()
-    return _full_stages()
+    return _full_stages(platform)
 
 
 def plan(**options) -> dict:

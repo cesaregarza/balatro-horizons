@@ -169,6 +169,7 @@ def _environment(stake):
     return SimpleNamespace(
         stake=stake,
         deck="RED",
+        platform="windows",
         runtime="native-runtime",
         powershell="powershell",
         port=12346,
@@ -306,7 +307,7 @@ def test_from_stage_dispatches_to_package_collector(monkeypatch, tmp_path):
     config = SimpleNamespace(environment=_environment("GOLD"))
     monkeypatch.setattr(orchestrator, "implementation_fingerprint", lambda: "source")
     monkeypatch.setattr(orchestrator, "load_config", lambda path: config)
-    monkeypatch.setattr(orchestrator, "_validate_prior_profiles", lambda root: "environment")
+    monkeypatch.setattr(orchestrator, "_validate_prior_profiles", lambda root, linux: "environment")
     monkeypatch.setattr(
         orchestrator,
         "_collect_functional_stage",
@@ -392,6 +393,9 @@ def test_profiles_and_functionals_reuse_processes_and_cleanup(monkeypatch):
         return {config.environment.stake: {"persist_rules": persist_rules} for config in configs}
 
     monkeypatch.setattr(runtime, "audit_session", audit)
+    # Windows measures Red alone; only Linux measures the profile-only pairs.
+    for name in ("audit_pairs", "write_pair_audits"):
+        monkeypatch.setattr(runtime, name, lambda *args: pytest.fail("Windows measured a pair"))
     monkeypatch.setattr(
         runtime,
         "write_profile_audits",
