@@ -1803,10 +1803,14 @@ One point is unverified: whether the live API also demands `tag:read` for a
 `tag_name` listing. DigitalOcean's scope reference lists `tag:read` as an associated
 scope of `droplet:read`, not a required one, and doesn't say whether that listing
 needs it. A missing scope fails closed: the calls it covers fail, and the runs they
-touch stay held and alerted. If the listing does need `tag:read`, the reconcile dry
-pass, check 5 below, shows it: its owner-tag listing fails, so the pass prints
-`"orphan_scan": "LIST_FAILED"` and exits 1, and the deploy stops before the drill. The
-only fix is then a new token, made after a ruling on its scopes.
+touch stay held and alerted. The reconcile dry pass, check 5 below, can show that the
+seven scopes are enough for that read, but not that one is missing. Exit 0 with
+`"orphan_scan": "COMPLETE"` shows they are enough. `"orphan_scan": "LIST_FAILED"`
+doesn't show the opposite: the pass reports a network, authentication or other
+provider error the same way, and a missing scope is only one possible cause. On
+`LIST_FAILED` the deploy stops before the drill and diagnoses the cause separately, and
+doesn't broaden or replace the token on that result alone. Only if that diagnosis
+finds a missing scope is the fix a new token, made after a ruling on its scopes.
 
 ### Deploy checks
 
