@@ -3,6 +3,7 @@
 import functools
 import hashlib
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -99,6 +100,44 @@ def test_provider_commands_require_the_explicit_flag(paths, monkeypatch, capsys,
     assert main(["cloud", *command, *flags]) == 2
     assert json.loads(capsys.readouterr().out) == {"error": "PROVIDER_CALLS_NOT_ALLOWED"}
     assert ledger.runs() == []
+
+
+def minted(flags, capsys):
+    """The ledger's identity, minted through the command line: its ledger ID."""
+    capsys.readouterr()
+    assert main(["cloud", "mint-identity", *flags]) == 0
+    return json.loads(capsys.readouterr().out)["ledger_id"]
+
+
+@pytest.mark.parametrize("identity", ["missing", "another", "copied"])
+def test_reconcile_given_a_ledger_id_refuses_any_other_ledger_before_touching_anything(
+        paths, tmp_path, monkeypatch, capsys, identity):
+    flags, _, _ = paths
+    ledger_id = "0" * 32
+    if identity in ("another", "copied"):
+        own = minted(flags, capsys)
+        if identity == "copied":
+            # A copy of the data directory, identity file and all, is another ledger.
+            shutil.copytree(tmp_path / "cloud", tmp_path / "copy" / "cloud")
+            flags, ledger_id = ["--data-dir", str(tmp_path / "copy"), *flags[2:]], own
+
+    def forbidden():
+        raise AssertionError("no client may be built for another ledger")
+
+    monkeypatch.setattr(cloud_cli, "client_from_environment", forbidden)
+    before = sorted(tmp_path.rglob("*"))
+    code = run_cli(["reconcile", "--ledger-id", ledger_id, "--allow-provider-calls", *flags])
+    out = capsys.readouterr().out
+    assert (code, out and json.loads(out)) == (2, {"error": "CONTROLLER_IDENTITY_MISMATCH"})
+    # No lock file and no directory: the refusal wrote nothing.
+    assert sorted(tmp_path.rglob("*")) == before
+
+
+def test_reconcile_given_its_own_ledger_id_runs_as_before(paths, capsys):
+    flags, _, _ = paths
+    ledger_id = minted(flags, capsys)
+    assert run_cli(["reconcile", "--ledger-id", ledger_id, "--allow-provider-calls", *flags]) == 0
+    assert json.loads(capsys.readouterr().out)["orphan_scan"] == "COMPLETE"
 
 
 def test_missing_token_is_reported_without_a_launch(paths, monkeypatch, capsys):

@@ -7,7 +7,7 @@ from pathlib import Path
 from balatro_horizons.cloud.access import load_access
 from balatro_horizons.cloud.controller import Controller, seal_spend, utc_now
 from balatro_horizons.cloud.digitalocean import client_from_environment
-from balatro_horizons.cloud.launch.identity import load_deployment, mint_identity
+from balatro_horizons.cloud.launch.identity import ledger_view, load_deployment, mint_identity
 from balatro_horizons.cloud.ledger import Ledger, LedgerBusy
 from balatro_horizons.cloud.model_run import (
     DEFAULT_AGENT,
@@ -53,7 +53,10 @@ def configure_parser(parser):
     operations.add_parser("status", help="Ledger, launch gate and alerts; no provider call")
     cancel = operations.add_parser("cancel", help="Request cancellation; tear down now with the flag")
     cancel.add_argument("run_id")
-    operations.add_parser("reconcile", help="Tear down expired runs and orphans, then verify")
+    reconciler = operations.add_parser(
+        "reconcile", help="Tear down expired runs and orphans, then verify")
+    reconciler.add_argument("--ledger-id",
+                            help="Refuse unless the data directory's ledger has this ID")
     operations.add_parser("mint-identity",
                           help="Give the ledger its identity, once; prints its ledger ID")
     for name, sub in operations.choices.items():
@@ -89,6 +92,11 @@ def run(args):
         if operation == "cancel" and not args.allow_provider_calls:
             # Recording the request needs no provider; the controller acts on it.
             return emit(Controller(ledger, None, settings).cancel(args.run_id))
+        if (operation == "reconcile" and args.ledger_id is not None
+                and ledger_view(ledger.root)["id"] != args.ledger_id):
+            # Pointed at another ledger, a reconcile would read the runs it can't see as
+            # orphans and delete their Droplets. The check reads only the identity file.
+            return emit({"error": "CONTROLLER_IDENTITY_MISMATCH"}, 2)
         if not args.allow_provider_calls:
             return emit({"error": "PROVIDER_CALLS_NOT_ALLOWED"}, 2)
         return OPERATIONS[operation](args, ledger, settings, client_from_environment())
