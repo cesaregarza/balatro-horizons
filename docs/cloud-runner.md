@@ -1773,9 +1773,9 @@ WantedBy=timers.target
 ### The cleanup token
 
 The reconcile unit's `DIGITALOCEAN_TOKEN` is a custom-scoped token that can only read
-and delete Droplets and read actions. These are all the provider calls
-`bh cloud reconcile` makes, with the scope DigitalOcean's OpenAPI description gives
-each:
+and delete Droplets and read actions, regions, sizes, images and snapshots. The table
+lists every provider call `bh cloud reconcile` makes, with the scope DigitalOcean's
+OpenAPI description gives each:
 
 | Call | Used for | Scope |
 | --- | --- | --- |
@@ -1785,12 +1785,32 @@ each:
 | `DELETE /v2/droplets/{id}` | the delete | `droplet:delete` |
 | `GET /v2/actions`, paged | create resolution; the action-log evidence; the lookup after settling | `actions:read` |
 
-It needs no create, update, tag, SSH key, firewall or sizes scope: those calls belong
-to the launch's preflight. Building the client and sealing spend make no call. Two
-points are unverified: whether the live API also demands `tag:read` for a `tag_name`
-listing, which the description says it doesn't, and whether the token form requires
-`droplet:read` beside `droplet:delete` or adds it by itself. A missing scope fails
-closed: the calls it covers fail, and the runs they touch stay held and alerted.
+The calls need only the table's three scopes. None needs a create, update, tag, SSH
+key, firewall or sizes scope: those calls belong to the launch's preflight, and
+building the client and sealing spend make no call. DigitalOcean's token form makes a
+token take a scope's required scopes, though, and for `droplet:delete` those add
+`regions:read`, `sizes:read`, `image:read` and `snapshot:read`. So the token holds
+exactly seven scopes: `droplet:read`, `droplet:delete`, `actions:read`,
+`regions:read`, `sizes:read`, `image:read` and `snapshot:read`. The four the form adds
+are read-only, and no call uses them.
+
+The owner chooses those seven and nothing else, and checks the summary at the bottom
+of the form before creating the token, since a token's scopes can't be edited after
+it is created. The deploy records the scope names the summary showed, and only the
+names.
+
+One point is unverified: whether the live API also demands `tag:read` for a
+`tag_name` listing. DigitalOcean's scope reference lists `tag:read` as an associated
+scope of `droplet:read`, not a required one, and doesn't say whether that listing
+needs it. A missing scope fails closed: the calls it covers fail, and the runs they
+touch stay held and alerted. The reconcile dry pass, check 5 below, can show that the
+seven scopes are enough for that read, but not that one is missing. Exit 0 with
+`"orphan_scan": "COMPLETE"` shows they are enough. `"orphan_scan": "LIST_FAILED"`
+doesn't show the opposite: the pass reports a network, authentication or other
+provider error the same way, and a missing scope is only one possible cause. On
+`LIST_FAILED` the deploy stops before the drill and diagnoses the cause separately, and
+doesn't broaden or replace the token on that result alone. Only if that diagnosis
+finds a missing scope is the fix a new token, made after a ruling on its scopes.
 
 ### Deploy checks
 
@@ -1814,10 +1834,11 @@ add owned Droplets after check 4, and its own inventory sweep tears down orphans
    followed by the `controller_id` in `<settings>`, the settings file both units pass;
    the ledger's identity must name the same controller, or the reconcile refuses. List
    them in the provider's console, filtered by that tag, or with the inventory's own
-   read, `GET /v2/droplets?tag_name=<owner tag>`, sent with a token that can only read
-   Droplets: its `meta.total` must be 0. A reconcile tears down an owned Droplet whose
-   run tag names no live run before it reports it, so if any appear, stop and
-   identify each one before the reconcile unit runs or its timer is enabled.
+   read, `GET /v2/droplets?tag_name=<owner tag>`, sent with a token that holds read
+   scopes only, with no delete, create or update scope; the answer's `meta.total` must
+   be 0. A reconcile tears down an owned Droplet whose run tag names no live run before
+   it reports it, so if any appear, stop and identify each one before the reconcile
+   unit runs or its timer is enabled.
 5. **The reconcile dry pass.** With no live worker, `workers.live` at 0 in status,
    start the reconcile service once by hand, as installed, with its cleanup token and
    `--ledger-id`. The deploy records the pass's exit status and the result it printed,
@@ -1830,9 +1851,19 @@ add owned Droplets after check 4, and its own inventory sweep tears down orphans
    `unmatched` to be empty, and a Droplet in `orphans` is one it tore down outside the
    drill: stop and report it. With nothing to tear down, its only provider call is
    that read, so the token's delete scope is still the drill's to show.
+   With no live run and no owned Droplet, it writes the inventory read,
+   `cloud/inventory.json`, which status then shows as `inventory`, and no unmatched
+   record. Only the spend seal that ends each pass can then write a run record: it
+   changes a finished model run's record only when the record doesn't yet hold the
+   spend file's final totals, and it finalizes the spend file only when the file isn't
+   final yet. A run sealed earlier is left as it is, so on a ledger whose model runs
+   were all sealed, the pass writes no run record. Its lock files, `cloud/ledger.lock`
+   and `cloud/controller.lock`, are created if missing, and stay empty.
 6. **The alert dry pass.** Start the alert service once by hand. With no record yet it
    posts one all-clear. The owner confirms it reached the phone, and the deploy
-   records that.
+   records that. The pass takes no lock, and its one write is its record of the
+   message, `cloud/alerts_sent.json`: the message's keys and when it was posted,
+   written only after the service answers with a 2xx.
 7. **The timers.** Only after both dry passes, enable and start both timers with
    `systemctl --user enable --now bh-cloud-reconcile.timer bh-cloud-alert.timer`.
    `systemctl --user list-timers` then shows a next pass for both.
