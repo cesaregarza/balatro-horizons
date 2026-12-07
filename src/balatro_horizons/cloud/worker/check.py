@@ -7,8 +7,9 @@ list, and the command never writes a store, so there is nothing to pack but one 
 named fields. The stage deletes every place the seed reached on this machine, on success and
 on failure alike: the seed file, the command's scratch folder, the game's request ledger,
 the game's profile saves and the Lovely log. A deletion that fails never changes the stage's
-result; the status records only whether the cleanup finished. A failure's reason is one of a
-closed set of messages, and the failure report carries no log tail.
+result; the status records, for each of those five targets by its fixed name, only whether it
+was deleted, was absent or failed. A failure's reason is one of a closed set of messages, and
+the failure report carries no log tail.
 
 The worker loads this file by its path for a check job, beside the stages both jobs share,
 and hands it the worker, the worker's module and those stages. It uses only the standard
@@ -91,13 +92,19 @@ class KindStages:
             raise self.base.StageFailed(f"bh check-opening exit {code}")
 
     def cleanup(self):
-        """Delete everything the seed reached here: done once every part is gone, else
-        incomplete. Links are unlinked, never followed."""
+        """Delete everything the seed reached here and report each target by its fixed name:
+        "failed" when any of its paths could not be removed, else "deleted" when something
+        was removed, else "absent". Never a path. Links are unlinked, never followed."""
         layout = self.worker.layout
-        paths = [self.seed, self.scratch, *(layout.game / name for name in LEDGER_FILES),
-                 layout.game / LOVELY_LOGS, *self.saves()]
-        gone = [remove(path) for path in paths]
-        return "done" if all(gone) else "incomplete"
+        targets = {"seed": [self.seed], "scratch": [self.scratch],
+                   "ledger": [layout.game / name for name in LEDGER_FILES],
+                   "lovely_log": [layout.game / LOVELY_LOGS], "saves": self.saves()}
+        report = {}
+        for name, paths in targets.items():
+            results = [remove(path) for path in paths]
+            report[name] = ("failed" if "failed" in results
+                            else "deleted" if "deleted" in results else "absent")
+        return report
 
     def saves(self):
         """The profile's save folders under the Wine prefix, for each Wine user there."""
@@ -132,15 +139,16 @@ class KindStages:
 
 
 def remove(path):
-    """Whether `path` is gone: a folder removed with its contents, any other entry,
-    a link included, unlinked. A link is never followed; nothing there is not an error."""
+    """What became of `path`: "deleted" for a folder removed with its contents or any other
+    entry, a link included, unlinked; "absent" when nothing was there; "failed" when the
+    removal raised. A link is never followed."""
     try:
         if os.path.isdir(path) and not os.path.islink(path):
             shutil.rmtree(path)
         else:
             os.unlink(path)
     except FileNotFoundError:
-        return True
+        return "absent"
     except OSError:
-        return False
-    return True
+        return "failed"
+    return "deleted"

@@ -26,8 +26,7 @@ CHECK_STAGES = ["packages", "dependencies", "bundle", "harness", "user", "displa
 RECEIPT = {"schema": 1, "kind": "opening_check", "outcome": "reached_shop"}
 RECEIPT_TEXT = json.dumps(RECEIPT)
 LOG = "Mods/lovely/log/lovely-2026.12.05-11.30.00.log"
-SAVE = "drive_c/users/steamuser/AppData/Roaming/BalatroHorizons/1/save.jkr"
-LOVE_SAVE = "drive_c/users/steamuser/AppData/Roaming/LOVE/BalatroHorizons/1/save.jkr"
+ROAMING = "drive_c/users/steamuser/AppData/Roaming"
 LEDGER = "request-ledger.json"
 
 
@@ -48,31 +47,42 @@ def push_seed(layout):
         stream.write(json.dumps({"seeds": [SENTINEL]}))
 
 
+@pytest.fixture
+def seeded(machine, layout):
+    """The seed pushed and a command that succeeds; `fake_check` again changes its exit."""
+    push_seed(layout)
+    fake_check(machine, layout)
+
+
 def traces(layout):
     """Every place the seed reaches on the machine outside the command's own scratch."""
-    files = {f"{layout.game}/{LEDGER}": SENTINEL, f"{layout.game}/{LEDGER}.prev": SENTINEL,
-             f"{layout.game}/{LEDGER}.tmp": SENTINEL,
-             f"{layout.game}/{LOG}": f"INFO - [G] {SENTINEL}\n",
-             f"{layout.prefix}/{SAVE}": SENTINEL, f"{layout.prefix}/{LOVE_SAVE}": SENTINEL,
-             f"{layout.evidence}/display.err": SENTINEL, f"{layout.log}": SENTINEL}
+    game, prefix = layout.game, layout.prefix
+    files = {f"{game}/{LEDGER}{suffix}": SENTINEL for suffix in ("", ".prev", ".tmp")}
+    files |= {f"{game}/{LOG}": f"INFO - [G] {SENTINEL}\n", f"{layout.evidence}/display.err":
+              SENTINEL, f"{layout.log}": SENTINEL}
+    files |= {f"{prefix}/{ROAMING}/{love}BalatroHorizons/1/save.jkr": SENTINEL
+              for love in ("", "LOVE/")}
     for name, text in files.items():
         Path(name).parent.mkdir(parents=True, exist_ok=True)
         Path(name).write_text(text)
+
+
+DIAGNOSTICS = {"manifest.json": {"seed": SENTINEL}, "raw-1.json": {"raw_engine": {"bh": {"rng": SENTINEL}}},
+               "engine-error-1.json": {"raw_message": SENTINEL}}
 
 
 def scratch_traces(scratch):
     """The raw diagnostics the play path carries back, in the command's data directory."""
     folder = scratch / "private_runs" / EPISODE_ID
     folder.mkdir(parents=True)
-    (folder / "manifest.json").write_text(json.dumps({"seed": SENTINEL}))
-    (folder / "raw-1.json").write_text(json.dumps({"raw_engine": {"bh": {"rng": SENTINEL}}}))
-    (folder / "engine-error-1.json").write_text(json.dumps({"raw_message": SENTINEL}))
+    for name, body in DIAGNOSTICS.items():
+        (folder / name).write_text(json.dumps(body))
 
 
 def fake_check(machine, layout, *, code=0, receipt=RECEIPT_TEXT):
     """`bh check-opening` as the fake machine runs it: it leaves what a real one would, a
     receipt without the seed on success, and the seed everywhere else, then exits `code`."""
-    watch = machine.watch
+    watch = FakeMachine.watch.__get__(machine)
 
     def watching(argv, **arguments):
         if "check-opening" not in argv:
@@ -93,11 +103,8 @@ def fake_check(machine, layout, *, code=0, receipt=RECEIPT_TEXT):
 def play_with_traces(machine, layout, *, code):
     """The control: the play job on the same traces, its store holding the seed where the
     play path's own diagnostics keep it."""
-    folder = f"private_runs/{EPISODE_ID}"
     machine.store_files = episode_files() | {
-        f"{folder}/manifest.json": json.dumps({"seed": SENTINEL}),
-        f"{folder}/raw-1.json": json.dumps({"raw_engine": {"bh": {"rng": SENTINEL}}}),
-        f"{folder}/engine-error-1.json": json.dumps({"raw_message": SENTINEL})}
+        f"private_runs/{EPISODE_ID}/{name}": json.dumps(body) for name, body in DIAGNOSTICS.items()}
     machine.episode_exit = code
     watch = machine.watch
 
@@ -111,10 +118,8 @@ def play_with_traces(machine, layout, *, code):
 def reachable(layout):
     """Every byte the controller can read from the worker: the status, the receipt and the
     archive's members."""
-    data = b""
-    for name in ("status.json", "receipt.json"):
-        if (layout.worker / name).exists():
-            data += (layout.worker / name).read_bytes()
+    data = b"".join((layout.worker / name).read_bytes() for name in ("status.json", "receipt.json")
+                    if (layout.worker / name).exists())
     archive = layout.worker / "evidence.tar.gz"
     if archive.exists():
         with tarfile.open(archive) as opened:
@@ -127,18 +132,28 @@ def check_run(machine, layout, **arguments):
 
 
 def left_behind(layout):
+    roaming = layout.prefix / "drive_c/users/steamuser/AppData/Roaming"
     return [layout.worker / "seed.json", layout.worker / "check-scratch",
             *(layout.game / f"{LEDGER}{suffix}" for suffix in ("", ".prev", ".tmp")),
-            layout.game / "Mods/lovely/log", layout.prefix / "drive_c/users/steamuser/AppData/"
-            "Roaming/BalatroHorizons", layout.prefix / "drive_c/users/steamuser/AppData/"
-            "Roaming/LOVE/BalatroHorizons"]
+            layout.game / "Mods/lovely/log", roaming / "BalatroHorizons",
+            roaming / "LOVE/BalatroHorizons"]
 
 
-def test_the_check_stages_run_in_order_after_the_certificate(machine, layout, monkeypatch):
+TARGETS = ("seed", "scratch", "ledger", "lovely_log", "saves")
+
+
+def cleanup_of(status, **expected):
+    """The reported cleanup is exactly the five fixed names, each with one closed value."""
+    reported = status["observed"]["check_cleanup"]
+    assert set(reported) == set(TARGETS) and set(reported.values()) <= {
+        "deleted", "absent", "failed"}
+    assert reported == {name: "deleted" for name in TARGETS} | expected
+
+
+def test_the_check_stages_run_in_order_after_the_certificate(seeded, machine, layout,
+                                                              monkeypatch):
     begun = []
     monkeypatch.setattr(worker, "log", lambda message: begun.append(message))
-    push_seed(layout)
-    fake_check(machine, layout)
     code, status, _ = check_run(machine, layout)
     assert (code, status["state"], status["stage"], status["reason"]) == (
         0, "finished", "check", None)
@@ -146,9 +161,7 @@ def test_the_check_stages_run_in_order_after_the_certificate(machine, layout, mo
     assert (layout.worker / "harness" / "private/capability-certificate.json").is_file()
 
 
-def test_the_command_names_the_pushed_files_and_no_seed(machine, layout):
-    push_seed(layout)
-    fake_check(machine, layout)
+def test_the_command_names_the_pushed_files_and_no_seed(seeded, machine, layout):
     _, _, runner = check_run(machine, layout)
     harness = layout.worker / "harness"
     variables = {"BH_LINUX_DISPLAY": ":99", "BH_LINUX_RUN_HOME": str(layout.home),
@@ -163,32 +176,31 @@ def test_the_command_names_the_pushed_files_and_no_seed(machine, layout):
     assert runner.token not in str(machine.commands)
 
 
-@pytest.mark.parametrize("make", [lambda path: None,
-                                  lambda path: path.symlink_to(path.parent / "elsewhere"),
-                                  lambda path: path.mkdir()])
-def test_a_missing_or_irregular_seed_file_refuses_before_any_command(machine, layout, make):
+@pytest.mark.parametrize("make,seed", [
+    (lambda path: None, "absent"), (lambda path: path.symlink_to(path.parent / "elsewhere"),
+                                    "deleted"), (lambda path: path.mkdir(), "deleted")])
+def test_a_missing_or_irregular_seed_file_refuses_before_any_command(machine, layout, make, seed):
     make(layout.worker / "seed.json")
     fake_check(machine, layout)
     code, status, _ = check_run(machine, layout)
     assert (code, status["state"], status["stage"], status["reason"]) == (
         1, "failed", "check", "seed file missing")
     assert machine.watched == [] and "receipt" not in status
-    assert status["observed"]["check_cleanup"] == "done"
+    cleanup_of(status, **(dict.fromkeys(TARGETS, "absent") | {"seed": seed}))
 
 
 @pytest.mark.parametrize("code", [0, 1])
-def test_everything_the_seed_reached_is_deleted_on_success_and_on_failure(machine, layout, code):
-    push_seed(layout)
+def test_everything_the_seed_reached_is_deleted_on_success_and_on_failure(
+        seeded, machine, layout, code):
     fake_check(machine, layout, code=code)
     exit_code, status, _ = check_run(machine, layout)
     assert exit_code == code
     assert all(not os.path.lexists(path) for path in left_behind(layout))
-    assert status["observed"]["check_cleanup"] == "done"
+    cleanup_of(status)
 
 
-def test_a_deletion_that_fails_is_recorded_and_changes_nothing_else(machine, layout, monkeypatch):
-    push_seed(layout)
-    fake_check(machine, layout)
+def test_a_deletion_that_fails_is_reported_and_changes_nothing_else(
+        seeded, machine, layout, monkeypatch):
     unlink = os.unlink
 
     def refusing(path, *arguments, **keywords):
@@ -199,17 +211,15 @@ def test_a_deletion_that_fails_is_recorded_and_changes_nothing_else(machine, lay
     monkeypatch.setattr(os, "unlink", refusing)
     code, status, _ = check_run(machine, layout)
     assert (code, status["state"], status["reason"]) == (0, "finished", None)
-    assert status["observed"]["check_cleanup"] == "incomplete"
+    cleanup_of(status, ledger="failed")
     assert [path for path in left_behind(layout) if os.path.lexists(path)] == [
         layout.game / f"{LEDGER}.tmp"]
 
 
-def test_a_link_in_the_way_is_unlinked_never_followed(machine, layout):
+def test_a_link_in_the_way_is_unlinked_never_followed(seeded, machine, layout):
     outside = layout.worker.parent / "outside"
     outside.mkdir()
     (outside / "kept").write_text("kept")
-    push_seed(layout)
-    fake_check(machine, layout)
     watch = machine.watch
 
     def with_links(argv, **arguments):
@@ -222,12 +232,10 @@ def test_a_link_in_the_way_is_unlinked_never_followed(machine, layout):
     code, status, _ = check_run(machine, layout)
     assert code == 0 and (outside / "kept").read_text() == "kept"
     assert not os.path.lexists(layout.game / "Mods/lovely/log")
-    assert status["observed"]["check_cleanup"] == "done"
+    cleanup_of(status)
 
 
-def test_only_the_receipt_comes_home_and_no_archive_is_made(machine, layout):
-    push_seed(layout)
-    fake_check(machine, layout)
+def test_only_the_receipt_comes_home_and_no_archive_is_made(seeded, machine, layout):
     code, status, _ = check_run(machine, layout)
     receipt = layout.worker / "receipt.json"
     assert code == 0 and json.loads(receipt.read_text()) == RECEIPT
@@ -235,29 +243,13 @@ def test_only_the_receipt_comes_home_and_no_archive_is_made(machine, layout):
     assert "evidence_archive" not in status and not (layout.worker / "evidence.tar.gz").exists()
 
 
-def test_a_failure_without_a_receipt_is_not_a_pack_error(machine, layout):
-    push_seed(layout)
-    fake_check(machine, layout, code=1)
-    code, status, _ = check_run(machine, layout)
-    assert (code, status["state"], status["stage"], status["reason"]) == (
-        1, "failed", "check", "bh check-opening exit 1")
-    assert "receipt" not in status and "evidence_archive" not in status
-
-
-def test_a_successful_check_with_no_receipt_fails_its_stage(machine, layout):
-    push_seed(layout)
-    fake_check(machine, layout, receipt=None)
-    code, status, _ = check_run(machine, layout)
-    assert (code, status["state"], status["reason"]) == (
-        1, "failed", "evidence not packed: no_receipt")
-
-
-@pytest.mark.parametrize("receipt,problem", [("x" * (check.RECEIPT_LIMIT + 1), "receipt_too_large"),
-                                             (None, "unexpected_entry")])
-def test_an_oversize_receipt_or_a_link_is_refused(machine, layout, receipt, problem):
-    push_seed(layout)
-    fake_check(machine, layout, receipt=receipt)
-    if receipt is None:
+@pytest.mark.parametrize("receipt,problem", [
+    (None, "no_receipt"), ("x" * (check.RECEIPT_LIMIT + 1), "receipt_too_large"),
+    ("link", "unexpected_entry")])
+def test_a_missing_oversize_or_linked_receipt_fails_its_stage(
+        seeded, machine, layout, receipt, problem):
+    fake_check(machine, layout, receipt=None if receipt == "link" else receipt)
+    if receipt == "link":
         watch = machine.watch
 
         def linking(argv, **arguments):
@@ -272,21 +264,8 @@ def test_an_oversize_receipt_or_a_link_is_refused(machine, layout, receipt, prob
     assert "receipt" not in status
 
 
-def test_a_check_failure_reports_no_log_tail_but_a_play_failure_still_does(machine, layout,
-                                                                           tmp_path):
-    push_seed(layout)
-    fake_check(machine, layout, code=1)
-    _, status, _ = check_run(machine, layout)
-    assert "evidence" not in status
-    other = layout_in(tmp_path / "play")
-    other_machine = FakeMachine(other, Clock())
-    other_machine.episode_exit = 1
-    _, played, _ = run(other_machine, other)
-    assert set(played["evidence"]) == {"display_stderr"}
-
-
-def test_a_failed_check_keeps_its_closed_diagnostics_read_before_the_cleanup(machine, layout):
-    push_seed(layout)
+def test_a_failed_check_keeps_its_closed_diagnostics_read_before_the_cleanup(
+        seeded, machine, layout):
     fake_check(machine, layout, code=1)
     _, status, _ = check_run(machine, layout)
     observed = status["observed"]
@@ -296,30 +275,19 @@ def test_a_failed_check_keeps_its_closed_diagnostics_read_before_the_cleanup(mac
     assert SENTINEL not in json.dumps(observed)
 
 
-def test_a_reason_that_is_free_text_becomes_a_fixed_one(machine, layout):
-    push_seed(layout)
-    fake_check(machine, layout)
-
-    def leaking(argv, **arguments):
-        raise worker.StageFailed(f"the game said {SENTINEL}")
-
-    machine.watch = leaking
-    code, status, _ = check_run(machine, layout)
-    assert (code, status["reason"]) == (1, check.FALLBACK)
-    assert SENTINEL not in json.dumps(status)
-
-
-def test_an_unexpected_error_reports_its_type_alone(machine, layout):
-    push_seed(layout)
-    fake_check(machine, layout)
-
+@pytest.mark.parametrize("error,reason", [
+    (worker.StageFailed(f"the game said {SENTINEL}"), check.FALLBACK),
+    (RuntimeError(SENTINEL), "unexpected RuntimeError")])
+def test_a_free_text_or_unexpected_error_reports_only_a_closed_reason(
+        seeded, machine, layout, error, reason):
     def raising(argv, **arguments):
-        raise RuntimeError(SENTINEL)
+        raise error
 
     machine.watch = raising
-    _, status, _ = check_run(machine, layout)
-    assert status["reason"] == "unexpected RuntimeError" and SENTINEL not in json.dumps(status)
-    assert status["observed"]["check_cleanup"] == "done"
+    code, status, _ = check_run(machine, layout)
+    assert (code, status["reason"]) == (1, reason) and SENTINEL not in json.dumps(status)
+    cleanup_of(status, **dict.fromkeys(("ledger", "lovely_log", "saves"), "absent"),
+               scratch="deleted", seed="deleted")
 
 
 def fresh_droplet(layout):
@@ -337,10 +305,10 @@ def test_the_seed_reaches_nothing_the_controller_reads_in_any_attempt(machine, l
         if number:
             fresh_droplet(layout)
         push_seed(layout)
-        machine.watch = FakeMachine.watch.__get__(machine)
         fake_check(machine, layout, code=code)
         exit_code, status, _ = check_run(machine, layout)
         assert exit_code == code
+        assert status["reason"] == (None if code == 0 else "bh check-opening exit 1")
         assert SENTINEL.encode() not in reachable(layout)
         assert not (layout.worker / "evidence.tar.gz").exists()
         assert "evidence" not in status and "evidence_archive" not in status
