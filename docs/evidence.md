@@ -4,6 +4,7 @@ Native evidence is a bounded regression proof for one pinned Balatro runtime.
 It does not establish model quality, optimal play, headless equivalence, or
 support for untested decks, stakes, cards, bosses, or continuations. Calibration,
 fixtures, and assisted branches are excluded from autonomous scores.
+A fixed-seed opening check run (`bh cloud launch --kind check`) is never evidence.
 
 ## Plan and stages
 

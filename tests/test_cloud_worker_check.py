@@ -67,7 +67,8 @@ def traces(layout):
         Path(name).write_text(text)
 
 
-DIAGNOSTICS = {"manifest.json": {"seed": SENTINEL}, "raw-1.json": {"raw_engine": {"bh": {"rng": SENTINEL}}},
+DIAGNOSTICS = {"manifest.json": {"seed": SENTINEL},
+               "raw-1.json": {"raw_engine": {"bh": {"rng": SENTINEL}}},
                "engine-error-1.json": {"raw_message": SENTINEL}}
 
 

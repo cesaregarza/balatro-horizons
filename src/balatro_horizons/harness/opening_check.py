@@ -43,7 +43,12 @@ TEXT = re.compile(r"[^\x00-\x1f\x7f]{1,120}")
 
 def read_check_config(path):
     """The config for a check, refused before any game unless it names Gold explicitly."""
-    raw = yaml.safe_load(Path(path).read_text())
+    require_gold(yaml.safe_load(Path(path).read_text()))
+    return load_config(path)
+
+
+def require_gold(raw):
+    """Refuse a parsed config that doesn't name its deck and stake, or whose stake isn't Gold."""
     environment = raw.get("environment") if isinstance(raw, dict) else None
     if not isinstance(environment, dict) or any(
         environment.get(key) is None for key in ("deck", "stake")
@@ -51,7 +56,6 @@ def read_check_config(path):
         raise ValueError("SEED_CHECK_DECK_OR_STAKE_UNSET")
     if environment["stake"] != "GOLD":
         raise ValueError("SEED_CHECK_STAKE_NOT_GOLD")
-    return load_config(path)
 
 
 def check_opening(config: Config, seed: str, *, offline: bool = False) -> dict:

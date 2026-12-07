@@ -28,11 +28,13 @@ SHA256_PATTERN = r"^[0-9a-f]{64}$"
 # A code a terminal summary may keep, as the harness keeps one.
 TERMINAL_PATTERN = rf"^{TERMINAL_CODE.pattern}$"
 # The worker's stages. Both jobs run packages, dependencies, bundle, harness, user, display
-# and lock; a play job then runs certificate, model_link for a model run, and episode, and a
-# certify job battery. Records kept from the scripted driver's play job also name game,
-# ready and play.
+# and lock; a play job then runs certificate, model_link for a model run, and episode, a
+# check job certificate and check, and a certify job battery. Records kept from the scripted
+# driver's play job also name game, ready and play.
 Stage = Literal["packages", "dependencies", "bundle", "harness", "user", "display", "lock",
-                "certificate", "model_link", "episode", "battery", "game", "ready", "play"]
+                "certificate", "model_link", "episode", "check", "battery", "game", "ready",
+                "play"]
+Cleanup = Literal["deleted", "absent", "failed"]
 # Text the worker reports is capped, so a run record stays small.
 Bounded = Annotated[str, Field(max_length=4000)]
 
@@ -133,6 +135,26 @@ class EpisodeSummary(BaseModel):
     reason: str | None = Field(default=None, pattern=TERMINAL_PATTERN)
 
 
+class ReceiptSize(BaseModel):
+    """The size of the receipt a check job wrote; its contents never reach the status."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    bytes: int = Field(ge=0, le=64 * 1024)
+
+
+class CheckCleanup(BaseModel):
+    """What became of each place a check's seed reached on the worker."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    seed: Cleanup
+    scratch: Cleanup
+    ledger: Cleanup
+    lovely_log: Cleanup
+    saves: Cleanup
+
+
 class ModelRun(BaseModel):
     """A model run's agent, its model and its two caps. Never the key or the token."""
 
@@ -175,7 +197,7 @@ class WorkerStatus(LaterFields):
     moves and how its play ended; nothing writes those now."""
 
     model_config = ConfigDict(extra="forbid")
-    LATER = ("beats", "evidence_archive")
+    LATER = ("beats", "evidence_archive", "receipt")
 
     stage: Stage
     # Only records kept from before play existed carry "ready".
@@ -188,14 +210,24 @@ class WorkerStatus(LaterFields):
     started_at: dict[Stage, AwareDatetime] = {}
     finished_at: AwareDatetime | None = None
     observed: dict[Literal["kernel", "packages_sha256", "steamrt4", "game_version",
-                           "renderer", "cloud_init", "seed", "game_unit", "game_units",
-                           "request_ledger_bytes", "game_log"],
-                   Bounded] = {}
+                           "renderer", "cloud_init", "game_unit", "game_units",
+                           "request_ledger_bytes", "game_log", "check_cleanup"],
+                   Bounded | CheckCleanup] = {}
     # Capped log tails, written only on failure.
     evidence: dict[Literal["stage_log", "display_stderr", "game_stderr"], Bounded] = {}
     # The archive the worker packed: a certify job's evidence once its battery began, or a
     # play job's episode once it began.
     evidence_archive: Archive | None = None
+    # A check job's receipt, once written: its size only.
+    receipt: ReceiptSize | None = None
+
+    @field_validator("observed")
+    @classmethod
+    def only_cleanup_is_closed(cls, observed):
+        if any((key == "check_cleanup") != isinstance(value, CheckCleanup)
+               for key, value in observed.items()):
+            raise ValueError("observed holds a closed value apart from check_cleanup")
+        return observed
 
 
 class RunRecord(LaterFields):
@@ -203,7 +235,7 @@ class RunRecord(LaterFields):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     LATER = ("kind", "harness", "beats_seen", "certificate", "certificate_used",
              "store_import", "episode_summary", "config", "model_run", "model_link",
-             "model_spend", "batch_id")
+             "model_spend", "batch_id", "seed_ref", "receipt")
 
     run_id: str
     # The batch launched with the run, named by its first run, for a batch of two or more.
@@ -211,7 +243,12 @@ class RunRecord(LaterFields):
     batch_id: str | None = Field(default=None, pattern=RUN_ID_PATTERN)
     # What the worker does: run one harness episode, or certify the runtime. A record written
     # before kinds existed reads as play.
-    kind: Literal["play", "certify"] = "play"
+    kind: Literal["play", "certify", "check"] = "play"
+    # A check run's reference to the seed the controller keeps privately; random, never
+    # derived from the seed or its file.
+    seed_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    # A check run's receipt outcome: a code, never the receipt's contents or digest.
+    receipt: str | None = None
     # The config a play run's episode runs, a path inside the harness; unset, the smoke
     # config.
     config: str | None = None

@@ -15,6 +15,9 @@ from concurrent.futures import FIRST_COMPLETED, Future, wait
 from contextlib import ExitStack
 from datetime import timedelta
 
+import yaml
+
+from balatro_horizons.harness.opening_check import OUTCOMES, require_gold
 from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES
 
 from .certificates import CertificateRefused, selected_certificate, store_certificate
@@ -41,11 +44,13 @@ from .model_run import (
     episode_config,
     episode_model,
     final_spend,
+    packed_config,
 )
 from .preflight import preflight_refusals
 from .provider import DropletSpec
 from .reconcile import reconcile_inventory
-from .results import copy_evidence, evidence_path
+from .results import copy_evidence, copy_receipt, evidence_path
+from .seed_checks import MISSING, make_ref, store_receipt
 from .settings import droplet_name, run_tag, utc_now
 from .stores import import_store
 from .teardown import Teardown
@@ -109,7 +114,10 @@ def finished_reason(record):
     """How a run whose worker finished ends. It succeeds only with what it brought home in
     place: a certify run's checked certificate stored, or, once its import has ended, a play
     run's store imported with an episode that reached a game terminal. Otherwise the reason
-    names what is missing, and the record's fields name why."""
+    names what is missing, and the record's fields name why. A check run succeeds with a
+    receipt stored, which is its outcome."""
+    if record.kind == "check":
+        return "succeeded" if record.receipt in OUTCOMES else "receipt_not_stored"
     if record.kind == "certify":
         if record.certificate == "stored":
             return "succeeded"
@@ -121,6 +129,15 @@ def finished_reason(record):
     if record.episode_summary.outcome not in GAME_TERMINAL_OUTCOMES:
         return "episode_incomplete"
     return "succeeded"
+
+
+def check_config(archive, name):
+    """Refuse a check's config unless it names its deck and Gold stake explicitly, by the
+    rule `bh check-opening` applies on the worker, before anything is recorded."""
+    try:
+        require_gold(yaml.safe_load(packed_config(archive, name)))
+    except ValueError as refusal:
+        raise ChoiceRefused(str(refusal)) from None
 
 
 class Controller:
@@ -210,8 +227,8 @@ class Controller:
             return ["RUN_ID_REPEATED"]
         if any(existing):
             return ["RUN_ID_EXISTS"]
-        if kind == "certify" and len(run_ids) > 1:
-            return ["CERTIFY_TAKES_ONE_RUN"]
+        if kind in ("certify", "check") and len(run_ids) > 1:
+            return [f"{kind.upper()}_TAKES_ONE_RUN"]
         reason = self.choice_refusal(run_ids, kind, choice)
         if reason:
             return [reason]
@@ -259,9 +276,11 @@ class Controller:
         except (OSError, tarfile.TarError):
             return "HARNESS_UNAVAILABLE", None
         certificate = model = None
-        if kind == "play":
+        if kind in ("play", "check"):
             try:
                 config = episode_config(packed, choice.config)
+                if kind == "check":
+                    check_config(packed, choice.config)
                 model = episode_model(config, choice)
                 certificate = selected_certificate(
                     self.ledger.root, self.access.bundle.sha256, harness,
@@ -296,9 +315,12 @@ class Controller:
             model_run = ModelRun(agent=choice.agent, model=model[0].model,
                                  max_episode_cost_usd=choice.max_episode_cost_usd,
                                  max_batch_cost_usd=choice.max_batch_cost_usd)
-        config_path = None if choice.config == DEFAULT_CONFIG else choice.config
+        # A check always names its config, as its worker needs it.
+        config_path = (None if choice.config == DEFAULT_CONFIG and kind != "check"
+                       else choice.config)
+        seed_ref = make_ref(self.ledger.root, choice) if kind == "check" else None
         record = self.persist_new(run_id, kind, harness, certificate, config_path, model_run,
-                                  batch_id)
+                                  batch_id, seed_ref)
         if earlier and self.too_near(earlier, REQUEST_SECONDS):
             return self.close_unsent(record, "DEADLINE_TOO_NEAR")
         try:
@@ -365,15 +387,15 @@ class Controller:
         return created(outcome, record)
 
     def persist_new(self, run_id, kind="play", harness=None, certificate=None, config=None,
-                    model_run=None, batch_id=None):
-        """Write the run, its kind, batch and absolute deadline, its harness, a play run's
-        certificate and config, and a model run's agent, model and caps, before the
-        create."""
+                    model_run=None, batch_id=None, seed_ref=None):
+        """Write the run, its kind, batch and absolute deadline, its harness, a play or
+        check run's certificate and config, a check run's seed reference, and a model run's
+        agent, model and caps, before the create."""
         now = self.clock()
         record = RunRecord(
             run_id=run_id, kind=kind, batch_id=batch_id, harness=harness,
             certificate_used=certificate, config=config, model_run=model_run,
-            state="provisioning", created_at=now,
+            seed_ref=seed_ref, state="provisioning", created_at=now,
             deadline=now + timedelta(hours=self.settings.max_run_hours),
             reserved_usd=self.settings.worst_case_usd, create_attempted_at=now,
         )
@@ -584,7 +606,10 @@ class Controller:
         certify run's evidence, once its battery began, or a play run's episode, once it
         began. A passed battery's certificate is then stored. A copied episode is imported
         after the teardown, whether the worker finished or failed, once it matches the size
-        and SHA256 the copy checked, which the record keeps in the worker's status."""
+        and SHA256 the copy checked, which the record keeps in the worker's status. A check
+        run has no archive: it brings home its receipt alone, whose outcome the record keeps."""
+        if status is not None and record.kind == "check":
+            return self.bring_receipt(record, status)
         if status is None or status.evidence_archive is None:
             return
         record.results_copy = copy_evidence(self.link, record, status.evidence_archive,
@@ -596,6 +621,15 @@ class Controller:
             record.certificate = store_certificate(archive, record,
                                                    self.link.access.bundle.sha256,
                                                    self.ledger.root)
+
+    def bring_receipt(self, record, status):
+        """Copy the check's receipt when the worker's status says it wrote one, and keep its
+        outcome: the receipt's own, or that it was refused or never came."""
+        data = None
+        if status.receipt is not None:
+            data = copy_receipt(self.link, record, self.clock)
+        record.receipt = MISSING if data is None else store_receipt(self.ledger.root, record,
+                                                                    data)
 
     def cancel(self, run_id, *, now=False):
         """Record the request; with now=True also tear down in this call. A step in flight

@@ -10,6 +10,7 @@ time is left before the earlier of the boot and run deadlines, read from the clo
 starts, and may take no more than that time.
 """
 
+import json
 import math
 import shlex
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from .durable import durable_json
 from .harness import harness_path
 from .hostkey import known_hosts_path
 from .ledger import WorkerStatus
+from .seed_checks import seed_of
 from .ssh import RETRIED, Reply, ssh
 
 # On the Droplet, root-only and outside any login home. The worker uses the same paths.
@@ -40,9 +42,11 @@ HARNESS_NAME = "harness.tar.gz"
 CERTIFICATE_NAME = "certificate.json"
 # A model run's token, and the socket its tunnel forwards to the proxy, beside the worker.
 TOKEN_NAME = "model-token"
+# A check run's one seed, beside the worker.
+SEED_NAME = "seed.json"
 MODEL_SOCKET = f"{WORKER_DIR}/model.sock"
 # The worker reports one of these once the episode, or the battery, has started.
-STARTED = (("episode", "running"), ("battery", "running"))
+STARTED = (("episode", "running"), ("battery", "running"), ("check", "running"))
 CALL_SECONDS = 60
 # The bundle push may take all the time left, and no more.
 BUNDLE_SECONDS = math.inf
@@ -177,9 +181,9 @@ class Install:
         return Progress()
 
     def install_calls(self, record):
-        """The pinned probe, the worker's files, the bundle, the harness, a play run's
-        certificate and a model run's token, then the detached start. A model run's link
-        opens just before the start."""
+        """The pinned probe, the worker's files, the bundle, the harness, a play or check run's
+        certificate, a check run's seed and a model run's token, then the detached start. A
+        model run's link opens just before the start."""
         bundle = self.link.access.bundle
         yield "probe", "true", None, CALL_SECONDS
         kinds = (record.kind, *KIND_NEEDS.get(record.kind, ()))
@@ -195,6 +199,11 @@ class Install:
             yield ("push_certificate", push_command(CERTIFICATE_NAME),
                    generation_file(self.ledger.root, bundle.sha256, certificate.generation,
                                    CERTIFICATE), CALL_SECONDS)
+        if record.seed_ref is not None:
+            # On stdin, so the seed is in no argument list; the one slot, in the file's shape.
+            seed = seed_of(self.ledger.root, record.seed_ref)
+            yield ("push_seed", push_command(SEED_NAME),
+                   json.dumps({"seeds": [seed]}).encode(), CALL_SECONDS)
         if record.model_run is not None:
             # On stdin, so the token is in no argument list.
             yield ("push_token", push_command(TOKEN_NAME),
