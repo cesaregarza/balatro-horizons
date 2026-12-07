@@ -1750,13 +1750,31 @@ closed: the calls it covers fail, and the runs they touch stay held and alerted.
 
 ### Deploy checks
 
-1. **The ledger IDs match.** `bh cloud launcher --deployment FILE --check` prints the
+Run them in this order, with launches off throughout: the launcher runs without
+`--allow-provider-calls`, or not at all, and no one runs `bh cloud launch` with that
+flag. Without it the launcher admits a confirmed request but builds no provider client
+and creates nothing, and `bh cloud launch` refuses before building one. A launch would
+add owned Droplets after check 4, and its own inventory sweep tears down orphans too.
+
+1. **Units in, timers off.** Write the four unit files above to the account's user
+   unit directory and run `systemctl --user daemon-reload`, but enable neither timer:
+   until check 7, the only reconcile is the one check 5 starts by hand.
+2. **The ledger IDs match.** `bh cloud launcher --deployment FILE --check` prints the
    ledger ID. `bh cloud status --data-dir <data_dir> --cloud-config <settings>` shows
    `ledger` with the state `IDENTIFIED` and the same ID. That ID is `<ledger_id>` in
    both units.
-2. **The topic is private.** Reading it or publishing to it without the token is
+3. **The topic is private.** Reading it or publishing to it without the token is
    refused, and publishing with the token is accepted.
-3. **The reconcile dry pass.** With no live worker, `workers.live` at 0 in status,
+4. **No owned Droplet.** Before any reconcile runs, list the provider's Droplets that
+   carry the controller's owner tag, read-only, and find none. The tag is `bh-owner:`
+   followed by the `controller_id` in `<settings>`, the settings file both units pass;
+   the ledger's identity must name the same controller, or the reconcile refuses. List
+   them in the provider's console, filtered by that tag, or with the inventory's own
+   read, `GET /v2/droplets?tag_name=<owner tag>`, sent with a token that can only read
+   Droplets: its `meta.total` must be 0. A reconcile tears down an owned Droplet whose
+   run tag names no live run before it reports it, so if any appear, stop and
+   identify each one before the reconcile unit runs or its timer is enabled.
+5. **The reconcile dry pass.** With no live worker, `workers.live` at 0 in status,
    start the reconcile service once by hand, as installed, with its cleanup token and
    `--ledger-id`. The deploy records the pass's exit status and the result it printed,
    from the unit's status and journal. It must exit 0 and print
@@ -1768,11 +1786,12 @@ closed: the calls it covers fail, and the runs they touch stay held and alerted.
    `unmatched` to be empty, and a Droplet in `orphans` is one it tore down outside the
    drill: stop and report it. With nothing to tear down, its only provider call is
    that read, so the token's delete scope is still the drill's to show.
-4. **The alert dry pass.** Start the alert service once by hand. With no record yet it
+6. **The alert dry pass.** Start the alert service once by hand. With no record yet it
    posts one all-clear. The owner confirms it reached the phone, and the deploy
    records that.
-5. **The timers.** After both dry passes, `systemctl --user list-timers` shows a next
-   pass for both timers.
+7. **The timers.** Only after both dry passes, enable and start both timers with
+   `systemctl --user enable --now bh-cloud-reconcile.timer bh-cloud-alert.timer`.
+   `systemctl --user list-timers` then shows a next pass for both.
 
 ### What they don't cover
 
