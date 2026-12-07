@@ -415,6 +415,25 @@ def batches_launched(monkeypatch):
     return launched
 
 
+def test_the_launcher_only_ever_launches_play_batches_with_no_seed_file(
+        tmp_path, monkeypatch, capsys):
+    """The dashboard files requests and only this launcher starts runs, always as play; a
+    check run, which needs a seed file the operator's command line alone names, can't start
+    here."""
+    launch = Launch(tmp_path, monkeypatch, capsys)
+    seen, real = [], Controller.launch_batch
+
+    def launch_batch(self, run_ids, kind="play", choice=None, **options):
+        seen.append((kind, choice.seed_file))
+        return real(self, run_ids, kind, choice, **options)
+
+    monkeypatch.setattr(Controller, "launch_batch", launch_batch)
+    with launch.browser() as client:
+        launch.confirmed(client, launch.issued(client))
+    launch.started("--allow-provider-calls")
+    assert seen == [("play", None)]
+
+
 def test_a_batch_refused_while_its_create_is_unresolved_stays_the_restart_trigger(launch):
     request_id, code = refused_while_cleanup_pends(launch)
     record = LaunchFiles(launch.ledger_root).get(request_id)
