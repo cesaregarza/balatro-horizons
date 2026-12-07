@@ -1,7 +1,8 @@
 """The status report `bh cloud status` prints and the dashboard shows: one function, two readers.
 
 It reads only the durable records and the launch gate's own functions. It never builds a
-provider client, and reading creates no directory and no lock.
+provider client, and reading creates no directory and no lock. `bh cloud alert` posts the
+alerts of this same report to the phone.
 """
 
 from pathlib import Path
