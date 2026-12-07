@@ -71,6 +71,15 @@ def test_a_live_run_alerts_only_once_past_its_deadline_and_the_grace(cloud, stat
     assert "r1" in alert["message"] and "30 minutes" in alert["message"]
 
 
+@pytest.mark.parametrize(("state", "codes"), [
+    ("create_unresolved", ["CREATE_UNRESOLVED"]), ("cleanup_unverified", ["CLEANUP_UNVERIFIED"]),
+    ("torn_down", [])])
+def test_a_run_with_its_own_alert_or_none_left_live_is_never_overdue(cloud, state, codes):
+    recorded(cloud, state, cloud.clock())
+    cloud.clock.advance(24 * 3600)
+    assert cloud.alert_codes() == codes
+
+
 @pytest.mark.parametrize(("state", "code"), [
     ("running", "RUN_OVERDUE"), ("create_unresolved", "CREATE_UNRESOLVED"),
     ("cleanup_unverified", "CLEANUP_UNVERIFIED")])

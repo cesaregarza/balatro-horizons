@@ -3,6 +3,8 @@
 Infrastructure money is bounded here on its own, apart from model spend.
 """
 
+from datetime import timedelta
+
 
 def exposure_usd(record, settings, now):
     """Settled cost once verified gone; until then the larger of reserved and elapsed."""
@@ -19,16 +21,26 @@ def remaining_budget_usd(runs, settings, now):
 
 BLOCKING_STATES = {"cleanup_unverified": "CLEANUP_UNVERIFIED",
                    "create_unresolved": "CREATE_UNRESOLVED"}
+# The live states with no alert of their own. A run still in one well past its deadline has
+# lost what should have ended it: its controller, or the reconciler's passes.
+OVERDUE_STATES = ("provisioning", "running", "tearing_down")
 
 
-def blockers(records):
+def blockers(records, settings, now):
     """The durable records that refuse launches; status shows exactly these as alerts.
 
     Each is read from the record that commits it, so no second write can be lost.
-    Each may be billing unnoticed, and there is no override.
+    Each may be billing unnoticed, and there is no override. A run left live in a state with
+    no alert of its own is overdue once `now` is more than `overdue_after_minutes` past its
+    deadline.
     """
     found = [{"code": BLOCKING_STATES[r.state], "run_id": r.run_id, "droplet_id": None,
               "since": r.history[-1].at} for r in records.runs if r.state in BLOCKING_STATES]
+    grace = timedelta(minutes=settings.overdue_after_minutes)
+    found += [{"code": "RUN_OVERDUE", "run_id": r.run_id, "droplet_id": None,
+               "since": r.deadline + grace,
+               "minutes_past_deadline": int((now - r.deadline).total_seconds() // 60)}
+              for r in records.runs if r.state in OVERDUE_STATES and now > r.deadline + grace]
     found += [{"code": "UNMATCHED_DROPLET", "run_id": None, "droplet_id": w.droplet_id,
                "since": w.found_at} for w in records.unmatched]
     inventory = records.inventory
@@ -41,7 +53,7 @@ def blockers(records):
 def launch_refusals(records, settings, now, size=1):
     """Every blocker's code, then the capacity limits for `size` more runs, which are not
     alerts."""
-    reasons = list(dict.fromkeys(blocker["code"] for blocker in blockers(records)))
+    reasons = list(dict.fromkeys(blocker["code"] for blocker in blockers(records, settings, now)))
     if sum(record.live for record in records.runs) + size > settings.max_concurrent_workers:
         reasons.append("CONCURRENCY_LIMIT")
     if size * settings.worst_case_usd > remaining_budget_usd(records.runs, settings, now):

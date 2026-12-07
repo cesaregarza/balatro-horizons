@@ -130,4 +130,5 @@ def test_the_launch_gate_takes_its_time_before_its_own_reads(cloud):
 
     # Only the launch gate reads every record here, and each of its reads takes 10 seconds.
     cloud.ledger.read = slow_read
-    assert cloud.controller().launch("r3")["reasons"] == ["CONCURRENCY_LIMIT"]
+    # r2 is past its deadline and the grace, so RUN_OVERDUE is part of the refusal too.
+    assert cloud.controller().launch("r3")["reasons"] == ["RUN_OVERDUE", "CONCURRENCY_LIMIT"]
