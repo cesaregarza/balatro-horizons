@@ -9,14 +9,14 @@ from unittest.mock import Mock
 
 import pytest
 import yaml
-from test_profile_only_pairs import LOCK_HASH, NATIVE, PAIRS_FILE, good_audit
+from cloud_support import PAIRS_LOCK, PAIRS_NATIVE, good_audit
 
 from balatro_horizons import config as config_module
 from balatro_horizons import service
 from balatro_horizons.cli import main
 from balatro_horizons.config import ROOT
 from balatro_horizons.evidence import certification, publish
-from balatro_horizons.evidence.profile_pairs import validate_pair_audit
+from balatro_horizons.evidence.profile_pairs import PAIRS_ARTIFACT, validate_pair_audit
 from balatro_horizons.evidence.publish import LINUX_NOT_APPLICABLE
 from balatro_horizons.game.environment import GAME_EXECUTABLE, VISIBLE_GAME_SPEED, instrument_hash
 from balatro_horizons.game.session import make_bridge
@@ -101,7 +101,7 @@ def published(tmp_path, monkeypatch, machine_file):
     monkeypatch.setattr(publish, "_validate_functional",
                         Mock(return_value={"RED/WHITE": "white", "RED/GOLD": "gold"}))
     monkeypatch.setattr(publish, "validate_pair_audit",
-                        lambda audit, *_: validate_pair_audit(audit, LOCK_HASH, NATIVE))
+                        lambda audit, *_: validate_pair_audit(audit, digest(PAIRS_LOCK), PAIRS_NATIVE))
     monkeypatch.setattr(publish, "_validate_certificates",
                         Mock(return_value=("gold", "child", {"SELECTING_HAND"})))
     monkeypatch.setattr(publish, "Store", Mock())
@@ -117,7 +117,7 @@ def published(tmp_path, monkeypatch, machine_file):
 
     def run(platform, audit=None):
         root, lock = release_root(tmp_path, platform, machine_file)
-        atomic_json(root / PAIRS_FILE, audit or good_audit())
+        atomic_json(root / PAIRS_ARTIFACT, audit or good_audit())
         assert publish.publish(root)["native_capability"] == "passed"
         certificate = json.loads((root / "private/capability-certificate.json").read_text())
         record = root / "private" / f"capability-record-{certificate['certificate_id']}.json"
@@ -153,12 +153,12 @@ def test_publish_certifies_the_profile_only_pair_without_adding_it_to_configurat
     certificate, *_ = published("linux")
     assert certificate["configurations"] == [["RED", "WHITE"], ["RED", "GOLD"]]
     assert certificate["profile_only_pairs"] == {
-        "pairs": [["BLUE", "GOLD"]], "artifact": PAIRS_FILE, "report_hash": digest(good_audit()),
+        "pairs": [["BLUE", "GOLD"]], "artifact": PAIRS_ARTIFACT, "report_hash": digest(good_audit()),
         "scope": "initial_configuration_and_profile", "restoration_certified": False}
     assert set(certificate["profile_hashes"]) == {"RED/WHITE", "RED/GOLD", "BLUE/GOLD"}
     evidence = json.loads((tmp_path / "root/reports/verification/native-evidence.json").read_text())
     assert evidence["profile_only_pairs"] == {
-        "status": "passed", "evidence_kind": "NATIVE", "artifacts": [PAIRS_FILE],
+        "status": "passed", "evidence_kind": "NATIVE", "artifacts": [PAIRS_ARTIFACT],
         "scope": "initial_configuration_and_profile", "restoration_certified": False}
     assert evidence["AT-04"]["artifacts"] == [
         f"reports/verification/{name}.json" for name in (

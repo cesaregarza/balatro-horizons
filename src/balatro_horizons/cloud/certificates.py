@@ -133,9 +133,13 @@ def profile_only_refusal(certificate, lock_digest, audit, native_fingerprint):
     battery measured, or None. `configurations` holds Red's pairs alone, so no run can play
     a pair certified for its start and profile only; the listed pairs must be the committed
     ones, and their profiles those of an audit that is the certificate's own report, taken
-    against this lock and native implementation."""
+    against this lock and native implementation. Its profiles are those pairs' and Red's,
+    and no others."""
     listed = certificate.get("profile_only_pairs")
+    recorded = certificate.get("profile_hashes")
+    measured = {f"{deck}/{stake}" for deck, stake in (*BASE_PAIRS, *PROFILE_ONLY_PAIRS)}
     if certificate.get("configurations") != [list(pair) for pair in BASE_PAIRS] or not (
+            isinstance(recorded, dict) and set(recorded) == measured) or not (
             isinstance(listed, dict)
             and listed.get("pairs") == [list(pair) for pair in PROFILE_ONLY_PAIRS]
             and listed.get("restoration_certified") is False
@@ -147,8 +151,7 @@ def profile_only_refusal(certificate, lock_digest, audit, native_fingerprint):
         profiles = validate_pair_audit(audit, lock_digest, native_fingerprint)
     except ValueError:
         return "pair_audit_mismatch"
-    recorded = certificate.get("profile_hashes")
-    if not isinstance(recorded, dict) or any(recorded.get(k) != v for k, v in profiles.items()):
+    if any(recorded.get(k) != v for k, v in profiles.items()):
         return "pair_audit_mismatch"
     return None
 

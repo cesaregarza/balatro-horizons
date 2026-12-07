@@ -454,6 +454,7 @@ BASE = [["RED", "WHITE"], ["RED", "GOLD"]]
     (evidence_files({"configurations": [*BASE, ["BLUE", "GOLD"]]}), "pairs_mismatch"),
     (evidence_files({"profile_hashes": PROFILES | {"BLUE/GOLD": "c" * 64}}),
      "pair_audit_mismatch"),
+    (evidence_files({"profile_hashes": PROFILES | {"BLACK/GOLD": "c" * 64}}), "pairs_mismatch"),
     ({name: data for name, data in evidence_files().items() if name != PAIRS},
      "evidence_unreadable"),
     (evidence_files() | {PAIRS: evidence_files(audit={"profile_stable": {"BLUE/GOLD": False}})[PAIRS]},
@@ -464,8 +465,8 @@ BASE = [["RED", "WHITE"], ["RED", "GOLD"]]
     ({name: data for name, data in evidence_files().items() if name != CERTIFICATE},
      "evidence_unreadable"),
 ], ids=["extra_pair", "wrong_pair", "blue_gold_in_configurations", "profile_not_the_audits",
-        "audit_missing", "audit_edited", "audit_native_hash", "report_hash_not_the_audits",
-        "certificate_missing"])
+        "extra_profile", "audit_missing", "audit_edited", "audit_native_hash",
+        "report_hash_not_the_audits", "certificate_missing"])
 def test_a_certificate_whose_profile_only_pairs_fail_leaves_the_selection_whole(
         cloud, files, named):
     first_name, first_files = certified_once(cloud)

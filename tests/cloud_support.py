@@ -22,7 +22,6 @@ from pathlib import Path
 
 import httpx
 import pytest
-from test_profile_only_pairs import good_audit, profile_hash
 
 from balatro_horizons.cli.cloud import status_report
 from balatro_horizons.cloud.access import AccessSettings
@@ -42,7 +41,8 @@ from balatro_horizons.cloud.reconcile import reconcile
 from balatro_horizons.cloud.results import EVIDENCE_NAME, RECEIPT_NAME
 from balatro_horizons.cloud.settings import CloudSettings, run_tag
 from balatro_horizons.config import ROOT
-from balatro_horizons.evidence.profile_pairs import PAIRS_ARTIFACT, PAIRS_SCOPE
+from balatro_horizons.evidence.configurations import CHECKS
+from balatro_horizons.evidence.profile_pairs import KIND, PAIRS_ARTIFACT, PAIRS_SCOPE
 from balatro_horizons.evidence.provenance import native_implementation_fingerprint
 from balatro_horizons.storage.journal import Store, digest
 
@@ -105,6 +105,22 @@ CERTIFICATE_ID = "c3" * 16
 LOCK = {"schema_version": 1, "platform": "linux", "identity": "BalatroHorizons",
         "game_sha256": "1" * 64, "injector_sha256": "2" * 64, "mods_sha256": "3" * 64,
         "bundle_sha256": BUNDLE_SHA256}
+# The lock and native implementation a passing pairs audit is bound to, unless rebound.
+PAIRS_LOCK, PAIRS_NATIVE = {"lock": "synthetic"}, "n" * 8
+
+
+def profile_hash(tag):
+    return digest({"profile": tag})
+
+
+def good_audit():
+    """A pairs audit that passes: both fresh processes saw Blue/Gold with one profile."""
+    row = {"deck": "BLUE", "stake": "GOLD", "observed_deck": "BLUE", "observed_stake": "GOLD",
+           "phase": "BLIND_SELECT", "checks": CHECKS, "profile_hash": profile_hash("a")}
+    return {"schema_version": 1, "kind": KIND, "fresh_processes": 2,
+            "environment_hash": digest(PAIRS_LOCK), "native_implementation_hash": PAIRS_NATIVE,
+            "pairs": [["BLUE", "GOLD"]], "cases": [{"process": 1, **row}, {"process": 2, **row}],
+            "profile_stable": {"BLUE/GOLD": True}}
 
 
 def evidence_files(certificate=(), lock=(), record=(), audit=()):

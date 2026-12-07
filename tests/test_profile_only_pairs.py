@@ -4,22 +4,18 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from cloud_support import PAIRS_LOCK, PAIRS_NATIVE, good_audit, profile_hash
 
 from balatro_horizons.config import Config
 from balatro_horizons.evidence import stages
 from balatro_horizons.evidence.collect import orchestrator, runtime
-from balatro_horizons.evidence.configurations import CHECKS
-from balatro_horizons.evidence.profile_pairs import KIND, validate_pair_audit
+from balatro_horizons.evidence.profile_pairs import validate_pair_audit
 from balatro_horizons.evidence.stages import PROFILE_ONLY_PAIRS
 from balatro_horizons.storage.journal import digest
 
-LOCK, NATIVE = {"lock": "synthetic"}, "n" * 8
+LOCK, NATIVE = PAIRS_LOCK, PAIRS_NATIVE
 LOCK_HASH = digest(LOCK)
 PAIRS_FILE = "reports/verification/runtime-audit-pairs.json"
-
-
-def profile_hash(tag):
-    return digest({"profile": tag})
 
 
 class Game:
@@ -109,23 +105,20 @@ def test_a_wrong_observed_deck_writes_no_passing_audit_and_skips_functional_coll
     assert not (root / PAIRS_FILE).exists()
 
 
-def test_red_evidence_is_unchanged_when_the_extra_pairs_are_measured(root):
+def test_red_evidence_is_unchanged_when_the_extra_pairs_are_measured(root, monkeypatch):
+    audited, audit_session = [], runtime.audit_session
+    monkeypatch.setattr(runtime, "audit_session", lambda configs, *args, **kwargs: (
+        audited.append([(c.environment.deck, c.environment.stake) for c in configs])
+        or audit_session(configs, *args, **kwargs)))
     _, functional = collect(World(), lambda session: "functional")
     assert functional == "functional"
+    assert audited == [[("RED", "WHITE"), ("RED", "GOLD")]] * 2
     for stake in ("WHITE", "GOLD"):
         audit = json.loads((root / f"reports/verification/runtime-audit-{stake}.json").read_text())
         assert audit["profile_hashes"] == [digest({"p": "RED" + stake})] * 2
     assert json.loads((root / "private/rules.json").read_text())["aliases"] == {"red-gold": "k"}
     assert validate_pair_audit(pairs_audit(root), LOCK_HASH, NATIVE) == {
         "BLUE/GOLD": digest({"p": "BLUEGOLD"})}
-
-
-def good_audit():
-    row = {"deck": "BLUE", "stake": "GOLD", "observed_deck": "BLUE", "observed_stake": "GOLD",
-           "phase": "BLIND_SELECT", "checks": CHECKS, "profile_hash": profile_hash("a")}
-    return {"schema_version": 1, "kind": KIND, "fresh_processes": 2, "environment_hash": LOCK_HASH,
-            "native_implementation_hash": NATIVE, "pairs": [["BLUE", "GOLD"]],
-            "cases": [{"process": 1, **row}, {"process": 2, **row}], "profile_stable": {"BLUE/GOLD": True}}
 
 
 def edit(path, value):
