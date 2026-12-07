@@ -377,6 +377,23 @@ test("a request refused at admission over another run's unknown create never say
   expect(await page.evaluate((key) => sessionStorage.getItem(key), STORED)).toBeNull();
 });
 
+test("a request made final without seeing its unknown create torn down keeps the present tense", async ({ page }) => {
+  const unknown = "A create may have made a Droplet that nobody has found yet.";
+  const server = new Server();
+  // As finish() leaves a request whose run's ledger record was lost: final, though the row of
+  // its unknown create never read torn down.
+  const unresolved = { run_id: "d0123456789ab-1", outcome: "create_unresolved", state: "create_unresolved", reasons: [] };
+  const stopped = { run_id: "d0123456789ab-2", outcome: "refused", state: null, reasons: ["CREATE_UNRESOLVED"] };
+  const panel = await stored(page, server, {
+    state: "refused", final: true, code: "CREATE_UNRESOLVED", reasons: ["CREATE_UNRESOLVED"],
+    reconciliation_needed: false, create_cleanup_verified: false, runs: [unresolved, stopped],
+  });
+  await expect(panel.getByRole("list", { name: "Why it was refused" })).toContainText(unknown);
+  await expect(panel.getByRole("list", { name: "Run outcomes" }).getByRole("listitem").nth(1)).toContainText(unknown);
+  await expect(panel).not.toContainText("Its cleanup has since been verified.");
+  await expect(panel.getByRole("button", { name: "Start again" })).toBeVisible();
+});
+
 // Every code a refused request or an answer can show, the first as a real record's first.
 const CODES = [
   "CLOUD_LAUNCH_RECONCILIATION_NEEDED", "CLOUD_LAUNCH_BUSY", "CLOUD_LAUNCH_PLAN_CHANGED", "CLOUD_LAUNCH_EXPIRED", "CLOUD_LAUNCH_NOT_ISSUED",
