@@ -115,10 +115,10 @@ def published(tmp_path, monkeypatch, machine_file):
 
     monkeypatch.setattr(publish, "make_bridge", recording)
 
-    def run(platform, audit=None):
+    def run(platform, audit=..., absent=False):
         root, lock = release_root(tmp_path, platform, machine_file)
-        if platform == "linux":
-            atomic_json(root / PAIRS_ARTIFACT, audit or good_audit())
+        if platform == "linux" and not absent:
+            atomic_json(root / PAIRS_ARTIFACT, good_audit() if audit is ... else audit)
         assert publish.publish(root)["native_capability"] == "passed"
         certificate = json.loads((root / "private/capability-certificate.json").read_text())
         record = root / "private" / f"capability-record-{certificate['certificate_id']}.json"
@@ -170,6 +170,15 @@ def test_publish_certifies_the_profile_only_pair_without_adding_it_to_configurat
         f"reports/verification/{name}.json" for name in (
             "native-release", "native-fixtures-final", "native-reorder", "native-settlement",
             "native-invalid", "native-faults", "runtime-audit-WHITE", "runtime-audit-GOLD")]
+
+
+@pytest.mark.parametrize(("audit", "absent", "raised", "code"), [
+    (..., True, FileNotFoundError, None), (None, False, ValueError, "PROFILE_PAIRS_MISMATCH")],
+    ids=["missing", "null"])
+def test_publish_on_linux_requires_the_pairs_audit(published, tmp_path, audit, absent, raised, code):
+    with pytest.raises(raised, match=code):
+        published("linux", audit, absent=absent)
+    assert not (tmp_path / "root/private/capability-certificate.json").exists()
 
 
 def test_publish_refuses_a_pairs_audit_from_three_processes(published, tmp_path):

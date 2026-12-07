@@ -180,8 +180,10 @@ def publish(root: Path | None = None):
     native_hash = native_implementation_fingerprint()
     profiles = _validate_functional(root, store, release, lock_hash)
     # Only the Linux battery measures the profile-only pairs; Windows certifies Red alone.
-    pair_audit = _read(root, "runtime-audit-pairs.json") if environment.platform == "linux" else None
-    if pair_audit is not None:
+    # Linux must have the audit, whatever the file holds; a missing file fails at _read.
+    linux = environment.platform == "linux"
+    pair_audit = _read(root, "runtime-audit-pairs.json") if linux else None
+    if linux:
         profiles = {**profiles, **validate_pair_audit(pair_audit, lock_hash, native_hash)}
     gold, child, phases = _validate_certificates(store, release)
     certificate = _certificate(
@@ -199,7 +201,7 @@ def publish(root: Path | None = None):
     ]
     for key in ("AT-04", "AT-05", "AT-07", "AT-08", "AT-09", "AT-10", "AT-11", "AT-12", "AT-23"):
         evidence[key] = {"status": "passed", "evidence_kind": "NATIVE", "artifacts": artifacts}
-    if pair_audit is not None:
+    if linux:
         evidence["profile_only_pairs"] = {
             "status": "passed", "evidence_kind": "NATIVE", "artifacts": [PAIRS_ARTIFACT],
             "scope": PAIRS_SCOPE, "restoration_certified": False,
