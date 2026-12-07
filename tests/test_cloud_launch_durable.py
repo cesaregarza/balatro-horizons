@@ -485,6 +485,63 @@ def test_while_cleanup_pends_the_dashboard_shows_the_request_open_and_refuses_ne
     assert shown() == ("refused", "CREATE_UNRESOLVED", False, 409, BUSY)
 
 
+def test_a_reconciliation_is_shown_as_needed_only_until_the_request_is_final(launch):
+    request_id, _ = refused_while_cleanup_pends(launch)
+
+    def shown():
+        """Whether the dashboard shows the request final, a reconciliation needed, and the
+        cleanup of the create it held as unresolved verified."""
+        with launch.browser() as client:
+            view = launch.view(client, request_id)
+        return (view.get("final"), view.get("reconciliation_needed"),
+                view.get("create_cleanup_verified"))
+
+    launch.started()
+    noted = launch.record(request_id)["reconciliation_needed_at"]
+    assert noted is not None and shown() == (False, True, False)
+    launch.provider.hidden.clear()
+    launch.started("--allow-provider-calls")
+    assert launch.ledger.get(run_id(request_id)).state == "torn_down"
+    assert shown() == (True, False, True)
+    # The note stays on the record, as it was written.
+    assert launch.record(request_id)["reconciliation_needed_at"] == noted
+
+
+def test_a_request_refused_over_another_runs_unknown_create_claims_no_cleanup(launch):
+    with launch.browser() as client:
+        request_id = launch.issued(client)
+        launch.confirmed(client, request_id)
+    # Before the launcher takes the request, a command-line launch's create fails as a
+    # timeout after acceptance would, its Droplet then missing from every listing.
+    launch.provider.partial_create, launch.provider.listing_lag = True, 1000
+    launch.cloud("launch", "cli-run", "--allow-provider-calls", "--access-config",
+                 str(launch.access_path), "--data-dir", str(launch.data), "--cloud-config",
+                 str(launch.settings_path))
+    assert launch.ledger.get("cli-run").state == "create_unresolved"
+    launch.started("--allow-provider-calls")
+    with launch.browser() as client:
+        view = launch.view(client, request_id)
+    assert (view.get("state"), view.get("final"), view.get("runs"), view.get("reasons")) == (
+        "refused", True, [], ["CLOUD_LAUNCH_PLAN_CHANGED", "CREATE_UNRESOLVED",
+                              "CONCURRENCY_LIMIT"])
+    assert (view.get("reconciliation_needed"), view.get("create_cleanup_verified")) == (
+        False, False)
+    assert launch.ledger.get("cli-run").state == "create_unresolved"
+
+
+def test_a_request_made_final_without_seeing_its_create_torn_down_claims_no_cleanup(launch):
+    request_id, _ = refused_while_cleanup_pends(launch)
+    # The ledger loses the run's record, as a restore from an older copy would. finish() then
+    # reads the run as never recorded and makes the request final, its row still unresolved.
+    (launch.ledger.runs_dir / f"{run_id(request_id)}.json").unlink()
+    launch.started()
+    with launch.browser() as client:
+        view = launch.view(client, request_id)
+    assert [(run["outcome"], run["state"]) for run in view.get("runs", [])] == [
+        ("create_unresolved", "create_unresolved")]
+    assert (view.get("final"), view.get("create_cleanup_verified")) == (True, False)
+
+
 class TakeWrite:
     """The take's one write, ended one way: refused before its rename ("unwritten"), the
     process dying just after it ("crashed"), the same with the power then cut so the rename

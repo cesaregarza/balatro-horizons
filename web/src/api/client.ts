@@ -297,6 +297,7 @@ export type LaunchView = {
   code: string | null;
   reasons: string[];
   reconciliation_needed: boolean;
+  create_cleanup_verified: boolean;
   notes: { at: string; code: string; check: string | null }[];
   terms: LaunchTerms | null;
   plan_code: string | null;

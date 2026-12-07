@@ -40,7 +40,7 @@ function terms(preset: Preset, count: number, requestId: string, hourly: number)
 
 function view(requestId: string, changes: Json = {}): Json {
   return {
-    request_id: requestId, state: "preparing", final: false, code: null, reasons: [], reconciliation_needed: false, notes: [],
+    request_id: requestId, state: "preparing", final: false, code: null, reasons: [], reconciliation_needed: false, create_cleanup_verified: false, notes: [],
     terms: null, plan_code: null, expires_at: null, options: null, runs: [], ...changes,
   };
 }
@@ -332,15 +332,65 @@ test("a batch left running with provider calls off is said to need an operator",
   await expect(panel.getByRole("button", { name: "Start again" })).toHaveCount(0);
 });
 
-test("a batch refused while a worker's cleanup is unverified is followed until it is, and only then can start again", async ({ page }) => {
+test("a batch refused while a worker's cleanup is unverified is followed until it is, then says so and can start again", async ({ page }) => {
+  const unknown = "A create may have made a Droplet that nobody has found yet.";
+  const verified = "The create's outcome was unknown at first. Its cleanup has since been verified.";
   const server = new Server();
-  const run = { run_id: "d0123456789ab-1", outcome: "create_unresolved", state: "create_unresolved", reasons: [] };
-  const panel = await stored(page, server, { state: "refused", code: "CREATE_UNRESOLVED", reasons: ["CREATE_UNRESOLVED"], runs: [run] });
+  // Two games: the first create's outcome unknown, so the second run was stopped by it.
+  const unresolved = { run_id: "d0123456789ab-1", outcome: "create_unresolved", state: "create_unresolved", reasons: [] };
+  const stopped = { run_id: "d0123456789ab-2", outcome: "refused", state: null, reasons: ["CREATE_UNRESOLVED"] };
+  const panel = await stored(page, server, {
+    state: "refused", reconciliation_needed: true, create_cleanup_verified: false, code: "CREATE_UNRESOLVED", reasons: ["CREATE_UNRESOLVED"], runs: [unresolved, stopped],
+  });
+  const reasons = panel.getByRole("list", { name: "Why it was refused" });
+  const runs = panel.getByRole("list", { name: "Run outcomes" }).getByRole("listitem");
   await expect(panel.getByText("Refused: no game started. A worker may still exist until its cleanup is verified.")).toBeVisible();
+  await expect(panel.getByRole("alert")).toContainText("A batch was left running while provider calls are off. An operator must reconcile it from the command line before anything else starts.");
+  await expect(reasons).toContainText(unknown);
+  await expect(runs.nth(1)).toContainText(unknown);
   await expect(panel.getByRole("button", { name: "Start again" })).toHaveCount(0);
+  // The next poll finds the request final, and the create it held as unresolved torn down.
   const [requestId] = server.views.keys();
-  server.change(requestId, { final: true, runs: [{ ...run, state: "torn_down" }] });
-  await expect(panel.getByText("Refused: nothing was launched.")).toBeVisible({ timeout: 10000 });
+  server.change(requestId, { final: true, reconciliation_needed: false, create_cleanup_verified: true, runs: [{ ...unresolved, state: "torn_down" }, stopped] });
+  await expect(panel.getByRole("button", { name: "Start again" })).toBeVisible({ timeout: 10000 });
+  await expect(panel.getByText("Refused: nothing was launched.")).toBeVisible();
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+  await expect(reasons).toContainText(verified);
+  await expect(runs.nth(0)).toContainText("create unresolved · torn_down");
+  await expect(runs.nth(1)).toContainText(verified);
+  await expect(panel).not.toContainText(unknown);
+});
+
+test("a request refused at admission over another run's unknown create never says a cleanup was verified", async ({ page }) => {
+  const server = new Server();
+  server.presets = [BASELINE];
+  // As the launcher leaves it: final, owning no run, with its reasons in the launcher's order.
+  const panel = await stored(page, server, {
+    state: "refused", final: true, code: "CLOUD_LAUNCH_PLAN_CHANGED", reasons: ["CLOUD_LAUNCH_PLAN_CHANGED", "CREATE_UNRESOLVED", "CONCURRENCY_LIMIT"],
+    runs: [], reconciliation_needed: false, create_cleanup_verified: false,
+  });
+  // A changed plan leads, so the panel drops the request for a new preview.
+  await expect(panel.getByText(/^The terms changed, so nothing started on the old ones\./)).toBeVisible({ timeout: 10000 });
+  await expect(panel.getByRole("button", { name: "Start 1 game" })).toBeEnabled();
+  await expect(panel.getByRole("list", { name: "Why it was refused" })).toHaveCount(0);
+  await expect(panel).not.toContainText("Its cleanup has since been verified.");
+  expect(await page.evaluate((key) => sessionStorage.getItem(key), STORED)).toBeNull();
+});
+
+test("a request made final without seeing its unknown create torn down keeps the present tense", async ({ page }) => {
+  const unknown = "A create may have made a Droplet that nobody has found yet.";
+  const server = new Server();
+  // As finish() leaves a request whose run's ledger record was lost: final, though the row of
+  // its unknown create never read torn down.
+  const unresolved = { run_id: "d0123456789ab-1", outcome: "create_unresolved", state: "create_unresolved", reasons: [] };
+  const stopped = { run_id: "d0123456789ab-2", outcome: "refused", state: null, reasons: ["CREATE_UNRESOLVED"] };
+  const panel = await stored(page, server, {
+    state: "refused", final: true, code: "CREATE_UNRESOLVED", reasons: ["CREATE_UNRESOLVED"],
+    reconciliation_needed: false, create_cleanup_verified: false, runs: [unresolved, stopped],
+  });
+  await expect(panel.getByRole("list", { name: "Why it was refused" })).toContainText(unknown);
+  await expect(panel.getByRole("list", { name: "Run outcomes" }).getByRole("listitem").nth(1)).toContainText(unknown);
+  await expect(panel).not.toContainText("Its cleanup has since been verified.");
   await expect(panel.getByRole("button", { name: "Start again" })).toBeVisible();
 });
 

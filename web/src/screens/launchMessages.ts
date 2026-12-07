@@ -57,6 +57,11 @@ const MESSAGES: Record<string, string> = {
   CREATE_FAILED: "The provider refused to create a Droplet.",
 };
 
+// A code's words once the cleanup it waited on is verified, where they differ from the above.
+const SETTLED: Record<string, string> = {
+  CREATE_UNRESOLVED: "The create's outcome was unknown at first. Its cleanup has since been verified.",
+};
+
 // Which check a passkey answer failed, in the order the dashboard and the launcher run them.
 const CHECKS: Record<string, string> = {
   shape: "it wasn't in the form a passkey gives",
@@ -70,7 +75,8 @@ const CHECKS: Record<string, string> = {
   signature: "its signature didn't verify",
 };
 
-export function launchMessage(code: string): string {
+export function launchMessage(code: string, settled = false): string {
+  if (settled && SETTLED[code]) return SETTLED[code];
   if (MESSAGES[code]) return MESSAGES[code];
   if (code.startsWith("CERTIFICATE_")) return "No passed certificate matches this harness, bundle and run config.";
   return "The controller refused it; the code names why.";

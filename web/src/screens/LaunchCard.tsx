@@ -6,8 +6,8 @@ import { checkMessage, launchMessage } from "./launchMessages";
 
 const SPEND_LINE = "Estimate, not a cap: a Droplet bills until it's deleted, and a game's deadline doesn't delete it.";
 
-export function Reason({ code }: { code: string }) {
-  return <span className="launch-reason">{launchMessage(code)} <code>{code}</code></span>;
+export function Reason({ code, settled = false }: { code: string; settled?: boolean }) {
+  return <span className="launch-reason">{launchMessage(code, settled)} <code>{code}</code></span>;
 }
 
 /** Infrastructure and model spend, kept apart: the first is the gate's worst-case estimate,
