@@ -40,7 +40,7 @@ function terms(preset: Preset, count: number, requestId: string, hourly: number)
 
 function view(requestId: string, changes: Json = {}): Json {
   return {
-    request_id: requestId, state: "preparing", final: false, code: null, reasons: [], reconciliation_needed: false, notes: [],
+    request_id: requestId, state: "preparing", final: false, code: null, reasons: [], reconciliation_needed: false, create_cleanup_verified: false, notes: [],
     terms: null, plan_code: null, expires_at: null, options: null, runs: [], ...changes,
   };
 }
@@ -340,7 +340,7 @@ test("a batch refused while a worker's cleanup is unverified is followed until i
   const unresolved = { run_id: "d0123456789ab-1", outcome: "create_unresolved", state: "create_unresolved", reasons: [] };
   const stopped = { run_id: "d0123456789ab-2", outcome: "refused", state: null, reasons: ["CREATE_UNRESOLVED"] };
   const panel = await stored(page, server, {
-    state: "refused", reconciliation_needed: true, code: "CREATE_UNRESOLVED", reasons: ["CREATE_UNRESOLVED"], runs: [unresolved, stopped],
+    state: "refused", reconciliation_needed: true, create_cleanup_verified: false, code: "CREATE_UNRESOLVED", reasons: ["CREATE_UNRESOLVED"], runs: [unresolved, stopped],
   });
   const reasons = panel.getByRole("list", { name: "Why it was refused" });
   const runs = panel.getByRole("list", { name: "Run outcomes" }).getByRole("listitem");
@@ -349,9 +349,9 @@ test("a batch refused while a worker's cleanup is unverified is followed until i
   await expect(reasons).toContainText(unknown);
   await expect(runs.nth(1)).toContainText(unknown);
   await expect(panel.getByRole("button", { name: "Start again" })).toHaveCount(0);
-  // The next poll finds the request final: every run it recorded torn down.
+  // The next poll finds the request final, and the create it held as unresolved torn down.
   const [requestId] = server.views.keys();
-  server.change(requestId, { final: true, reconciliation_needed: false, runs: [{ ...unresolved, state: "torn_down" }, stopped] });
+  server.change(requestId, { final: true, reconciliation_needed: false, create_cleanup_verified: true, runs: [{ ...unresolved, state: "torn_down" }, stopped] });
   await expect(panel.getByRole("button", { name: "Start again" })).toBeVisible({ timeout: 10000 });
   await expect(panel.getByText("Refused: nothing was launched.")).toBeVisible();
   await expect(panel.getByRole("alert")).toHaveCount(0);
@@ -359,6 +359,22 @@ test("a batch refused while a worker's cleanup is unverified is followed until i
   await expect(runs.nth(0)).toContainText("create unresolved · torn_down");
   await expect(runs.nth(1)).toContainText(verified);
   await expect(panel).not.toContainText(unknown);
+});
+
+test("a request refused at admission over another run's unknown create never says a cleanup was verified", async ({ page }) => {
+  const server = new Server();
+  server.presets = [BASELINE];
+  // As the launcher leaves it: final, owning no run, with its reasons in the launcher's order.
+  const panel = await stored(page, server, {
+    state: "refused", final: true, code: "CLOUD_LAUNCH_PLAN_CHANGED", reasons: ["CLOUD_LAUNCH_PLAN_CHANGED", "CREATE_UNRESOLVED", "CONCURRENCY_LIMIT"],
+    runs: [], reconciliation_needed: false, create_cleanup_verified: false,
+  });
+  // A changed plan leads, so the panel drops the request for a new preview.
+  await expect(panel.getByText(/^The terms changed, so nothing started on the old ones\./)).toBeVisible({ timeout: 10000 });
+  await expect(panel.getByRole("button", { name: "Start 1 game" })).toBeEnabled();
+  await expect(panel.getByRole("list", { name: "Why it was refused" })).toHaveCount(0);
+  await expect(panel).not.toContainText("Its cleanup has since been verified.");
+  expect(await page.evaluate((key) => sessionStorage.getItem(key), STORED)).toBeNull();
 });
 
 // Every code a refused request or an answer can show, the first as a real record's first.

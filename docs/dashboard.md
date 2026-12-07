@@ -147,9 +147,10 @@ refuses to start with `CLOUD_LAUNCH_NEEDS_VIEW_ONLY`,
    verified. The panel keeps following it and offers Start again only once it's
    final; until then every new start is refused `CLOUD_LAUNCH_BUSY`. Once a request
    is final the panel no longer shows a reconciliation as needed, though the record
-   keeps the note, and `CREATE_UNRESOLVED` reads as a create whose outcome was
-   unknown at first and whose cleanup has since been verified. The runs appear in the
-   list as they do today.
+   keeps the note. Once it's final and the unknown create it owned has been torn
+   down, `CREATE_UNRESOLVED` reads as a create whose outcome was unknown at first and
+   whose cleanup has since been verified. The runs appear in the list as they do
+   today.
 
 Dismissing the passkey sheet files nothing: the panel says nothing started, and the
 owner can confirm again until the expiry. If the confirmation expires or a term
