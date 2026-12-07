@@ -431,7 +431,9 @@ nothing.
 When a certificate-gated game launches a fresh process, it hashes the profile in
 the launch state and compares it with `profile_hash` before any menu or start
 request. A missing, malformed or mismatched value fails closed with
-`FROZEN_PROFILE_MISMATCH` and closes the process. A deck or stake off the standard list is
+`FROZEN_PROFILE_MISMATCH` and closes the process. After the start, it checks that
+the deck and stake the game reports are the ones requested
+(`NATIVE_CONFIGURATION_MISMATCH`). A deck or stake off the standard list is
 refused.
 
 Admission is not restore compatibility. Resume and recovery still apply the saved

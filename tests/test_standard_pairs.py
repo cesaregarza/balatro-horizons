@@ -156,6 +156,12 @@ def test_the_launch_profile_admits_the_start_whatever_the_profile_after_it(launc
     assert bridge.calls[:2] == ["menu", "start"] and not bridge.stopped
 
 
+def test_a_start_of_another_deck_or_stake_is_refused_after_the_start(launched):
+    bridge = Bridge(PROFILE, started=("RED", "GOLD"))
+    assert launched({"profile_hash": PROFILE_HASH}, bridge) == "NATIVE_CONFIGURATION_MISMATCH"
+    assert bridge.stopped
+
+
 def test_plasma_gold_end_to_end_through_the_worker(gate, monkeypatch):
     """The real run gate reads the stored certificate, then the game starts the pair."""
     bridge = Bridge(PROFILE)

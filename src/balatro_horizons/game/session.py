@@ -66,6 +66,9 @@ class NativeGame:
             self.raw = self.bridge.rpc("bh_inspect")
             self.bridge.verify_identity(self.raw)
             self.wait_ready()
+            if certificate and (self.raw.get("deck"), self.raw.get("stake")) != (
+                    environment.deck, environment.stake):
+                raise NativeFailure("NATIVE_CONFIGURATION_MISMATCH")
         except BaseException:
             self.close()
             raise
