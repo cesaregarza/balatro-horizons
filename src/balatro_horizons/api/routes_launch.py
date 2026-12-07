@@ -168,7 +168,8 @@ class Reading:
             if not self.waiting(request_id, "prepare"):
                 raise refused(404, "CLOUD_LAUNCH_REQUEST_UNKNOWN")
             return {"request_id": request_id, "state": "preparing", "final": False, "code": None,
-                    "reasons": [], "reconciliation_needed": False, "notes": [], "terms": None,
+                    "reasons": [], "reconciliation_needed": False,
+                    "create_cleanup_verified": False, "notes": [], "terms": None,
                     "plan_code": None, "expires_at": None, "options": None, "runs": []}
         state = record.state
         if state == "issued" and self.waiting(request_id, "confirm"):
@@ -177,12 +178,17 @@ class Reading:
             state = "expired"
         issued = state == "issued" and self.owner is not None
         final = record.final_at is not None or state == "expired"
+        # finish() copies each recorded run's ledger state into its row when it makes the
+        # record final, and an admission refusal owns no run.
+        owned = [run for run in record.runs if run.outcome == "create_unresolved"]
         return {
             "request_id": request_id, "state": state, "final": final,
             "code": record.reasons[0] if record.reasons else None, "reasons": record.reasons,
             # Needed now: a final request's record keeps its note for audit, with nothing left
             # to reconcile.
             "reconciliation_needed": record.reconciliation_needed_at is not None and not final,
+            "create_cleanup_verified": final and bool(owned) and all(
+                run.state == "torn_down" for run in owned),
             "notes": [note.model_dump(mode="json") for note in record.notes],
             "terms": public_terms(record.terms and record.terms["plan"]),
             "plan_code": record.plan_hash and record.plan_hash[:8],
