@@ -32,7 +32,9 @@ WORKER_SOURCE = Path(__file__).parent / "worker"
 # The worker, its failure diagnostics, the stages both jobs share and the pins; the worker
 # loads the diagnostics and each job's own stages from their files, by their paths.
 WORKER_FILES = ("worker.py", "diagnostics.py", "harness_setup.py", "pins.toml")
-KIND_FILES = {"play": "episode.py", "certify": "certify.py"}
+KIND_FILES = {"play": "episode.py", "certify": "certify.py", "check": "check.py"}
+# A check job installs its certificate with the play job's own stage, loaded beside it.
+KIND_NEEDS = {"check": ("play",)}
 # Where the harness archive, and a play run's certificate, land beside the worker.
 HARNESS_NAME = "harness.tar.gz"
 CERTIFICATE_NAME = "certificate.json"
@@ -180,7 +182,8 @@ class Install:
         opens just before the start."""
         bundle = self.link.access.bundle
         yield "probe", "true", None, CALL_SECONDS
-        for name in (*WORKER_FILES, KIND_FILES[record.kind]):
+        kinds = (record.kind, *KIND_NEEDS.get(record.kind, ()))
+        for name in (*WORKER_FILES, *(KIND_FILES[kind] for kind in kinds)):
             source = (WORKER_SOURCE / name).read_bytes()
             yield "push_worker", push_command(name), source, CALL_SECONDS
         yield "push_bundle", push_command(bundle.name), bundle.path, BUNDLE_SECONDS

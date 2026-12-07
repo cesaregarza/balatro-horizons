@@ -270,7 +270,7 @@ def job_arguments(deadline=START + timedelta(hours=2), kind="play", episode=()):
     """The arguments the controller passes: the harness archive's descriptor for either job,
     and a play job's certificate's, then `episode`, a play job's config, agent and caps."""
     return ["--kind", kind, *described("harness", HARNESS),
-            *(described("certificate", CERTIFICATE) if kind == "play" else []),
+            *(described("certificate", CERTIFICATE) if kind in ("play", "check") else []),
             *episode, "--bundle-name", "bundle.tar", *described("bundle", BUNDLE),
             "--deadline", deadline.isoformat()]
 
