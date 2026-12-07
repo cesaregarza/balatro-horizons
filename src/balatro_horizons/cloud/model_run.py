@@ -30,6 +30,7 @@ from .hostkey import known_hosts_path
 from .install import MODEL_SOCKET
 from .model_proxy import ModelProxy
 from .model_spend import SpendBook, ceiling_charges, micro_usd, read_spend, spend_path, totals
+from .seed_checks import read_seed
 from .ssh import tunnel_argv
 
 DEFAULT_AGENT = "heuristic"
@@ -60,6 +61,9 @@ class EpisodeChoice:
     allow_paid: bool = False
     max_episode_cost_usd: float | None = None
     max_batch_cost_usd: float | None = None
+    # A check run's seed file on this machine, and the slot of it to check.
+    seed_file: Path | None = None
+    slot: int = 0
 
     @property
     def model(self):
@@ -69,6 +73,10 @@ class EpisodeChoice:
 def choice_refusal(choice, kind, size=1):
     """The checks of the choice itself, for a batch of `size` runs that each take it, before
     anything is read or recorded."""
+    if choice.seed_file is not None and kind != "check":
+        return "SEED_FILE_ONLY_FOR_CHECK"
+    if kind == "check":
+        return check_refusal(choice)
     if kind != "play" and choice != EpisodeChoice():
         return "EPISODE_OPTIONS_NEED_PLAY"
     if not CONFIG_PATH.fullmatch(choice.config):
@@ -93,9 +101,25 @@ def choice_refusal(choice, kind, size=1):
     return None
 
 
-def episode_config(archive, name):
-    """The config the episode will run: the packed checkout's regular file at `name`,
-    loaded as `bh run` loads it, less the machine file the worker writes."""
+def check_refusal(choice):
+    """A check takes the heuristic, no paid call, a config path in the harness, and a seed
+    file only its owner can reach with the slot in it."""
+    if choice.seed_file is None:
+        return "CHECK_NEEDS_SEED_FILE"
+    if choice.model or choice.allow_paid or (choice.max_episode_cost_usd,
+                                             choice.max_batch_cost_usd) != (None, None):
+        return "CHECK_TAKES_THE_HEURISTIC"
+    if not CONFIG_PATH.fullmatch(choice.config):
+        return "CONFIG_OUTSIDE_HARNESS"
+    try:
+        read_seed(choice.seed_file, choice.slot)
+    except ValueError as refusal:
+        return str(refusal)
+    return None
+
+
+def packed_config(archive, name):
+    """The packed checkout's regular file at `name`, as bytes."""
     try:
         with tarfile.open(archive, "r:gz") as packed:
             member = packed.getmember(name)
@@ -106,6 +130,13 @@ def episode_config(archive, name):
         raise ChoiceRefused("CONFIG_OUTSIDE_HARNESS") from None
     except (OSError, tarfile.TarError):
         raise ChoiceRefused("HARNESS_UNAVAILABLE") from None
+    return data
+
+
+def episode_config(archive, name):
+    """The config the episode will run, loaded as `bh run` loads it, less the machine file
+    the worker writes."""
+    data = packed_config(archive, name)
     try:
         config = Config.model_validate(yaml.safe_load(data))
         require_capped_defaults(config.budgets.max_episode_cost_usd,

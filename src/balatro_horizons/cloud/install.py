@@ -10,6 +10,7 @@ time is left before the earlier of the boot and run deadlines, read from the clo
 starts, and may take no more than that time.
 """
 
+import json
 import math
 import shlex
 from dataclasses import dataclass
@@ -22,7 +23,8 @@ from .certificates import CERTIFICATE, generation_file
 from .durable import durable_json
 from .harness import harness_path
 from .hostkey import known_hosts_path
-from .ledger import WorkerStatus
+from .ledger import CheckStatus, WorkerStatus
+from .seed_checks import SeedRefUnavailable, bound_seed
 from .ssh import RETRIED, Reply, ssh
 
 # On the Droplet, root-only and outside any login home. The worker uses the same paths.
@@ -32,15 +34,19 @@ WORKER_SOURCE = Path(__file__).parent / "worker"
 # The worker, its failure diagnostics, the stages both jobs share and the pins; the worker
 # loads the diagnostics and each job's own stages from their files, by their paths.
 WORKER_FILES = ("worker.py", "diagnostics.py", "harness_setup.py", "pins.toml")
-KIND_FILES = {"play": "episode.py", "certify": "certify.py"}
+KIND_FILES = {"play": "episode.py", "certify": "certify.py", "check": "check.py"}
+# A check job installs its certificate with the play job's own stage, loaded beside it.
+KIND_NEEDS = {"check": ("play",)}
 # Where the harness archive, and a play run's certificate, land beside the worker.
 HARNESS_NAME = "harness.tar.gz"
 CERTIFICATE_NAME = "certificate.json"
 # A model run's token, and the socket its tunnel forwards to the proxy, beside the worker.
 TOKEN_NAME = "model-token"
+# A check run's one seed, beside the worker.
+SEED_NAME = "seed.json"
 MODEL_SOCKET = f"{WORKER_DIR}/model.sock"
 # The worker reports one of these once the episode, or the battery, has started.
-STARTED = (("episode", "running"), ("battery", "running"))
+STARTED = (("episode", "running"), ("battery", "running"), ("check", "running"))
 CALL_SECONDS = 60
 # The bundle push may take all the time left, and no more.
 BUNDLE_SECONDS = math.inf
@@ -101,14 +107,26 @@ class WorkerLink:
                    stdin=stdin, stdout=stdout, timeout=timeout)
 
     def read_status(self, record, timeout=CALL_SECONDS):
+        """The one place a worker's status is parsed. A check run's must fit the closed
+        check model and hold its bound seed nowhere, as the receipt is checked, and its data
+        the record then keeps as the generic status; a play or certify run's fits the generic
+        one. A status that fits neither, or whose seed can't be read to check it, is
+        malformed."""
         reply = self.call(record, STATUS_COMMAND, timeout=timeout)
         if not reply.ok or not reply.stdout.strip():
             return StatusRead(reply)
         if len(reply.stdout) > STATUS_BYTES:
             return StatusRead(reply, malformed=True)
         try:
-            return StatusRead(reply, WorkerStatus.model_validate_json(reply.stdout))
-        except ValidationError:
+            if record.kind == "check":
+                check = CheckStatus.model_validate_json(reply.stdout)
+                if bound_seed(self.ledger_root, record.seed_ref) in check.model_dump_json():
+                    return StatusRead(reply, malformed=True)
+                status = check.as_worker_status()
+            else:
+                status = WorkerStatus.model_validate_json(reply.stdout)
+            return StatusRead(reply, status)
+        except (ValidationError, SeedRefUnavailable):
             return StatusRead(reply, malformed=True)
 
 
@@ -159,28 +177,34 @@ class Install:
                                              or not self.models.ready(record)):
             # Only the process that recorded a model run holds its key and token.
             return Progress(failure="model_link_unavailable")
-        for step, command, stdin, timeout in self.install_calls(record):
-            stop, left = self.time_left(record)
-            if stop:
-                return Progress(failure=stop)
-            if step == "start" and record.model_run is not None:
-                failure = self.models.open(record)
-                if failure:
-                    return Progress(failure=failure)
-            reply = self.call(record, command, stdin=stdin, timeout=min(timeout, left))
-            if not reply.ok:
-                return self.failed_call(record, step, reply)
+        try:
+            for step, command, stdin, timeout in self.install_calls(record):
+                stop, left = self.time_left(record)
+                if stop:
+                    return Progress(failure=stop)
+                if step == "start" and record.model_run is not None:
+                    failure = self.models.open(record)
+                    if failure:
+                        return Progress(failure=failure)
+                reply = self.call(record, command, stdin=stdin, timeout=min(timeout, left))
+                if not reply.ok:
+                    return self.failed_call(record, step, reply)
+        except SeedRefUnavailable:
+            # Raised as the seed's push is built, so none of it was sent and the worker
+            # was not started.
+            return Progress(failure="seed_ref_unavailable")
         record.worker_started_at = self.clock()
         self.ledger.save(record)
         return Progress()
 
     def install_calls(self, record):
-        """The pinned probe, the worker's files, the bundle, the harness, a play run's
-        certificate and a model run's token, then the detached start. A model run's link
-        opens just before the start."""
+        """The pinned probe, the worker's files, the bundle, the harness, a play or check run's
+        certificate, a check run's seed and a model run's token, then the detached start. A
+        model run's link opens just before the start."""
         bundle = self.link.access.bundle
         yield "probe", "true", None, CALL_SECONDS
-        for name in (*WORKER_FILES, KIND_FILES[record.kind]):
+        kinds = (record.kind, *KIND_NEEDS.get(record.kind, ()))
+        for name in (*WORKER_FILES, *(KIND_FILES[kind] for kind in kinds)):
             source = (WORKER_SOURCE / name).read_bytes()
             yield "push_worker", push_command(name), source, CALL_SECONDS
         yield "push_bundle", push_command(bundle.name), bundle.path, BUNDLE_SECONDS
@@ -192,6 +216,12 @@ class Install:
             yield ("push_certificate", push_command(CERTIFICATE_NAME),
                    generation_file(self.ledger.root, bundle.sha256, certificate.generation,
                                    CERTIFICATE), CALL_SECONDS)
+        if record.seed_ref is not None:
+            # On stdin, so the seed is in no argument list; the one slot, in the file's shape.
+            # The seed bound at admission, on every attempt; never the operator's file.
+            seed = bound_seed(self.ledger.root, record.seed_ref)
+            yield ("push_seed", push_command(SEED_NAME),
+                   json.dumps({"seeds": [seed]}).encode(), CALL_SECONDS)
         if record.model_run is not None:
             # On stdin, so the token is in no argument list.
             yield ("push_token", push_command(TOKEN_NAME),

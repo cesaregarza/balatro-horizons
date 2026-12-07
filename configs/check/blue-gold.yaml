@@ -1,0 +1,5 @@
+# Fixed-seed opening check: both choices are explicit because bh check-opening refuses
+# a config that leaves the deck or stake to a default, and it refuses any stake but GOLD.
+environment:
+  deck: BLUE
+  stake: GOLD

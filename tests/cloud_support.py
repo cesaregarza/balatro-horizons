@@ -35,10 +35,10 @@ from balatro_horizons.cloud.fake import (
     SimulatedCrash,
 )
 from balatro_horizons.cloud.harness import Checkout
-from balatro_horizons.cloud.install import CERTIFICATE_NAME, HARNESS_NAME, TOKEN_NAME
+from balatro_horizons.cloud.install import CERTIFICATE_NAME, HARNESS_NAME, SEED_NAME, TOKEN_NAME
 from balatro_horizons.cloud.ledger import Ledger
 from balatro_horizons.cloud.reconcile import reconcile
-from balatro_horizons.cloud.results import EVIDENCE_NAME
+from balatro_horizons.cloud.results import EVIDENCE_NAME, RECEIPT_NAME
 from balatro_horizons.cloud.settings import CloudSettings, run_tag
 from balatro_horizons.config import ROOT
 from balatro_horizons.evidence.provenance import native_implementation_fingerprint
@@ -309,6 +309,8 @@ class FakeTransport:
         # What a read of the run's archive streams, and the files it went to.
         self.evidence = EPISODE_ARCHIVE
         self.streamed = []
+        # What a read of a check run's receipt prints; unset, the worker wrote none.
+        self.receipt = None
         # On the clock, a call that times out runs to its timeout. Any other call takes its
         # step's seconds here, even past its timeout.
         self.durations = {}
@@ -351,6 +353,9 @@ class FakeTransport:
             self.streamed.append(stdout)
             stdout.write_bytes(self.evidence[:int(shlex.split(argv[-1])[2])])
             return finished(argv, 0)
+        if step == "receipt":
+            return finished(argv, 0, stdout=(self.receipt or b"")[:int(shlex.split(
+                argv[-1])[2])])
         if step != "status":
             return finished(argv, 0)
         statuses = self.statuses[run_id] if isinstance(self.statuses, dict) else self.statuses
@@ -416,7 +421,9 @@ def step_of(command, stdin):
             return "push_certificate"
         return "push_harness" if HARNESS_NAME in command else "push_bundle"
     if isinstance(stdin, bytes):
-        return "push_token" if TOKEN_NAME in command else "push_worker"
+        return next((step for name, step in ((TOKEN_NAME, "push_token"),
+                                             (SEED_NAME, "push_seed")) if name in command),
+                    "push_worker")
     if command == "true":
         return "probe"
     if command.startswith("systemd-run"):
@@ -425,6 +432,8 @@ def step_of(command, stdin):
         return "status"
     if EVIDENCE_NAME in command:
         return "evidence"
+    if RECEIPT_NAME in command:
+        return "receipt"
     raise AssertionError("unexpected remote command")
 
 

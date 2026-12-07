@@ -16,13 +16,16 @@ import uuid
 from pathlib import Path
 
 from .durable import ensure_directory, sync_directory, sync_file
-from .install import WORKER_DIR
+from .install import CALL_SECONDS, WORKER_DIR
 
 EVIDENCE_BYTES = 1 << 30
 EVIDENCE_SECONDS = 900
 # Where the worker packs a run's archive.
 EVIDENCE_NAME = "evidence.tar.gz"
 CHUNK_BYTES = 1 << 20
+# A check run's receipt, which the worker caps at the same size.
+RECEIPT_NAME = "receipt.json"
+RECEIPT_BYTES = 64 * 1024
 
 
 def evidence_path(ledger_root, run_id):
@@ -33,6 +36,17 @@ def evidence_command():
     """One byte past the cap shows the archive is too large without reading the rest. A
     missing file reads as nothing."""
     return f"head -c {EVIDENCE_BYTES + 1} {WORKER_DIR}/{EVIDENCE_NAME} 2>/dev/null || true"
+
+
+def copy_receipt(link, record, clock):
+    """A check run's receipt, read capped, or None when it can't be read in the time left. It
+    is only read here, never kept: the caller checks it first."""
+    left = (record.deadline - clock()).total_seconds()
+    if left <= 0:
+        return None
+    command = f"head -c {RECEIPT_BYTES + 1} {WORKER_DIR}/{RECEIPT_NAME} 2>/dev/null || true"
+    reply = link.call(record, command, timeout=min(CALL_SECONDS, left))
+    return reply.stdout if reply.ok and reply.stdout else None
 
 
 def copy_evidence(link, record, archive, ledger_root, clock):

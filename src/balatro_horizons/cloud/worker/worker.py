@@ -40,7 +40,7 @@ BUNDLE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 BEAT_SECONDS = 30
 BUILD_ID = re.compile(r"\b\d+\.\d+\.\d{8}\.\d+\b")
 # Each job's own stages, in the file of this name beside the worker.
-KIND_FILES = {"play": "episode", "certify": "certify"}
+KIND_FILES = {"play": "episode", "certify": "certify", "check": "check"}
 # A play job's episode: the heuristic on the smoke config unless the job names others. Any
 # other agent is a model, which needs both caps.
 HEURISTIC = "heuristic"
@@ -264,7 +264,7 @@ class Worker:
         its archive is packed first, so the controller finds it once the status is final.
         What a finished job cannot pack fails its last stage instead; a failed stage keeps
         its own reason."""
-        self.status.update(state=state, reason=reason and reason[:200],
+        self.status.update(state=state, reason=reason and self.closed(reason)[:200],
                            finished_at=self.clock().isoformat())
         self.status["observed"].update(self.observe())
         if state == "failed":
@@ -272,7 +272,7 @@ class Worker:
         problem = self.bring_home()
         if problem and state == "finished":
             state = "failed"
-            self.status.update(state=state, reason=problem)
+            self.status.update(state=state, reason=self.closed(problem))
             self.describe_failure()
         self.write_status()
         return 0 if state == "finished" else 1
@@ -289,13 +289,21 @@ class Worker:
         problem = self.kind_stages.pack()
         return problem and f"evidence not packed: {problem}"
 
+    def closed(self, reason):
+        """The reason, or for a job whose stages close their reasons, the closed one."""
+        close = getattr(self.kind_stages, "closed_reason", None)
+        return reason if close is None else close(reason)
+
     def describe_failure(self):
         """The log tails, and for a failure in the battery or the episode, how the Linux
         bridge's game units stand, how large the game's request ledger grew and a closed
         summary of the game's own log. Each is collected on its own and none can raise, so
         a diagnostic that fails reads unavailable and never changes the failure, the
-        packing or the final status."""
+        packing or the final status. A check job reports no tails, which could hold a seed,
+        and reads its diagnostics itself, before its stage deletes the files they read."""
         log("failed: " + self.status["reason"])
+        if self.job and self.job.kind == "check":
+            return
         if self.status["stage"] in BRIDGE_STAGES:
             self.status["observed"] |= self.diagnostics.observed()
         self.status["evidence"] = self.evidence()
@@ -563,8 +571,8 @@ class Arguments(argparse.ArgumentParser):
 
 
 def parse_job(argv):
-    """The job, the harness archive's descriptor, and for a play job only, the
-    certificate's and the episode's config and agent, with a model's two caps."""
+    """The job, the harness archive's descriptor, and for a play or check job only, the
+    certificate's and the config, with a play job's agent and a model's two caps."""
     parser = Arguments(prog="worker", add_help=False)
     parser.add_argument("--kind", choices=tuple(KIND_FILES), default="play")
     parser.add_argument("--harness-bytes", type=int, required=True)
@@ -580,14 +588,15 @@ def parse_job(argv):
     parser.add_argument("--bundle-sha256", required=True)
     parser.add_argument("--deadline", type=datetime.fromisoformat, required=True)
     job = parser.parse_args(argv)
-    play = job.kind == "play"
+    certified = job.kind in ("play", "check")
     model = job.agent != HEURISTIC
     caps = (job.max_episode_cost_usd, job.max_batch_cost_usd)
     if (not BUNDLE_NAME.fullmatch(job.bundle_name) or job.deadline.tzinfo is None
-            or play != (job.certificate_bytes is not None)
-            or play != (job.certificate_sha256 is not None)
+            or certified != (job.certificate_bytes is not None)
+            or certified != (job.certificate_sha256 is not None)
             or not CONFIG_PATH.fullmatch(job.config) or not AGENT.fullmatch(job.agent)
-            or not play and (job.config, model) != (SMOKE_CONFIG, False)
+            or not certified and (job.config, model) != (SMOKE_CONFIG, False)
+            or job.kind == "check" and model
             or any(model != (cap is not None) for cap in caps)
             or model and not all(0 < cap < float("inf") for cap in caps)):
         raise StageFailed("bad arguments")

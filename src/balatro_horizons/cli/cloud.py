@@ -38,8 +38,13 @@ def configure_parser(parser):
     launch.add_argument("run_ids", nargs="+", metavar="RUN_ID",
                         help="Each run of the batch, on a Droplet of its own; all take the "
                              "options below")
-    launch.add_argument("--kind", choices=("play", "certify"), default="play",
-                        help="Run one harness episode, or certify the Linux runtime")
+    launch.add_argument("--kind", choices=("play", "certify", "check"), default="play",
+                        help="Run one harness episode, certify the Linux runtime, or check "
+                             "a fixed seed's opening")
+    launch.add_argument("--seed-file", type=Path,
+                        help="A check's private seed file on this machine, mode 0600")
+    launch.add_argument("--slot", type=int, default=0,
+                        help="The seed of --seed-file to check")
     launch.add_argument("--agent", default=DEFAULT_AGENT,
                         help="The episode's agent; any but the heuristic makes a model run")
     launch.add_argument("--config", default=DEFAULT_CONFIG,
@@ -167,7 +172,8 @@ def launch_controller(ledger, provider, settings, access):
 def launch_command(args, ledger, settings, provider):
     controller = launch_controller(ledger, provider, settings, load_access(args.access_config))
     choice = EpisodeChoice(args.agent, args.config, args.allow_paid,
-                           args.max_episode_cost_usd, args.max_batch_cost_usd)
+                           args.max_episode_cost_usd, args.max_batch_cost_usd,
+                           args.seed_file, args.slot)
     with ledger.controller_lock():
         controller.recover()
         # Each run's line is printed once its outcome is known, before supervision begins.
