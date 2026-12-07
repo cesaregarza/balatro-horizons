@@ -1122,9 +1122,11 @@ prints a one-time code in the terminal only and serves one page. The phone opens
 address, enters the code and creates a passkey with user verification: Face ID, or
 the device passcode. The command checks the code, 5 tries at most, the exact origin,
 the RP ID and the user-verified flag. It stops after one registration it verified,
-shows the new passkey's ID, and asks for a yes in the terminal before it saves
-`owner/owner.json` and prints `{"saved": true}` with the credential ID. Any other
-answer saves nothing and prints `{"saved": false}`. A ceremony that ends with no
+shows the new passkey's ID, and asks in the terminal:
+`Save this passkey as the owner's, replacing any other? [y/N]`. Only `y`, in either
+case, saves `owner/owner.json` and prints `{"saved": true}` with the credential ID.
+Any other answer, `yes` or an empty line included, saves nothing and prints
+`{"saved": false}`. A ceremony that ends with no
 verified registration, after 5 wrong codes or a stop from the terminal, prints
 `OWNER_NOT_ENROLLED`. Both exit 1. Running it again replaces the passkey, which is
 also how one is revoked. A synced passkey carries no attestation, so nothing here can

@@ -6,7 +6,8 @@ usual address, and stops if the port is taken. It prints a one-time code in the 
 only, and serves one page from this checkout. The phone opens that address, enters the code
 and creates a passkey with user verification. The command checks the code, the exact origin,
 the RP ID and the UV flag, stops after one registration it verified, shows the new passkey's
-ID and asks for a yes in the terminal before it saves. Running it again replaces the
+ID and asks `[y/N]` in the terminal. Only `y`, in either case, saves it; any other answer,
+`yes` or an empty line included, saves nothing. Running it again replaces the
 passkey, which is also how one is revoked. A synced passkey carries no attestation, so
 nothing here can tell a phone's key from a software one: what stands behind the passkey is
 the owner being there, with the code and the phone.
