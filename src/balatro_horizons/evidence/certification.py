@@ -1,10 +1,13 @@
 """Fresh-process replay evidence tied to native files and application source."""
 
+import contextlib
+import contextvars
 import json
 import uuid
 
 from balatro_horizons.config import ROOT
 from balatro_horizons.evidence.lock import read_lock
+from balatro_horizons.evidence.profile_pairs import profile_only_pair
 from balatro_horizons.evidence.provenance import (
     accepted_source_matches,
     continuation_fingerprint,
@@ -22,6 +25,20 @@ from balatro_horizons.game.windows_context import SESSION_ERROR_CODES, load_sess
 from balatro_horizons.observations.projection import HandleIssuer
 from balatro_horizons.storage.journal import atomic_json, digest, locked, now
 
+# The game's certificate gate is in the fingerprinted native layer, so the opening check opts
+# in from outside it. It covers exactly the one create_game call in the opening check, is off
+# by default, and resets on exit.
+_PROFILE_ONLY = contextvars.ContextVar("profile_only_admission", default=False)
+
+
+@contextlib.contextmanager
+def profile_only_admission():
+    token = _PROFILE_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _PROFILE_ONLY.reset(token)
+
 
 def require_environment_certificate(lock, environment):
     path = ROOT / "private/capability-certificate.json"
@@ -34,7 +51,11 @@ def require_environment_certificate(lock, environment):
     if (
         cert.get("environment_hash") != digest(lock)
         or not accepted_source_matches(cert)
-        or [environment.deck, environment.stake] not in cert.get("configurations", [])
+        or not (
+            [environment.deck, environment.stake] in cert.get("configurations", [])
+            or (_PROFILE_ONLY.get()
+                and profile_only_pair(cert, (environment.deck, environment.stake)))
+        )
         or cert.get("status") != "passed"
     ):
         raise NativeFailure("NATIVE_CAPABILITY_CERTIFICATE_MISMATCH")

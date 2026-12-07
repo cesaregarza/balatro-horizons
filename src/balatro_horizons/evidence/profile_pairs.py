@@ -17,6 +17,18 @@ _ROW_KEYS = {"process", "deck", "stake", "observed_deck", "observed_stake", "pha
 _HASH = re.compile(r"[0-9a-f]{64}")
 
 
+def profile_only_pair(certificate, pair) -> bool:
+    """Whether the certificate lists `pair` as certified for its start and profile only,
+    with a recorded profile."""
+    listed = certificate.get("profile_only_pairs")
+    profiles = certificate.get("profile_hashes")
+    profile = profiles.get("/".join(pair)) if isinstance(profiles, dict) else None
+    return (isinstance(profile, str) and _HASH.fullmatch(profile) is not None
+            and isinstance(listed, dict) and listed.get("restoration_certified") is False
+            and listed.get("scope") == PAIRS_SCOPE and isinstance(listed.get("pairs"), list)
+            and list(pair) in listed["pairs"])
+
+
 def _fail(code):
     raise ValueError(code)
 

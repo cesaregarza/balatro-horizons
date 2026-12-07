@@ -36,6 +36,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+from balatro_horizons.evidence.profile_pairs import profile_only_pair
 from balatro_horizons.storage.journal import digest
 
 from .durable import (
@@ -157,10 +158,11 @@ def json_object(data):
     return value
 
 
-def selected_certificate(ledger_root, bundle_sha256, harness, configuration):
+def selected_certificate(ledger_root, bundle_sha256, harness, configuration, profile_only=False):
     """The certificate selected for the bundle, read as the pointer, then only the
     generation it names: checked again as the store checked it, then as the run gate will
-    check it against `harness` and the episode's (deck, stake) `configuration`. Returns
+    check it against `harness` and the episode's (deck, stake) `configuration`;
+    `profile_only` also admits a pair certified for its start and profile only. Returns
     what the run records; refuses with the first check that fails."""
     directory = ("certified", bundle_sha256)
     try:
@@ -183,12 +185,14 @@ def selected_certificate(ledger_root, bundle_sha256, harness, configuration):
         raise CertificateRefused("CERTIFICATE_UNREADABLE") from None
     if record != data:
         raise CertificateRefused("CERTIFICATE_RECORD_MISMATCH")
-    check_selected(certificate, lock, lock_digest, bundle_sha256, harness, configuration)
+    check_selected(certificate, lock, lock_digest, bundle_sha256, harness, configuration,
+                   profile_only)
     return CertificateUsed(generation=generation, bytes=len(data),
                            sha256=hashlib.sha256(data).hexdigest())
 
 
-def check_selected(certificate, lock, lock_digest, bundle_sha256, harness, configuration):
+def check_selected(certificate, lock, lock_digest, bundle_sha256, harness, configuration,
+                   profile_only=False):
     """The store's checks after the record's, in its order, then the harness's and the
     episode's, which the run gate makes too; each refused by its own code."""
     if certificate.get("status") != "passed" or certificate.get("platform") != "linux":
@@ -201,8 +205,8 @@ def check_selected(certificate, lock, lock_digest, bundle_sha256, harness, confi
     configurations = certificate.get("configurations")
     profiles = certificate.get("profile_hashes")
     profile = profiles.get("/".join(configuration)) if isinstance(profiles, dict) else None
-    if (not isinstance(configurations, list)
-            or list(configuration) not in configurations
+    listed = isinstance(configurations, list) and list(configuration) in configurations
+    if (not (listed or (profile_only and profile_only_pair(certificate, configuration)))
             or not isinstance(profile, str) or not SHA256.fullmatch(profile)):
         raise CertificateRefused("CERTIFICATE_CONFIGURATION_MISSING")
 
