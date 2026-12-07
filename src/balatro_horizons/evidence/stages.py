@@ -37,6 +37,11 @@ _FUNCTIONAL_CASES = (
     "unknown action status (last)",
 )
 
+# The battery measures the profile-only pairs for the starting configuration and
+# profile alone; restoration and ordinary runs stay on the base pairs.
+BASE_PAIRS = (("RED", "WHITE"), ("RED", "GOLD"))
+PROFILE_ONLY_PAIRS = (("BLUE", "GOLD"),)
+
 STARTUP_PROFILE_STABILITY = "startup profile stability"
 FUNCTIONAL_COLLECTION = "functional collection"
 RESTORATION_CERTIFICATION = "fresh-process restoration certification"
@@ -51,10 +56,13 @@ def _full_stages() -> tuple[Stage, ...]:
         Stage(
             STARTUP_PROFILE_STABILITY,
             2,
-            4,
-            ("two fresh-process profile repetitions",),
+            2 * (len(BASE_PAIRS) + len(PROFILE_ONLY_PAIRS)),
+            (
+                "two fresh-process profile repetitions",
+                "listed profile-only pairs: start and profile only",
+            ),
             "runtime",
-            "runtime-audit-{stake}.json",
+            "runtime-audit-{stake}.json, runtime-audit-pairs.json",
         ),
         Stage(
             FUNCTIONAL_COLLECTION,

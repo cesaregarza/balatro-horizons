@@ -7,10 +7,15 @@ from pathlib import Path
 from balatro_horizons.config import ROOT, load_config
 from balatro_horizons.evidence.collect import acceptance, faults, invalid, runs, runtime
 from balatro_horizons.evidence.lock import lock_digest
-from balatro_horizons.evidence.provenance import implementation_fingerprint
+from balatro_horizons.evidence.profile_pairs import validate_pair_audit
+from balatro_horizons.evidence.provenance import (
+    implementation_fingerprint,
+    native_implementation_fingerprint,
+)
 from balatro_horizons.evidence.stages import (
     FUNCTIONAL_COLLECTION,
     GAMEPLAY_COLLECTION_ONLY,
+    PROFILE_ONLY_PAIRS,
     REORDER_ACCEPTANCE_FIXTURE,
     RESUMED_FUNCTIONAL_COLLECTION,
     STARTUP_PROFILE_STABILITY,
@@ -46,9 +51,16 @@ def collect_profiles_and_functionals(configs, session_factory, functional_collec
     """Use two fresh profile processes, retaining the second for functional cases."""
     with session_factory(configs[0].environment, reason="startup") as first_session:
         first = runtime.audit_session(configs, first_session.new_game, persist_rules=True)
+        first_pairs = runtime.audit_pairs(
+            first_session.new_game, PROFILE_ONLY_PAIRS, configs[0].environment
+        )
     with session_factory(configs[0].environment, reason="startup") as second_session:
         second = runtime.audit_session(configs, second_session.new_game, persist_rules=False)
+        second_pairs = runtime.audit_pairs(
+            second_session.new_game, PROFILE_ONLY_PAIRS, configs[0].environment
+        )
         profiles = runtime.write_profile_audits(configs, [first, second])
+        runtime.write_pair_audits([first_pairs, second_pairs], PROFILE_ONLY_PAIRS)
         functional = functional_collector(second_session)
     return profiles, functional
 
@@ -112,6 +124,11 @@ def _validate_prior_profiles(root):
         audit = json.loads(path.read_text())
         if audit["environment_hash"] != environment_hash or not audit["profile_stable"]:
             raise ValueError("PRIOR_PROFILE_COLLECTION_INVALID")
+    try:
+        audit = json.loads((root / "reports/verification/runtime-audit-pairs.json").read_text())
+        validate_pair_audit(audit, environment_hash, native_implementation_fingerprint())
+    except (OSError, ValueError):
+        raise ValueError("PRIOR_PROFILE_COLLECTION_INVALID") from None
     return environment_hash
 
 

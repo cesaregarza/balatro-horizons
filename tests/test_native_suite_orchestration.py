@@ -179,7 +179,7 @@ def _environment(stake):
 def test_plan_has_five_field_schema_and_frozen_totals():
     expected = {"name", "launches", "game_resets", "reasons", "collector", "artifact"}
     cases = [
-        ({}, (12, 22)),
+        ({}, (12, 24)),
         ({"gameplay_only": True}, (1, 8)),
         ({"resume_actions": True}, (11, 16)),
         ({"resume_certification": True}, (11, 11)),
@@ -392,6 +392,8 @@ def test_profiles_and_functionals_reuse_processes_and_cleanup(monkeypatch):
         return {config.environment.stake: {"persist_rules": persist_rules} for config in configs}
 
     monkeypatch.setattr(runtime, "audit_session", audit)
+    monkeypatch.setattr(runtime, "audit_pairs", lambda *args: {})
+    monkeypatch.setattr(runtime, "write_pair_audits", lambda *args: {})
     monkeypatch.setattr(
         runtime,
         "write_profile_audits",
