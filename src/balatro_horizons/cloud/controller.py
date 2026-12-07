@@ -318,7 +318,10 @@ class Controller:
         # A check always names its config, as its worker needs it.
         config_path = (None if choice.config == DEFAULT_CONFIG and kind != "check"
                        else choice.config)
-        seed_ref = make_ref(self.ledger.root, choice) if kind == "check" else None
+        try:
+            seed_ref = make_ref(self.ledger.root, choice) if kind == "check" else None
+        except ValueError as refusal:
+            return refused(run_id, [str(refusal)])
         record = self.persist_new(run_id, kind, harness, certificate, config_path, model_run,
                                   batch_id, seed_ref)
         if earlier and self.too_near(earlier, REQUEST_SECONDS):

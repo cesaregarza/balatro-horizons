@@ -28,7 +28,7 @@ from balatro_horizons.cli import main
 from balatro_horizons.cli.parser import build_parser
 from balatro_horizons.cloud.controller import finished_reason
 from balatro_horizons.cloud.install import WORKER_FILES
-from balatro_horizons.cloud.ledger import WorkerStatus
+from balatro_horizons.cloud.ledger import RunRecord, WorkerStatus
 from balatro_horizons.cloud.model_run import EpisodeChoice
 from balatro_horizons.cloud.status import status_report
 from balatro_horizons.config import ROOT
@@ -199,7 +199,7 @@ def test_a_launch_keeps_a_random_reference_in_a_private_root_beside_the_ledger(c
     assert not root.is_relative_to(cloud.root) and stat.S_IMODE(root.stat().st_mode) == 0o700
     kept = root / "refs" / f"{first}.json"
     assert stat.S_IMODE(kept.stat().st_mode) == 0o600
-    assert json.loads(kept.read_text()) == {"file": str(path.absolute()), "slot": 0}
+    assert json.loads(kept.read_text()) == {"seed": SENTINEL}
     assert json.loads((cloud.root / "runs" / "r1.json").read_text())["seed_ref"] == first
 
 
@@ -287,7 +287,7 @@ def test_a_check_status_closes_its_stage_receipt_and_cleanup():
             WorkerStatus.model_validate(base | bad)
 
 
-def test_the_seed_appears_only_in_its_file_and_on_the_pushes_stdin(
+def test_the_seed_appears_only_in_its_file_its_ref_and_on_the_pushes_stdin(
         cloud, tmp_path, capsys):
     path = seed_file(tmp_path)
     pushed = json.dumps({"seeds": [SENTINEL]}).encode()
@@ -304,7 +304,12 @@ def test_the_seed_appears_only_in_its_file_and_on_the_pushes_stdin(
     assert path.read_bytes().count(SENTINEL.encode()) == 1
     hidden = [SENTINEL.encode(), *(hashlib.sha256(secret).hexdigest().encode() for secret in (
         SENTINEL.encode(), path.read_bytes(), pushed))]
+    refs = cloud.root.parent / "seed-checks" / "refs"
+    held = [ref.read_bytes() for ref in refs.iterdir()]
+    assert len(held) == 3 and all(SENTINEL.encode() in data for data in held)
     for directory, folders, files in os.walk(cloud.root.parent):
+        if directory == str(refs):
+            continue
         for name in folders + files:
             full = os.path.join(directory, name)
             contents = open(full, "rb").read() if name in files else b""
@@ -316,3 +321,119 @@ def test_the_seed_appears_only_in_its_file_and_on_the_pushes_stdin(
         assert not [secret for secret in hidden[1:] if secret in carried]
     assert [call[2] for call in calls_for(cloud, "push_seed")] == [pushed] * 3
     assert not [secret for secret in hidden if secret.decode() in printed.out + printed.err]
+
+
+def admitted(cloud, path):
+    """Launch a check, then replace the operator's seed at the same slot and delete the file."""
+    controller = cloud.controller(channel=None)
+    assert controller.launch("r1", "check", choice(path))["outcome"] == "launched"
+    path.write_text(json.dumps({"seeds": ["ZZSUBSTI", "ZZOTHER2"]}))
+    path.chmod(0o600)
+    return controller, path
+
+
+def tick(cloud, controller):
+    controller.tick()
+    settle(controller)
+    return cloud.ledger.get("r1")
+
+
+@pytest.mark.parametrize(("data", "outcome"), [
+    (served(first_hand=[SENTINEL]), "receipt_refused"),
+    (served(first_hand=["ZZSUBSTI"]), "reached_shop"),
+], ids=["admitted-seed-refused", "substitute-is-not-the-seed"])
+def test_the_admitted_seed_is_the_one_pushed_on_every_attempt_and_the_one_the_receipt_is_checked_against(
+        cloud, tmp_path, data, outcome):
+    controller, path = admitted(cloud, seed_file(tmp_path))
+    cloud.transport.failures = {"start": "unreachable"}
+    tick(cloud, controller)
+    path.unlink()
+    cloud.transport.failures = {}
+    record = tick(cloud, controller)
+    pushes = [call[2] for call in calls_for(cloud, "push_seed")]
+    assert pushes == [json.dumps({"seeds": [SENTINEL]}).encode()] * 2
+    assert record.worker_started_at is not None
+    record.grace_from = cloud.clock()
+    record.move("running", record.grace_from)
+    cloud.ledger.save(record)
+    assert finishes(cloud, controller, data=data).receipt == outcome
+
+
+def test_a_ref_that_cannot_be_read_fails_the_install_with_a_code_and_pushes_nothing(
+        cloud, tmp_path):
+    controller, _ = admitted(cloud, seed_file(tmp_path))
+    ref = cloud.ledger.get("r1").seed_ref
+    (cloud.root.parent / "seed-checks" / "refs" / f"{ref}.json").unlink()
+    record = tick(cloud, controller)
+    cloud.assert_torn_down("r1", "seed_ref_unavailable")
+    assert calls_for(cloud, "push_seed") == [] and calls_for(cloud, "start") == []
+    assert record.worker_started_at is None
+
+
+@pytest.mark.parametrize("damage", [b"", b"{not json", b"[]", b'{"seed": 7}', b'{"seed": ""}',
+                                    b'{"file": "x", "slot": 0}'])
+def test_a_malformed_ref_is_unavailable_and_refuses_the_receipt(cloud, tmp_path, damage):
+    controller = installed(cloud, seed_file(tmp_path))
+    ref = cloud.ledger.get("r1").seed_ref
+    (cloud.root.parent / "seed-checks" / "refs" / f"{ref}.json").write_bytes(damage)
+    record = finishes(cloud, controller, data=served())
+    assert record.receipt == "receipt_refused"
+    assert not (cloud.root.parent / "seed-checks" / "receipts").exists()
+
+
+BAD_STATUSES = {
+    "observed-seed": {"observed": {"kernel": "6.8", "seed": SENTINEL}},
+    "evidence": {"evidence": {"stage_log": "tail"}},
+    "evidence-archive": {"evidence_archive": {"bytes": 1, "sha256": "a" * 64}},
+    "driver-field": {"observed": {"game_stderr": "x"}},
+    "outcome": {"outcome": "won"},
+    "actions": {"actions": 3},
+    "unknown-key": {"extra": 1},
+    "cleanup-extra": {"observed": {"check_cleanup": CLEAN | {"extra": "deleted"}}},
+}
+
+
+@pytest.mark.parametrize("bad", BAD_STATUSES.values(), ids=BAD_STATUSES)
+@pytest.mark.parametrize("phase", ["boot", "running"])
+def test_a_check_status_with_anything_beyond_the_closed_fields_is_malformed_and_never_kept(
+        cloud, tmp_path, bad, phase):
+    controller = installed(cloud, seed_file(tmp_path))
+    record = cloud.ledger.get("r1")
+    if phase == "boot":
+        record.state, record.history = "provisioning", record.history[:1]
+        cloud.ledger.save(record)
+    path = cloud.root / "runs" / "r1.json"
+    cloud.transport.statuses = [worker_status("running", "check") | bad]
+    before = path.read_bytes()
+    assert controller.link.read_status(cloud.ledger.get("r1")).malformed
+    assert path.read_bytes() == before
+    controller.tick()
+    settle(controller)
+    record = cloud.assert_torn_down("r1", "worker_status_malformed")
+    assert record.worker_status is None and record.receipt is None
+    assert SENTINEL not in path.read_text()
+
+
+def test_a_valid_check_status_reads_into_the_records_generic_status(cloud, tmp_path):
+    controller = installed(cloud, seed_file(tmp_path))
+    cloud.transport.statuses = [worker_status("finished", "check") | {
+        "beats": 2, "receipt": {"bytes": 9}, "observed": {
+            "kernel": "6.8", "game_units": "none", "check_cleanup": CLEAN}}]
+    read = controller.link.read_status(cloud.ledger.get("r1"))
+    assert isinstance(read.status, WorkerStatus) and not read.malformed
+    assert (read.status.beats, read.status.receipt.bytes) == (2, 9)
+    assert read.status.observed["check_cleanup"].saves == "failed"
+
+
+def test_play_and_legacy_statuses_still_read_with_their_fields(cloud, tmp_path):
+    controller = installed(cloud, seed_file(tmp_path))
+    record = cloud.ledger.get("r1")
+    play = record.model_copy(update={"kind": "play"})
+    cloud.transport.statuses = [worker_status("failed", "episode", "boom") | {
+        "evidence": {"stage_log": "tail"}, "observed": {"kernel": "6.8", "seed": "legacy"}}]
+    read = controller.link.read_status(play)
+    assert read.status.evidence["stage_log"] == "tail" and not read.malformed
+    legacy = json.loads((cloud.root / "runs" / "r1.json").read_text()) | {
+        "kind": "play", "worker_status": read.status.model_dump(mode="json")}
+    assert RunRecord.model_validate(legacy).worker_status.observed["seed"] == "legacy"
+    assert controller.link.read_status(record).malformed

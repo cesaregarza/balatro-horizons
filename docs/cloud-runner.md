@@ -1281,13 +1281,21 @@ and no paid call.
 
 `FILE` is `{"seeds": [...]}`, kept by the operator at mode 0600 outside any repository; a
 file others can read, or a slot that is not a string, is refused before anything is
-recorded. The controller keeps its path and slot under a random `seed_ref` in
-`<data-dir>/seed-checks/refs/`, a private root beside the ledger and never inside it, and
-pushes only that seed to the worker, on stdin. The record holds the `seed_ref` and the
-receipt's outcome (`reached_shop`, `opening_ended_before_shop`, `receipt_refused` or
-`receipt_missing`); no archive, store, evidence tail or free text comes home. The worker deletes the seed, its scratch folder, the game's request ledger, its saves and the
-Lovely log whatever the result, and reports each as `deleted`, `absent` or `failed` in
-`observed.check_cleanup`.
+recorded. At admission the controller reads the file once more, at the point it binds the
+seed, and writes the seed itself into a run-private file named by a random `seed_ref`, in
+`<data-dir>/seed-checks/refs/`, a private root beside the ledger and never inside it. After
+that nothing reads the operator's file, so changing or deleting it affects no run already
+admitted. The install pushes the bound seed to the worker on stdin, on every attempt, and
+the receipt is checked against it. A reference that is missing, unreadable or malformed
+ends the run with `seed_ref_unavailable` before anything is pushed, and refuses the
+receipt. The record holds the `seed_ref` and the receipt's outcome (`reached_shop`,
+`opening_ended_before_shop`, `receipt_refused` or `receipt_missing`); no archive, store,
+evidence tail or free text comes home. A check run's status must fit a closed model: its
+`observed` holds only the generic progress keys and `check_cleanup`, and any evidence,
+archive, seed or other key makes the status malformed (`worker_status_malformed`) and is
+never kept. The worker deletes the seed, its scratch folder, the game's request ledger, its
+saves and the Lovely log whatever the result, and reports each as `deleted`, `absent` or
+`failed` in `observed.check_cleanup`.
 
 The controller reads the receipt (at most 64 KiB), checks its exact keys and values and
 that it holds no seed, and keeps it at `<data-dir>/seed-checks/receipts/RUN_ID.json`,

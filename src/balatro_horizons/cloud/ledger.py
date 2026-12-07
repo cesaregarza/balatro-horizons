@@ -230,6 +230,45 @@ class WorkerStatus(LaterFields):
         return observed
 
 
+class CheckObserved(BaseModel):
+    """What a check worker may report as observed, and nothing else. The seed, the
+    scripted driver's fields and every evidence tail have no place here."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kernel: Bounded | None = None
+    packages_sha256: Bounded | None = None
+    steamrt4: Bounded | None = None
+    cloud_init: Bounded | None = None
+    renderer: Bounded | None = None
+    game_units: Bounded | None = None
+    request_ledger_bytes: Bounded | None = None
+    game_log: Bounded | None = None
+    check_cleanup: CheckCleanup | None = None
+
+
+class CheckStatus(BaseModel):
+    """A check worker's status file, closed at every level: its stage, its heartbeats, the
+    closed `observed` keys and the receipt's size. Nothing the generic status carries for
+    evidence or the scripted driver is accepted, so a check run's status cannot carry a
+    seed or a log tail home."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    stage: Stage
+    state: Literal["running", "finished", "failed"]
+    reason: str | None = Field(default=None, max_length=200)
+    beats: int = Field(default=0, ge=0)
+    started_at: dict[Stage, AwareDatetime] = {}
+    finished_at: AwareDatetime | None = None
+    observed: CheckObserved = CheckObserved()
+    receipt: ReceiptSize | None = None
+
+    def as_worker_status(self):
+        """The generic status the record keeps, from this one's validated data alone."""
+        return WorkerStatus.model_validate(self.model_dump(mode="json", exclude_none=True))
+
+
 class RunRecord(LaterFields):
     # Times must carry a zone and amounts must be finite: the gate subtracts and sums them.
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)

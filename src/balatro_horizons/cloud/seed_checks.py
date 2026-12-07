@@ -2,10 +2,11 @@
 
 `<data-dir>/seed-checks/` is owner-only and a sibling of the ledger root, never inside it, so
 nothing the ledger copies, lists or reports can reach it. Its `refs/` hold, for each check
-run, where the operator's seed file is and which slot is meant; its `receipts/` hold the
-receipts brought home. The seed is read only to validate it, to push it and to check a
-receipt against it, each time into memory alone. A run's record keeps its random `seed_ref`
-and the receipt's outcome code, never the seed, its file's digest or the receipt.
+run, the seed itself, bound at admission: the operator's file is read there, once, after the
+launch's refusal gate, and never again, so editing or deleting it later changes nothing. Its
+`receipts/` hold the receipts brought home. The bound seed is read to push it, on every
+attempt, and to check a receipt against it. A run's record keeps its random `seed_ref` and
+the receipt's outcome code, never the seed, a digest of it or the receipt.
 """
 
 import json
@@ -56,19 +57,37 @@ def read_seed(file, slot):
 
 
 def make_ref(ledger_root, choice):
-    """A fresh random reference to where the seed is, written owner-only. Nothing in it
-    derives from the seed or the file, so a record or a log naming it names nothing else."""
+    """Bind the selected seed to a fresh random reference. The operator's file is read here,
+    once, at the bind point after the launch's refusal gate (whose own read only validates
+    it); the seed value is written owner-only into the reference, and nothing reads the
+    operator's file again. Nothing in the reference's name derives from the seed or the
+    file, so a record or a log naming it names nothing else. A seed that can no longer be
+    read refuses with read_seed's code, before anything is written."""
+    seed = read_seed(choice.seed_file, choice.slot)
     ref = secrets.token_hex(16)
-    durable_json(private_child(ledger_root, "refs") / f"{ref}.json",
-                 {"file": str(Path(choice.seed_file).absolute()), "slot": choice.slot},
+    durable_json(private_child(ledger_root, "refs") / f"{ref}.json", {"seed": seed},
                  private=True)
     return ref
 
 
-def seed_of(ledger_root, ref):
-    """The seed a reference stands for, read again from the operator's file."""
-    where = json.loads((seed_checks_root(ledger_root) / "refs" / f"{ref}.json").read_text())
-    return read_seed(where["file"], where["slot"])
+class SeedRefUnavailable(ValueError):
+    """A run's bound seed is missing, unreadable or malformed."""
+
+    def __init__(self):
+        super().__init__("SEED_REF_UNAVAILABLE")
+
+
+def bound_seed(ledger_root, ref):
+    """The seed bound to a reference at admission, the only value a push or a receipt check
+    ever uses. Fails closed, with a code and nothing of the file, on any fault."""
+    try:
+        seed = json.loads((seed_checks_root(ledger_root) / "refs" / f"{ref}.json")
+                          .read_text())["seed"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise SeedRefUnavailable from None
+    if not isinstance(seed, str) or not seed:
+        raise SeedRefUnavailable
+    return seed
 
 
 def store_receipt(ledger_root, record, data):
@@ -77,7 +96,7 @@ def store_receipt(ledger_root, record, data):
     check or can't be kept, in which case nothing is stored."""
     try:
         receipt = validate_receipt(json.loads(data),
-                                   seed=seed_of(ledger_root, record.seed_ref))
+                                   seed=bound_seed(ledger_root, record.seed_ref))
         durable_json(private_child(ledger_root, "receipts") / f"{record.run_id}.json",
                      receipt, private=True)
     except (ValueError, OSError, KeyError, TypeError):
