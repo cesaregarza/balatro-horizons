@@ -9,10 +9,12 @@ from balatro_horizons.config import ROOT, load_config
 from balatro_horizons.evaluation.reports import episode_export, scan
 from balatro_horizons.evidence.certification import require_checkpoint_certificate
 from balatro_horizons.evidence.lock import read_with_digest
+from balatro_horizons.evidence.profile_pairs import PAIRS_ARTIFACT, PAIRS_SCOPE, validate_pair_audit
 from balatro_horizons.evidence.provenance import (
     implementation_fingerprint,
     native_implementation_fingerprint,
 )
+from balatro_horizons.evidence.stages import BASE_PAIRS, PROFILE_ONLY_PAIRS
 from balatro_horizons.evidence.validation import require
 from balatro_horizons.game.environment import VISIBLE_GAME_SPEED
 from balatro_horizons.game.session import make_bridge
@@ -124,18 +126,23 @@ def _validate_certificates(store, release: dict):
 
 
 def _certificate(lock_hash: str, source: str, native_hash: str, profiles: dict, phases: set,
-                 platform: str = "windows"):
+                 platform: str = "windows", pair_audit: dict | None = None):
     certificate = {
         "schema_version": 2, "certificate_id": uuid.uuid4().hex, "status": "passed",
         "created_at": now(), "environment_hash": lock_hash, "implementation_hash": source,
         "accepted_implementation_hash": source, "native_implementation_hash": native_hash,
-        "validation_kind": "native_suite", "configurations": [["RED", "WHITE"], ["RED", "GOLD"]],
+        "validation_kind": "native_suite", "configurations": [list(pair) for pair in BASE_PAIRS],
         "profile_hashes": profiles, "phases": sorted(phases), "headless": False,
         "accelerated": True, "gamespeed": VISIBLE_GAME_SPEED, "fast": False,
         "paid_provider_validation": False,
         "evidence": "reports/verification/native-release.json",
         "platform": platform,
     }
+    if pair_audit is not None:
+        certificate["profile_only_pairs"] = {
+            "pairs": [list(pair) for pair in PROFILE_ONLY_PAIRS], "artifact": PAIRS_ARTIFACT,
+            "report_hash": digest(pair_audit), "scope": PAIRS_SCOPE, "restoration_certified": False,
+        }
     if platform == "linux":
         certificate["not_applicable"] = dict(LINUX_NOT_APPLICABLE)
     return certificate
@@ -170,11 +177,13 @@ def publish(root: Path | None = None):
     lock, lock_hash = _verified_lock(root, environment)
     source = implementation_fingerprint()
     _validate_release(root, release, lock_hash, source)
-    profiles = _validate_functional(root, store, release, lock_hash)
-    gold, child, phases = _validate_certificates(store, release)
     native_hash = native_implementation_fingerprint()
+    profiles = _validate_functional(root, store, release, lock_hash)
+    pair_audit = _read(root, "runtime-audit-pairs.json")
+    profiles = {**profiles, **validate_pair_audit(pair_audit, lock_hash, native_hash)}
+    gold, child, phases = _validate_certificates(store, release)
     certificate = _certificate(
-        lock_hash, source, native_hash, profiles, phases, environment.platform
+        lock_hash, source, native_hash, profiles, phases, environment.platform, pair_audit=pair_audit
     )
     evidence = {
         "environment_hash": lock_hash, "implementation_hash": source,
@@ -188,6 +197,10 @@ def publish(root: Path | None = None):
     ]
     for key in ("AT-04", "AT-05", "AT-07", "AT-08", "AT-09", "AT-10", "AT-11", "AT-12", "AT-23"):
         evidence[key] = {"status": "passed", "evidence_kind": "NATIVE", "artifacts": artifacts}
+    evidence["profile_only_pairs"] = {
+        "status": "passed", "evidence_kind": "NATIVE", "artifacts": [PAIRS_ARTIFACT],
+        "scope": PAIRS_SCOPE, "restoration_certified": False,
+    }
     public = _public(store, lock, gold, child, environment.platform)
     atomic_json(root / "reports/verification/public-native-diagnostic.json", public)
     summary = {

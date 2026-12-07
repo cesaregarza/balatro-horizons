@@ -7,6 +7,9 @@ from balatro_horizons.evidence.configurations import CHECKS
 from balatro_horizons.evidence.stages import PROFILE_ONLY_PAIRS
 
 KIND = "profile_only_pairs_audit_v1"
+PAIRS_ARTIFACT = "reports/verification/runtime-audit-pairs.json"
+# What the listed pairs are certified for: their start and profile, never restoration.
+PAIRS_SCOPE = "initial_configuration_and_profile"
 _KEYS = {"schema_version", "kind", "fresh_processes", "environment_hash",
          "native_implementation_hash", "pairs", "cases", "profile_stable"}
 _ROW_KEYS = {"process", "deck", "stake", "observed_deck", "observed_stake", "phase", "checks",
