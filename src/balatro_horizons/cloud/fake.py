@@ -43,6 +43,8 @@ class FakeProvider:
     # Delete answers success but the Droplet stays, so only verification catches it.
     ghost_deletes: bool = False
     list_failures: int = 0
+    # The name lookup alone fails this many times, while tag listings answer.
+    name_failures: int = 0
     action_failures: int = 0
     # New Droplets stay out of listings for this many listing calls, as a lagging index would.
     listing_lag: int = 0
@@ -165,6 +167,9 @@ class FakeProvider:
 
     def find_droplets_by_name(self, name):
         self.calls.append(("name", name))
+        if self.name_failures:
+            self.name_failures -= 1
+            raise ProviderError("HTTP_503")
         return self.visible(lambda d: d.name.lower() == name.lower())
 
     def visible(self, matches):

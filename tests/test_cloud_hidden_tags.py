@@ -1,8 +1,10 @@
 """A token that can't see tags never makes a sweep look complete or a Droplet look gone.
 
 Without tag:read the provider still filters listings by tag, but shows every Droplet with
-no tags. A row the provider matched by our owner tag, run tag or name, shown without
-them, can't be told ours or another's: it is never adopted or deleted, and it is named.
+no tags. A row the provider matched by our owner tag or run tag, shown without them, can't
+be told ours or another's: it is never adopted or deleted, and it is named. A name is not
+such a match: a row found by name counts only with both tags, as by-ID reads do. Each read
+counts on its own, so one that fails never cancels another's rows.
 """
 
 from balatro_horizons.cli.cloud import reconcile_command
@@ -61,10 +63,23 @@ def only_the_runs_own_rows(cloud):
         del cloud.provider.inventory[droplet_id]
 
 
-def planted(cloud, droplet):
+def placed(cloud, *tags):
+    """A Droplet with the run's exact name, which the action log never names."""
+    droplet = Droplet(id=cloud.provider.allocate(), name=droplet_name("r1"), status="active",
+                      tags=tags)
     cloud.provider.inventory[droplet.id] = droplet
-    cloud.provider.log_create(droplet.id)
     return droplet
+
+
+def real(cloud):
+    return placed(cloud, cloud.settings.owner_tag, run_tag("r1"))
+
+
+def held(**entry):
+    return [{"run_id": "r1", "state": "create_unresolved", "reason": "create_failed"} | entry]
+
+
+SETTLED = [{"run_id": "r1", "state": "torn_down", "reason": "create_failed"}]
 
 
 def test_a_run_tag_row_read_without_tags_holds_the_create_and_is_named(cloud):
@@ -90,16 +105,53 @@ def test_a_held_create_resolves_once_the_token_can_see_tags(cloud):
     assert cloud.provider.deleted() == [row.id]
 
 
-def test_a_name_row_read_without_tags_holds_the_create_and_is_named(cloud):
+def test_a_hidden_run_tag_row_holds_even_when_the_name_read_fails(cloud):
     unresolved(cloud)
     only_the_runs_own_rows(cloud)
-    # Found by its name alone: it carries the owner tag but not the run tag.
-    row = planted(cloud, Droplet(id=cloud.provider.allocate(), name=droplet_name("r1"),
-                                 status="active", tags=(cloud.settings.owner_tag,)))
+    row = real(cloud)
     cloud.provider.hidden_tags = True
-    held = cloud.reconcile()["runs"]
-    assert held == [{"run_id": "r1", "state": "create_unresolved", "reason": "create_failed",
-                     "unverifiable": [row.id]}]
+    cloud.provider.name_failures = 1
+    assert cloud.reconcile()["runs"] == held(unverifiable=[row.id])
+    assert cloud.provider.deleted() == []
+
+
+def test_the_run_tag_listing_alone_resolves_when_the_name_read_fails(cloud):
+    unresolved(cloud)
+    row = real(cloud)
+    cloud.provider.name_failures = 1
+    assert cloud.reconcile()["runs"] == SETTLED
+    assert cloud.provider.deleted() == [row.id]
+    cloud.assert_torn_down("r1", "create_failed")
+
+
+def test_the_name_lookup_alone_resolves_when_the_run_tag_read_fails(cloud):
+    unresolved(cloud)
+    row = real(cloud)
+    # The pass's first listing is this run's run-tag read.
+    cloud.provider.list_failures = 1
+    assert cloud.reconcile()["runs"] == SETTLED
+    assert cloud.provider.deleted() == [row.id]
+    cloud.assert_torn_down("r1", "create_failed")
+
+
+def test_an_untagged_droplet_with_the_runs_name_is_never_claimed(cloud):
+    unresolved(cloud)
+    row = real(cloud)
+    stranger = placed(cloud)
+    assert cloud.reconcile()["runs"] == SETTLED
+    assert cloud.provider.deleted() == [row.id]
+    assert stranger.id in cloud.provider.inventory
+    assert stranger.id not in cloud.ledger.get("r1").resource_ids()
+    cloud.assert_torn_down("r1", "create_failed")
+
+
+def test_with_tags_hidden_only_the_run_tag_row_of_a_name_collision_is_named(cloud):
+    unresolved(cloud)
+    only_the_runs_own_rows(cloud)
+    row = real(cloud)
+    placed(cloud)
+    cloud.provider.hidden_tags = True
+    assert cloud.reconcile()["runs"] == held(unverifiable=[row.id])
     assert cloud.provider.deleted() == []
 
 

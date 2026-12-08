@@ -57,8 +57,9 @@ def reconcile_inventory(ledger, provider, settings, teardown, clock):
         return {"orphans": [], "unmatched": [], "orphan_scan": "LIST_FAILED"}
     unverifiable = sorted(d.id for d in listed if settings.owner_tag not in d.tags)
     if unverifiable:
-        # Listed by the owner tag yet read without it: the token can't see tags, so no row
-        # can be told ours or another's, and the sweep proves nothing.
+        # Listed by the owner tag yet read without it, as a token without tag:read or a
+        # Droplet mid-destroy shows it: no row can be told ours or another's, and the sweep
+        # proves nothing.
         ledger.save_inventory(False, clock())
         return {"orphans": [], "unmatched": [], "orphan_scan": "OWNERSHIP_UNVERIFIABLE",
                 "unverifiable": unverifiable}
