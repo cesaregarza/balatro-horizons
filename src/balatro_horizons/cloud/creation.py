@@ -48,7 +48,7 @@ class CreateResolver:
         self.settings = settings
         self.teardown = teardown
         self.clock = clock
-        # Per run, the Droplets its last resolve found listed with no tags at all.
+        # Per run, the Droplets a resolve found listed with no tags; reconcile reports them.
         self.unverifiable = {}
 
     def tear_down(self, record, reason):
@@ -77,7 +77,6 @@ class CreateResolver:
         if hidden:
             self.unverifiable[record.run_id] = hidden
             return record
-        self.unverifiable.pop(record.run_id, None)
         found = {d.id for d in listed if self.owned(d, record.run_id)}
         found |= self.named_by_actions(record)
         return self.tear(record, found) if found else record

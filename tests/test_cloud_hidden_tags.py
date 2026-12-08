@@ -78,6 +78,18 @@ def test_a_run_tag_row_read_without_tags_holds_the_create_and_is_named(cloud):
     assert cloud.provider.deleted() == []
 
 
+def test_a_held_create_resolves_once_the_token_can_see_tags(cloud):
+    unresolved(cloud)
+    only_the_runs_own_rows(cloud)
+    row = cloud.provider.seed(cloud.settings.owner_tag, run_tag("r1"))
+    cloud.provider.hidden_tags = True
+    assert cloud.reconcile()["runs"][0]["unverifiable"] == [row.id]
+    cloud.provider.hidden_tags = False
+    assert cloud.reconcile()["runs"] == [{"run_id": "r1", "state": "torn_down",
+                                          "reason": "create_failed"}]
+    assert cloud.provider.deleted() == [row.id]
+
+
 def test_a_name_row_read_without_tags_holds_the_create_and_is_named(cloud):
     unresolved(cloud)
     only_the_runs_own_rows(cloud)
