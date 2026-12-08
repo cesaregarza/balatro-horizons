@@ -25,7 +25,6 @@ import pytest
 
 from balatro_horizons.cli.cloud import status_report
 from balatro_horizons.cloud.access import AccessSettings
-from balatro_horizons.cloud.certificates import AUDITS
 from balatro_horizons.cloud.controller import Controller
 from balatro_horizons.cloud.digitalocean import parse_time
 from balatro_horizons.cloud.durable import durable_bytes, durable_json
@@ -45,6 +44,8 @@ from balatro_horizons.config import ROOT
 from balatro_horizons.evidence.provenance import native_implementation_fingerprint
 from balatro_horizons.storage.journal import Store, digest
 
+# The runtime audits a certificate binds, named here rather than imported from the store.
+AUDITS = tuple(f"reports/verification/runtime-audit-{stake}.json" for stake in ("WHITE", "GOLD"))
 FOREIGN_OWNER = "bh-owner:someone-else"
 FINGERPRINT = "00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff"
 # A made-up firewall ID, in the UUID form the provider uses.

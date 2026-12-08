@@ -214,7 +214,7 @@ def test_publish_takes_one_profile_hash_only_from_present_equal_launch_hashes(
         tmp_path, white, gold, expected):
     audits(tmp_path, white, gold, processes=2)
     launch_profile = getattr(publish, "launch_profile", None)
-    assert launch_profile is not None
+    assert "lock_hash" in inspect.signature(launch_profile).parameters
     try:
         found = launch_profile(tmp_path, "e" * 64)[0]
     except ValueError as error:

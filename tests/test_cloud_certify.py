@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 from cloud_support import (
+    AUDITS,
     BUNDLE_SHA256,
     CERTIFICATE_ID,
     COMMIT,
@@ -38,7 +39,6 @@ from balatro_horizons.cli import cloud as cloud_cli
 from balatro_horizons.cli import main
 from balatro_horizons.cloud import certificates, results
 from balatro_horizons.cloud import controller as controller_module
-from balatro_horizons.cloud.certificates import AUDITS
 from balatro_horizons.cloud.harness import Checkout
 from balatro_horizons.cloud.install import KIND_FILES, WORKER_FILES, WORKER_SOURCE
 from balatro_horizons.cloud.ledger import Ledger, RunRecord
@@ -261,6 +261,7 @@ def test_the_pointer_is_written_last_once_its_generation_is_whole(cloud, monkeyp
     monkeypatch.setattr(certificates, "durable_bytes", recording_bytes)
     monkeypatch.setattr(certificates, "durable_json", recording_json)
     finishes(cloud)
+    assert selected(cloud) is not None
     generation = folder(cloud) / "generations" / selected(cloud)
     assert written[-1] == folder(cloud) / "selected.json"
     assert sorted(written[:-1]) == sorted(generation / name for name in kept(evidence_files()))
