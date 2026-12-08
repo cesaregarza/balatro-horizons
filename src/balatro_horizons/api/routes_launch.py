@@ -26,10 +26,11 @@ from balatro_horizons.cloud import durable
 from balatro_horizons.cloud.launch.identity import IDENTIFIED, read_identity
 from balatro_horizons.cloud.launch.owner import confirmation_refusal, read_owner, request_options
 from balatro_horizons.cloud.launch.plan import (
+    CAPACITY_REFUSALS,
+    CountOffer,
     count_refusals,
     preview_terms,
     public_terms,
-    shortfall_usd,
     usd,
 )
 from balatro_horizons.cloud.launch.records import (
@@ -145,13 +146,7 @@ class Reading:
         self.require_count(count)
         request_id = secrets.token_hex(16)
         slots = self.settings.max_concurrent_workers
-        counts = []
-        if preset is not None:
-            for size in range(1, slots + 1):
-                reasons = self.refusals(preset, size, request_id)
-                short = (shortfall_usd(self.settings, size, self.records.runs, self.now)
-                         if "INFRASTRUCTURE_BUDGET" in reasons else 0.0)
-                counts.append({"count": size, "refusals": reasons, "shortfall_usd": short})
+        counts = [] if preset is None else self.offer(preset, request_id)
         terms = None if preset is None or count is None else self.terms(preset, count, request_id)
         return {
             "request_id": request_id, "ledger": {"id": self.ledger_id, "state": self.ledger_state},
@@ -163,6 +158,22 @@ class Reading:
             "refusals": [] if terms is None else self.refusals(preset, count, request_id),
             "preview_hash": None if terms is None else digest(terms),
         }
+
+    def offer(self, preset, request_id):
+        """The counts the picker offers, from one read: each from 1 that could launch, then
+        the first refused for capacity or budget, with why, or up to the setting. A refusal
+        that stops every count offers count 1 alone, carrying it. The selected count is
+        checked on its own, with the launcher's checks."""
+        common = self.common_refusals()
+        offer = CountOffer(self.settings, preset, self.records, self.now, request_id)
+        counts = []
+        for size in range(1, self.settings.max_concurrent_workers + 1):
+            reasons = common + offer.refusals(size)
+            short = offer.shortfall_usd(size) if "INFRASTRUCTURE_BUDGET" in reasons else 0.0
+            counts.append({"count": size, "refusals": reasons, "shortfall_usd": short})
+            if common or offer.blocked or any(code in reasons for code in CAPACITY_REFUSALS):
+                break
+        return counts
 
     def view(self, request_id):
         """The request as the browser shows it. Expiry is read from the launcher's record;

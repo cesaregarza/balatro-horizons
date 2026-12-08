@@ -120,31 +120,45 @@ def clean(layout, seed, scratch):
     """Delete everything a seed reached here and report each target by its fixed name:
     "failed" when any of its paths could not be removed, else "deleted" when something was
     removed, else "absent". Never a path. Links are unlinked, never followed. A seeded play
-    job's scratch is its store, already packed."""
+    job's scratch is its store, already packed. Saves that could not all be looked for are
+    "failed", after every one found is removed."""
+    found, unread = saves(layout)
     targets = {"seed": [seed], "scratch": [scratch],
                "ledger": [layout.game / name for name in LEDGER_FILES],
-               "lovely_log": [layout.game / LOVELY_LOGS], "saves": saves(layout)}
+               "lovely_log": [layout.game / LOVELY_LOGS], "saves": found}
     report = {}
     for name, paths in targets.items():
         results = [remove(path) for path in paths]
         report[name] = ("failed" if "failed" in results
                         else "deleted" if "deleted" in results else "absent")
+    if unread:
+        report["saves"] = "failed"
     return report
 
 
 def saves(layout):
-    """The profile's save folders under the Wine prefix, for each Wine user there."""
-    found = []
+    """The profile's save folders under the Wine prefix, for each Wine user there, and
+    whether any users folder or entry could not be read. Only a missing users folder holds
+    no saves: any other error leaves saves unaccounted for, so they can't read as absent."""
+    found, unread = [], False
     for top in PREFIX_ROOTS:
         users = layout.prefix / top / "drive_c/users"
+        names = []
         try:
-            names = [entry.name for entry in os.scandir(users) if entry.is_dir(
-                follow_symlinks=False)]
-        except OSError:
+            with os.scandir(users) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            names.append(entry.name)
+                    except OSError:
+                        unread = True
+        except FileNotFoundError:
             continue
+        except OSError:
+            unread = True
         found += [users.parent.parent / parent.format(name) / SAVE_IDENTITY
                   for name in names for parent in SAVE_PARENTS]
-    return found
+    return found, unread
 
 
 def remove(path):

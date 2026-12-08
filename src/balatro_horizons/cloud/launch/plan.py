@@ -11,14 +11,21 @@ The two are kept apart and never added together.
 
 from balatro_horizons.storage.journal import digest
 
-from ..gate import launch_refusals, remaining_budget_usd
+from ..gate import blockers, launch_refusals, remaining_budget_usd
 from ..harness import HarnessRefused, harness_path
 from ..model_run import EpisodeChoice, choice_refusal
+
+# The refusals that grow with the count: once a count has one, every larger count does too.
+CAPACITY_REFUSALS = ("CONCURRENCY_LIMIT", "INFRASTRUCTURE_BUDGET")
+
+
+def run_prefix(request_id):
+    return f"d{request_id[:12]}-"
 
 
 def run_ids(request_id, count):
     """Short run IDs, so a model run's proxy socket path stays within a unix socket's limit."""
-    return [f"d{request_id[:12]}-{index}" for index in range(1, count + 1)]
+    return [f"{run_prefix(request_id)}{index}" for index in range(1, count + 1)]
 
 
 def usd(micro):
@@ -82,6 +89,42 @@ def count_refusals(settings, name, count, records, now, request_id):
     if any(record.run_id in ids for record in records.runs):
         reasons.append("RUN_ID_EXISTS")
     return list(dict.fromkeys(filter(None, reasons)))
+
+
+class CountOffer:
+    """`count_refusals` for every count of one request, from one read of the records: the
+    blockers' codes, the live runs, the remaining budget, and the lowest run index already
+    recorded under the request's prefix. Each count then costs arithmetic and its choice
+    check, with no run IDs built."""
+
+    def __init__(self, settings, name, records, now, request_id):
+        self.settings, self.preset = settings, settings.launch_presets[name]
+        self.blocked = list(dict.fromkeys(
+            blocker["code"] for blocker in blockers(records, settings, now)))
+        self.live = sum(record.live for record in records.runs)
+        self.remaining = remaining_budget_usd(records.runs, settings, now)
+        prefix = run_prefix(request_id)
+        # Only an index `run_ids` writes, so "-03" or "-0" collides with no count.
+        recorded = [int(index) for index in (record.run_id.removeprefix(prefix)
+                                             for record in records.runs
+                                             if record.run_id.startswith(prefix))
+                    if index.isdecimal() and index == str(int(index)) and int(index) >= 1]
+        self.lowest = min(recorded, default=None)
+
+    def refusals(self, count):
+        reasons = list(self.blocked)
+        if self.live + count > self.settings.max_concurrent_workers:
+            reasons.append("CONCURRENCY_LIMIT")
+        if count * self.settings.worst_case_usd > self.remaining:
+            reasons.append("INFRASTRUCTURE_BUDGET")
+        reasons.append(choice_refusal(choice_of(self.preset, count), "play", count))
+        if self.lowest is not None and self.lowest <= count:
+            reasons.append("RUN_ID_EXISTS")
+        return list(dict.fromkeys(filter(None, reasons)))
+
+    def shortfall_usd(self, count):
+        short = count * self.settings.worst_case_usd - self.remaining
+        return round(short, 6) if short > 0 else 0.0
 
 
 def shortfall_usd(settings, count, runs, now):
