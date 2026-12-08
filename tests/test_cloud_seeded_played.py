@@ -11,6 +11,7 @@ import json
 
 import pytest
 from cloud_support import EPISODE_ARCHIVE, worker_status
+from pydantic import ValidationError
 from seeded_support import SEEDS, private_record, seed_file, seeded_cloud
 
 from balatro_horizons.cloud.ledger import WorkerStatus
@@ -229,20 +230,25 @@ def judged(record_changes=(), spend=None, start_sent=True):
 
 
 def spend_of(**changes):
-    return Spend(**{"run_id": "r1", "model": "gpt-6-luna", "cap_micro_usd": 1_000_000,
-                    "final": True} | changes)
+    """A final spend file of this run, as its proxy writes one; a field the tree lacks fails
+    the test's assertion."""
+    try:
+        return Spend(**{"run_id": "r1", "model": "gpt-6-luna", "cap_micro_usd": 1_000_000,
+                        "final": True} | changes)
+    except ValidationError as error:
+        raise AssertionError(f"spend refused: {error.errors()[0]['msg']}") from None
 
 
-@pytest.mark.parametrize(("spend", "expected"), [
+@pytest.mark.parametrize(("changes", "expected"), [
     (None, ("played", "spend_not_final")),
-    (spend_of(final=False), ("played", "spend_not_final")),
-    (spend_of(run_id="r2"), ("played", "spend_not_final")),
-    (spend_of(boundary=True), ("played", "proxy_mark")),
-    (spend_of(), ("unplayed", "both_marks_absent")),
+    ({"final": False}, ("played", "spend_not_final")),
+    ({"run_id": "r2"}, ("played", "spend_not_final")),
+    ({"boundary": True}, ("played", "proxy_mark")),
+    ({}, ("unplayed", "both_marks_absent")),
 ], ids=["missing-or-unreadable", "not-final", "another-runs", "marked", "both-absent"])
 def test_a_model_run_is_unplayed_only_when_its_final_spend_file_lacks_the_mark(
-        spend, expected):
-    assert judged(spend=spend) == expected
+        changes, expected):
+    assert judged(spend=None if changes is None else spend_of(**changes)) == expected
 
 
 def test_an_unreadable_spend_file_reads_as_none_and_so_as_played(tmp_path):
