@@ -96,6 +96,11 @@ def seal_spend(ledger, runs, models=None):
             continue
         try:
             spend = final_spend(ledger.root, record)
+            if spend is not None and record.model_spend is not None:
+                # Refusals only grow, and a proxy's own snapshot may hold one no write landed.
+                kept = record.model_spend.refusals
+                spend.refusals = {code: max(count, kept.get(code, 0))
+                                  for code, count in (kept | spend.refusals).items()}
             if spend is not None and spend != record.model_spend:
                 record.model_spend = spend
                 ledger.save(record)

@@ -15,6 +15,7 @@ cleanup report when every item in it is deleted or absent, else the verified des
 that settle follows. Billing is settled by the teardown alone, whatever the report says.
 """
 
+from .ledger import CheckCleanup
 from .model_spend import read_spend, spend_path
 from .seeded import private_root, save_run, seeded_run
 
@@ -37,18 +38,18 @@ def judgment(record, run, spend):
     return "unplayed", "both_marks_absent"
 
 
-# The cleanup report's items, as the worker names them.
-CLEANUP_ITEMS = ("seed", "scratch", "ledger", "lovely_log", "saves")
-
-
 def files_gone(record):
-    """What the seed's files on the worker count as gone on, at a verified teardown."""
+    """What the seed's files on the worker count as gone on, at a verified teardown. The
+    report is the check's, typed: each of its five items is deleted, absent or failed."""
     status = record.worker_status
-    report = None if status is None else status.observed.get("seed_cleanup")
-    clean = (status is not None and status.state in ("finished", "failed")
-             and isinstance(report, dict) and set(report) == set(CLEANUP_ITEMS)
-             and all(report[item] in ("deleted", "absent") for item in CLEANUP_ITEMS))
-    return "worker_report" if clean else "destruction_verified"
+    if status is None or status.state not in ("finished", "failed"):
+        return "destruction_verified"
+    report = status.observed.get("check_cleanup")
+    if not isinstance(report, CheckCleanup):
+        return "destruction_verified"
+    if any(value == "failed" for value in report.model_dump().values()):
+        return "destruction_verified"
+    return "worker_report"
 
 
 def final_spend_of(ledger_root, record):

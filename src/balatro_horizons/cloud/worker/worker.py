@@ -279,7 +279,7 @@ class Worker:
             self.describe_failure()
         if self.seeded and self.kind_stages is not None:
             # Once its archive is packed, on success and on failure alike.
-            self.status["observed"]["seed_cleanup"] = self.kind_stages.cleanup()
+            self.status["observed"]["check_cleanup"] = self.kind_stages.cleanup()
         self.write_status()
         return 0 if state == "finished" else 1
 
