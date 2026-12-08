@@ -77,8 +77,6 @@ def write_profile_audits(
         results[stake] = result
         report_root = ROOT / "reports/verification"
         atomic_json(report_root / f"runtime-audit-{stake}.json", result)
-        if stake == "WHITE":
-            atomic_json(report_root / "runtime-audit.json", result)
     if not all(result["profile_stable"] for result in results.values()):
         raise SystemExit(1)
     return results

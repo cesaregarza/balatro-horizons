@@ -15,6 +15,7 @@ from cloud_support import (
     NATIVE_FINGERPRINT,
     Cloud,
     certificate_files,
+    evidence_files,
     packed,
     seed_certificate,
     snapshot,
@@ -188,14 +189,16 @@ def test_the_profile_audits_record_each_fresh_process_launch_hash(tmp_path, monk
     assert "launch_hashes" in inspect.signature(runtime.write_profile_audits).parameters
     results = runtime.write_profile_audits(configs, [process, process], ["a" * 64, "b" * 64])
     assert results["WHITE"].get("launch_profile_hashes") == ["a" * 64, "b" * 64]
-    written = json.loads((tmp_path / "reports/verification/runtime-audit.json").read_text())
+    written = json.loads((tmp_path / "reports/verification/runtime-audit-GOLD.json").read_text())
     assert written.get("launch_profile_hashes") == ["a" * 64, "b" * 64]
+    assert not (tmp_path / "reports/verification/runtime-audit.json").exists()
 
 
 def audits(root, white, gold=None, processes=2):
     for stake, hashes in (("WHITE", white), ("GOLD", white if gold is None else gold)):
         atomic_json(root / f"reports/verification/runtime-audit-{stake}.json",
-                    {"fresh_processes": processes, "launch_profile_hashes": hashes})
+                    {"fresh_processes": processes, "launch_profile_hashes": hashes,
+                     "environment_hash": "e" * 64})
 
 
 @pytest.mark.parametrize(("white", "gold", "expected"), [
@@ -213,7 +216,7 @@ def test_publish_takes_one_profile_hash_only_from_present_equal_launch_hashes(
     launch_profile = getattr(publish, "launch_profile", None)
     assert launch_profile is not None
     try:
-        found = launch_profile(tmp_path)
+        found = launch_profile(tmp_path, "e" * 64)[0]
     except ValueError as error:
         found = str(error)
     assert found == expected
@@ -227,17 +230,10 @@ def test_the_published_certificate_carries_one_profile_hash_and_no_pair_lists():
 
 # The controller: the store, and the selected certificate a launch reads.
 
-AUDIT = "reports/verification/runtime-audit.json"
-
-
 def evidence(certificate=(), hashes=(PROFILE_HASH, PROFILE_HASH)):
-    files = {name: data for name, data in
-             certificate_files({"profile_hash": PROFILE_HASH} | dict(certificate)).items()}
-    members = {"private/" + name: data for name, data in files.items()}
-    audit = {"fresh_processes": 2} if hashes is None else {
+    audit = {"launch_profile_hashes": None} if hashes is None else {
         "fresh_processes": len(hashes), "launch_profile_hashes": list(hashes)}
-    members[AUDIT] = json.dumps(audit).encode()
-    return members
+    return evidence_files({"profile_hash": PROFILE_HASH} | dict(certificate), audit=audit)
 
 
 def archive(tmp_path, members):

@@ -162,6 +162,7 @@ that fails refuses the launch:
 | `CERTIFICATE_HARNESS_MISMATCH` | Its `native_implementation_hash` is not this harness archive's native fingerprint. |
 | `CERTIFICATE_CONFIGURATION_MISSING` | The config's deck or stake is not on the standard list. |
 | `CERTIFICATE_PROFILE_MISSING` | The certificate has no single SHA256 `profile_hash`, as an old-schema certificate does. |
+| `CERTIFICATE_PROFILE_EVIDENCE_MISMATCH` | The generation's two runtime audits fail the store's check 6, or are missing, as in a generation an older store wrote. |
 
 On one of these refusals nothing is recorded or created, and the packed harness is
 removed. The launch only reads the store. A launch that passes records
@@ -1214,11 +1215,11 @@ its game units ended, in `observed.game_units`; see
 
 ### The certificate store
 
-Once a finished battery's archive is copied, the controller reads four of its
+Once a finished battery's archive is copied, the controller reads five of its
 members by name, without unpacking it: the lock, the certificate, the
-certificate's record, `private/capability-record-<certificate_id>.json`, and the runtime
-audit, `reports/verification/runtime-audit.json`. Each must be a JSON object of at
-most 1 MiB. They are stored only when all six checks hold, in this order:
+certificate's record, `private/capability-record-<certificate_id>.json`, and the two
+runtime audits, `reports/verification/runtime-audit-WHITE.json` and `-GOLD.json`. Each
+must be a JSON object of at most 1 MiB. They are stored only when all six checks hold, in this order:
 
 1. The record's bytes are the certificate's: `publish` writes both as canonical JSON
    from one object.
@@ -1226,13 +1227,15 @@ most 1 MiB. They are stored only when all six checks hold, in this order:
 3. Its `environment_hash` is the lock's digest.
 4. The lock's `bundle_sha256` is the SHA256 of the bundle the controller pushed.
 5. Its `native_implementation_hash` is the fingerprint recorded at launch.
-6. The audit's `launch_profile_hashes` is a list of at least two hashes, the
-   certificate's `profile_hash` is well formed, and every listed hash equals it
-   ([the evidence guide](evidence.md#standard-deck-and-stake-coverage)).
+6. The certificate's `runtime_audits` binds exactly those two audits by SHA256, and
+   both are present with those bytes. Each audit's `environment_hash` is the lock's
+   digest, its `launch_profile_hashes` has one hash per declared `fresh_processes`, at
+   least two, and every hash is the certificate's well-formed `profile_hash`. Publish
+   makes the same check ([the evidence guide](evidence.md#standard-deck-and-stake-coverage)).
 
 Each store makes a new generation: an owner-only directory under
 `cloud/certified/<bundle sha256>/generations/`, its name starting with the run's ID.
-The record, the lock and the certificate go into it exactly as read, each through the
+The record, the lock, the certificate and the two audits go into it exactly as read, each through the
 ledger's durable write, and nothing writes to the generation again. Only then does
 the store replace the pointer, `selected.json` beside `generations/`, to name the new
 generation, through the same durable write. The pointer is the only file a store
@@ -1256,8 +1259,8 @@ see [The certificate a play run uses](#the-certificate-a-play-run-uses). The run
 | `selection_uncertain` | All six checks held and the pointer names the new generation, but the sync of its directory failed after the replace, so a power loss may undo the selection. |
 | `record_mismatch` | Check 1 failed: the record is not the certificate. |
 | `not_passed_on_linux`, `environment_hash_mismatch`, `bundle_mismatch`, `native_hash_mismatch` | Check 2, 3, 4 or 5 failed. |
-| `profile_evidence_mismatch` | Check 6 failed: the audit's launch profile hashes are too few, malformed or not the certificate's `profile_hash`. |
-| `evidence_unreadable` | The archive cannot be read, or a member is missing, repeated, not a regular file, over 1 MiB or not a JSON object. |
+| `profile_evidence_mismatch` | Check 6 failed: an audit is missing, not the bound bytes, from another lock, miscounted, or not the certificate's `profile_hash`. |
+| `evidence_unreadable` | The archive cannot be read, or the lock, certificate or record is missing, a member is repeated, not a regular file, over 1 MiB or not a JSON object. |
 | `certificate_unwritable` | The controller could not write the generation, or the pointer failed before its replace. |
 
 A failed battery's evidence is copied but never stored.

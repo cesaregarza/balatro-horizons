@@ -38,6 +38,7 @@ from balatro_horizons.cli import cloud as cloud_cli
 from balatro_horizons.cli import main
 from balatro_horizons.cloud import certificates, results
 from balatro_horizons.cloud import controller as controller_module
+from balatro_horizons.cloud.certificates import AUDITS
 from balatro_horizons.cloud.harness import Checkout
 from balatro_horizons.cloud.install import KIND_FILES, WORKER_FILES, WORKER_SOURCE
 from balatro_horizons.cloud.ledger import Ledger, RunRecord
@@ -210,9 +211,10 @@ def generations(cloud):
 
 
 def kept(files):
-    """What a store keeps of a battery's evidence files: the private ones, by file name."""
-    return {name.removeprefix("private/"): data for name, data in files.items()
-            if name.startswith("private/")}
+    """What a store keeps of a battery's evidence files: the private ones and the bound
+    audits, by file name."""
+    return {Path(name).name: data for name, data in files.items()
+            if name.startswith("private/") or name in AUDITS}
 
 
 def test_a_passed_battery_is_copied_checked_and_stored_before_its_verified_teardown(cloud):
@@ -440,24 +442,24 @@ def test_evidence_the_store_cannot_read_stores_nothing_and_is_named(cloud, evide
     assert not (cloud.root / "certified").exists()
 
 
-AUDIT = "reports/verification/runtime-audit.json"
 OTHER = "c" * 64
 
 
 @pytest.mark.parametrize(("files", "named"), [
-    ({name: data for name, data in evidence_files().items() if name != AUDIT},
-     "evidence_unreadable"),
+    ({name: data for name, data in evidence_files().items() if name != AUDITS[1]},
+     "profile_evidence_mismatch"),
     (evidence_files(audit={"launch_profile_hashes": None}), "profile_evidence_mismatch"),
     (evidence_files(audit={"launch_profile_hashes": ["a" * 64, OTHER]}),
      "profile_evidence_mismatch"),
     (evidence_files(audit={"launch_profile_hashes": ["a" * 64]}), "profile_evidence_mismatch"),
-    (evidence_files({"profile_hash": OTHER}), "profile_evidence_mismatch"),
+    (evidence_files(audit={"launch_profile_hashes": [OTHER] * 2}), "profile_evidence_mismatch"),
+    (evidence_files(audit={"environment_hash": OTHER}), "profile_evidence_mismatch"),
     (evidence_files({"profile_hash": None, "configurations": [["RED", "WHITE"]],
                      "profile_hashes": {"RED/WHITE": "a" * 64}}), "profile_evidence_mismatch"),
     ({name: data for name, data in evidence_files().items() if name != CERTIFICATE},
      "evidence_unreadable"),
 ], ids=["audit_missing", "launch_hashes_missing", "launch_hashes_divergent", "one_process",
-        "profile_not_the_audits", "old_schema", "certificate_missing"])
+        "profile_not_the_audits", "audits_not_the_locks", "old_schema", "certificate_missing"])
 def test_a_certificate_without_launch_profile_evidence_leaves_the_selection_whole(
         cloud, files, named):
     first_name, first_files = certified_once(cloud)

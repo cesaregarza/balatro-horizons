@@ -1,13 +1,15 @@
 """Publish native capability only from current completed evidence artifacts."""
 
+import hashlib
 import html
 import json
 import uuid
 from pathlib import Path
 
+from balatro_horizons.cloud.certificates import AUDITS, bound_profile
 from balatro_horizons.config import ROOT, load_config
 from balatro_horizons.evaluation.reports import episode_export, scan
-from balatro_horizons.evidence.certification import HASH, require_checkpoint_certificate
+from balatro_horizons.evidence.certification import require_checkpoint_certificate
 from balatro_horizons.evidence.lock import read_with_digest
 from balatro_horizons.evidence.provenance import (
     implementation_fingerprint,
@@ -100,19 +102,19 @@ def _validate_functional(root: Path, store, release: dict, lock_hash: str):
                 "INITIAL_PROFILE_MISMATCH")
 
 
-def launch_profile(root: Path) -> str:
-    """The one launch-state profile hash every fresh startup process reported, from both
-    stakes' audits; missing, malformed or divergent hashes refuse."""
-    found = []
-    for stake in ("WHITE", "GOLD"):
-        audit = _read(root, f"runtime-audit-{stake}.json")
-        hashes = audit.get("launch_profile_hashes")
-        require(isinstance(hashes, list) and len(hashes) == audit.get("fresh_processes", 0) >= 2,
-                "PROFILE_DRIFT")
-        found += hashes
-    require(all(isinstance(h, str) and HASH.fullmatch(h) for h in found)
-            and len(set(found)) == 1, "PROFILE_DRIFT")
-    return found[0]
+def launch_profile(root: Path, lock_hash: str) -> tuple[str, dict]:
+    """The one launch-state profile hash every fresh startup process reported, and the
+    sha256 of each stake's audit bytes it was read from, checked as the store and admission
+    check them; missing, malformed, stale or divergent evidence refuses."""
+    data = {name: (root / name).read_bytes() for name in AUDITS}
+    first = json.loads(data[AUDITS[0]])
+    hashes = first.get("launch_profile_hashes") if isinstance(first, dict) else None
+    binding = {name: hashlib.sha256(value).hexdigest() for name, value in data.items()}
+    profile = hashes[0] if isinstance(hashes, list) and hashes else None
+    require(profile is not None and bound_profile(
+        {"runtime_audits": binding, "profile_hash": profile}, lock_hash, data.__getitem__
+    ) == profile, "PROFILE_DRIFT")
+    return profile, binding
 
 
 def _validate_certificates(store, release: dict):
@@ -137,12 +139,13 @@ def _validate_certificates(store, release: dict):
 
 
 def _certificate(lock_hash: str, source: str, native_hash: str, profile_hash: str, phases: set,
-                 platform: str = "windows"):
+                 platform: str = "windows", runtime_audits: dict | None = None):
     certificate = {
         "schema_version": 2, "certificate_id": uuid.uuid4().hex, "status": "passed",
         "created_at": now(), "environment_hash": lock_hash, "implementation_hash": source,
         "accepted_implementation_hash": source, "native_implementation_hash": native_hash,
-        "validation_kind": "native_suite", "profile_hash": profile_hash, "phases": sorted(phases), "headless": False,
+        "validation_kind": "native_suite", "profile_hash": profile_hash,
+        "runtime_audits": runtime_audits, "phases": sorted(phases), "headless": False,
         "accelerated": True, "gamespeed": VISIBLE_GAME_SPEED, "fast": False,
         "paid_provider_validation": False,
         "evidence": "reports/verification/native-release.json",
@@ -184,10 +187,10 @@ def publish(root: Path | None = None):
     _validate_release(root, release, lock_hash, source)
     native_hash = native_implementation_fingerprint()
     _validate_functional(root, store, release, lock_hash)
-    profile_hash = launch_profile(root)
+    profile_hash, runtime_audits = launch_profile(root, lock_hash)
     gold, child, phases = _validate_certificates(store, release)
     certificate = _certificate(
-        lock_hash, source, native_hash, profile_hash, phases, environment.platform
+        lock_hash, source, native_hash, profile_hash, phases, environment.platform, runtime_audits
     )
     evidence = {
         "environment_hash": lock_hash, "implementation_hash": source,

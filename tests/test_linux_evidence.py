@@ -18,7 +18,7 @@ from balatro_horizons.evidence import certification, publish
 from balatro_horizons.evidence.publish import LINUX_NOT_APPLICABLE
 from balatro_horizons.game.environment import GAME_EXECUTABLE, VISIBLE_GAME_SPEED, instrument_hash
 from balatro_horizons.game.session import make_bridge
-from balatro_horizons.storage.journal import atomic_json
+from balatro_horizons.storage.journal import atomic_json, digest
 
 BUNDLE = "5f0c8e3a9d1b47e2a6c4f8091b3d5e7f2a4c6e8f0b1d3f5a7c9e1b3d5f7a9c0e"
 # The export's keys before platforms existed, which a Windows export keeps.
@@ -113,11 +113,12 @@ def published(tmp_path, monkeypatch, machine_file):
 
     monkeypatch.setattr(publish, "make_bridge", recording)
 
-    def run(platform, hashes=(PROFILE,) * 2):
+    def run(platform, hashes=(PROFILE,) * 2, processes=2):
         root, lock = release_root(tmp_path, platform, machine_file)
         for stake in ("WHITE", "GOLD"):
             atomic_json(root / f"reports/verification/runtime-audit-{stake}.json",
-                        {"fresh_processes": 2, "launch_profile_hashes": list(hashes)})
+                        {"fresh_processes": processes, "launch_profile_hashes": list(hashes),
+                         "environment_hash": digest(lock)})
         assert publish.publish(root)["native_capability"] == "passed"
         certificate = json.loads((root / "private/capability-certificate.json").read_text())
         record = root / "private" / f"capability-record-{certificate['certificate_id']}.json"
@@ -160,6 +161,20 @@ def test_publish_writes_one_profile_hash_and_no_pair_lists(published, tmp_path, 
         f"reports/verification/{name}.json" for name in (
             "native-release", "native-fixtures-final", "native-reorder", "native-settlement",
             "native-invalid", "native-faults", "runtime-audit-WHITE", "runtime-audit-GOLD")]
+
+
+def test_publish_binds_the_audits_it_validated_by_their_bytes(published, tmp_path):
+    certificate, *_ = published("linux")
+    names = [f"reports/verification/runtime-audit-{stake}.json" for stake in ("WHITE", "GOLD")]
+    assert certificate.get("runtime_audits") == {
+        name: hashlib.sha256((tmp_path / "root" / name).read_bytes()).hexdigest()
+        for name in names}
+
+
+def test_publish_refuses_a_process_count_the_hashes_do_not_match(published, tmp_path):
+    with pytest.raises(ValueError, match="PROFILE_DRIFT"):
+        published("linux", processes=3)
+    assert not (tmp_path / "root/private/capability-certificate.json").exists()
 
 
 def test_publish_refuses_divergent_launch_hashes_and_writes_no_certificate(published, tmp_path):

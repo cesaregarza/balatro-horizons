@@ -25,7 +25,7 @@ import pytest
 
 from balatro_horizons.cli.cloud import status_report
 from balatro_horizons.cloud.access import AccessSettings
-from balatro_horizons.cloud.certificates import AUDIT
+from balatro_horizons.cloud.certificates import AUDITS
 from balatro_horizons.cloud.controller import Controller
 from balatro_horizons.cloud.digitalocean import parse_time
 from balatro_horizons.cloud.durable import durable_bytes, durable_json
@@ -111,20 +111,25 @@ def evidence_files(certificate=(), lock=(), record=(), audit=()):
     """A battery's evidence as the worker packs it, its certificate and lock changed by
     `certificate` and `lock`. The certificate's environment hash is the digest of the lock
     as changed, unless `certificate` names one. The record holds the certificate's bytes,
-    as publish writes both from one object, unless `record` changes its fields. The runtime
-    audit holds both fresh processes' launch profile hashes, changed by `audit`."""
+    as publish writes both from one object, unless `record` changes its fields. Each
+    stake's runtime audit holds both fresh processes' launch hashes, the certificate's
+    profile hash, against the lock as changed, then is changed by `audit`; the certificate
+    binds the audits' bytes."""
     locked = LOCK | dict(lock)
-    audited = {"fresh_processes": 2, "launch_profile_hashes": [PROFILE_HASH] * 2} | dict(audit)
+    profile = dict(certificate).get("profile_hash") or PROFILE_HASH
+    audited = json.dumps({"fresh_processes": 2, "launch_profile_hashes": [profile] * 2,
+                          "environment_hash": digest(locked)} | dict(audit), indent=2).encode()
     issued = {"status": "passed", "platform": "linux", "certificate_id": CERTIFICATE_ID,
               "environment_hash": digest(locked),
-              "native_implementation_hash": NATIVE_FINGERPRINT,
-              "profile_hash": PROFILE_HASH} | dict(certificate)
+              "native_implementation_hash": NATIVE_FINGERPRINT, "profile_hash": PROFILE_HASH,
+              "runtime_audits": {name: hashlib.sha256(audited).hexdigest() for name in AUDITS},
+              } | dict(certificate)
     return {"private/environment.lock.json": json.dumps(locked, indent=2).encode(),
             "private/capability-certificate.json": json.dumps(issued, indent=2).encode(),
             f"private/capability-record-{issued['certificate_id']}.json":
                 json.dumps(issued | dict(record), indent=2).encode(),
             "reports/verification/native-evidence.json": b"{}\n",
-            AUDIT: json.dumps(audited, indent=2).encode()}
+            **dict.fromkeys(AUDITS, audited)}
 
 
 EVIDENCE_ARCHIVE = packed(evidence_files())
@@ -135,8 +140,8 @@ GENERATION = "r0.stored00"
 def certificate_files(certificate=(), lock=(), record=()):
     """A stored generation's files by name, as the store keeps a passed battery's, changed
     as `evidence_files` changes them."""
-    return {name.removeprefix("private/"): data for name, data
-            in evidence_files(certificate, lock, record).items() if name.startswith("private/")}
+    return {Path(name).name: data for name, data in evidence_files(certificate, lock, record).items()
+            if name.startswith("private/") or name in AUDITS}
 
 
 def seed_certificate(root, files=None, generation=GENERATION):
