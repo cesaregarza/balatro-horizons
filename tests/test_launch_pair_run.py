@@ -74,6 +74,17 @@ def test_the_run_plays_its_pair_and_freezes_it_with_the_config_file_unchanged(
     assert SMOKE.read_bytes() == before
 
 
+@pytest.mark.parametrize(("flags", "pair"), [
+    (["--deck", "PLASMA", "--stake", "GOLD"], {"deck": "PLASMA", "stake": "GOLD"}),
+    (["--deck", "PLASMA"], {"deck": "PLASMA", "stake": "WHITE"}),
+    (["--stake", "GOLD"], {"deck": "RED", "stake": "GOLD"}),
+], ids=["both", "deck-alone", "stake-alone"])
+def test_a_dry_run_previews_the_pair_the_run_would_play(tmp_path, capsys, flags, pair):
+    assert run(tmp_path, "--dry-run", *flags) == 0
+    config = json.loads(capsys.readouterr().out)["config"]
+    assert {"deck": config["deck"], "stake": config["stake"]} == pair
+
+
 @pytest.mark.parametrize(("flags", "code"), [
     (["--deck", "PURPLE"], "UNKNOWN_DECK"), (["--stake", "PLASMA"], "UNKNOWN_STAKE")])
 def test_an_unknown_name_is_refused_before_any_game(tmp_path, capsys, monkeypatch, flags,

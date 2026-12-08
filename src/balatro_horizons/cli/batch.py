@@ -32,6 +32,11 @@ def run_episode(args, store, config):
              if value is not None}
     for name, value in given.items():
         validate_choice(value, name)
+    # The expected pair is taken before the config's copy is changed, so a pair the copy
+    # never received is caught at the first observation. The copy is changed before the
+    # dry run returns, so its preview shows the pair the run would play.
+    expected = config_pair(config) | given
+    apply_pair(config, args.deck, args.stake)
     if args.dry_run:
         return {"dry_run": True, "agent": args.agent, "config": config.public(), "native_checks": {}, "paid_calls_made": 0}
     if args.agent == "human":
@@ -44,10 +49,6 @@ def run_episode(args, store, config):
             {"agent": "human", "seed": seed, "offline": args.offline, **(given or {"preset": "pilot"})}
         )
     if given:
-        # The expected pair is taken before the config's copy is changed, so a pair the copy
-        # never received is caught at the first observation.
-        expected = config_pair(config) | given
-        apply_pair(config, args.deck, args.stake)
         guard_pair(service, expected)
     if args.boundary_file is not None:
         if not args.seed_file:
