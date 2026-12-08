@@ -539,6 +539,17 @@ whole owner-tag inventory, tears down orphans and records unmatched Droplets. If
 that read fails or is malformed, the launch is refused with
 `INVENTORY_UNVERIFIED`, and `status` shows the failed read.
 
+When the owner-tag listing returns a row without the owner tag in its tags, the whole
+read is `OWNERSHIP_UNVERIFIABLE`: the sweep saw a Droplet matched by our tag that
+doesn't show it, so no row can be told ours or another's. Two causes are known. A
+token without `tag:read` sees every Droplet with no tags, which is what a live drill
+found. A Droplet being destroyed can also read with its tags empty. The read is
+recorded as incomplete, so launches are refused with `INVENTORY_UNVERIFIED` as after
+a failed read. The inventory sweep adopts and deletes nothing, and the reconcile pass
+prints the Droplets' IDs under `unverifiable` and exits 1. The known-run teardown,
+which runs before the sweep in the same pass, is unchanged. To diagnose the cause,
+see [The cleanup token](#the-cleanup-token).
+
 ## Batches
 
 `bh cloud launch` takes one or more run IDs, and the runs it names are one batch:
@@ -1397,6 +1408,17 @@ answers 404 proves nothing either, because the create may still be under way. A
 read that fails or is malformed counts as nothing found. A Droplet that carries
 the run's name but not both tags is never touched.
 
+The three reads count separately: one that fails adds nothing, and never cancels
+what another returned. Only the run-tag listing can show hidden tags. The provider
+matched its rows by our run tag, so a row there with no tags at all keeps the hold
+whatever else is found, since it can't be told ours. A token without `tag:read`
+shows rows this way. The reconcile pass names such a row under `unverifiable` in that
+run's entry. The name lookup and the by-ID reads count a Droplet only when it shows
+both tags. Anyone can give a Droplet the run's name, and a read by ID from the action
+log can't tell hidden tags from someone else's untagged Droplet, so an untagged row
+from either is never touched, held on or named. The run-tag listing and the
+owner-tag sweep catch hidden tags.
+
 The backstop is that both tags go on in the create request itself, so the
 sweeps delete such a Droplet whenever it appears. While its run is held, the
 run-tag and name reads above find it. The owner-tag inventory sweeps, at
@@ -1794,32 +1816,47 @@ OpenAPI description gives each:
 | `DELETE /v2/droplets/{id}` | the delete | `droplet:delete` |
 | `GET /v2/actions`, paged | create resolution; the action-log evidence; the lookup after settling | `actions:read` |
 
-The calls need only the table's three scopes. None needs a create, update, tag, SSH
-key, firewall or sizes scope: those calls belong to the launch's preflight, and
-building the client and sealing spend make no call. DigitalOcean's token form makes a
-token take a scope's required scopes, though, and for `droplet:delete` those add
-`regions:read`, `sizes:read`, `image:read` and `snapshot:read`. So the token holds
-exactly seven scopes: `droplet:read`, `droplet:delete`, `actions:read`,
-`regions:read`, `sizes:read`, `image:read` and `snapshot:read`. The four the form adds
-are read-only, and no call uses them.
+The token also needs `tag:read`, though no call names it: without it, DigitalOcean
+still filters Droplets by tag but returns every one with an empty `tags` array, so
+nothing can be shown to carry our tags. A live drill found this. The sweep then
+reports `OWNERSHIP_UNVERIFIABLE` rather than a complete, empty inventory.
 
-The owner chooses those seven and nothing else, and checks the summary at the bottom
+None of the calls needs a create, update, SSH key, firewall or sizes scope: those
+calls belong to the launch's preflight, and building the client and sealing spend
+make no call. DigitalOcean's token form makes a token take a scope's required
+scopes, though, and for `droplet:delete` those add `regions:read`, `sizes:read`,
+`image:read` and `snapshot:read`. So the token holds exactly eight scopes:
+`droplet:read`, `droplet:delete`, `actions:read`, `tag:read`, `regions:read`,
+`sizes:read`, `image:read` and `snapshot:read`. The four the form adds are read-only,
+and no call uses them. None is a create or update scope.
+
+The owner chooses those eight and nothing else, and checks the summary at the bottom
 of the form before creating the token, since a token's scopes can't be edited after
 it is created. The deploy records the scope names the summary showed, and only the
 names.
 
-One point is unverified: whether the live API also demands `tag:read` for a
-`tag_name` listing. DigitalOcean's scope reference lists `tag:read` as an associated
-scope of `droplet:read`, not a required one, and doesn't say whether that listing
-needs it. A missing scope fails closed: the calls it covers fail, and the runs they
-touch stay held and alerted. The reconcile dry pass, check 5 below, can show that the
-seven scopes are enough for that read, but not that one is missing. Exit 0 with
-`"orphan_scan": "COMPLETE"` shows they are enough. `"orphan_scan": "LIST_FAILED"`
-doesn't show the opposite: the pass reports a network, authentication or other
-provider error the same way, and a missing scope is only one possible cause. On
-`LIST_FAILED` the deploy stops before the drill and diagnoses the cause separately, and
-doesn't broaden or replace the token on that result alone. Only if that diagnosis
-finds a missing scope is the fix a new token, made after a ruling on its scopes.
+A missing scope fails closed: the calls it covers fail, and the runs they touch stay
+held and alerted. A pass that exits 1 with `"orphan_scan": "LIST_FAILED"` reports a
+network, authentication or other provider error the same way, and a missing scope is
+only one possible cause, so on `LIST_FAILED` the deploy stops before the drill and
+diagnoses the cause separately.
+
+`"orphan_scan": "OWNERSHIP_UNVERIFIABLE"` means the owner-tag listing returned a row
+without the owner tag. A token without `tag:read` is the likely cause, not the only
+one, so diagnose before replacing anything. Use the service's own credential, and
+read-only calls only:
+
+1. Read the owner tag, `GET /v2/tags/{tag}`. A 403 means the token can't read tags:
+   replace it with a token that holds the eight scopes above.
+2. If that read succeeds, read each ID under `unverifiable` by ID,
+   `GET /v2/droplets/{id}`:
+   - A 404 means the Droplet is gone; the next pass re-reads.
+   - If the owner tag now shows, the listing caught it mid-change; the next pass
+     re-reads.
+   - If it still shows no owner tag, look in the action log for a destroy of that ID
+     in progress. If there is one, the next pass re-reads once the ID reads 404.
+3. If there is no such destroy, the cause is unexplained. Stop and report it. Don't
+   delete the Droplet or replace anything.
 
 ### Deploy checks
 
@@ -1854,7 +1891,9 @@ add owned Droplets after check 4, and its own inventory sweep tears down orphans
    from the unit's status and journal. It must exit 0 and print
    `"orphan_scan": "COMPLETE"`; without both, stop before the drill. The first implies
    the second: the pass exits 1 unless `orphan_scan` is `COMPLETE`, which it sets only
-   after reading the whole owner-tag inventory, and `LIST_FAILED` otherwise.
+   after reading the whole owner-tag inventory with its tags shown; otherwise it is
+   `LIST_FAILED`, or `OWNERSHIP_UNVERIFIABLE` when the listing returned a row without
+   the owner tag.
    The pass is not read-only: it tears down, as an orphan, any Droplet with the owner
    tag and a run tag that names no live run. So it expects `runs`, `orphans` and
    `unmatched` to be empty, and a Droplet in `orphans` is one it tore down outside the

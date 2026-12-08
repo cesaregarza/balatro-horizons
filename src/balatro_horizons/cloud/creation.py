@@ -48,6 +48,8 @@ class CreateResolver:
         self.settings = settings
         self.teardown = teardown
         self.clock = clock
+        # Per run, the run-tag rows a resolve found with no tags; reconcile reports them.
+        self.unverifiable = {}
 
     def tear_down(self, record, reason):
         """The one way in to teardown; a create with no known outcome is held instead."""
@@ -67,17 +69,31 @@ class CreateResolver:
         return self.resolve(record) if resolve else record
 
     def resolve(self, record):
-        """Tear down what is found; anything less, including nothing, keeps the hold."""
-        found = self.listed(record) | self.named_by_actions(record)
+        """Tear down what is found; anything less, including nothing, keeps the hold.
+
+        The run-tag listing, the name lookup and the action log are separate observations: a
+        read that fails adds nothing, and never cancels what another read returned.
+        """
+        tagged = self.listing(self.provider.list_droplets, run_tag(record.run_id))
+        named = self.listing(self.provider.find_droplets_by_name, droplet_name(record.run_id))
+        # The provider matched these rows by our run tag, yet they show no tags, as they do to
+        # a token without tag:read: they can't be told ours, and the hold stays. A name is no
+        # such match, since any Droplet can carry it, so an untagged name row is never held on.
+        hidden = sorted({d.id for d in tagged if not d.tags})
+        if hidden:
+            self.unverifiable[record.run_id] = hidden
+            return record
+        found = {d.id for d in tagged + named if self.owned(d, record.run_id)}
+        found |= self.named_by_actions(record)
         return self.tear(record, found) if found else record
 
-    def listed(self, record):
+    @staticmethod
+    def listing(read, key):
+        """The Droplets one listing returns, or none when the read fails."""
         try:
-            tagged = self.provider.list_droplets(run_tag(record.run_id))
-            named = self.provider.find_droplets_by_name(droplet_name(record.run_id))
+            return read(key)
         except Exception:
-            return set()
-        return {d.id for d in tagged + named if self.owned(d, record.run_id)}
+            return []
 
     def named_by_actions(self, record):
         """Our Droplets among those the action log names by ID since the attempt.
@@ -91,7 +107,9 @@ class CreateResolver:
                        if action.resource_id is not None]
         except Exception:
             return set()
-        # A Droplet with another owner's tags is never touched.
+        # A Droplet with another owner's tags is never touched. One read with no tags may be
+        # someone else's untagged Droplet, so it isn't held on: the run-tag listing catches
+        # hidden tags.
         return {d.id for d in current if d is not None and self.owned(d, record.run_id)}
 
     def owned(self, droplet, run_id):

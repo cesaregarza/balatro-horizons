@@ -43,6 +43,8 @@ class FakeProvider:
     # Delete answers success but the Droplet stays, so only verification catches it.
     ghost_deletes: bool = False
     list_failures: int = 0
+    # The name lookup alone fails this many times, while tag listings answer.
+    name_failures: int = 0
     action_failures: int = 0
     # New Droplets stay out of listings for this many listing calls, as a lagging index would.
     listing_lag: int = 0
@@ -68,6 +70,9 @@ class FakeProvider:
     destroy_page_seconds: float = 0
     # Created Droplets get no public IPv4 address.
     no_public_ipv4: bool = False
+    # A token without tag:read: listings still filter by tag, but every Droplet listed or
+    # read by ID comes back with no tags.
+    hidden_tags: bool = False
     # The preflight's reads: registered fingerprints, then firewalls and sizes as the API
     # returns them.
     ssh_keys: set[str] = field(default_factory=set)
@@ -141,7 +146,10 @@ class FakeProvider:
             self.read_while_destroyed(droplet_id)
         elif droplet is not None and self.boot and droplet.status == "new":
             droplet = self.inventory[droplet_id] = replace(droplet, status="active")
-        return droplet
+        return self.shown(droplet)
+
+    def shown(self, droplet):
+        return replace(droplet, tags=()) if droplet is not None and self.hidden_tags else droplet
 
     def read_while_destroyed(self, droplet_id):
         """Count one read of a Droplet being destroyed. After its last, it is gone and its
@@ -159,13 +167,16 @@ class FakeProvider:
 
     def find_droplets_by_name(self, name):
         self.calls.append(("name", name))
+        if self.name_failures:
+            self.name_failures -= 1
+            raise ProviderError("HTTP_503")
         return self.visible(lambda d: d.name.lower() == name.lower())
 
     def visible(self, matches):
         if self.list_failures:
             self.list_failures -= 1
             raise ProviderError("HTTP_503")
-        found = [d for d in self.inventory.values()
+        found = [self.shown(d) for d in self.inventory.values()
                  if matches(d) and not self.hidden.get(d.id)]
         self.hidden = {i: max(n - 1, 0) for i, n in self.hidden.items()}
         return found
