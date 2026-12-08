@@ -470,3 +470,38 @@ def test_a_record_and_a_spend_file_written_before_seeded_play_keep_their_keys_wh
     spend = read_spend(os.path.join(FIXTURES, "spend.json"))
     durable_json(tmp_path / "spend.json", spend.model_dump(mode="json"), private=True)
     assert json.loads((tmp_path / "spend.json").read_text()) == old_spend
+
+
+@pytest.mark.parametrize("name", ["run", "create-refused", "worker-failed", "cancelled"])
+def test_the_earlier_releases_terminal_records_read_and_report_under_this_one(tmp_path, name):
+    from balatro_horizons.cloud.status import status_report
+
+    # Each written by the release before seeded play, from its own code.
+    ledger = Ledger(tmp_path / "cloud")
+    (ledger.root / "runs").mkdir(parents=True)
+    shutil.copy(os.path.join(FIXTURES, f"{name}.json"), ledger.root / "runs" / "r1.json")
+    (record,) = ledger.runs()
+    assert record.state == "torn_down" and getattr(record, "classification", None) is None
+    report = status_report(ledger, settings_of(), record.history[-1].at)
+    (row,) = report["runs"]
+    assert (row["run_id"], row["state"]) == ("r1", "torn_down") and "classification" not in row
+
+
+@pytest.mark.parametrize("seeded", [False, True], ids=["ordinary", "seeded"])
+def test_a_create_the_provider_refuses_still_leaves_a_record_in_the_new_format(
+        tmp_path, seeded):
+    from balatro_horizons.cloud.provider import ProviderError
+
+    # The rollback cutoff is the first record in the new format, not the first worker.
+    cloud, root = seeded_cloud(tmp_path, 1)
+
+    def refusing(spec, **options):
+        raise ProviderError("HTTP_422")
+
+    cloud.provider.create_droplet = refusing
+    choice = EpisodeChoice(seed_file=seed_file(tmp_path, SEEDS[:1])) if seeded else EpisodeChoice()
+    (result,) = cloud.controller().launch_batch(["r1"], "play", choice)
+    assert result["outcome"] == "create_failed"
+    kept = json.loads((cloud.root / "runs" / "r1.json").read_text())
+    assert kept["classification"] == ("seeded" if seeded else "ordinary")
+
