@@ -205,7 +205,6 @@ def test_any_other_report_settles_the_files_only_on_the_verified_destruction(
     assert private_record(root, "r1").files_gone == "destruction_verified"
 
 
-
 def worker_cleanup(tmp_path, monkeypatch, scan):
     """The cleanup report the worker's own check makes on a machine the seed reached, with
     the Wine users folder `scan`: "unreadable" raises a permission error when listed;
@@ -241,6 +240,7 @@ def test_a_save_scan_that_failed_settles_the_files_only_on_the_verified_destruct
     assert private_record(root, "r1").files_gone == settled_on
     # Billing settles at the teardown either way.
     assert record.settled_usd is not None and record.verified_at is not None
+
 
 def test_an_unverified_teardown_settles_neither_the_files_nor_the_attempt(tmp_path):
     cloud, root, controller = running(tmp_path)

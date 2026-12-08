@@ -12,12 +12,11 @@ import pytest
 from cloud_launch_support import BASELINE, Launch, paid_preset, run_record
 
 from balatro_horizons.api import routes_launch
-from balatro_horizons.cloud.gate import blockers
+from balatro_horizons.cloud.gate import remaining_budget_usd
 from balatro_horizons.cloud.launch import plan
-from balatro_horizons.cloud.launch.plan import count_refusals, shortfall_usd
+from balatro_horizons.cloud.launch.plan import count_refusals
 
 REQUEST_ID = "a" * 32
-CAPACITY = ("CONCURRENCY_LIMIT", "INFRASTRUCTURE_BUDGET")
 # One worst-case run costs 0.1: an hour at 0.1 an hour.
 ONE_RUN = {"max_run_hours": 1, "hourly_price_usd": 0.1}
 
@@ -27,22 +26,31 @@ def offered(preview):
             for option in preview["counts"]]
 
 
+def launchers_refusals(reading, preset, request_id, size):
+    return reading.common_refusals() + count_refusals(
+        reading.settings, preset, size, reading.records, reading.now, request_id)
+
+
 def launchers_offer(reading, preset, request_id):
     """The offer as the launcher's own checks make it, count by count: every count up to the
-    first refused for capacity or budget, or to the setting; count 1 alone when a refusal
-    stops every count."""
-    common = reading.common_refusals()
-    blocked = blockers(reading.records, reading.settings, reading.now)
+    first refused, or to the setting."""
+    remaining = remaining_budget_usd(reading.records.runs, reading.settings, reading.now)
     found = []
     for size in range(1, reading.settings.max_concurrent_workers + 1):
-        reasons = common + count_refusals(reading.settings, preset, size, reading.records,
-                                          reading.now, request_id)
-        short = (shortfall_usd(reading.settings, size, reading.records.runs, reading.now)
-                 if "INFRASTRUCTURE_BUDGET" in reasons else 0.0)
-        found.append((size, reasons, short))
-        if common or blocked or any(code in reasons for code in CAPACITY):
+        reasons = launchers_refusals(reading, preset, request_id, size)
+        short = round(size * reading.settings.worst_case_usd - remaining, 6)
+        found.append((size, reasons, short if "INFRASTRUCTURE_BUDGET" in reasons else 0.0))
+        if reasons:
             break
     return found
+
+
+def never_clears(reading, preset, request_id):
+    """What stopping at the first refused count rests on: once a count is refused, every
+    larger count is too."""
+    refused = [bool(launchers_refusals(reading, preset, request_id, size))
+               for size in range(1, reading.settings.max_concurrent_workers + 1)]
+    return refused == sorted(refused)
 
 
 @pytest.fixture
@@ -124,15 +132,16 @@ def test_each_offered_count_carries_the_launcher_s_refusals_for_it(
         (launch.launch_dir / "owner" / "owner.json").unlink()
     reading = routes_launch.Reading(launch.dashboard().state.launch)
     preview = reading.preview(preset, 1)
+    assert never_clears(reading, preset, REQUEST_ID)
     assert offered(preview) == launchers_offer(reading, preset, REQUEST_ID)
     expected = {
         "clear": [1, 2, 3, 4, 5], "live-runs": [1], "tight-budget": [1, 2, 3],
-        "blocker": [1], "recorded-id": [1, 2, 3, 4, 5], "not-enrolled": [1],
-        "batch-cap": [1, 2, 3, 4, 5]}[case]
+        "blocker": [1], "recorded-id": [1, 2, 3], "not-enrolled": [1],
+        "batch-cap": [1, 2, 3]}[case]
     assert [option["count"] for option in preview["counts"]] == expected
     if case == "live-runs":
         assert "CONCURRENCY_LIMIT" in preview["counts"][0]["refusals"]
     marked = {"recorded-id": "RUN_ID_EXISTS", "batch-cap": "PAID_EXECUTION_NOT_AUTHORIZED"}
     if case in marked:
         assert [(marked[case] in option["refusals"]) for option in preview["counts"]] == [
-            False, False, True, True, True]
+            False, False, True]
