@@ -268,3 +268,31 @@ def test_an_unreadable_spend_file_reads_as_none_and_so_as_played(tmp_path):
     path.parent.mkdir(parents=True)
     path.write_text("{not json")
     assert final_spend_of(tmp_path, record) is None
+
+
+def test_once_the_proxys_mark_fails_no_later_request_goes_upstream_though_writes_recover(
+        tmp_path, monkeypatch):
+    from balatro_horizons.cloud.model_spend import SpendBook, SpendRefused
+
+    try:
+        book = SpendBook(tmp_path / "spend.json", "r1", "gpt-6-luna", 1_000_000, seeded=True)
+    except TypeError as error:
+        raise AssertionError(f"no seeded spend book: {error}") from None
+    write = SpendBook._write
+    failures = [OSError(28, "No space left on device")]
+
+    def failing_once(self):
+        if failures:
+            raise failures.pop()
+        return write(self)
+
+    monkeypatch.setattr(SpendBook, "_write", failing_once)
+    refused = []
+    for call in (book.count_call, book.count_call):
+        try:
+            call()
+        except SpendRefused as refusal:
+            refused.append(refusal.code)
+    # The second finds admission closed, though its write would now land.
+    assert refused == ["MODEL_BOUNDARY_UNWRITABLE", "MODEL_RUN_CLOSED"]
+    assert book.spend.upstream_calls == {"paid": 0, "count": 0} and not book.spend.boundary
