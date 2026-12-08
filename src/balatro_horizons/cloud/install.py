@@ -139,7 +139,6 @@ class WorkerLink:
         except (ValidationError, SeedRefUnavailable):
             return StatusRead(reply, malformed=True)
 
-
     def seed_shown(self, record, data, status):
         """Whether a seeded run's status breaks the check's rules: a log tail or an observed
         seed, which could hold the seed, or the bound seed itself anywhere in its bytes. A

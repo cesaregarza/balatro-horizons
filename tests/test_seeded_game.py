@@ -36,6 +36,7 @@ def bh(argv):
     except SystemExit as stopped:
         raise AssertionError(f"bh refused its arguments: exit {stopped.code}") from None
 
+
 def engine_raw(seed):
     return {"raw_engine": {"bh": {"rng": {"seed": seed}}}}
 
