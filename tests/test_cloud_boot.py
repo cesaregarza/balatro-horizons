@@ -201,6 +201,8 @@ EARLIER_RUN_FIELDS = (
 # controller and reconciler sharing the ledger is updated before the first play launch.
 # The decision for seeded play: every run file now holds its classification, so every
 # controller and reconciler sharing the ledger is updated before the first launch of any kind.
+# The decision for a launch's pair: only a play run launched with --deck or --stake holds
+# `configuration`, under the same precondition, so neither list names it.
 LATER_RUN_FIELDS = {"certify": ("kind", "harness", "beats_seen", "certificate",
                                 "classification"),
                     "play": ("harness", "certificate_used", "beats_seen", "store_import",

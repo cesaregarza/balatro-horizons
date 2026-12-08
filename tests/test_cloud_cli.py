@@ -177,6 +177,19 @@ def test_launch_supervises_until_the_episode_is_imported_and_torn_down(paths, ac
     assert listed["episode_id"] == EPISODE_ID
 
 
+def test_a_launch_with_a_deck_and_stake_records_them_and_status_shows_them(
+        paths, access_flags, capsys):
+    flags, ledger, _ = paths
+    assert run_cli(["launch", "r1", "--deck", "PLASMA", "--stake", "GOLD",
+                    "--allow-provider-calls", *access_flags, *flags]) == 0
+    _, _, rest = capsys.readouterr().out.partition("\n")
+    pair = {"deck": "PLASMA", "stake": "GOLD"}
+    assert getattr(ledger.get("r1"), "configuration", None) is not None
+    assert ledger.get("r1").configuration.model_dump() == pair
+    (row,) = json.loads(rest)["runs"]
+    assert row["configuration"] == pair
+
+
 @pytest.mark.parametrize("contents,code", [(None, "CLOUD_ACCESS_MISSING"),
                                            ("bundle: [unclosed", "CLOUD_ACCESS_INVALID")])
 def test_only_launch_needs_the_access_settings(paths, tmp_path, monkeypatch, capsys, contents,

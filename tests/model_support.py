@@ -342,6 +342,10 @@ class Droplet:
         self.runner.pins = PINS
         self.stages = episode.KindStages(self.runner, worker,
                                          harness_setup.HarnessSetup(self.runner, worker))
+        # The catalog the unpacked harness holds, which a job's pair is checked in.
+        catalog = self.stages.setup.harness / episode.CATALOG
+        catalog.parent.mkdir(parents=True, exist_ok=True)
+        catalog.write_bytes((ROOT / episode.CATALOG).read_bytes())
         self.monkeypatch = monkeypatch
         self.watched = []
 
@@ -366,3 +370,13 @@ class Droplet:
             failure = str(failed)
         assert self.stages.pack() is None
         return failure, (self.layout.worker / harness_setup.EVIDENCE_NAME).read_bytes()
+
+    def run_episode_only(self):
+        """The model link's check and the episode, for an episode that may leave no store
+        to pack; its failure, and no archive."""
+        self.stages.model_link()
+        try:
+            self.stages.episode()
+        except worker.StageFailed as failed:
+            return str(failed), None
+        return None, None

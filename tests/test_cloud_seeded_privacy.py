@@ -566,6 +566,7 @@ def test_a_record_and_a_spend_file_written_before_seeded_play_keep_their_keys_wh
     shutil.copy(os.path.join(FIXTURES, "run.json"), ledger.root / "runs" / "r1.json")
     record = ledger.get("r1")
     assert getattr(record, "classification", None) is None
+    assert getattr(record, "configuration", None) is None
     ledger.save(record)
     assert json.loads((ledger.root / "runs" / "r1.json").read_text()) == old_run
     spend = read_spend(os.path.join(FIXTURES, "spend.json"))
@@ -586,6 +587,7 @@ def test_the_earlier_releases_terminal_records_read_and_report_under_this_one(tm
     report = status_report(ledger, settings_of(), record.history[-1].at)
     (row,) = report["runs"]
     assert (row["run_id"], row["state"]) == ("r1", "torn_down") and "classification" not in row
+    assert getattr(record, "configuration", None) is None and "configuration" not in row
 
 
 @pytest.mark.parametrize("seeded", [False, True], ids=["ordinary", "seeded"])
