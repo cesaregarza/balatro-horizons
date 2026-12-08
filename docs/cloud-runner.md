@@ -27,7 +27,7 @@ records them.
 | Command | Provider calls | Purpose |
 | --- | --- | --- |
 | `bh cloud status` | none | Ledger, launch gate, budget, the last inventory read and active alerts. Exits 1 while an alert is active. |
-| `bh cloud launch RUN_ID [RUN_ID ...] --allow-provider-calls [--kind KIND] [--config CONFIG] [--agent AGENT --allow-paid --max-episode-cost-usd USD --max-batch-cost-usd USD] [--access-config FILE]` | yes | Start the controller, re-evaluate existing runs and the owned inventory, run the preflight, launch a batch of one or more runs, each on a Droplet of its own, supervise until every run is torn down, then import any pending store. See [Batches](#batches). `KIND` is `play`, the default, which runs one harness episode, `certify`, or `check` (with `--seed-file FILE` and `--slot N`); see [The episode](#the-episode), [Certification job](#certification-job) and [Fixed-seed opening checks](#fixed-seed-opening-checks). A play run's episode runs `CONFIG`, a path inside the harness, `configs/smoke.yaml` unless named. Any `AGENT` but `heuristic` makes a model run, which needs `--allow-paid` and both caps; see [Model runs](#model-runs). Prints one line for each run named. Exits nonzero if any line is neither `launched` nor `duplicate`, or if any alert is active at the end. |
+| `bh cloud launch RUN_ID [RUN_ID ...] --allow-provider-calls [--kind KIND] [--config CONFIG] [--deck DECK] [--stake STAKE] [--agent AGENT --allow-paid --max-episode-cost-usd USD --max-batch-cost-usd USD] [--access-config FILE]` | yes | Start the controller, re-evaluate existing runs and the owned inventory, run the preflight, launch a batch of one or more runs, each on a Droplet of its own, supervise until every run is torn down, then import any pending store. See [Batches](#batches). `KIND` is `play`, the default, which runs one harness episode, `certify`, or `check` (with `--seed-file FILE` and `--slot N`); see [The episode](#the-episode), [Certification job](#certification-job) and [Fixed-seed opening checks](#fixed-seed-opening-checks). A play run's episode runs `CONFIG`, a path inside the harness, `configs/smoke.yaml` unless named, with the deck and stake its config names unless `--deck` or `--stake` replaces one; see [Deck and stake](#deck-and-stake). Any `AGENT` but `heuristic` makes a model run, which needs `--allow-paid` and both caps; see [Model runs](#model-runs). Prints one line for each run named. Exits nonzero if any line is neither `launched` nor `duplicate`, or if any alert is active at the end. |
 | `bh cloud cancel RUN_ID [--allow-provider-calls]` | only with the flag | Without the flag, record the request for the controller. With it, also tear down now, then seal any model run's spend that no proxy holds; see [The spend file](#the-spend-file). |
 | `bh cloud reconcile --allow-provider-calls [--ledger-id ID]` | yes | Tear down expired runs and orphans, look for the Droplets of unresolved creates, and verify each, then seal any model run's spend that no proxy holds. Safe from a timer while the controller is down. Given `--ledger-id`, it first refuses any other ledger, or one minted for a controller other than the settings' `controller_id`; see [Cleanup timer and phone alert](#cleanup-timer-and-phone-alert). |
 | `bh cloud alert --ledger-id ID --cloud-config FILE` | none | Post the active alerts to the phone when they change. The URL and the token come from `BH_ALERT_URL` and `BH_ALERT_TOKEN`. See [The phone alert](#the-phone-alert). |
@@ -289,12 +289,13 @@ keeps its own reason.
 | `started_at`, `finished_at` | When each stage started, and when the worker ended. |
 | `observed` | What the run observed, listed above. Records kept from the scripted driver also hold the game's version and seed. A check run adds `check_cleanup`. |
 | `observed.game_units` | After a failure in the `episode` or `battery` stage only. Those stages' games run in the Linux bridge's own units, `bh-game-<instance>`, one per launch. For each such unit the journal names, in the journal's order, it gives `unit <n>: ` and one line of closed values and numbers of at most 440 characters. The line starts `running=yes`, `no` or `unavailable`. `no` means systemctl reported the unit not active or unknown, and a check that fails any other way reads `unavailable`. A running unit adds `memory.peak` and `memory.current`, then the `oom`, `oom_kill` and `max` counts from `memory.events`, read from the unit's cgroup through its `ControlGroup` property. Otherwise it adds `main=<how>/<status>`, where `<how>` is `exited`, `killed` or `dumped`, and the unit's `result`, such as `exit-code`, `signal`, `oom-kill` or `success`, both from the unit's journal records, since a transient unit is unloaded once it stops. At systemd's default log level the journal records how a main process ended only when it did not end cleanly, so after a clean end `main` reads `unavailable` though the journal was read. Then `journal_oom=yes` or `no` says whether the journal records an out-of-memory kill for the unit, and either value shows the journal was read. Last come the unit's values just before the harness stopped it, since the stop unloads the unit and its cgroup: the Linux bridge reads them from systemd and the cgroup and keeps them in a root-only file under the harness, `private/linux-game/<instance>.stop.json`, which the worker reads. The bridge gives that read five seconds of its own, so a systemd that does not answer delays the stop by no more than that, and the stop and its check keep their own timeouts; a read that times out leaves systemd's values `unavailable`. A unit the bridge stops again, as a later stop does when the first could not confirm it, keeps its first snapshot that holds the unit's `ActiveState`, since by then the unit may be gone; a snapshot without one is replaced. The line gives `stop.attempt`, the stop attempt that took the snapshot, counting from 1 for the instance's first, and `stop.at`, when it was taken, in whole seconds since the Unix epoch by the Droplet's clock. Then come `stop.load`, `stop.active`, `stop.sub` and `stop.result`, the unit's `LoadState`, `ActiveState`, `SubState` and `Result`, each from systemd's fixed list for a service; `stop.main=<how>/<status>`, where `<how>` is `none` while the main process runs, or `exited`, `killed` or `dumped`; `stop.memory.peak` and `stop.memory.current`; the `stop.oom`, `stop.oom_kill` and `stop.max` counts; `stop.procs`, how many processes the unit's cgroup held; and `stop.comm`, `<name>:<count>` for each of `Balatro.exe`, `wineserver`, `umu-run` and `pv-adverb`, then `other:<count>`, counted from the kernel's names, cut to 15 characters, for at most the first 64 of those processes. A process that ended before its name was read counts in `stop.procs` only, and no other process name is kept. A unit that already ended on its own reads `stop.load=not-found`, as it was unloaded. A value off its list, or a number that is not a whole number of at most 20 digits, reads `UNLISTED`, and one the bridge could not read reads `unavailable`. The line ends `stop=none` instead when the bridge kept no snapshot, and `stop=unavailable` when the snapshot cannot be read or reading it fails in any other way. A value that cannot be read or parsed is otherwise `unavailable`, and no journal or cgroup text is kept. No instance ID is shown. It covers at most 32 units in 2,000 characters, and reads `none` when the journal names no such unit, or `unavailable` when it cannot be read. |
-| `observed.request_ledger_bytes` | After a failure in the `episode` or `battery` stage only: the size in bytes of the game's request ledger, `request-ledger.json` at the runtime's top, which the project's dispatcher rewrites whole when it admits a request and when the request ends. Each request's entry holds its status, its request and its reply's size, not the reply. The dispatcher writes a new file and renames it into place. Under Wine a rename cannot replace a file, so it first moves the old one to `request-ledger.json.prev`; for that moment, and after a write that stopped there, the size is the previous copy's. It reads `none` when the game wrote neither, and `unavailable` when it cannot be read or is not a regular file; a link is never followed. |
+| `observed.request_ledger_bytes` | After a failure in the `episode` or `battery` stage only: the size in bytes of the game's request ledger, `request-ledger.json` at the runtime's top, which the project's dispatcher rewrites whole when it admits a request and when the request ends. Each request's entry holds its status, its full intent and its reply's size, not the reply. The intent of the request that starts a game holds its start parameters, the seed among them, so a check run and a seeded play run delete the file on the worker. The dispatcher writes a new file and renames it into place. Under Wine a rename cannot replace a file, so it first moves the old one to `request-ledger.json.prev`; for that moment, and after a write that stopped there, the size is the previous copy's. It reads `none` when the game wrote neither, and `unavailable` when it cannot be read or is not a regular file; a link is never followed. |
 | `observed.game_log` | After a failure in the `episode` or `battery` stage only: a line of closed values that sums up the end of the game's own log, the newest `lovely-<time>.log` that Lovely writes under the runtime's `Mods/lovely/log/`, where the game's printed output lands. No text from the log is kept: no message, path or name off the lists below. The run user owns that folder, so no part of its path is followed as a link, only a regular file is read, and the folder's scan stops after 1,024 entries. The line reads `log=none` when there is no such log, `log=too_many` when the folder holds more entries than the scan examines, and `log=unavailable` when the log cannot be read. Otherwise it reads `log=read`, then values from the log's last 256 KiB, as large as the file was when the read began, without the partial line it starts in. `crash=yes` or `no` says whether that tail holds the line SMODS's crash handler prints first, `Oops! The game crashed`. `error` is the form of the error the tail reports, from a fixed list of Lua's runtime errors (`index`, `call`, `compare`, `arithmetic`, `concatenate`, `length`, `yield_across_boundary`, `bad_argument`, `stack_overflow`, `not_enough_memory`, `table_index_nil`, `table_index_nan`, `error_in_error_handling`, `dead_coroutine`, `for_not_number`, `assertion_failed`, and `syntax_error` for a file that fails to compile), `UNLISTED` for any other message, and `none` when the tail holds no error line. The error line is the one after the last crash line or, without one, the last line of the game's output that starts the way a Lua error does, with a file and a line. `where` is that file and line as `<owner>:<path>:<line>`, where the file is one of the game's own that the pinned SMODS patches (`game`), one that SMODS loads as its own chunk or Lovely module (`smods`), the pinned balatrobot mod's (`balatrobot`), or one of the project's own patches (`horizons`), and the line is at most 7 digits; any other place reads `UNLISTED`, and an error that names no place, such as `not enough memory`, reads `none`. A Lovely module whose name and path run past the length LuaJIT allows a chunk's short name may be cut short in the error, and then reads `UNLISTED`. Then come `lines.fatal`, `lines.error`, `lines.warn`, `lines.info`, `lines.debug` and `lines.trace`, how many of the tail's lines were written at each level, and `lines.other`, the rest, such as a printed message's later lines and a stack traceback's. A line SMODS's logger printed, `<date> <time> :: <LEVEL> :: <logger> :: <message>`, counts at the logger's level, though Lovely files it as info; only that logger has `FATAL`. Lovely's level counts every other line. Last come counts of the tail's lines holding each fixed marker: `marks.bb_exec`, the pinned balatrobot mod's error line for an endpoint that raised (`:: ERROR :: BB.EXEC ::`); `marks.encode_failed`, its line for a reply it could not encode and so never sent (`Failed to encode response`, logged at debug under `BB.SERVER`); `marks.no_memory`, Lua's message for a failed allocation (`not enough memory`); and `marks.ledger_write`, the project dispatcher's warning that a request ledger write failed (`BH.LEDGER`). The line ends with counts from the newest game unit's own output. The bridge's unit sets no output of its own, so systemd sends the game's standard output and error to the journal. The worker reads that unit's records by the `_SYSTEMD_UNIT` field the journal stamps on a process's output, which leaves out systemd's own records about the unit: message text only, newest first, at most 2,000 entries and 256 KiB, within 5 seconds. Only the newest unit is read, since the game log above is the newest launch's too. `output=read`, or `output=cut` when the read stopped at 256 KiB, in which case its last, partial line is not counted, is followed by how many lines hold each fixed marker: `output.panic`, LuaJIT's default panic line (`PANIC: unprotected error`); `output.no_memory` (`not enough memory`); and Wine's reports of an exception nothing handled, `output.unhandled_exception`, `output.page_fault`, `output.stack_overflow` and `output.illegal_instruction` (`Unhandled exception`, `Unhandled page fault`, `Unhandled stack overflow`, `Unhandled illegal instruction`). A line can hold more than one marker. It reads `output=none` when the journal names no game unit, and `output=unavailable` when the units or that output cannot be read, or the read runs past its 5 seconds. No text from the output is kept. The summary narrows where a game ended; it does not by itself say why. |
 | `observed.game_unit` | Only in records kept from the scripted driver, after a failure in its `game`, `ready` or `play` stage: the same line for the game's own unit. |
 | `evidence` | On failure only: the capped log tails, each its last 2,000 characters with the runtime's token taken out. `stage_log` is the worker's log and `display_stderr` the display's. Each reads at most the last 4,000 bytes the file held when the read began, so a file that grows meanwhile is read no further, and a tail that cannot be read reads `unavailable`. The game's own log is never copied here; see `observed.game_log`. Records kept from the scripted driver may also hold `game_stderr`. |
 | `receipt` | A check run only: `bytes`, the size of the receipt it wrote, at most 64 KiB. |
-| `observed.check_cleanup` | A check run only, closed: `seed`, `scratch`, `ledger`, `lovely_log` and `saves`, each `deleted`, `absent` or `failed`. |
+| `observed.check_cleanup` | A check run or a seeded play run only, closed: `seed`, `scratch` (a seeded play run's store, once packed), `ledger`, `lovely_log` and `saves`, each `deleted`, `absent` or `failed`. |
+| `boundary` | A seeded play run only: `crossed` once its game crossed the boundary, in every status written after it; see [Seeded play runs](#seeded-play-runs). |
 | `evidence_archive` | Once the worker ends, if its last stage began: the packed archive's `bytes` and `sha256`. |
 
 ### Progress and the heartbeat
@@ -500,6 +501,7 @@ with no outcome.
 | The episode or the battery not started within `boot_timeout_seconds`, or the Droplet gone during boot | `boot_failed` |
 | The episode or the battery not started within `boot_timeout_seconds`, and the last SSH attempt met a host key other than the pinned one | `host_key_mismatch` |
 | The active Droplet has no public IPv4 address | `no_public_ipv4` |
+| A play worker stops before play on a pair that isn't the launch's: its `bh run` arguments didn't carry the job's pair, or `bh run` found its config lost it. See [Deck and stake](#deck-and-stake) | `configuration_not_applied` |
 | The worker reports a failed stage, `certificate`, `model_link`, `episode` or `battery` included. Once the episode has begun, a play run's archive is still copied first and imported after the teardown | `worker_failed:<stage>` |
 | A model run's proxy or tunnel cannot start just before the worker's start, a controller process other than the launch's reaches that start, or an error on the shared loop fenced every link before it | `model_link_unavailable` |
 | During boot, an SSH call fails, or it times out with time still left before the boot and run deadlines. The step is `probe`, `push_worker`, `push_bundle`, `push_harness`, `push_certificate`, `push_token`, `start` or `status`. A call that times out with no time left is named by the deadline instead: `deadline`, `boot_failed` or `host_key_mismatch`. The bundle and harness pushes may take all the time left, so neither gets `ssh_timed_out` | `ssh_failed:<step>` or `ssh_timed_out:<step>` |
@@ -558,26 +560,35 @@ caps. A batch is admitted or refused as a whole, but it is not atomic: once the
 creates begin, the runs already created stay, whatever happens to the rest.
 
 **Admission.** Before anything is recorded, the launch checks the batch as a whole,
-in these steps, and the first step that fails refuses every run with its codes:
+in these steps, and the first step that fails refuses every run with its codes. Steps
+1 to 4 read no run record, expand no ID, pack nothing, open no tunnel and call no
+provider:
 
-1. A repeated ID refuses with `RUN_ID_REPEATED`. If every ID is recorded already,
-   each run is reported a `duplicate` and nothing is launched; if only some are,
-   the batch refuses with `RUN_ID_EXISTS`.
-2. A certify batch of more than one run refuses with `CERTIFY_TAKES_ONE_RUN`.
-3. The episode choice's checks, as in [The launch](#the-launch). A model batch's cap
+1. A repeated ID in the command refuses with `RUN_ID_REPEATED`. A certify or check
+   batch of more than one run refuses with `CERTIFY_TAKES_ONE_RUN` or
+   `CHECK_TAKES_ONE_RUN`.
+2. The episode choice's checks, as in [The launch](#the-launch). A model batch's cap
    must be at least its episode cap times its runs, in whole micro-dollars, and
    every run's proxy socket path must fit.
-4. Any run still under supervision refuses with `RECOVERED_RUN_LIVE`. The launch's
+3. Count and cost: more runs than `max_concurrent_workers` refuses with
+   `CONCURRENCY_LIMIT`, and a worst case for the batch over
+   `infrastructure_budget_usd` with `INFRASTRUCTURE_BUDGET`. The setting is the only
+   count limit; there is no fixed cap.
+4. A seeded play batch's private root and seed file; see
+   [Seeded play runs](#seeded-play-runs).
+5. If every ID is recorded already, each run is reported a `duplicate` and nothing is
+   launched; if only some are, the batch refuses with `RUN_ID_EXISTS`.
+6. Any run still under supervision refuses with `RECOVERED_RUN_LIVE`. The launch's
    recovery runs first, so this is a running run it kept, left by a controller
    that died. The refusal comes before admission reads anything from the
    provider, and the launch then supervises that run to its end, as it supervises
    whatever its recovery leaves. The checks before each create count only the runs
    the batch creates, so no create waits on a run they can't see.
-5. The owned inventory is read. The launch gate then checks every blocker, then room
+7. The owned inventory is read. The launch gate then checks every blocker, then room
    for all the runs at once: the live runs and the batch within
    `max_concurrent_workers`, and the worst case of every run in the batch within the
    remaining budget; see [Budget](#budget). Then the preflight runs.
-6. The harness is packed once, named after the first run, and a play batch's config,
+8. The harness is packed once, named after the first run, and a play batch's config,
    model and certificate checks run once against it.
 
 A refusal at any of these leaves no record. The archive is deleted only when a play
@@ -718,6 +729,46 @@ limits, and N runs can send 30N count calls a minute; see
 [What the proxy forwards](#what-the-proxy-forwards). Infrastructure spend is reserved
 at admission, the batch's runs times the worst case, and is not a cap on the bill;
 see [Budget](#budget).
+
+## Deck and stake
+
+`--deck DECK` and `--stake STAKE` choose a play batch's pair without editing a config.
+Each replaces one half of the config's pair, and an omitted one keeps the config's:
+`--deck PLASMA` on `configs/smoke.yaml` plays Plasma Deck on White Stake. Names are the
+catalog's, as `run_options.json` lists them. An unknown one is refused as `UNKNOWN_DECK`
+or `UNKNOWN_STAKE`, and either flag on a `certify` or `check` launch as
+`EPISODE_OPTIONS_NEED_PLAY`, before any record is read. The pair is resolved once for the
+batch, where its config is loaded, and the selected certificate is checked for it; the
+one Linux certificate covers every catalog pair. With neither flag, nothing changes: the
+record has no pair, and the start passes none.
+
+```
+bh cloud launch r1 r2 --deck PLASMA --stake GOLD --allow-provider-calls
+bh cloud launch s1 s2 --seed-file ~/seeds/plasma-gold.json --deck PLASMA --stake GOLD \
+    --allow-provider-calls
+```
+
+An ordinary run's record keeps the pair as `configuration`, and status shows it. A seeded
+run keeps it in its private record, beside its seed's binding, and its start reads it from
+there; a private record that can't be read sends no start. Its shared record and status
+row hold no pair. A launch has one pair, so seeds that need different pairs go in separate
+launches with seed files of their own.
+
+The worker takes a pair only on a play job, with both names, and refuses anything else as
+`bad arguments`. Its `episode` stage then checks both names in the harness's own catalog,
+also as `bad arguments`, and builds `bh run`'s arguments with `--deck` and `--stake`. As
+its last step before starting `bh run`, it checks those arguments carry exactly the job's
+pair, or none for a job without one; otherwise the run ends as
+`configuration_not_applied`, with no command started. `bh run` applies the pair to its
+own copy of the config, never the file, and takes it as the expected value: before the
+agent sees the game or any model request is made, token counts included, the config the
+game is built from must hold it. If it doesn't, `bh run` exits 82, and the run ends as
+`configuration_not_applied` too. Either way nothing was played on the wrong pair, so a
+seeded attempt stopped there has no boundary mark and is unplayed. The native start check
+stays: a game that starts a pair other than its config's ends as
+`NATIVE_CONFIGURATION_MISMATCH`. The episode freezes its pair into its protocol, which
+comes home in the archive and stays in the imported store, the private one for a seeded
+run.
 
 ## Model runs
 
@@ -954,7 +1005,8 @@ launch and not shown.
 
 ## Launches from the dashboard
 
-With launches on, the dashboard's Cloud runs tab can start 1 to 4 games, each launch
+With launches on, the dashboard's Cloud runs tab can start from 1 game up to
+`max_concurrent_workers`, each launch
 confirmed with the owner's passkey; the [dashboard guide](dashboard.md#start-games)
 describes the panel. The dashboard holds no key and never calls the provider. It
 previews a launch from the ledger and the settings file with the controller's own
@@ -1330,13 +1382,109 @@ its randomness (a skip, reroll, pack or consumable) came first. The boss may dif
 Steamodded changes which bosses are eligible. The save folder is inferred from the game's
 identity until a live check shows `saves: deleted`. A check is never benchmark evidence.
 
+## Seeded play runs
+
+`bh cloud launch RUN_ID [RUN_ID ...] --seed-file FILE` plays fixed seeds as full games,
+with the heuristic or a model agent; the dashboard's launch has no seed option. The run
+at position i plays slot i of the file. `FILE` follows the check's rules: `{"seeds":
+[...]}`, mode 0600, outside any repository. It is read once, at admission, after the
+count and cost checks and before any run record is read: a file with fewer seeds than
+runs refuses with `SEED_FILE_TOO_SHORT`, a repeated seed with `SEED_FILE_REPEATS_A_SEED`,
+and a file others can read, inside a repository or malformed with its own code. The
+seeds are held in memory and passed to the creates; no seed goes into the episode choice,
+a record, a hash, a log or an error.
+
+**The private root.** Everything a seeded run leaves on the controller lives under one
+owner-only root that the settings name as `seeded_root`, outside the data directory: the
+bound seeds and each run's private record, the archive and its partial copies, the
+import's working directory and the store. The root is resolved, links included, then
+checked: it must be absolute, a directory, owned by the controller's user and mode 0700,
+outside any repository, and neither inside the data directory nor around it. Unset, or
+failing any check, it refuses seeded launches with `SEEDED_ROOT_UNSAFE`, before any
+record is read. Once the checks pass, the root's marker, `.bh-private-root`, is written
+and synced before anything else goes in; a marker that can't be written or confirmed
+refuses the launch too. Each run's seed is bound to a fresh random `seed_ref` under
+`refs/` as its create begins, and its private record under `runs/` names it with its slot.
+
+Keep the whole root out of host backups and syncs, partial files included. **Never
+delete the root's marker.** Every reader of stores (`Store`, so review, the dashboard
+API, the export commands, publish and the evidence tools, and the honesty report's own
+reads) refuses a path at or under a folder holding either marker, links resolved first,
+with `PRIVATE_STORE_REFUSED`. A store keeps a marker of its own, `.bh-private-store`,
+written before the import commits it, so a store moved out of the root is still refused.
+Only an unmarked store under a root whose marker was deleted by hand escapes the rule.
+**Never copy or move anything out of the private root by hand:** the markers guard the
+root and each store, not files copied out of them, so an episode's folder copied into a
+data directory is read like any other.
+
+**The shared ledger.** Each run record now holds `classification`, `ordinary` or
+`seeded`. A seeded run's record keeps only that and a typed summary, its outcome, the ante
+and round it reached and its actions, beside the usual codes and costs. Its `seed_ref`,
+slot, archive size and SHA256, episode and attempt stay in its private record. `bh cloud
+status` and the dashboard show a seeded row with no episode field. A record with no
+classification, or a seeded one whose private root or record can't be read, copies and
+imports nothing (`classification_unavailable`), and nothing falls back to the data
+directory.
+
+**The seed reaches the game, and only the game.** The install pushes the bound seed on
+stdin on every attempt, as for a check, and starts the worker with `--seeded`. The episode
+runs `bh run --seed-file <seed> --slot 0 --boundary-file <file>`. Before the agent sees the
+game, `bh run` checks that the engine started exactly that seed; a mismatch exits 80 and
+ends the run as `seed_not_applied`, before any model request or decision. The seed never
+reaches a model request: the projection drops the engine's random state. A seeded run's
+status follows the check's rules: no log tails, no `observed.seed`, and a status holding
+the bound seed, or whose seed can't be read to check it, is `worker_status_malformed`.
+The archive is the one intended private transfer.
+
+**The boundary.** A seeded game is played at most once. Its boundary is whichever comes
+first: the agent's first game action, or for a model run the first request of any kind
+its proxy forwards upstream, token counts and reasoning replays included. Each side marks
+it durably before crossing it. `bh run` writes the boundary file and syncs it and its
+folder before the first action, and every status the worker writes after that carries
+`boundary: crossed`; one whose file can't be checked carries it too. The proxy writes
+`boundary` into the spend file before its first upstream call. If either write fails,
+nothing is played or forwarded: `bh run` exits 81, or the proxy closes admission for good,
+and the run ends as `boundary_unwritable`, ahead of the provider error its worker then
+reports. Inside a game nothing changes: the episode may still re-send a rate-limited
+request.
+
+Once the run's Droplet is verified gone, the private record judges this attempt.
+**Unplayed** only on firm evidence: the start was never sent, or the worker's final status
+lacks the mark and, for a model run, the proxy's final spend file for this run lacks it
+too. Everything else is **played**: a timeout, a controller restart, a call whose delivery
+is uncertain, a status that never became final, a spend file that is missing, unreadable,
+not final or another run's. The judgment describes this attempt, not whether the seed may
+be used again. Nothing re-runs a started game.
+
+**Cleanup.** After packing the archive, on success and on failure, the worker deletes the
+seed, the store, the game's request ledger, the saves and the Lovely log with the check's
+cleanup, and reports each in `observed.check_cleanup`. The private record says what the
+files count as gone on: `worker_report` when the final status arrived and every item is
+`deleted` or `absent`, else `destruction_verified`, the verified teardown. Billing is
+settled by the verified teardown alone, as for any run; a clean report never settles it,
+and a teardown that isn't verified leaves the run `cleanup_unverified`.
+
+**Sizing a batch.** The batch's count is checked against `max_concurrent_workers`, the
+seed file's length against the count, and the batch's worst case against the ceiling,
+before anything is read; see [Budget](#budget). Keep the setting within the account's
+Droplet limit and the model key's rate limits. A game that runs out of provider retries
+after its boundary ends, and its seed counts as played.
+
+**Deploying it.** Every process that reads the ledger or spend files moves to the new
+release together: the controller, the reconciler, the alert, the dashboard and the
+launcher. Switch only when no earlier run is live and every run's copy and import has
+finished. The first record the new release writes, a refused or uncertain create's
+included, is the rollback cutoff: after it, recover forward, and never strip or restore
+over records that may carry unsettled exposure.
+
 ## Compatibility
 
 A record leaves out each later field while it holds its default, so a record
 written before a field existed still reads. A certify run's record adds `kind`,
 `harness`, `beats_seen` and `certificate`. A play run's record now adds `harness` and
 `certificate_used` at launch, and `beats_seen`, `store_import` and `episode_summary`
-as it runs. Both kinds' status adds the `harness`, `lock` and job stages, `beats` and
+as it runs. A play run launched with `--deck` or `--stake` adds `configuration`, under
+the same deploy precondition as `classification`. Both kinds' status adds the `harness`, `lock` and job stages, `beats` and
 `evidence_archive`. A release from before the certification job rejects all of
 these, and one from before the harness episode rejects a play run's new fields and
 the `certificate` and `episode` stages. Update every controller, reconciler and
@@ -1938,9 +2086,14 @@ hourly price; torn-down runs count at their settled cost. The budget is a
 reservation checked at admission, not a cap on the bill: a Droplet whose deletion is
 never verified bills on past its reservation, while its run holds launches.
 
-`max_concurrent_workers`, from 1 to 4, is the most runs live at once, and the
-shipped settings keep 1. A batch's creates run one after another, and every model
-run's proxy uses the one key, so the limit stays small.
+`max_concurrent_workers`, at least 1 with no fixed upper bound, is the most runs live
+at once, and the shipped settings keep 1. It is an admission limit, not what the
+provider will create: keep it within the account's Droplet limit and the model key's
+rate limits, since every model run's proxy uses the one key. A batch's creates run one
+after another and stop before a later run's create could outlast an earlier run's
+deadline, so a large batch may stop early; its later runs are refused, never left
+unsupervised. The dashboard checks its count against the same setting before it
+expands any run ID, and refuses a larger one with `CLOUD_LAUNCH_COUNT_INVALID`.
 
 ## Ledger
 
@@ -2051,7 +2204,8 @@ against anything running as the controller host's shared account.
   the command line. Rules and approvals hold that today, not permissions.
 - **What that leaves.** An agent that changes the dashboard could show one plan on
   the card and get the phone to sign another. If it changes only the dashboard, the
-  launch still can't go beyond the launcher's own presets, four games, the caps in
+  launch still can't go beyond the launcher's own presets, `max_concurrent_workers`
+  games, the caps in
   its settings, one batch at a time and one launch per confirmation. Any local
   process can delete or flood inbox items, and anyone who reaches the dashboard can
   ask for challenges. That can stop a launch, but never start one or change its

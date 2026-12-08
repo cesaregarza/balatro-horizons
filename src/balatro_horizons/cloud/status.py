@@ -6,12 +6,14 @@ alerts of this same report to the phone.
 """
 
 from pathlib import Path
+from typing import Literal
 
 import yaml
+from pydantic import BaseModel, ConfigDict
 
 from .gate import blockers, exposure_usd, launch_refusals, remaining_budget_usd
 from .launch.identity import ledger_view
-from .ledger import Ledger
+from .ledger import Ledger, SeededSummary
 from .model_spend import read_spend, spend_path, totals
 from .settings import load_settings
 
@@ -101,17 +103,50 @@ def status_report(ledger, settings, now):
             "remaining": round(remaining_budget_usd(runs, settings, now), 6),
             "worst_case_per_run": round(settings.worst_case_usd, 6),
         },
-        "runs": [{
-            "run_id": record.run_id, "batch_id": record.batch, "state": record.state,
-            "created_at": record.created_at.isoformat(), "deadline": record.deadline.isoformat(),
-            "teardown_reason": record.teardown_reason, "results_copy": record.results_copy,
-            "store_import": record.store_import, "episode": episode_of(record),
-            # The gate's own estimate, so the runs add up to the total less the remainder.
-            "cost_usd": round(exposure_usd(record, settings, now), 6),
-            "reserved_usd": record.reserved_usd, "settled_usd": record.settled_usd,
-        } | ({} if record.model_run is None else {"model": model_of(ledger.root, record)})
-            for record in by_batch(runs)],
+        "runs": [run_row(ledger.root, record, settings, now) for record in by_batch(runs)],
     }
+
+
+class SeededRow(BaseModel):
+    """A seeded run as status shows it: its codes and costs and its typed summary, and
+    nothing that names or locates its game: no episode, archive digest, seed reference or
+    slot."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str
+    batch_id: str
+    classification: Literal["seeded"]
+    state: str
+    created_at: str
+    deadline: str
+    teardown_reason: str | None
+    results_copy: str | None
+    store_import: str | None
+    summary: SeededSummary | None
+    cost_usd: float
+    reserved_usd: float
+    settled_usd: float | None
+    model: dict | None = None
+
+
+def run_row(ledger_root, record, settings, now):
+    row = {
+        "run_id": record.run_id, "batch_id": record.batch, "state": record.state,
+        "created_at": record.created_at.isoformat(), "deadline": record.deadline.isoformat(),
+        "teardown_reason": record.teardown_reason, "results_copy": record.results_copy,
+        "store_import": record.store_import,
+        # The gate's own estimate, so the runs add up to the total less the remainder.
+        "cost_usd": round(exposure_usd(record, settings, now), 6),
+        "reserved_usd": record.reserved_usd, "settled_usd": record.settled_usd,
+    } | ({} if record.model_run is None else {"model": model_of(ledger_root, record)})
+    if record.classification != "seeded":
+        configuration = ({} if record.configuration is None
+                         else {"configuration": record.configuration.model_dump()})
+        return row | configuration | {"episode": episode_of(record)}
+    return SeededRow.model_validate(row | {"classification": "seeded",
+                                           "summary": record.seeded_summary}).model_dump(
+        mode="json", exclude_unset=True)
 
 
 def read_settings(settings_path):

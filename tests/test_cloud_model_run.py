@@ -38,6 +38,8 @@ from model_support import (
     FAKE_KEY,
     FAKE_TOKEN,
     LUNA,
+    WORKER_SCRIPT,
+    Droplet,
     Provider,
     allow_unix_sockets,
     code_of,
@@ -48,7 +50,6 @@ from model_support import (
     post_to,
     stand_in_proxy,
 )
-from worker_support import PINS
 
 from balatro_horizons.cli import cloud as cloud_cli
 from balatro_horizons.cli import main
@@ -64,7 +65,7 @@ from balatro_horizons.cloud.provider import WorkerReport
 from balatro_horizons.cloud.reconcile import reconcile
 from balatro_horizons.cloud.settings import load_settings
 from balatro_horizons.cloud.status import status_report
-from balatro_horizons.cloud.worker import episode, harness_setup, worker
+from balatro_horizons.cloud.worker import worker
 from balatro_horizons.config import ROOT
 from balatro_horizons.harness.transport.openai import OpenAIResponsesRuntime
 
@@ -73,7 +74,6 @@ PREFLIGHT_READS = {"list", "ssh_key", "firewall", "sizes"}
 MODEL = EpisodeChoice("luna6", LUNA, True, 1.0, 5.0)
 MODEL_RUN = ModelRun(agent="luna6", model="gpt-6-luna", max_episode_cost_usd=1.0,
                      max_batch_cost_usd=5.0)
-WORKER_SCRIPT = "/var/lib/bh-worker/worker.py"
 COUNT_PATH = "/v1/responses/input_tokens"
 LUNA_TEXT = (ROOT / LUNA).read_text()
 
@@ -803,53 +803,6 @@ def test_a_proxy_cap_refusal_ends_the_episode_budget_exhausted_and_any_other_a_f
         server.server_close()
     result = json.loads(capsys.readouterr().out)
     assert (exit_status, result["outcome"], result["reason"]) == (status, outcome, code)
-
-
-class Droplet:
-    """The worker's side of a model run, in this process: its layout under `root` with the
-    token the install pushed, the tunnel's far end as a link to the proxy's socket, and its
-    episode `bh run` offline, with the harness's configs read from this checkout."""
-
-    def __init__(self, root, play, monkeypatch):
-        (start,) = calls_for(play, "start")
-        command = shlex.split(start[1][-1])
-        self.layout = worker.Layout(worker=root / "worker", home=root / "player",
-                                    display_socket=root / "X99", owner=os.getuid())
-        self.layout.worker.mkdir(parents=True, mode=0o700)
-        (push,) = calls_for(play, "push_token")
-        token_file = self.layout.worker / episode.TOKEN_NAME
-        token_file.write_bytes(push[2])
-        token_file.chmod(0o600)
-        os.link(socket_path(play.root, "r1"), self.layout.worker / episode.SOCKET_NAME)
-        self.runner = worker.Worker(self, self.layout)
-        self.runner.job = worker.parse_job(command[command.index(WORKER_SCRIPT) + 1:])
-        self.runner.pins = PINS
-        self.stages = episode.KindStages(self.runner, worker,
-                                         harness_setup.HarnessSetup(self.runner, worker))
-        self.monkeypatch = monkeypatch
-        self.watched = []
-
-    def watch(self, argv, *, env, cwd, beat):
-        self.watched.append((list(argv), dict(env), cwd))
-        arguments = list(argv[1:])
-        config = arguments.index("--config") + 1
-        arguments[config] = str(ROOT / os.path.relpath(arguments[config], cwd))
-        for name in ("OPENAI_API_KEY", "BH_MODEL_PROXY_SOCKET"):
-            self.monkeypatch.setenv(name, env[name])
-        beat()
-        return main([*arguments, "--offline"])
-
-    def run(self):
-        """The model link's check, the episode and the pack; the episode stage's failure,
-        if it failed, and the archive."""
-        self.stages.model_link()
-        failure = None
-        try:
-            self.stages.episode()
-        except worker.StageFailed as failed:
-            failure = str(failed)
-        assert self.stages.pack() is None
-        return failure, (self.layout.worker / harness_setup.EVIDENCE_NAME).read_bytes()
 
 
 def test_a_model_run_whose_proxy_cap_trips_ends_episode_incomplete_after_its_import(

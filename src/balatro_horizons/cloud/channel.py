@@ -5,7 +5,7 @@ reports the worker's heartbeat count, that the worker finished, or the stage tha
 one kept from the scripted driver reports how many of its moves committed.
 """
 
-from .provider import WorkerReport
+from .provider import WorkerReport, worker_failure
 
 
 class SshChannel:
@@ -14,13 +14,14 @@ class SshChannel:
         self.link = link
 
     def report(self, run_id, timeout):
-        read = self.link.read_status(self.ledger.get(run_id), timeout=timeout)
+        record = self.ledger.get(run_id)
+        read = self.link.read_status(record, timeout=timeout)
         if read.malformed:
             return WorkerReport(failure="worker_status_malformed")
         status = read.status
         if status is None:
             return WorkerReport()
         if status.state == "failed":
-            return WorkerReport(failure=f"worker_failed:{status.stage}", status=status)
+            return WorkerReport(failure=worker_failure(record, status), status=status)
         return WorkerReport(actions=status.actions, beats=status.beats,
                             finished=status.state == "finished", status=status)

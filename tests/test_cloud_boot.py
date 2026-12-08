@@ -199,9 +199,14 @@ EARLIER_RUN_FIELDS = (
 # release that has them reads it. The decision for the harness episode: a play run's file
 # now holds the harness and certificate it pushed and its store's import, so every
 # controller and reconciler sharing the ledger is updated before the first play launch.
-LATER_RUN_FIELDS = {"certify": ("kind", "harness", "beats_seen", "certificate"),
+# The decision for seeded play: every run file now holds its classification, so every
+# controller and reconciler sharing the ledger is updated before the first launch of any kind.
+# The decision for a launch's pair: only a play run launched with --deck or --stake holds
+# `configuration`, under the same precondition, so neither list names it.
+LATER_RUN_FIELDS = {"certify": ("kind", "harness", "beats_seen", "certificate",
+                                "classification"),
                     "play": ("harness", "certificate_used", "beats_seen", "store_import",
-                             "episode_summary")}
+                             "episode_summary", "classification")}
 # The fake's networks object has one public IPv4 entry and no IPv6 entry, or no IPv4 entry.
 FAKE_NETWORKS_SHAPE = {"v4": [{"ip_address": "string", "netmask": "string",
                                "gateway": "string", "type": "string"}], "v6": []}

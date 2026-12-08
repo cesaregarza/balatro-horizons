@@ -11,16 +11,18 @@ The two are kept apart and never added together.
 
 from balatro_horizons.storage.journal import digest
 
-from ..gate import launch_refusals, remaining_budget_usd
+from ..gate import blockers, launch_refusals, remaining_budget_usd
 from ..harness import HarnessRefused, harness_path
 from ..model_run import EpisodeChoice, choice_refusal
 
-COUNT_LIMIT = 4
+
+def run_prefix(request_id):
+    return f"d{request_id[:12]}-"
 
 
 def run_ids(request_id, count):
     """Short run IDs, so a model run's proxy socket path stays within a unix socket's limit."""
-    return [f"d{request_id[:12]}-{index}" for index in range(1, count + 1)]
+    return [f"{run_prefix(request_id)}{index}" for index in range(1, count + 1)]
 
 
 def usd(micro):
@@ -86,9 +88,40 @@ def count_refusals(settings, name, count, records, now, request_id):
     return list(dict.fromkeys(filter(None, reasons)))
 
 
-def shortfall_usd(settings, count, runs, now):
-    short = count * settings.worst_case_usd - remaining_budget_usd(runs, settings, now)
-    return round(short, 6) if short > 0 else 0.0
+class CountOffer:
+    """`count_refusals` for every count of one request, from one read of the records: the
+    blockers' codes, the live runs, the remaining budget, and the lowest run index already
+    recorded under the request's prefix. Each count then costs arithmetic and its choice
+    check, with no run IDs built."""
+
+    def __init__(self, settings, name, records, now, request_id):
+        self.settings, self.preset = settings, settings.launch_presets[name]
+        self.blocked = list(dict.fromkeys(
+            blocker["code"] for blocker in blockers(records, settings, now)))
+        self.live = sum(record.live for record in records.runs)
+        self.remaining = remaining_budget_usd(records.runs, settings, now)
+        prefix = run_prefix(request_id)
+        # Only an index `run_ids` writes, so "-03" or "-0" collides with no count.
+        recorded = [int(index) for index in (record.run_id.removeprefix(prefix)
+                                             for record in records.runs
+                                             if record.run_id.startswith(prefix))
+                    if index.isdecimal() and index == str(int(index)) and int(index) >= 1]
+        self.lowest = min(recorded, default=None)
+
+    def refusals(self, count):
+        reasons = list(self.blocked)
+        if self.live + count > self.settings.max_concurrent_workers:
+            reasons.append("CONCURRENCY_LIMIT")
+        if count * self.settings.worst_case_usd > self.remaining:
+            reasons.append("INFRASTRUCTURE_BUDGET")
+        reasons.append(choice_refusal(choice_of(self.preset, count), "play", count))
+        if self.lowest is not None and self.lowest <= count:
+            reasons.append("RUN_ID_EXISTS")
+        return list(dict.fromkeys(filter(None, reasons)))
+
+    def shortfall_usd(self, count):
+        short = count * self.settings.worst_case_usd - self.remaining
+        return round(short, 6) if short > 0 else 0.0
 
 
 def build_plan(controller, settings, settings_sha256, request, request_id, ledger_id, now,
@@ -96,7 +129,10 @@ def build_plan(controller, settings, settings_sha256, request, request_id, ledge
     """The plan rebuilt from the launcher's own files, with no provider call, and the reasons
     it can't launch. Given the dashboard's `preview_hash`, terms that hash otherwise have
     changed since the preview. The harness is packed as the batch will pack it, then the
-    archive is removed: only a launch keeps one."""
+    archive is removed: only a launch keeps one. A count over the setting is refused before
+    any record is read or run ID expanded."""
+    if request.count > settings.max_concurrent_workers:
+        return None, ["CONCURRENCY_LIMIT"]
     records = controller.ledger.read()
     if request.preset not in settings.launch_presets:
         return None, ["CLOUD_LAUNCH_PLAN_CHANGED"]
@@ -115,7 +151,8 @@ def build_plan(controller, settings, settings_sha256, request, request_id, ledge
     harness_path(controller.ledger.root, ids[0]).unlink(missing_ok=True)
     if reason:
         return None, [reason]
-    harness, certificate, model = shared
+    # The dashboard offers no deck or stake, so its batch resolves no pair.
+    harness, certificate, model, _ = shared
     bundle = controller.access.bundle
     return terms | {
         "harness": {"commit": harness.commit, "native_fingerprint": harness.native_fingerprint},

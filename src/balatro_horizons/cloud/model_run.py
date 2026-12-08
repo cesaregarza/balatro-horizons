@@ -25,6 +25,7 @@ from pydantic import ValidationError
 from balatro_horizons.config import Config
 from balatro_horizons.cost_limits import require_capped_defaults
 from balatro_horizons.harness.money import validate_caps, validate_paid_configuration
+from balatro_horizons.run_configuration import OPTIONS
 
 from .hostkey import known_hosts_path
 from .install import MODEL_SOCKET
@@ -61,9 +62,13 @@ class EpisodeChoice:
     allow_paid: bool = False
     max_episode_cost_usd: float | None = None
     max_batch_cost_usd: float | None = None
-    # A check run's seed file on this machine, and the slot of it to check.
+    # The seed file on this machine: a check's slot of it, or a seeded play batch's seeds,
+    # one a run in order.
     seed_file: Path | None = None
     slot: int = 0
+    # A play launch's deck and stake, each replacing one half of the config's pair.
+    deck: str | None = None
+    stake: str | None = None
 
     @property
     def model(self):
@@ -73,8 +78,12 @@ class EpisodeChoice:
 def choice_refusal(choice, kind, size=1):
     """The checks of the choice itself, for a batch of `size` runs that each take it, before
     anything is read or recorded."""
-    if choice.seed_file is not None and kind != "check":
-        return "SEED_FILE_ONLY_FOR_CHECK"
+    if (choice.deck, choice.stake) != (None, None):
+        if kind != "play":
+            return "EPISODE_OPTIONS_NEED_PLAY"
+        for name, value in (("deck", choice.deck), ("stake", choice.stake)):
+            if value is not None and value not in OPTIONS[name + "s"]:
+                return "UNKNOWN_" + name.upper()
     if kind == "check":
         return check_refusal(choice)
     if kind != "play" and choice != EpisodeChoice():
@@ -251,7 +260,8 @@ class ModelLinks:
         try:
             book = SpendBook(spend_path(self.root, record.run_id), record.run_id,
                              prepared.model.model,
-                             cap_micro_usd(record.model_run.max_episode_cost_usd))
+                             cap_micro_usd(record.model_run.max_episode_cost_usd),
+                             seeded=record.classification == "seeded")
             proxy = ModelProxy(book, prepared.model, prepared.limits, prepared.key,
                                prepared.token, socket_path(self.root, record.run_id),
                                upstream=self.upstream)
@@ -286,6 +296,14 @@ class ModelLinks:
         except Exception:
             # The spend file keeps what was written; the teardown must not wait on it.
             pass
+        if link is not None and link.proxy.book.boundary_unwritable:
+            # The book's own snapshot, which holds the refusal even when no write landed.
+            record.model_spend = link.proxy.book.totals()
+
+    def boundary_unwritable(self, run_id):
+        """Whether the run's proxy, in this process, failed to mark its boundary."""
+        link = self.links.get(run_id)
+        return link is not None and link.proxy.book.boundary_unwritable
 
     def fence(self):
         """On a shared stop, at once: close every proxy's admission for good, so no run's

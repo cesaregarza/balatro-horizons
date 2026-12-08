@@ -17,15 +17,15 @@ from datetime import timedelta
 
 import yaml
 
-from balatro_horizons.harness.opening_check import OUTCOMES, require_gold
-from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES
+from balatro_horizons.harness.opening_check import require_gold
 
-from .certificates import CertificateRefused, selected_certificate, store_certificate
+from .certificates import CertificateRefused, selected_certificate
 from .channel import SshChannel
 from .creation import CreateResolver, definite_rejection, never_acted
 from .digitalocean import REQUEST_SECONDS
 from .gate import launch_refusals
 from .harness import Checkout, HarnessRefused, harness_path
+from .homecoming import IMPORT_PENDING, LOCK_WAIT_SECONDS, Homecoming, finished_reason
 from .hostkey import (
     KEYGEN_SECONDS,
     HostKeyError,
@@ -35,7 +35,7 @@ from .hostkey import (
     user_data,
 )
 from .install import CALL_SECONDS, Install, WorkerLink, boot_deadline, stop_reason
-from .ledger import RUN_ID_PATTERN, LedgerBusy, ModelRun, RunRecord
+from .ledger import RUN_ID_PATTERN, LaunchPair, LedgerBusy, ModelRun, RunRecord
 from .model_run import (
     DEFAULT_CONFIG,
     ChoiceRefused,
@@ -46,21 +46,16 @@ from .model_run import (
     final_spend,
     packed_config,
 )
+from .played import judge_attempt
 from .preflight import preflight_refusals
 from .provider import DropletSpec
 from .reconcile import reconcile_inventory
-from .results import copy_evidence, copy_receipt, evidence_path
-from .seed_checks import MISSING, make_ref, store_receipt
+from .seed_checks import make_ref
+from .seeded import arithmetic_refusals, bind, is_seeded, private_root, seeded_refusals
 from .settings import droplet_name, run_tag, utc_now
-from .stores import import_store
 from .teardown import Teardown
 
 SUPERVISED_STATES = ("provisioning", "running")
-# A finished play run's reason from its teardown until its import ends.
-IMPORT_PENDING = "import_pending"
-# The reconciler holds the ledger lock while it verifies cleanup, up to the cleanup
-# bound for each run it tears down, so the controller waits rather than failing.
-LOCK_WAIT_SECONDS = 1800
 
 
 def require_run_id(run_id):
@@ -101,6 +96,11 @@ def seal_spend(ledger, runs, models=None):
             continue
         try:
             spend = final_spend(ledger.root, record)
+            if spend is not None and record.model_spend is not None:
+                # Refusals only grow, and a proxy's own snapshot may hold one no write landed.
+                kept = record.model_spend.refusals
+                spend.refusals = {code: max(count, kept.get(code, 0))
+                                  for code, count in (kept | spend.refusals).items()}
             if spend is not None and spend != record.model_spend:
                 record.model_spend = spend
                 ledger.save(record)
@@ -108,27 +108,6 @@ def seal_spend(ledger, runs, models=None):
         except Exception:
             unsealed.append(record.run_id)
     return {"sealed": sealed, "unsealed": unsealed}
-
-
-def finished_reason(record):
-    """How a run whose worker finished ends. It succeeds only with what it brought home in
-    place: a certify run's checked certificate stored, or, once its import has ended, a play
-    run's store imported with an episode that reached a game terminal. Otherwise the reason
-    names what is missing, and the record's fields name why. A check run succeeds with a
-    receipt stored, which is its outcome."""
-    if record.kind == "check":
-        return "succeeded" if record.receipt in OUTCOMES else "receipt_not_stored"
-    if record.kind == "certify":
-        if record.certificate == "stored":
-            return "succeeded"
-        # Selected, but a power loss may undo the selection: not a success.
-        return ("certificate_selection_uncertain" if record.certificate == "selection_uncertain"
-                else "certificate_not_stored")
-    if record.store_import != "imported":
-        return "store_not_imported"
-    if record.episode_summary.outcome not in GAME_TERMINAL_OUTCOMES:
-        return "episode_incomplete"
-    return "succeeded"
 
 
 def check_config(archive, name):
@@ -159,9 +138,10 @@ class Controller:
         self.teardown = Teardown(ledger, provider, settings, clock, sleep)
         self.teardown.before = self.close_link
         self.resolver = CreateResolver(ledger, provider, settings, self.teardown, clock)
-        self.link = WorkerLink(transport, access, ledger.root)
+        self.link = WorkerLink(transport, access, ledger.root, settings)
         self.install = Install(ledger, provider, self.link, settings, clock, models)
         self.channel = channel or SshChannel(ledger, self.link)
+        self.home = Homecoming(ledger, self.link, settings, clock)
         # Each run's step in flight, one a run at most, and the error each failed run's
         # step was contained with: that run gets no further steps.
         self.steps = {}
@@ -179,10 +159,16 @@ class Controller:
         for run_id in run_ids:
             require_run_id(run_id)
         choice = choice or EpisodeChoice()
+        reasons, seeds = self.front_refusals(run_ids, kind, choice)
+        if reasons:
+            results = [refused(run_id, reasons) for run_id in run_ids]
+            for result in results if report is not None else ():
+                report(result)
+            return results
         results = []
         try:
             with self.ledger.lock(LOCK_WAIT_SECONDS):
-                for result in self.batch_results(run_ids, kind, choice):
+                for result in self.batch_results(run_ids, kind, choice, seeds):
                     results.append(result)
                     if report is not None:
                         report(result)
@@ -192,7 +178,23 @@ class Controller:
             raise
         return results
 
-    def batch_results(self, run_ids, kind, choice):
+    def front_refusals(self, run_ids, kind, choice):
+        """The refusals that need no record read, ledger lock, pack, create or call, all
+        before any of those: the batch's IDs and kind, its choice, its count and worst case,
+        then a seeded batch's root and seeds, read once here and returned."""
+        if len(set(run_ids)) < len(run_ids):
+            return ["RUN_ID_REPEATED"], None
+        if kind in ("certify", "check") and len(run_ids) > 1:
+            return [f"{kind.upper()}_TAKES_ONE_RUN"], None
+        reason = self.choice_refusal(run_ids, kind, choice)
+        if reason:
+            return [reason], None
+        reasons = arithmetic_refusals(self.settings, kind, choice, len(run_ids))
+        if reasons or not is_seeded(kind, choice):
+            return reasons, None
+        return seeded_refusals(self.settings, self.ledger.root, choice, len(run_ids))
+
+    def batch_results(self, run_ids, kind, choice, seeds=None):
         """Each run's result, in order. A batch whose runs are all recorded already reports
         each as a duplicate. The harness is packed once, so every run carries the same
         commit and certificate. The creates stop at the first run not launched, and every
@@ -204,34 +206,27 @@ class Controller:
             for record in existing:
                 yield {"outcome": "duplicate", "run_id": record.run_id, "state": record.state}
             return
-        reasons, shared = self.batch_refusals(run_ids, kind, choice, existing), None
+        reasons, shared = self.batch_refusals(run_ids, existing), None
         if not reasons:
             reason, shared = self.pack(run_ids[0], kind, choice)
             reasons = [reason] if reason else []
         batch_id = run_ids[0] if len(run_ids) > 1 else None
         launched = []
-        for run_id, record in zip(run_ids, existing, strict=True):
+        for slot, (run_id, record) in enumerate(zip(run_ids, existing, strict=True)):
+            seed = None if seeds is None else (slot, seeds[slot])
             result = (refused(run_id, reasons, record) if reasons
-                      else self.create(run_id, kind, choice, shared, batch_id, launched))
+                      else self.create(run_id, kind, choice, shared, batch_id, launched, seed))
             if result["outcome"] == "launched":
                 launched.append(run_id)
             elif not reasons:
                 reasons = result.get("reasons") or [result["outcome"].upper()]
             yield result
 
-    def batch_refusals(self, run_ids, kind, choice, existing):
-        """Why the batch can't launch as a whole: a repeated or recorded run ID, a certify
-        batch of more than one, the choice, a run still under supervision, or the admission
-        checks for all its runs."""
-        if len(set(run_ids)) < len(run_ids):
-            return ["RUN_ID_REPEATED"]
+    def batch_refusals(self, run_ids, existing):
+        """Why the batch can't launch as a whole, once its front checks passed: a recorded
+        run ID, a run still under supervision, or the admission checks for all its runs."""
         if any(existing):
             return ["RUN_ID_EXISTS"]
-        if kind in ("certify", "check") and len(run_ids) > 1:
-            return [f"{kind.upper()}_TAKES_ONE_RUN"]
-        reason = self.choice_refusal(run_ids, kind, choice)
-        if reason:
-            return [reason]
         # A run still supervised, such as a running run the launch's recovery kept, gets no
         # step until the creates end, and their checks count only the batch's own runs, so
         # the batch is refused before anything is read or created.
@@ -275,23 +270,27 @@ class Controller:
             return str(refusal), None
         except (OSError, tarfile.TarError):
             return "HARNESS_UNAVAILABLE", None
-        certificate = model = None
+        certificate = model = pair = None
         if kind in ("play", "check"):
             try:
                 config = episode_config(packed, choice.config)
                 if kind == "check":
                     check_config(packed, choice.config)
                 model = episode_model(config, choice)
+                # Resolved once for the batch: each flag replaces its half of the config's.
+                deck = choice.deck or config.environment.deck
+                stake = choice.stake or config.environment.stake
+                if (choice.deck, choice.stake) != (None, None):
+                    pair = LaunchPair(deck=deck, stake=stake)
                 certificate = selected_certificate(
-                    self.ledger.root, self.access.bundle.sha256, harness,
-                    (config.environment.deck, config.environment.stake))
+                    self.ledger.root, self.access.bundle.sha256, harness, (deck, stake))
             except (ChoiceRefused, CertificateRefused) as refusal:
                 # No run is recorded yet; once one is, its install pushes this archive.
                 packed.unlink(missing_ok=True)
                 return str(refusal), None
-        return None, (harness, certificate, model)
+        return None, (harness, certificate, model, pair)
 
-    def create(self, run_id, kind, choice, shared, batch_id=None, earlier=()):
+    def create(self, run_id, kind, choice, shared, batch_id=None, earlier=(), seed=None):
         """Pin a fresh host key, persist the run, and create its Droplet. `earlier` names the
         runs this batch created before it, which get no step until the creates end. Only the
         key and the create are bounded: before the key, both their time limits and a poll
@@ -300,8 +299,9 @@ class Controller:
         those runs past a deadline before their first step, which then ends them as it ends
         any run past one. Right before the send, the create's limit and a poll must still
         fit, so this create is never sent late. A create known to have made nothing ends its
-        run at once."""
-        harness, certificate, model = shared
+        run at once. A seeded run's `seed`, its slot and value, is bound before its record is
+        written, so no seeded record lacks its binding."""
+        harness, certificate, model, pair = shared
         if earlier and self.too_near(earlier, KEYGEN_SECONDS + REQUEST_SECONDS):
             return refused(run_id, ["DEADLINE_TOO_NEAR"])
         try:
@@ -320,10 +320,16 @@ class Controller:
                        else choice.config)
         try:
             seed_ref = make_ref(self.ledger.root, choice) if kind == "check" else None
+            if seed is not None:
+                bind(private_root(self.settings, self.ledger.root), run_id, *seed, pair)
         except ValueError as refusal:
             return refused(run_id, [str(refusal)])
+        except OSError:
+            return refused(run_id, ["SEEDED_ROOT_UNSAFE"])
+        # A seeded run's pair is kept privately, beside its seed's binding.
         record = self.persist_new(run_id, kind, harness, certificate, config_path, model_run,
-                                  batch_id, seed_ref)
+                                  batch_id, seed_ref, seed is not None,
+                                  None if seed is not None else pair)
         if earlier and self.too_near(earlier, REQUEST_SECONDS):
             return self.close_unsent(record, "DEADLINE_TOO_NEAR")
         try:
@@ -366,6 +372,7 @@ class Controller:
         record.settled_usd = 0.0
         record.move("torn_down", now, record.teardown_reason)
         self.ledger.save(record)
+        judge_attempt(self.ledger.root, self.settings, record)
         return created("refused", record) | {"reasons": [code]}
 
     def create_failed(self, record, error, deferred=False):
@@ -390,15 +397,19 @@ class Controller:
         return created(outcome, record)
 
     def persist_new(self, run_id, kind="play", harness=None, certificate=None, config=None,
-                    model_run=None, batch_id=None, seed_ref=None):
-        """Write the run, its kind, batch and absolute deadline, its harness, a play or
-        check run's certificate and config, a check run's seed reference, and a model run's
-        agent, model and caps, before the create."""
+                    model_run=None, batch_id=None, seed_ref=None, seeded=False,
+                    configuration=None):
+        """Write the run, its kind, batch, classification and absolute deadline, its
+        harness, a play or check run's certificate and config, a check run's seed reference,
+        a model run's agent, model and caps, and an ordinary play run's pair, before the
+        create."""
         now = self.clock()
         record = RunRecord(
             run_id=run_id, kind=kind, batch_id=batch_id, harness=harness,
             certificate_used=certificate, config=config, model_run=model_run,
-            seed_ref=seed_ref, state="provisioning", created_at=now,
+            seed_ref=seed_ref, classification="seeded" if seeded else "ordinary",
+            configuration=configuration,
+            state="provisioning", created_at=now,
             deadline=now + timedelta(hours=self.settings.max_run_hours),
             reserved_usd=self.settings.worst_case_usd, create_attempted_at=now,
         )
@@ -526,7 +537,7 @@ class Controller:
         if report.status is not None:
             # Saved with this tick's teardown or progress, as evidence even when a stop
             # reason wins; a read that brings neither changes nothing worth keeping.
-            record.worker_status = report.status
+            self.keep_status(record, report.status)
         # The read took time, so its report counts only if no stop reason holds once it has
         # returned, and the heartbeat grace is judged at that time too.
         read_at = self.clock()
@@ -534,12 +545,12 @@ class Controller:
         if reason:
             return reason
         if report.failure:
-            self.copy_home(record, report.status)
-            return report.failure
+            self.home.copy(record, report.status)
+            return self.named_failure(record, report.failure)
         if report.finished:
             # The teardown follows the copy and a certify run's store. A copied play run's
             # import follows the teardown, and its result then replaces this reason.
-            self.copy_home(record, report.status)
+            self.home.copy(record, report.status)
             # A copy that succeeds only once the deadline has passed keeps what it brought
             # home, and the deadline names the run. One the deadline cut off is named in
             # the copy's outcome, and the run by what is missing.
@@ -555,6 +566,20 @@ class Controller:
         if read_at - record.grace_from > timedelta(seconds=self.settings.heartbeat_grace_seconds):
             return "heartbeat_lost"
         return None
+
+    def named_failure(self, record, failure):
+        """A seeded model run whose proxy could not mark its boundary ends under that name,
+        ahead of the provider error its worker then reports."""
+        if self.models is not None and self.models.boundary_unwritable(record.run_id):
+            return "boundary_unwritable"
+        return failure
+
+    def keep_status(self, record, status):
+        """The worker's status as the ledger keeps it: a seeded run's without its archive's
+        size and SHA256, which only its private record keeps."""
+        if record.classification == "seeded":
+            status = status.model_copy(update={"evidence_archive": None})
+        record.worker_status = status
 
     def note_link(self, record):
         """Once a model run's worker has started, a tunnel the launch's process finds gone
@@ -586,10 +611,11 @@ class Controller:
             return self.resolver.tear_down(record, reason)
         progress = self.install.step(record)
         if progress.status is not None:
-            record.worker_status = progress.status
+            self.keep_status(record, progress.status)
         if progress.failure:
-            self.copy_home(record, progress.status)
-            return self.resolver.tear_down(record, progress.failure)
+            self.home.copy(record, progress.status)
+            return self.resolver.tear_down(record, self.named_failure(record,
+                                                                      progress.failure))
         # The step took time, so a stop reason that holds once it has returned comes first:
         # the start is then too late, and no news is not waited on.
         returned_at = self.clock()
@@ -603,36 +629,6 @@ class Controller:
             record.move("running", returned_at)
             self.ledger.save(record)
         return record
-
-    def copy_home(self, record, status):
-        """Before the teardown, a run brings its archive home once the worker packed it: a
-        certify run's evidence, once its battery began, or a play run's episode, once it
-        began. A passed battery's certificate is then stored. A copied episode is imported
-        after the teardown, whether the worker finished or failed, once it matches the size
-        and SHA256 the copy checked, which the record keeps in the worker's status. A check
-        run has no archive: it brings home its receipt alone, whose outcome the record keeps."""
-        if status is not None and record.kind == "check":
-            return self.bring_receipt(record, status)
-        if status is None or status.evidence_archive is None:
-            return
-        record.results_copy = copy_evidence(self.link, record, status.evidence_archive,
-                                            self.ledger.root, self.clock)
-        if record.results_copy != "copied" or record.kind == "play":
-            return
-        archive = evidence_path(self.ledger.root, record.run_id)
-        if status.state == "finished":
-            record.certificate = store_certificate(archive, record,
-                                                   self.link.access.bundle.sha256,
-                                                   self.ledger.root)
-
-    def bring_receipt(self, record, status):
-        """Copy the check's receipt when the worker's status says it wrote one, and keep its
-        outcome: the receipt's own, or that it was refused or never came."""
-        data = None
-        if status.receipt is not None:
-            data = copy_receipt(self.link, record, self.clock)
-        record.receipt = MISSING if data is None else store_receipt(self.ledger.root, record,
-                                                                    data)
 
     def cancel(self, run_id, *, now=False):
         """Record the request; with now=True also tear down in this call. A step in flight
@@ -670,7 +666,7 @@ class Controller:
             reconcile_inventory(self.ledger, self.provider, self.settings, self.teardown,
                                 self.clock)
             seal_spend(self.ledger, self.ledger.runs(), self.models)
-        self.import_stores()
+        self.home.import_stores()
 
     def abandon_provisioning(self, record):
         """Never adopt a half-made worker: its boot was not observed."""
@@ -691,7 +687,7 @@ class Controller:
         finally:
             if self.models is not None:
                 self.models.close_all()
-        self.import_stores()
+        self.home.import_stores()
         if self.failures:
             raise next(iter(self.failures.values()))
 
@@ -746,48 +742,3 @@ class Controller:
         except Exception as error:
             return error
         return None
-
-    def import_stores(self):
-        """Import each pending store outside the ledger lock, so local work never holds up a
-        teardown or a run. An import starts only once its run is torn down, verified gone
-        and settled, and no run is live: a run still cleaning up may still bill, so it holds
-        every import back. One pass at a time imports a ledger's stores; a pass that finds
-        another holding the import lock changes nothing."""
-        with ExitStack() as held:
-            try:
-                held.enter_context(self.ledger.import_lock())
-            except LedgerBusy:
-                return
-            # An import that ends directory_sync_failed stays pending, so one try a pass.
-            tried = set()
-            while (record := self.next_import(tried)) is not None:
-                tried.add(record.run_id)
-                self.import_run(record)
-
-    def next_import(self, tried):
-        """Read under the ledger lock: a torn-down run not yet tried whose import is pending,
-        or None once there is none or while any run is live."""
-        with self.ledger.lock(LOCK_WAIT_SECONDS):
-            runs = self.ledger.runs()
-            if any(record.live for record in runs):
-                return None
-            return next((record for record in runs if record.state == "torn_down"
-                         and record.import_pending and record.run_id not in tried), None)
-
-    def import_run(self, record):
-        """Import the run's copied archive once it matches the size and SHA256 its record
-        keeps, then save how it went over the record as it reads now. An import_pending
-        reason becomes the run's result, in a history entry of its own; any other reason
-        stands."""
-        kept = record.episode_summary if record.store_import == "directory_sync_failed" else None
-        outcome = import_store(evidence_path(self.ledger.root, record.run_id), self.ledger.root,
-                               record.run_id, record.worker_status.evidence_archive,
-                               self.clock, kept)
-        ended_at = self.clock()
-        with self.ledger.lock(LOCK_WAIT_SECONDS):
-            record = self.ledger.get(record.run_id)
-            record.store_import, record.episode_summary = outcome
-            if record.teardown_reason == IMPORT_PENDING and not record.import_pending:
-                record.teardown_reason = finished_reason(record)
-                record.move(record.state, ended_at, record.teardown_reason)
-            self.ledger.save(record)

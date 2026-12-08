@@ -23,6 +23,9 @@ PACKAGE = b"stand-in package"
 BUNDLE = b"stand-in game bundle"
 UV = b"stand-in uv archive"
 HARNESS = b"stand-in harness archive"
+# The checkout this runs from, and the catalog of decks and stakes inside a harness.
+SOURCE = Path(__file__).resolve().parents[1]
+CATALOG = "src/balatro_horizons/run_options.json"
 CERTIFICATE = b'{"certificate_id": "stand-in", "status": "passed"}\n'
 BUILD = "4.0.20260101.100000"
 CERTIFICATE_ID = "c3" * 16
@@ -205,6 +208,10 @@ class FakeMachine:
             return
         if destination.name == "harness":
             (destination / "pyproject.toml").write_text("stand-in")
+            # The catalog the harness's `bh run` reads, which a play job checks its pair in.
+            catalog = destination / CATALOG
+            catalog.parent.mkdir(parents=True, exist_ok=True)
+            catalog.write_bytes((SOURCE / CATALOG).read_bytes())
             return
         (destination / worker.GAME_EXECUTABLE).write_text("stand-in")
         (destination / worker.MOD_DIRECTORY).mkdir()

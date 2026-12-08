@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from balatro_horizons.harness.transport.openai import request_rates
 
 from .durable import durable_json
-from .ledger import ModelSpend, present
+from .ledger import LaterFields, ModelSpend, present
 
 OPEN = ("reserved", "dispatched")
 State = Literal["reserved", "dispatched", "measured", "exposure", "released"]
@@ -78,8 +78,9 @@ class Attempt(BaseModel):
     measured_micro_usd: int | None = Field(default=None, ge=0)
 
 
-class Spend(BaseModel):
+class Spend(LaterFields):
     model_config = ConfigDict(extra="forbid")
+    LATER = ("boundary",)
 
     run_id: str
     model: str
@@ -90,6 +91,8 @@ class Spend(BaseModel):
     refusals: dict[str, int] = Field(default_factory=dict)
     reservation_exceeded: bool = False
     reasoning_digests: list[str] = Field(default_factory=list)
+    # A seeded run's boundary: written before the first request of any kind goes upstream.
+    boundary: bool = False
     final: bool = False
 
 
@@ -120,12 +123,23 @@ def totals(spend):
         final=spend.final)
 
 
+# A seeded run's proxy could not mark the boundary, so it forwarded nothing.
+BOUNDARY_UNWRITABLE = "MODEL_BOUNDARY_UNWRITABLE"
+
+
 class SpendBook:
     """One run's spend file, held by its proxy. Every change is written before the call that
-    made it returns; once the book is final, a change is dropped and nothing is written."""
+    made it returns; once the book is final, a change is dropped and nothing is written.
 
-    def __init__(self, path, run_id, model, cap_micro_usd):
+    A seeded run's book marks the boundary in the file, durably, before the first call of
+    any kind goes upstream. A mark that can't be written closes admission for good, so
+    nothing is forwarded, and the book keeps that it failed in memory, where the final
+    snapshot still finds it if no later write lands."""
+
+    def __init__(self, path, run_id, model, cap_micro_usd, seeded=False):
         self.path = Path(path)
+        self.seeded = seeded
+        self.boundary_unwritable = False
         self._lock = threading.Lock()
         found = read_spend(self.path)
         if found is None:
@@ -181,6 +195,7 @@ class SpendBook:
         with self._lock:
             if self.closed:
                 raise SpendRefused("MODEL_RUN_CLOSED")
+            self._cross()
             self.spend.upstream_calls["count"] += 1
             self._write()
 
@@ -191,9 +206,24 @@ class SpendBook:
         with self._lock:
             if self.closed:
                 raise SpendRefused("MODEL_RUN_CLOSED")
+            self._cross()
             self.spend.attempts[attempt_id].state = "dispatched"
             self.spend.upstream_calls["paid"] += 1
             self._write()
+
+    def _cross(self):
+        """A seeded run's boundary, marked durably before its first upstream call. A write
+        that fails, or whose directory sync fails, sends nothing."""
+        if not self.seeded or self.spend.boundary:
+            return
+        self.spend.boundary = True
+        try:
+            self._write()
+        except OSError:
+            # Nothing crossed, so the mark comes off; a later write that lands says so.
+            self.spend.boundary = False
+            self.boundary_unwritable = self.closed = True
+            raise SpendRefused(BOUNDARY_UNWRITABLE) from None
 
     def release(self, attempt_id):
         """Nothing was sent upstream: the attempt costs nothing."""

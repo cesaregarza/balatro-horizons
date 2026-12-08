@@ -80,9 +80,10 @@ class CloudSettings(BaseModel):
     image: str = "ubuntu-24-04-x64"
     max_run_hours: float = Field(default=4, gt=0, le=72)
     hourly_price_usd: float = Field(default=0.063, gt=0)
-    # A batch's creates run one after another before any of its runs is supervised, and
-    # its runs' proxies share one key's rate limits: four keeps both small.
-    max_concurrent_workers: int = Field(default=1, ge=1, le=4)
+    # An admission limit, not what the provider will create: keep it within the account's
+    # Droplet limit and the model key's rate limits. A batch's creates run one after another
+    # before any of its runs is supervised; the creates' deadline guard bounds that wait.
+    max_concurrent_workers: int = Field(default=1, ge=1)
     infrastructure_budget_usd: float = Field(gt=0)
     # From the create until the worker reports the game ready.
     boot_timeout_seconds: int = Field(default=1200, gt=0)
@@ -95,6 +96,9 @@ class CloudSettings(BaseModel):
     retry_base_seconds: float = Field(default=2, gt=0)
     retry_max_seconds: float = Field(default=60, gt=0)
     poll_seconds: float = Field(default=15, gt=0)
+    # The owner-only root outside the data directory that holds everything a seeded play
+    # run leaves on the controller; unset, seeded launches are refused.
+    seeded_root: Path | None = None
     # What the dashboard may start, by name; none unless the file names some.
     launch_presets: dict[PresetName, LaunchPreset] = {}
 

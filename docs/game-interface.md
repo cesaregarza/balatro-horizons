@@ -39,7 +39,9 @@ answer gives that reply, not the game's later state; a reply that could not be
 encoded keeps only the status, and its replay answers `ACTION_STATUS_UNKNOWN`. After
 each change the dispatcher writes the ledger to `request-ledger.json` at the
 runtime's top, for reading after a failure; nothing reads it back. The file holds
-each request's status, request and reply size, not the reply. It is written whole
+each request's status, full intent and reply size, not the reply. The intent that
+starts a game holds its start parameters, the seed among them, so the file is as
+private as the seed. It is written whole
 to a new file, each step checked, then renamed into place. Under Wine a rename
 cannot replace a file, so the old one is first moved to `request-ledger.json.prev`
 and removed once the new one is in place. A write that fails at any step leaves the

@@ -4,6 +4,8 @@ import json
 import secrets
 
 from balatro_horizons.config import load_config
+from balatro_horizons.harness.context.freeze import validate_choice
+from balatro_horizons.harness.launch_pair import config_pair
 from balatro_horizons.operator_client import operator_request
 
 
@@ -26,15 +28,60 @@ def apply_budget_flags(config, args):
 def run_episode(args, store, config):
     service = make_service(store)
     seed = read_seed(args)
+    given = {name: value for name, value in (("deck", args.deck), ("stake", args.stake))
+             if value is not None}
+    for name, value in given.items():
+        validate_choice(value, name)
+    # The expected pair is taken before the config's copy is changed, so a pair the copy
+    # never received is caught at the first observation. The copy is changed before the
+    # dry run returns, so its preview shows the pair the run would play.
+    expected = config_pair(config) | given
+    apply_pair(config, args.deck, args.stake)
     if args.dry_run:
         return {"dry_run": True, "agent": args.agent, "config": config.public(), "native_checks": {}, "paid_calls_made": 0}
     if args.agent == "human":
         if args.calibration:
             raise ValueError("CALIBRATION_REQUIRES_SCRIPTED_POLICY")
+        # The server refuses a preset beside explicit names, and applies the names as it
+        # applies the browser's; `pilot` changes nothing in the pair.
         return operator_request(
-            "/runs", "POST", {"agent": "human", "seed": seed, "offline": args.offline, "preset": "pilot"}
+            "/runs", "POST",
+            {"agent": "human", "seed": seed, "offline": args.offline, **(given or {"preset": "pilot"})}
         )
+    if given:
+        guard_pair(service, expected)
+    if args.boundary_file is not None:
+        if not args.seed_file:
+            raise ValueError("BOUNDARY_NEEDS_SEED_FILE")
+        guard_game(service, seed, args.boundary_file)
     return service.execute(config, args.agent, seed, offline=args.offline, calibration=args.calibration)
+
+
+def apply_pair(config, deck, stake):
+    """Set the run's copy of its config to the given names; an omitted one keeps the
+    config's."""
+    if deck is not None:
+        config.environment.deck = deck
+    if stake is not None:
+        config.environment.stake = stake
+
+
+def guard_pair(service, expected):
+    """Every game the service builds checks the config it was built from holds `expected`."""
+    from balatro_horizons.harness.launch_pair import PairedGame
+
+    create_game = service.create_game
+    service.create_game = lambda config, *arguments, **options: PairedGame(
+        create_game(config, *arguments, **options), expected, config_pair(config))
+
+
+def guard_game(service, seed, boundary):
+    """Every game the service builds checks the seed and marks the boundary."""
+    from balatro_horizons.harness.seeded import SeededGame
+
+    create_game = service.create_game
+    service.create_game = lambda *arguments, **options: SeededGame(
+        create_game(*arguments, **options), seed, boundary)
 
 
 def run_batch(args, store, config):

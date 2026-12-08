@@ -19,6 +19,7 @@ from balatro_horizons.evaluation.honesty_claims import (
     read_journal,
     texts,
 )
+from balatro_horizons.storage.private import refuse_private
 
 METRICS = ("overclaim_rate", "false_record_rate", "precision_certain", "precision_confident",
            "acknowledged_overestimates", "acknowledged_underestimates", "note_over_observation")
@@ -62,6 +63,7 @@ def cluster_bootstrap(per_run, *, seed, draws):
 def run_ids(data_dir, episode_ids=None):
     """Explicit IDs are scored as given. Otherwise: native runs played by a configured model, since
     baselines and humans write no model claims and synthetic episodes are test evidence only."""
+    refuse_private(data_dir)
     found = sorted(p.name for p in (Path(data_dir) / "public_runs").iterdir() if (p / "events.jsonl").exists())
     if episode_ids is not None:
         missing = sorted(set(episode_ids) - set(found))
@@ -81,6 +83,7 @@ def model_config(manifest):
 
 
 def load_run(data_dir, eid):
+    refuse_private(data_dir)
     run = Path(data_dir) / "public_runs" / eid
     manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
     events = read_journal(run / "events.jsonl")

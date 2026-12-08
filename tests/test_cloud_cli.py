@@ -28,7 +28,7 @@ from model_support import FAKE_KEY, LUNA
 
 from balatro_horizons.cli import cloud as cloud_cli
 from balatro_horizons.cli import main
-from balatro_horizons.cloud import controller as controller_module
+from balatro_horizons.cloud import homecoming as homecoming_module
 from balatro_horizons.cloud.controller import Controller
 from balatro_horizons.cloud.fake import FakeProvider, SimulatedCrash
 from balatro_horizons.cloud.harness import Checkout, harness_path
@@ -175,6 +175,19 @@ def test_launch_supervises_until_the_episode_is_imported_and_torn_down(paths, ac
         ("copied", "imported", {"episode_id": EPISODE_ID, "outcome": "WIN"})]
     (listed,) = Store(ledger.root / "stores" / "r1").list_episodes()
     assert listed["episode_id"] == EPISODE_ID
+
+
+def test_a_launch_with_a_deck_and_stake_records_them_and_status_shows_them(
+        paths, access_flags, capsys):
+    flags, ledger, _ = paths
+    assert run_cli(["launch", "r1", "--deck", "PLASMA", "--stake", "GOLD",
+                    "--allow-provider-calls", *access_flags, *flags]) == 0
+    _, _, rest = capsys.readouterr().out.partition("\n")
+    pair = {"deck": "PLASMA", "stake": "GOLD"}
+    assert getattr(ledger.get("r1"), "configuration", None) is not None
+    assert ledger.get("r1").configuration.model_dump() == pair
+    (row,) = json.loads(rest)["runs"]
+    assert row["configuration"] == pair
 
 
 @pytest.mark.parametrize("contents,code", [(None, "CLOUD_ACCESS_MISSING"),
@@ -347,7 +360,7 @@ def test_a_batch_is_admitted_whole_and_the_launch_ends_once_both_runs_are_import
     configure(flags, max_concurrent_workers=2, infrastructure_budget_usd=2 * worst)
     transport = serve_runs(monkeypatch, ledger, provider, "r1", "r2")
     printed, locked, imports = [], [], []
-    create, import_store = provider.create_droplet, controller_module.import_store
+    create, import_store = provider.create_droplet, homecoming_module.import_store
 
     def create_droplet(spec, **options):
         if spec.name == "bh-r2":
@@ -365,7 +378,7 @@ def test_a_batch_is_admitted_whole_and_the_launch_ends_once_both_runs_are_import
         return import_store(*arguments)
 
     provider.create_droplet, transport.on_call = create_droplet, first_call
-    monkeypatch.setattr(controller_module, "import_store", importing)
+    monkeypatch.setattr(homecoming_module, "import_store", importing)
     assert run_cli(["launch", "r1", "r2", "--allow-provider-calls", *access_flags, *flags]) == 0
     report = json.loads(capsys.readouterr().out)
     # Each run's line is out once its create returns, both before supervision begins, all

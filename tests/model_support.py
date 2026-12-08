@@ -4,6 +4,8 @@ stands in for the worker. Every key and token here is made up, and nothing conne
 anywhere but a unix socket under the test's directory."""
 
 import json
+import os
+import shlex
 import socket
 import socketserver
 import threading
@@ -14,9 +16,13 @@ from http.server import BaseHTTPRequestHandler
 import httpx
 from provider_transport import model_choice
 from test_boundary import project
+from worker_support import PINS
 
+from balatro_horizons.cli import main
 from balatro_horizons.cloud.model_proxy import ModelProxy
+from balatro_horizons.cloud.model_run import socket_path
 from balatro_horizons.cloud.model_spend import SpendBook, read_spend, spend_path
+from balatro_horizons.cloud.worker import episode, harness_setup, worker
 from balatro_horizons.config import ROOT, Limits, ModelConfig, load_config
 from balatro_horizons.game.fake import FakeGame
 from balatro_horizons.harness.context.build import context
@@ -304,3 +310,75 @@ def wait_for(condition, seconds=5):
             return True
         time.sleep(0.01)
     return condition()
+
+
+# Where the install starts the worker, as its start command names it.
+WORKER_SCRIPT = "/var/lib/bh-worker/worker.py"
+# The catalog of decks and stakes inside a harness.
+CATALOG = "src/balatro_horizons/run_options.json"
+
+
+class Droplet:
+    """The worker's side of a model run, in this process: its layout under `root` with the
+    token the install pushed, the tunnel's far end as a link to the proxy's socket, and its
+    episode `bh run` offline, with the harness's configs read from this checkout."""
+
+    def __init__(self, root, play, monkeypatch):
+        (start,) = [call for call in play.transport.calls if call[0] == "start"]
+        command = shlex.split(start[1][-1])
+        self.layout = worker.Layout(worker=root / "worker", home=root / "player",
+                                    display_socket=root / "X99", owner=os.getuid())
+        self.layout.worker.mkdir(parents=True, mode=0o700)
+        (push,) = [call for call in play.transport.calls if call[0] == "push_token"]
+        token_file = self.layout.worker / episode.TOKEN_NAME
+        token_file.write_bytes(push[2])
+        token_file.chmod(0o600)
+        os.link(socket_path(play.root, "r1"), self.layout.worker / episode.SOCKET_NAME)
+        # A seeded run's seed, as its install pushed it.
+        for call in [call for call in play.transport.calls if call[0] == "push_seed"][-1:]:
+            seed_file = self.layout.worker / episode.SEED_NAME
+            seed_file.write_bytes(call[2])
+            seed_file.chmod(0o600)
+        self.runner = worker.Worker(self, self.layout)
+        self.runner.job = worker.parse_job(command[command.index(WORKER_SCRIPT) + 1:])
+        self.runner.pins = PINS
+        self.stages = episode.KindStages(self.runner, worker,
+                                         harness_setup.HarnessSetup(self.runner, worker))
+        # The catalog the unpacked harness holds, which a job's pair is checked in.
+        catalog = self.stages.setup.harness / CATALOG
+        catalog.parent.mkdir(parents=True, exist_ok=True)
+        catalog.write_bytes((ROOT / CATALOG).read_bytes())
+        self.monkeypatch = monkeypatch
+        self.watched = []
+
+    def watch(self, argv, *, env, cwd, beat):
+        self.watched.append((list(argv), dict(env), cwd))
+        arguments = list(argv[1:])
+        config = arguments.index("--config") + 1
+        arguments[config] = str(ROOT / os.path.relpath(arguments[config], cwd))
+        for name in ("OPENAI_API_KEY", "BH_MODEL_PROXY_SOCKET"):
+            self.monkeypatch.setenv(name, env[name])
+        beat()
+        return main([*arguments, "--offline"])
+
+    def run(self):
+        """The model link's check, the episode and the pack; the episode stage's failure,
+        if it failed, and the archive."""
+        self.stages.model_link()
+        failure = None
+        try:
+            self.stages.episode()
+        except worker.StageFailed as failed:
+            failure = str(failed)
+        assert self.stages.pack() is None
+        return failure, (self.layout.worker / harness_setup.EVIDENCE_NAME).read_bytes()
+
+    def run_episode_only(self):
+        """The model link's check and the episode, for an episode that may leave no store
+        to pack; its failure, and no archive."""
+        self.stages.model_link()
+        try:
+            self.stages.episode()
+        except worker.StageFailed as failed:
+            return str(failed), None
+        return None, None

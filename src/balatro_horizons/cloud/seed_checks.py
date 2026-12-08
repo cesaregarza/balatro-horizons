@@ -38,15 +38,20 @@ def private_child(ledger_root, name):
     return root / name
 
 
-def read_seed(file, slot):
-    """The seed at `slot` of the operator's file, which must be a regular file no group or
-    other can reach. A refusal is a code and carries nothing of the file."""
+def require_private(file):
+    """Refuse unless the operator's file is a regular file no group or other can reach."""
     try:
         found = os.stat(file)
     except OSError:
         raise ValueError("SEED_FILE_NOT_PRIVATE") from None
     if not stat.S_ISREG(found.st_mode) or found.st_mode & 0o077:
         raise ValueError("SEED_FILE_NOT_PRIVATE")
+
+
+def read_seed(file, slot):
+    """The seed at `slot` of the operator's file, which must be a regular file no group or
+    other can reach. A refusal is a code and carries nothing of the file."""
+    require_private(file)
     try:
         seed = json.loads(Path(file).read_text())["seeds"][slot]
     except (OSError, ValueError, KeyError, IndexError, TypeError):

@@ -141,7 +141,8 @@ class SettingsInput(Input):
 class LaunchStart(Input):
     request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     preset: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")
-    count: int = Field(ge=1, le=4, strict=True)
+    # Bounded by the operator's setting, which the start checks before it expands run IDs.
+    count: int = Field(ge=1, strict=True)
     preview_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 

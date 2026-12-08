@@ -65,9 +65,7 @@ class KindStages:
         return (("certificate", self.play.install_certificate), ("check", self.check))
 
     def closed_reason(self, reason):
-        """The reason as it is when it is one of the worker's fixed messages, else a fixed
-        one, so no free text reaches the status."""
-        return reason if any(known.fullmatch(reason) for known in CLOSED_REASONS) else FALLBACK
+        return closed(reason)
 
     def check(self):
         """The opening check on the pushed seed's file, slot 0, as the harness's long commands
@@ -92,33 +90,7 @@ class KindStages:
             raise self.base.StageFailed(f"bh check-opening exit {code}")
 
     def cleanup(self):
-        """Delete everything the seed reached here and report each target by its fixed name:
-        "failed" when any of its paths could not be removed, else "deleted" when something
-        was removed, else "absent". Never a path. Links are unlinked, never followed."""
-        layout = self.worker.layout
-        targets = {"seed": [self.seed], "scratch": [self.scratch],
-                   "ledger": [layout.game / name for name in LEDGER_FILES],
-                   "lovely_log": [layout.game / LOVELY_LOGS], "saves": self.saves()}
-        report = {}
-        for name, paths in targets.items():
-            results = [remove(path) for path in paths]
-            report[name] = ("failed" if "failed" in results
-                            else "deleted" if "deleted" in results else "absent")
-        return report
-
-    def saves(self):
-        """The profile's save folders under the Wine prefix, for each Wine user there."""
-        found = []
-        for top in PREFIX_ROOTS:
-            users = self.worker.layout.prefix / top / "drive_c/users"
-            try:
-                names = [entry.name for entry in os.scandir(users) if entry.is_dir(
-                    follow_symlinks=False)]
-            except OSError:
-                continue
-            found += [users.parent.parent / parent.format(name) / SAVE_IDENTITY
-                      for name in names for parent in SAVE_PARENTS]
-        return found
+        return clean(self.worker.layout, self.seed, self.scratch)
 
     def pack(self):
         """Bring home the receipt alone: None once it is checked, and after a failure when
@@ -136,6 +108,65 @@ class KindStages:
             return "receipt_too_large"
         self.worker.status["receipt"] = {"bytes": found.st_size}
         return None
+
+
+def closed(reason, own=()):
+    """The reason as it is when it is one of the worker's fixed messages, or one of the
+    job's `own` patterns, else a fixed one, so no free text reaches the status."""
+    known = (*CLOSED_REASONS, *(re.compile(pattern) for pattern in own))
+    return reason if any(pattern.fullmatch(reason) for pattern in known) else FALLBACK
+
+
+def clean(layout, seed, scratch):
+    """Delete everything a seed reached here and report each target by its fixed name:
+    "failed" when any of its paths could not be removed, else "deleted" when something was
+    removed, else "absent". Never a path. Links are unlinked, never followed. A seeded play
+    job's scratch is its store, already packed. Saves that could not all be looked for are
+    "failed", after every one found is removed."""
+    found, unread = saves(layout)
+    targets = {"seed": [seed], "scratch": [scratch],
+               "ledger": [layout.game / name for name in LEDGER_FILES],
+               "lovely_log": [layout.game / LOVELY_LOGS], "saves": found}
+    report = {}
+    for name, paths in targets.items():
+        results = [remove(path) for path in paths]
+        report[name] = ("failed" if "failed" in results
+                        else "deleted" if "deleted" in results else "absent")
+    if unread:
+        report["saves"] = "failed"
+    return report
+
+
+def saves(layout):
+    """The profile's save folders under the Wine prefix, for each Wine user there, and
+    whether any users folder or entry could not be read. Only a users folder missing when
+    its listing opens holds no saves. Any error after that, a missing folder included,
+    leaves saves unaccounted for, so they can't read as absent; the users listed before it
+    keep their folders on the list, to be removed."""
+    found, unread = [], False
+    for top in PREFIX_ROOTS:
+        users = layout.prefix / top / "drive_c/users"
+        try:
+            listing = os.scandir(users)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            unread = True
+            continue
+        names = []
+        try:
+            with listing as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            names.append(entry.name)
+                    except OSError:
+                        unread = True
+        except OSError:
+            unread = True
+        found += [users.parent.parent / parent.format(name) / SAVE_IDENTITY
+                  for name in names for parent in SAVE_PARENTS]
+    return found, unread
 
 
 def remove(path):
