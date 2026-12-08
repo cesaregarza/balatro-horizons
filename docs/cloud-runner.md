@@ -1372,6 +1372,9 @@ reads) refuses a path at or under a folder holding either marker, links resolved
 with `PRIVATE_STORE_REFUSED`. A store keeps a marker of its own, `.bh-private-store`,
 written before the import commits it, so a store moved out of the root is still refused.
 Only an unmarked store under a root whose marker was deleted by hand escapes the rule.
+**Never copy or move anything out of the private root by hand:** the markers guard the
+root and each store, not files copied out of them, so an episode's folder copied into a
+data directory is read like any other.
 
 **The shared ledger.** Each run record now holds `classification`, `ordinary` or
 `seeded`. A seeded run's record keeps only that and a typed summary, its outcome, the ante

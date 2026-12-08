@@ -5,7 +5,7 @@ const MESSAGES: Record<string, string> = {
   CLOUD_SETTINGS_INVALID: "The cloud settings file is missing or invalid.",
   CLOUD_LEDGER_UNREADABLE: "A cloud record on the server couldn't be read.",
   CLOUD_LAUNCH_PRESET_UNKNOWN: "The settings file has no preset by that name.",
-  CLOUD_LAUNCH_COUNT_INVALID: "A launch takes 1 to 4 games.",
+  CLOUD_LAUNCH_COUNT_INVALID: "A launch takes from 1 game up to the worker limit.",
   CLOUD_LAUNCH_REQUEST_UNKNOWN: "The server has no request with this ID, so nothing was filed for it.",
   CLOUD_LAUNCH_BODY_TOO_LARGE: "The request was too large for the server to read.",
   INVALID_REQUEST: "The server couldn't read the request.",
