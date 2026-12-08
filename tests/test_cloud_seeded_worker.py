@@ -345,3 +345,17 @@ def test_a_save_scan_that_fails_reads_failed_and_everything_else_is_still_cleane
     # Saves found under a root that could be read are still removed.
     saves = [path for path in left_behind(layout) if "AppData" in str(path)]
     assert all(os.path.lexists(path) for path in saves) == (top == "")
+
+
+def test_saves_under_a_readable_root_are_removed_after_another_root_failed(
+        machine, layout, monkeypatch):
+    push_seed(layout)
+    fake_play(machine, layout)
+    save = layout.prefix / "pfx/drive_c/users/steamuser/AppData/Roaming/BalatroHorizons"
+    (save / "1").mkdir(parents=True)
+    (save / "1/save.jkr").write_text(SENTINEL)
+    (layout.prefix / "drive_c/users").mkdir(parents=True)
+    unreadable(monkeypatch, layout.prefix / "drive_c/users")
+    _, status, _ = seeded_run(machine, layout)
+    cleanup_of(status, ledger="absent", lovely_log="absent", saves="failed")
+    assert not os.path.lexists(save)
