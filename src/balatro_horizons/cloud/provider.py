@@ -173,12 +173,16 @@ class WorkerChannel(Protocol):
 
 # The two failures a seeded worker names itself, which end the run under their own names.
 SEEDED_FAILURES = ("seed_not_applied", "boundary_unwritable")
+# A play worker's stop on a pair that isn't the launch's, before anything was played.
+PLAY_FAILURES = ("configuration_not_applied",)
 
 
 def worker_failure(record, status):
-    """How a failed worker's run ends: a seeded worker's own failure by its name, any
-    other by the stage that failed."""
+    """How a failed worker's run ends: a seeded worker's own failure, or any play worker's
+    stop on its pair, by its name; any other by the stage that failed."""
     if record.classification == "seeded" and status.reason in SEEDED_FAILURES:
+        return status.reason
+    if record.kind == "play" and status.reason in PLAY_FAILURES:
         return status.reason
     return f"worker_failed:{status.stage}"
 

@@ -9,6 +9,7 @@ from balatro_horizons.game.contract import (
     NativeFailure,
 )
 from balatro_horizons.harness.failures import HarnessFailure
+from balatro_horizons.harness.launch_pair import ConfigurationStop
 from balatro_horizons.harness.money import BudgetExhausted
 from balatro_horizons.harness.provider import OperatorAbort
 from balatro_horizons.harness.seeded import SeededStop
@@ -81,7 +82,7 @@ class RuntimeDiagnosticsMixin:
             reason = str(error)
             self.log("action_status_unknown", {"code": reason})
             return "INFRASTRUCTURE_FAILURE", reason, None
-        if isinstance(error, SeededStop):
+        if isinstance(error, (SeededStop, ConfigurationStop)):
             return "INFRASTRUCTURE_FAILURE", error.code, None
         if isinstance(error, HarnessFailure):
             self.log("harness_failure", error.public())

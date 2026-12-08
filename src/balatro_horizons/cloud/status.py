@@ -141,7 +141,9 @@ def run_row(ledger_root, record, settings, now):
         "reserved_usd": record.reserved_usd, "settled_usd": record.settled_usd,
     } | ({} if record.model_run is None else {"model": model_of(ledger_root, record)})
     if record.classification != "seeded":
-        return row | {"episode": episode_of(record)}
+        configuration = ({} if record.configuration is None
+                         else {"configuration": record.configuration.model_dump()})
+        return row | configuration | {"episode": episode_of(record)}
     return SeededRow.model_validate(row | {"classification": "seeded",
                                            "summary": record.seeded_summary}).model_dump(
         mode="json", exclude_unset=True)

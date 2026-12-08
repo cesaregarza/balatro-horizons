@@ -25,7 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from balatro_horizons.storage.private import ROOT_MARKER
 
 from .durable import durable_json, ensure_directory
-from .ledger import Archive, EpisodeSummary
+from .ledger import Archive, EpisodeSummary, LaunchPair
 from .seed_checks import require_private
 
 SEEDED_ROOT_UNSAFE = "SEEDED_ROOT_UNSAFE"
@@ -40,6 +40,8 @@ class SeededRun(BaseModel):
     run_id: str
     seed_ref: str = Field(pattern=r"^[0-9a-f]{32}$")
     slot: int = Field(ge=0)
+    # The batch's deck and stake, beside the seed's binding, when the launch chose them.
+    configuration: LaunchPair | None = None
     # Written before the worker's start is first sent, so a start whose reply was lost
     # still counts as sent.
     start_sent: bool = False
@@ -144,12 +146,13 @@ def private_dir(root, name):
     return directory
 
 
-def bind(root, run_id, slot, seed):
+def bind(root, run_id, slot, seed, configuration=None):
     """Bind the seed to a fresh random reference, owner-only, and write the run's private
-    record naming it, before the run's create is sent."""
+    record naming it and the batch's pair, before the run's create is sent."""
     ref = secrets.token_hex(16)
     durable_json(private_dir(root, "refs") / f"{ref}.json", {"seed": seed}, private=True)
-    save_run(root, SeededRun(run_id=run_id, seed_ref=ref, slot=slot))
+    save_run(root, SeededRun(run_id=run_id, seed_ref=ref, slot=slot,
+                             configuration=configuration))
     return ref
 
 
@@ -171,11 +174,16 @@ def mark_start_sent(settings, ledger_root, run_id):
 
 def run_seed(settings, ledger_root, run_id):
     """The seed bound to a seeded run, read through its private record."""
+    return run_start(settings, ledger_root, run_id)[0]
+
+
+def run_start(settings, ledger_root, run_id):
+    """The seed bound to a seeded run and its pair, both read through its private record."""
     root = private_root(settings, ledger_root)
     run = seeded_run(root, run_id)
     if run is None:
         raise ValueError("SEEDED_RUN_UNKNOWN")
-    return bound_seed(root, run.seed_ref)
+    return bound_seed(root, run.seed_ref), run.configuration
 
 
 def seeded_run(root, run_id):

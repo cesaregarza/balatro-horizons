@@ -116,7 +116,8 @@ def build_plan(controller, settings, settings_sha256, request, request_id, ledge
     harness_path(controller.ledger.root, ids[0]).unlink(missing_ok=True)
     if reason:
         return None, [reason]
-    harness, certificate, model = shared
+    # The dashboard offers no deck or stake, so its batch resolves no pair.
+    harness, certificate, model, _ = shared
     bundle = controller.access.bundle
     return terms | {
         "harness": {"commit": harness.commit, "native_fingerprint": harness.native_fingerprint},

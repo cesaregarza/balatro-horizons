@@ -46,6 +46,8 @@ KIND_FILES = {"play": "episode", "certify": "certify", "check": "check"}
 HEURISTIC = "heuristic"
 SMOKE_CONFIG = "configs/smoke.yaml"
 AGENT = re.compile(r"[A-Za-z0-9_-]{1,80}")
+# A deck or stake name, in the catalog's shape; the play job checks the catalog itself.
+CHOICE_NAME = re.compile(r"[A-Z_]{1,32}")
 # A path inside the harness: no part is empty, starts with a dot, or leaves it.
 CONFIG_PATH = re.compile(r"(?:[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}/){0,8}"
                          r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}")
@@ -594,7 +596,8 @@ class Arguments(argparse.ArgumentParser):
 
 def parse_job(argv):
     """The job, the harness archive's descriptor, and for a play or check job only, the
-    certificate's and the config, with a play job's agent and a model's two caps."""
+    certificate's and the config, with a play job's agent, a model's two caps and its deck
+    and stake."""
     parser = Arguments(prog="worker", add_help=False)
     parser.add_argument("--kind", choices=tuple(KIND_FILES), default="play")
     parser.add_argument("--harness-bytes", type=int, required=True)
@@ -610,6 +613,8 @@ def parse_job(argv):
     parser.add_argument("--bundle-sha256", required=True)
     parser.add_argument("--deadline", type=datetime.fromisoformat, required=True)
     parser.add_argument("--seeded", action="store_true")
+    parser.add_argument("--deck")
+    parser.add_argument("--stake")
     job = parser.parse_args(argv)
     certified = job.kind in ("play", "check")
     model = job.agent != HEURISTIC
@@ -621,6 +626,11 @@ def parse_job(argv):
             or not certified and (job.config, model) != (SMOKE_CONFIG, False)
             or job.kind == "check" and model
             or job.seeded and job.kind != "play"
+            # A pair only on a play job, with both names.
+            or (job.deck is None) != (job.stake is None)
+            or job.deck is not None and job.kind != "play"
+            or any(name is not None and not CHOICE_NAME.fullmatch(name)
+                   for name in (job.deck, job.stake))
             or any(model != (cap is not None) for cap in caps)
             or model and not all(0 < cap < float("inf") for cap in caps)):
         raise StageFailed("bad arguments")

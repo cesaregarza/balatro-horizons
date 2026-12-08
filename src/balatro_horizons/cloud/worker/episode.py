@@ -22,6 +22,7 @@ and hands it the worker, the worker's module and those stages. It uses only the 
 library and imports nothing from the controller's package.
 """
 
+import json
 import os
 import re
 import stat
@@ -37,8 +38,14 @@ TOKEN = re.compile(r"[0-9a-f]{64}")
 # A seeded episode's seed, as the controller pushes it, and `bh run`'s two exits of its own.
 SEED_NAME = "seed.json"
 SEEDED_EXITS = {80: "seed_not_applied", 81: "boundary_unwritable"}
+# `bh run`'s exit when the config it plays lost the job's pair; the dispatch check's name too.
+NOT_APPLIED = "configuration_not_applied"
+PAIR_EXIT = 82
+# The harness's catalog of decks and stakes, as `bh run` reads it.
+CATALOG = "src/balatro_horizons/run_options.json"
 # A seeded episode's own fixed messages, beside the check job's.
-SEEDED_REASONS = (r"seed_not_applied", r"boundary_unwritable", r"bh run exit \d{1,3}",
+SEEDED_REASONS = (r"seed_not_applied", r"boundary_unwritable", NOT_APPLIED,
+                  r"catalog unreadable", r"bh run exit \d{1,3}",
                   r"model (socket missing|socket not a socket|socket owner wrong|"
                   r"socket open to others|token missing|token malformed)")
 # The variables that send the harness's OpenAI runtime through the socket.
@@ -106,11 +113,37 @@ class KindStages:
             raise StageFailed("model token malformed")
         self.token = token
 
+    @property
+    def pair(self):
+        job = self.worker.job
+        deck = getattr(job, "deck", None)
+        return None if deck is None else {"deck": deck, "stake": job.stake}
+
     def episode(self):
         """One episode into a fresh root-only store beside the worker, run as the harness's
-        long commands are, with a heartbeat while it runs. A model run's adds paid execution
-        with its caps, and the token and the socket beside the machine variables."""
+        long commands are, with a heartbeat while it runs. A job's pair is checked against
+        the harness's catalog first; then its arguments are built, and checked to carry
+        exactly the job's pair before `bh run` starts."""
+        self.check_catalog()
         self.store.mkdir(mode=0o700)
+        self.dispatch(*self.arguments())
+
+    def check_catalog(self):
+        """A job's deck and stake are both in the catalog the harness's `bh run` reads."""
+        if self.pair is None:
+            return
+        try:
+            catalog = json.loads((self.setup.harness / CATALOG).read_text())
+            known = self.pair["deck"] in catalog["decks"] and (
+                self.pair["stake"] in catalog["stakes"])
+        except (OSError, ValueError, KeyError, TypeError):
+            raise self.base.StageFailed("catalog unreadable") from None
+        if not known:
+            raise self.base.StageFailed("bad arguments")
+
+    def arguments(self):
+        """`bh run`'s arguments and variables for the job. A model run's adds paid execution
+        with its caps, and the token and the socket beside the machine variables."""
         setup, job = self.setup, self.worker.job
         arguments = ["--data-dir", str(self.store), "run",
                      "--config", str(setup.harness / job.config), "--agent", job.agent]
@@ -125,10 +158,22 @@ class KindStages:
                 raise self.base.StageFailed("seed file missing")
             arguments += ["--seed-file", str(self.seed), "--slot", "0",
                           "--boundary-file", str(self.boundary)]
-        code = setup.run_bh(*arguments, env=env)
+        if self.pair is not None:
+            arguments += ["--deck", self.pair["deck"], "--stake", self.pair["stake"]]
+        return arguments, env
+
+    def dispatch(self, arguments, env):
+        """Start `bh run` only once its arguments carry exactly the job's pair, or none
+        without one: a pair lost on the way plays nothing. `bh run` checks it again against
+        the config it plays, and exits with its own status if that lost it."""
+        if passed_pair(arguments) != self.pair:
+            raise self.base.StageFailed(NOT_APPLIED)
+        code = self.setup.run_bh(*arguments, env=env)
         if code != 0:
             if self.worker.seeded and code in SEEDED_EXITS:
                 raise self.base.StageFailed(SEEDED_EXITS[code])
+            if self.pair is not None and code == PAIR_EXIT:
+                raise self.base.StageFailed(NOT_APPLIED)
             raise self.base.StageFailed(f"bh run exit {code}")
 
     def closed_reason(self, reason):
@@ -178,6 +223,18 @@ class KindStages:
         if not self.base.regular(path):
             raise PackRefused("unexpected_entry")
         return path, name
+
+
+def passed_pair(arguments):
+    """The deck and stake `arguments` pass, each once; None when they pass neither, and a
+    mark that matches no pair when a flag repeats or comes alone."""
+    found = {name: [arguments[index + 1] for index, argument in enumerate(arguments[:-1])
+                    if argument == f"--{name}"] for name in ("deck", "stake")}
+    if not found["deck"] and not found["stake"]:
+        return None
+    if len(found["deck"]) != 1 or len(found["stake"]) != 1:
+        return {"malformed": True}
+    return {"deck": found["deck"][0], "stake": found["stake"][0]}
 
 
 def listing(folder):

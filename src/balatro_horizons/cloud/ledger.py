@@ -168,6 +168,16 @@ class CheckCleanup(BaseModel):
     saves: Cleanup
 
 
+class LaunchPair(BaseModel):
+    """The deck and stake a play launch chose, both from the catalog, resolved against its
+    config once per batch."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    deck: str = Field(pattern=r"^[A-Z_]{1,32}$")
+    stake: str = Field(pattern=r"^[A-Z_]{1,32}$")
+
+
 class ModelRun(BaseModel):
     """A model run's agent, its model and its two caps. Never the key or the token."""
 
@@ -291,7 +301,7 @@ class RunRecord(LaterFields):
     LATER = ("kind", "harness", "beats_seen", "certificate", "certificate_used",
              "store_import", "episode_summary", "config", "model_run", "model_link",
              "model_spend", "batch_id", "seed_ref", "receipt", "classification",
-             "seeded_summary")
+             "seeded_summary", "configuration")
 
     run_id: str
     # The batch launched with the run, named by its first run, for a batch of two or more.
@@ -311,6 +321,9 @@ class RunRecord(LaterFields):
     # The config a play run's episode runs, a path inside the harness; unset, the smoke
     # config.
     config: str | None = None
+    # An ordinary play run's chosen deck and stake; unset without --deck or --stake, and on
+    # a seeded run, whose private record keeps it.
+    configuration: LaunchPair | None = None
     # A model run's agent, model and caps; unset for the heuristic.
     model_run: ModelRun | None = None
     # Set once a tick finds the run's tunnel to its proxy gone.

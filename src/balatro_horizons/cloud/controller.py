@@ -35,7 +35,7 @@ from .hostkey import (
     user_data,
 )
 from .install import CALL_SECONDS, Install, WorkerLink, boot_deadline, stop_reason
-from .ledger import RUN_ID_PATTERN, LedgerBusy, ModelRun, RunRecord
+from .ledger import RUN_ID_PATTERN, LaunchPair, LedgerBusy, ModelRun, RunRecord
 from .model_run import (
     DEFAULT_CONFIG,
     ChoiceRefused,
@@ -270,21 +270,25 @@ class Controller:
             return str(refusal), None
         except (OSError, tarfile.TarError):
             return "HARNESS_UNAVAILABLE", None
-        certificate = model = None
+        certificate = model = pair = None
         if kind in ("play", "check"):
             try:
                 config = episode_config(packed, choice.config)
                 if kind == "check":
                     check_config(packed, choice.config)
                 model = episode_model(config, choice)
+                # Resolved once for the batch: each flag replaces its half of the config's.
+                deck = choice.deck or config.environment.deck
+                stake = choice.stake or config.environment.stake
+                if (choice.deck, choice.stake) != (None, None):
+                    pair = LaunchPair(deck=deck, stake=stake)
                 certificate = selected_certificate(
-                    self.ledger.root, self.access.bundle.sha256, harness,
-                    (config.environment.deck, config.environment.stake))
+                    self.ledger.root, self.access.bundle.sha256, harness, (deck, stake))
             except (ChoiceRefused, CertificateRefused) as refusal:
                 # No run is recorded yet; once one is, its install pushes this archive.
                 packed.unlink(missing_ok=True)
                 return str(refusal), None
-        return None, (harness, certificate, model)
+        return None, (harness, certificate, model, pair)
 
     def create(self, run_id, kind, choice, shared, batch_id=None, earlier=(), seed=None):
         """Pin a fresh host key, persist the run, and create its Droplet. `earlier` names the
@@ -297,7 +301,7 @@ class Controller:
         fit, so this create is never sent late. A create known to have made nothing ends its
         run at once. A seeded run's `seed`, its slot and value, is bound before its record is
         written, so no seeded record lacks its binding."""
-        harness, certificate, model = shared
+        harness, certificate, model, pair = shared
         if earlier and self.too_near(earlier, KEYGEN_SECONDS + REQUEST_SECONDS):
             return refused(run_id, ["DEADLINE_TOO_NEAR"])
         try:
@@ -317,13 +321,15 @@ class Controller:
         try:
             seed_ref = make_ref(self.ledger.root, choice) if kind == "check" else None
             if seed is not None:
-                bind(private_root(self.settings, self.ledger.root), run_id, *seed)
+                bind(private_root(self.settings, self.ledger.root), run_id, *seed, pair)
         except ValueError as refusal:
             return refused(run_id, [str(refusal)])
         except OSError:
             return refused(run_id, ["SEEDED_ROOT_UNSAFE"])
+        # A seeded run's pair is kept privately, beside its seed's binding.
         record = self.persist_new(run_id, kind, harness, certificate, config_path, model_run,
-                                  batch_id, seed_ref, seed is not None)
+                                  batch_id, seed_ref, seed is not None,
+                                  None if seed is not None else pair)
         if earlier and self.too_near(earlier, REQUEST_SECONDS):
             return self.close_unsent(record, "DEADLINE_TOO_NEAR")
         try:
@@ -391,15 +397,18 @@ class Controller:
         return created(outcome, record)
 
     def persist_new(self, run_id, kind="play", harness=None, certificate=None, config=None,
-                    model_run=None, batch_id=None, seed_ref=None, seeded=False):
+                    model_run=None, batch_id=None, seed_ref=None, seeded=False,
+                    configuration=None):
         """Write the run, its kind, batch, classification and absolute deadline, its
         harness, a play or check run's certificate and config, a check run's seed reference,
-        and a model run's agent, model and caps, before the create."""
+        a model run's agent, model and caps, and an ordinary play run's pair, before the
+        create."""
         now = self.clock()
         record = RunRecord(
             run_id=run_id, kind=kind, batch_id=batch_id, harness=harness,
             certificate_used=certificate, config=config, model_run=model_run,
             seed_ref=seed_ref, classification="seeded" if seeded else "ordinary",
+            configuration=configuration,
             state="provisioning", created_at=now,
             deadline=now + timedelta(hours=self.settings.max_run_hours),
             reserved_usd=self.settings.worst_case_usd, create_attempted_at=now,

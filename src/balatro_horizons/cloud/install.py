@@ -28,6 +28,7 @@ from .provider import worker_failure
 from .seed_checks import SeedRefUnavailable, bound_seed
 from .seeded import mark_start_sent
 from .seeded import run_seed as seeded_bound_seed
+from .seeded import run_start as seeded_start
 from .ssh import RETRIED, Reply, ssh
 
 # On the Droplet, root-only and outside any login home. The worker uses the same paths.
@@ -252,10 +253,13 @@ class Install:
             seed = bound_seed(self.ledger.root, record.seed_ref)
             yield ("push_seed", push_command(SEED_NAME),
                    json.dumps({"seeds": [seed]}).encode(), CALL_SECONDS)
+        configuration = record.configuration
         if seeded:
-            # As a check run's, on stdin and on every attempt, read through its private record.
+            # As a check run's, on stdin and on every attempt, read through its private record,
+            # which keeps its pair too. Unreadable, nothing is started.
             try:
-                seed = seeded_bound_seed(self.settings, self.ledger.root, record.run_id)
+                seed, configuration = seeded_start(self.settings, self.ledger.root,
+                                                   record.run_id)
             except (OSError, ValueError):
                 raise SeedRefUnavailable from None
             yield ("push_seed", push_command(SEED_NAME),
@@ -265,7 +269,8 @@ class Install:
             yield ("push_token", push_command(TOKEN_NAME),
                    self.models.token(record.run_id).encode(), CALL_SECONDS)
         command = start_command(bundle, record.deadline, record.kind, record.harness,
-                                certificate, record.config, record.model_run, seeded)
+                                certificate, record.config, record.model_run, seeded,
+                                configuration)
         yield "start", command, None, CALL_SECONDS
 
     def check_worker(self, record):
@@ -329,10 +334,11 @@ def push_command(name):
 
 
 def start_command(bundle, deadline, kind, harness, certificate=None, config=None,
-                  model_run=None, seeded=False):
+                  model_run=None, seeded=False, configuration=None):
     """The worker's start, with the job's kind, the harness archive's descriptor and, for a
     play job, the certificate's, then a config other than the smoke config, a model run's
-    agent and caps, and whether a play job is seeded. The seed itself is never here."""
+    agent and caps, whether a play job is seeded, and its chosen deck and stake. The seed
+    itself is never here."""
     log = f"{WORKER_DIR}/worker.log"
     described = ["--harness-bytes", str(harness.bytes), "--harness-sha256", harness.sha256]
     if certificate is not None:
@@ -346,6 +352,8 @@ def start_command(bundle, deadline, kind, harness, certificate=None, config=None
                       "--max-batch-cost-usd", repr(model_run.max_batch_cost_usd)]
     if seeded:
         described.append("--seeded")
+    if configuration is not None:
+        described += ["--deck", configuration.deck, "--stake", configuration.stake]
     return shlex.join([
         "systemd-run", "--unit=bh-worker", "--collect", "--property=UMask=0077",
         f"--property=StandardOutput=append:{log}", f"--property=StandardError=append:{log}",

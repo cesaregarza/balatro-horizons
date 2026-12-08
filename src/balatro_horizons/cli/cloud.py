@@ -49,6 +49,10 @@ def configure_parser(parser):
                         help="The episode's agent; any but the heuristic makes a model run")
     launch.add_argument("--config", default=DEFAULT_CONFIG,
                         help="The episode's config, a path inside the harness")
+    launch.add_argument("--deck",
+                        help="A play batch's deck, from the catalog, in place of the config's")
+    launch.add_argument("--stake",
+                        help="A play batch's stake, from the catalog, in place of the config's")
     launch.add_argument("--allow-paid", action="store_true",
                         help="Required for a model run, with both caps")
     launch.add_argument("--max-episode-cost-usd", type=float,
@@ -173,7 +177,7 @@ def launch_command(args, ledger, settings, provider):
     controller = launch_controller(ledger, provider, settings, load_access(args.access_config))
     choice = EpisodeChoice(args.agent, args.config, args.allow_paid,
                            args.max_episode_cost_usd, args.max_batch_cost_usd,
-                           args.seed_file, args.slot)
+                           args.seed_file, args.slot, args.deck, args.stake)
     with ledger.controller_lock():
         controller.recover()
         # Each run's line is printed once its outcome is known, before supervision begins.
