@@ -3,6 +3,8 @@
 import json
 import sys
 
+from balatro_horizons.harness.seeded import EXIT_CODES as SEEDED_EXITS
+
 from .commands import dispatch
 from .doctor import doctor
 from .parser import build_parser
@@ -20,6 +22,8 @@ def main(argv=None):
             print(json.dumps(result, indent=2))
         if args.command == "doctor":
             return 1 if result["blockers"] else 0
+        if isinstance(result, dict) and result.get("reason") in SEEDED_EXITS:
+            return SEEDED_EXITS[result["reason"]]
         return 0 if not failed_result(result) else 1
     except (ValueError, OSError, RuntimeError) as error:
         print(json.dumps(error_payload(error)), file=sys.stderr)

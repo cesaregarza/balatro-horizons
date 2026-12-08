@@ -56,6 +56,7 @@ from pathlib import Path
 
 from balatro_horizons.harness.terminals import TERMINAL_CODE
 from balatro_horizons.storage.journal import Store
+from balatro_horizons.storage.private import STORE_MARKER
 
 from .certificates import json_object, read_capped
 from .durable import durable_json, ensure_directory, sync_directory
@@ -87,13 +88,14 @@ def stores_path(ledger_root):
     return Path(ledger_root) / "stores"
 
 
-def import_store(archive_path, ledger_root, run_id, archive, clock, kept=None):
+def import_store(archive_path, ledger_root, run_id, archive, clock, kept=None, private=False):
     """Import the copied archive as the run's store, once it matches `archive`, the size
     and SHA256 the run's record keeps: ("imported", the episode's summary);
     ("directory_sync_failed", that summary) when the store is in place but the sync of its
     rename failed; or the check that failed and None. `kept` is the summary a run kept when
-    its last attempt ended directory_sync_failed."""
-    store_import = StoreImport(ledger_root, run_id, archive.sha256, clock)
+    its last attempt ended directory_sync_failed. A `private` import, a seeded run's under
+    its private root, marks its store private before anything else is written in it."""
+    store_import = StoreImport(ledger_root, run_id, archive.sha256, clock, private)
     try:
         store_import.remove_leftovers()
         if os.path.lexists(store_import.target):
@@ -130,7 +132,8 @@ def checked_archive(source, archive, check_time):
 
 
 class StoreImport:
-    def __init__(self, ledger_root, run_id, archive_sha256, clock):
+    def __init__(self, ledger_root, run_id, archive_sha256, clock, private=False):
+        self.private = private
         self.stores = stores_path(ledger_root)
         self.target = self.stores / run_id
         self.run_id = run_id
@@ -165,9 +168,11 @@ class StoreImport:
         except OSError:
             raise ImportRefused("store_unwritable") from None
         try:
+            if self.private:
+                durable_json(hidden / STORE_MARKER, {"private": True}, private=True)
             episode = write_members(source, hidden, self.check_time)
             self.check_time()
-            summary = verified(hidden, episode)
+            summary = verified(hidden, episode, self.private)
             durable_json(hidden / MARKER, {"run_id": self.run_id, "episode_id": episode,
                                            "archive_sha256": self.archive_sha256},
                          private=True)
@@ -198,7 +203,7 @@ class StoreImport:
             mine = False
         if not mine:
             raise ImportRefused("store_exists")
-        return self.synced(kept or verified(self.target, episode))
+        return self.synced(kept or verified(self.target, episode, self.private))
 
     def synced(self, summary):
         """Sync the stores directory, so the store's rename survives a power loss; until
@@ -282,11 +287,11 @@ def episodes_in(store):
     return sorted(found)
 
 
-def verified(root, episode):
+def verified(root, episode, private=False):
     """Rebuild the store's index for the episode, which checks the journal's hash chain,
     then check the journal is the episode's own; its summary as the run keeps it."""
     try:
-        store = Store(root)
+        store = Store(root, private=private)
     except (OSError, sqlite3.Error):
         raise ImportRefused("store_unwritable") from None
     try:

@@ -17,15 +17,15 @@ from datetime import timedelta
 
 import yaml
 
-from balatro_horizons.harness.opening_check import OUTCOMES, require_gold
-from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES
+from balatro_horizons.harness.opening_check import require_gold
 
-from .certificates import CertificateRefused, selected_certificate, store_certificate
+from .certificates import CertificateRefused, selected_certificate
 from .channel import SshChannel
 from .creation import CreateResolver, definite_rejection, never_acted
 from .digitalocean import REQUEST_SECONDS
 from .gate import launch_refusals
 from .harness import Checkout, HarnessRefused, harness_path
+from .homecoming import IMPORT_PENDING, LOCK_WAIT_SECONDS, Homecoming, finished_reason
 from .hostkey import (
     KEYGEN_SECONDS,
     HostKeyError,
@@ -50,19 +50,12 @@ from .played import judge_attempt
 from .preflight import preflight_refusals
 from .provider import DropletSpec
 from .reconcile import reconcile_inventory
-from .results import copy_evidence, copy_receipt, evidence_path
-from .seed_checks import MISSING, make_ref, store_receipt
+from .seed_checks import make_ref
 from .seeded import arithmetic_refusals, bind, is_seeded, private_root, seeded_refusals
 from .settings import droplet_name, run_tag, utc_now
-from .stores import import_store
 from .teardown import Teardown
 
 SUPERVISED_STATES = ("provisioning", "running")
-# A finished play run's reason from its teardown until its import ends.
-IMPORT_PENDING = "import_pending"
-# The reconciler holds the ledger lock while it verifies cleanup, up to the cleanup
-# bound for each run it tears down, so the controller waits rather than failing.
-LOCK_WAIT_SECONDS = 1800
 
 
 def require_run_id(run_id):
@@ -112,27 +105,6 @@ def seal_spend(ledger, runs, models=None):
     return {"sealed": sealed, "unsealed": unsealed}
 
 
-def finished_reason(record):
-    """How a run whose worker finished ends. It succeeds only with what it brought home in
-    place: a certify run's checked certificate stored, or, once its import has ended, a play
-    run's store imported with an episode that reached a game terminal. Otherwise the reason
-    names what is missing, and the record's fields name why. A check run succeeds with a
-    receipt stored, which is its outcome."""
-    if record.kind == "check":
-        return "succeeded" if record.receipt in OUTCOMES else "receipt_not_stored"
-    if record.kind == "certify":
-        if record.certificate == "stored":
-            return "succeeded"
-        # Selected, but a power loss may undo the selection: not a success.
-        return ("certificate_selection_uncertain" if record.certificate == "selection_uncertain"
-                else "certificate_not_stored")
-    if record.store_import != "imported":
-        return "store_not_imported"
-    if record.episode_summary.outcome not in GAME_TERMINAL_OUTCOMES:
-        return "episode_incomplete"
-    return "succeeded"
-
-
 def check_config(archive, name):
     """Refuse a check's config unless it names its deck and Gold stake explicitly, by the
     rule `bh check-opening` applies on the worker, before anything is recorded."""
@@ -161,9 +133,10 @@ class Controller:
         self.teardown = Teardown(ledger, provider, settings, clock, sleep)
         self.teardown.before = self.close_link
         self.resolver = CreateResolver(ledger, provider, settings, self.teardown, clock)
-        self.link = WorkerLink(transport, access, ledger.root)
+        self.link = WorkerLink(transport, access, ledger.root, settings)
         self.install = Install(ledger, provider, self.link, settings, clock, models)
         self.channel = channel or SshChannel(ledger, self.link)
+        self.home = Homecoming(ledger, self.link, settings, clock)
         # Each run's step in flight, one a run at most, and the error each failed run's
         # step was contained with: that run gets no further steps.
         self.steps = {}
@@ -550,7 +523,7 @@ class Controller:
         if report.status is not None:
             # Saved with this tick's teardown or progress, as evidence even when a stop
             # reason wins; a read that brings neither changes nothing worth keeping.
-            record.worker_status = report.status
+            self.keep_status(record, report.status)
         # The read took time, so its report counts only if no stop reason holds once it has
         # returned, and the heartbeat grace is judged at that time too.
         read_at = self.clock()
@@ -558,12 +531,12 @@ class Controller:
         if reason:
             return reason
         if report.failure:
-            self.copy_home(record, report.status)
+            self.home.copy(record, report.status)
             return report.failure
         if report.finished:
             # The teardown follows the copy and a certify run's store. A copied play run's
             # import follows the teardown, and its result then replaces this reason.
-            self.copy_home(record, report.status)
+            self.home.copy(record, report.status)
             # A copy that succeeds only once the deadline has passed keeps what it brought
             # home, and the deadline names the run. One the deadline cut off is named in
             # the copy's outcome, and the run by what is missing.
@@ -579,6 +552,13 @@ class Controller:
         if read_at - record.grace_from > timedelta(seconds=self.settings.heartbeat_grace_seconds):
             return "heartbeat_lost"
         return None
+
+    def keep_status(self, record, status):
+        """The worker's status as the ledger keeps it: a seeded run's without its archive's
+        size and SHA256, which only its private record keeps."""
+        if record.classification == "seeded":
+            status = status.model_copy(update={"evidence_archive": None})
+        record.worker_status = status
 
     def note_link(self, record):
         """Once a model run's worker has started, a tunnel the launch's process finds gone
@@ -610,9 +590,9 @@ class Controller:
             return self.resolver.tear_down(record, reason)
         progress = self.install.step(record)
         if progress.status is not None:
-            record.worker_status = progress.status
+            self.keep_status(record, progress.status)
         if progress.failure:
-            self.copy_home(record, progress.status)
+            self.home.copy(record, progress.status)
             return self.resolver.tear_down(record, progress.failure)
         # The step took time, so a stop reason that holds once it has returned comes first:
         # the start is then too late, and no news is not waited on.
@@ -627,36 +607,6 @@ class Controller:
             record.move("running", returned_at)
             self.ledger.save(record)
         return record
-
-    def copy_home(self, record, status):
-        """Before the teardown, a run brings its archive home once the worker packed it: a
-        certify run's evidence, once its battery began, or a play run's episode, once it
-        began. A passed battery's certificate is then stored. A copied episode is imported
-        after the teardown, whether the worker finished or failed, once it matches the size
-        and SHA256 the copy checked, which the record keeps in the worker's status. A check
-        run has no archive: it brings home its receipt alone, whose outcome the record keeps."""
-        if status is not None and record.kind == "check":
-            return self.bring_receipt(record, status)
-        if status is None or status.evidence_archive is None:
-            return
-        record.results_copy = copy_evidence(self.link, record, status.evidence_archive,
-                                            self.ledger.root, self.clock)
-        if record.results_copy != "copied" or record.kind == "play":
-            return
-        archive = evidence_path(self.ledger.root, record.run_id)
-        if status.state == "finished":
-            record.certificate = store_certificate(archive, record,
-                                                   self.link.access.bundle.sha256,
-                                                   self.ledger.root)
-
-    def bring_receipt(self, record, status):
-        """Copy the check's receipt when the worker's status says it wrote one, and keep its
-        outcome: the receipt's own, or that it was refused or never came."""
-        data = None
-        if status.receipt is not None:
-            data = copy_receipt(self.link, record, self.clock)
-        record.receipt = MISSING if data is None else store_receipt(self.ledger.root, record,
-                                                                    data)
 
     def cancel(self, run_id, *, now=False):
         """Record the request; with now=True also tear down in this call. A step in flight
@@ -694,7 +644,7 @@ class Controller:
             reconcile_inventory(self.ledger, self.provider, self.settings, self.teardown,
                                 self.clock)
             seal_spend(self.ledger, self.ledger.runs(), self.models)
-        self.import_stores()
+        self.home.import_stores()
 
     def abandon_provisioning(self, record):
         """Never adopt a half-made worker: its boot was not observed."""
@@ -715,7 +665,7 @@ class Controller:
         finally:
             if self.models is not None:
                 self.models.close_all()
-        self.import_stores()
+        self.home.import_stores()
         if self.failures:
             raise next(iter(self.failures.values()))
 
@@ -770,48 +720,3 @@ class Controller:
         except Exception as error:
             return error
         return None
-
-    def import_stores(self):
-        """Import each pending store outside the ledger lock, so local work never holds up a
-        teardown or a run. An import starts only once its run is torn down, verified gone
-        and settled, and no run is live: a run still cleaning up may still bill, so it holds
-        every import back. One pass at a time imports a ledger's stores; a pass that finds
-        another holding the import lock changes nothing."""
-        with ExitStack() as held:
-            try:
-                held.enter_context(self.ledger.import_lock())
-            except LedgerBusy:
-                return
-            # An import that ends directory_sync_failed stays pending, so one try a pass.
-            tried = set()
-            while (record := self.next_import(tried)) is not None:
-                tried.add(record.run_id)
-                self.import_run(record)
-
-    def next_import(self, tried):
-        """Read under the ledger lock: a torn-down run not yet tried whose import is pending,
-        or None once there is none or while any run is live."""
-        with self.ledger.lock(LOCK_WAIT_SECONDS):
-            runs = self.ledger.runs()
-            if any(record.live for record in runs):
-                return None
-            return next((record for record in runs if record.state == "torn_down"
-                         and record.import_pending and record.run_id not in tried), None)
-
-    def import_run(self, record):
-        """Import the run's copied archive once it matches the size and SHA256 its record
-        keeps, then save how it went over the record as it reads now. An import_pending
-        reason becomes the run's result, in a history entry of its own; any other reason
-        stands."""
-        kept = record.episode_summary if record.store_import == "directory_sync_failed" else None
-        outcome = import_store(evidence_path(self.ledger.root, record.run_id), self.ledger.root,
-                               record.run_id, record.worker_status.evidence_archive,
-                               self.clock, kept)
-        ended_at = self.clock()
-        with self.ledger.lock(LOCK_WAIT_SECONDS):
-            record = self.ledger.get(record.run_id)
-            record.store_import, record.episode_summary = outcome
-            if record.teardown_reason == IMPORT_PENDING and not record.import_pending:
-                record.teardown_reason = finished_reason(record)
-                record.move(record.state, ended_at, record.teardown_reason)
-            self.ledger.save(record)

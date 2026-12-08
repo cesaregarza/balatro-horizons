@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from balatro_horizons.storage.private import ROOT_MARKER
 
 from .durable import durable_json, ensure_directory
+from .ledger import Archive, EpisodeSummary
 from .seed_checks import require_private
 
 SEEDED_ROOT_UNSAFE = "SEEDED_ROOT_UNSAFE"
@@ -44,6 +45,9 @@ class SeededRun(BaseModel):
     start_sent: bool = False
     attempt: Literal["unplayed", "played"] | None = None
     attempt_evidence: str | None = None
+    # The archive the worker reported, kept before its copy, and the episode it imported.
+    archive: Archive | None = None
+    episode: EpisodeSummary | None = None
 
 
 def is_seeded(kind, choice):
@@ -159,6 +163,15 @@ def mark_start_sent(settings, ledger_root, run_id):
     if not run.start_sent:
         run.start_sent = True
         save_run(root, run)
+
+
+def run_seed(settings, ledger_root, run_id):
+    """The seed bound to a seeded run, read through its private record."""
+    root = private_root(settings, ledger_root)
+    run = seeded_run(root, run_id)
+    if run is None:
+        raise ValueError("SEEDED_RUN_UNKNOWN")
+    return bound_seed(root, run.seed_ref)
 
 
 def seeded_run(root, run_id):

@@ -38,6 +38,8 @@ def add_runtime_commands(sub):
     sub.choices["run"].add_argument("--dry-run", action="store_true")
     sub.choices["run"].add_argument("--seed-file", type=Path)
     sub.choices["run"].add_argument("--slot", type=int, default=0)
+    # A seeded cloud worker's only: check the engine's seed, and mark the boundary here.
+    sub.choices["run"].add_argument("--boundary-file", type=Path)
     check_opening.configure_parser(
         sub.add_parser("check-opening",
                        help="Drive one fixed seed to its first shop; write a private receipt")

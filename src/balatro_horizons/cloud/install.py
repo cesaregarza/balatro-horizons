@@ -26,6 +26,7 @@ from .hostkey import known_hosts_path
 from .ledger import CheckStatus, WorkerStatus
 from .seed_checks import SeedRefUnavailable, bound_seed
 from .seeded import mark_start_sent
+from .seeded import run_seed as seeded_bound_seed
 from .ssh import RETRIED, Reply, ssh
 
 # On the Droplet, root-only and outside any login home. The worker uses the same paths.
@@ -97,10 +98,12 @@ def stop_reason(record, settings, now):
 class WorkerLink:
     """SSH calls to one run's Droplet, as root, through the run's pinned host key."""
 
-    def __init__(self, transport, access, ledger_root):
+    def __init__(self, transport, access, ledger_root, settings=None):
         self.transport = transport
         self.access = access
         self.ledger_root = ledger_root
+        # Where a seeded run's bound seed is read, to refuse a status that holds it.
+        self.settings = settings
 
     def call(self, record, command, *, stdin=None, stdout=None, timeout=CALL_SECONDS):
         return ssh(self.transport, self.access.ssh_key_path,
@@ -111,8 +114,9 @@ class WorkerLink:
         """The one place a worker's status is parsed. A check run's must fit the closed
         check model and hold its bound seed nowhere, as the receipt is checked, and its data
         the record then keeps as the generic status; a play or certify run's fits the generic
-        one. A status that fits neither, or whose seed can't be read to check it, is
-        malformed."""
+        one. A seeded run's follows the check's rules too: no tails, no observed seed and
+        its bound seed nowhere. A status that fits neither, or whose seed can't be read to
+        check it, is malformed."""
         reply = self.call(record, STATUS_COMMAND, timeout=timeout)
         if not reply.ok or not reply.stdout.strip():
             return StatusRead(reply)
@@ -126,9 +130,25 @@ class WorkerLink:
                 status = check.as_worker_status()
             else:
                 status = WorkerStatus.model_validate_json(reply.stdout)
+                if record.classification == "seeded" and self.seed_shown(record, reply.stdout,
+                                                                        status):
+                    return StatusRead(reply, malformed=True)
             return StatusRead(reply, status)
         except (ValidationError, SeedRefUnavailable):
             return StatusRead(reply, malformed=True)
+
+
+    def seed_shown(self, record, data, status):
+        """Whether a seeded run's status breaks the check's rules: a log tail or an observed
+        seed, which could hold the seed, or the bound seed itself anywhere in its bytes. A
+        seed that can't be read to check counts as shown."""
+        if status.evidence or "seed" in status.observed:
+            return True
+        try:
+            seed = seeded_bound_seed(self.settings, self.ledger_root, record.run_id)
+        except (OSError, ValueError):
+            return True
+        return seed.encode() in data or seed in status.model_dump_json()
 
 
 class Install:

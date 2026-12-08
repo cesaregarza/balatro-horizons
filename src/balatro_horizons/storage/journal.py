@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from balatro_horizons.observations.projection import canonical_json
+from balatro_horizons.storage.private import refuse_private
 
 
 def now():
@@ -53,7 +54,12 @@ def locked(path):
 
 
 class Store:
-    def __init__(self, root):
+    def __init__(self, root, *, private=False):
+        """A store at `root`. A private store, or any path under a private root, is refused
+        unless the caller asks for `private` access, as only the controller's import and
+        summary do."""
+        if not private:
+            refuse_private(root)
         self._heads = {}
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)

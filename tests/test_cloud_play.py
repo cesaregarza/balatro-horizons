@@ -30,7 +30,7 @@ from cloud_support import (
     worker_status,
 )
 
-from balatro_horizons.cloud import controller as controller_module
+from balatro_horizons.cloud import homecoming as homecoming_module
 from balatro_horizons.cloud import stores
 from balatro_horizons.cloud.ledger import EpisodeSummary, Ledger
 from balatro_horizons.cloud.status import status_report
@@ -485,7 +485,7 @@ def test_a_restart_after_the_stores_rename_imports_it_again_with_the_same_summar
         cloud, monkeypatch):
     controller = finishes(cloud)
     returned = []
-    import_store = controller_module.import_store
+    import_store = homecoming_module.import_store
 
     def stopping(*arguments):
         returned.append(import_store(*arguments))
@@ -494,7 +494,7 @@ def test_a_restart_after_the_stores_rename_imports_it_again_with_the_same_summar
             raise RuntimeError("stopped")
         return returned[-1]
 
-    monkeypatch.setattr(controller_module, "import_store", stopping)
+    monkeypatch.setattr(homecoming_module, "import_store", stopping)
     with pytest.raises(RuntimeError):
         controller.supervise()
     kept = cloud.assert_torn_down("r1", "import_pending")
@@ -597,7 +597,7 @@ def starts(cloud, monkeypatch):
     Droplets is left, every run's state, and whether it checks the archive against the
     descriptor the run's record keeps."""
     seen = []
-    import_store = controller_module.import_store
+    import_store = homecoming_module.import_store
 
     def starting(archive, root, run_id, descriptor, *arguments):
         record = cloud.ledger.get(run_id)
@@ -607,7 +607,7 @@ def starts(cloud, monkeypatch):
                      descriptor == record.worker_status.evidence_archive))
         return import_store(archive, root, run_id, descriptor, *arguments)
 
-    monkeypatch.setattr(controller_module, "import_store", starting)
+    monkeypatch.setattr(homecoming_module, "import_store", starting)
     return seen
 
 
@@ -624,7 +624,7 @@ def test_a_finished_runs_reason_reads_import_pending_until_its_import_ends(
         cloud, monkeypatch, finished, ended):
     controller = finishes(cloud, packed(episode_members(finished=finished)))
     torn = cloud.assert_torn_down("r1", "import_pending")
-    import_store = controller_module.import_store
+    import_store = homecoming_module.import_store
     ended_at = []
 
     def taking_a_minute(*arguments):
@@ -633,7 +633,7 @@ def test_a_finished_runs_reason_reads_import_pending_until_its_import_ends(
         ended_at.append(cloud.clock())
         return done
 
-    monkeypatch.setattr(controller_module, "import_store", taking_a_minute)
+    monkeypatch.setattr(homecoming_module, "import_store", taking_a_minute)
     controller.supervise()
     record = cloud.assert_torn_down("r1", ended)
     assert [(entry.state, entry.reason, entry.at) for entry in record.history[2:]] == [
@@ -807,9 +807,9 @@ def test_a_failed_sync_after_the_rename_keeps_the_import_pending_until_a_later_s
     opened = []
     open_store = stores.Store
 
-    def opening(root):
+    def opening(root, **options):
         opened.append(root)
-        return open_store(root)
+        return open_store(root, **options)
 
     monkeypatch.setattr(stores, "Store", opening)
     controller.supervise()

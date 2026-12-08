@@ -135,6 +135,19 @@ class EpisodeSummary(BaseModel):
     reason: str | None = Field(default=None, pattern=TERMINAL_PATTERN)
 
 
+class SeededSummary(BaseModel):
+    """What the ledger keeps of a seeded run's game: its outcome code, the ante and round it
+    reached and its committed actions. Never the episode, its archive or anything of the
+    seed."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    outcome: str | None = Field(default=None, pattern=TERMINAL_PATTERN)
+    ante: int | None = Field(default=None, ge=0)
+    rounds: int | None = Field(default=None, ge=0)
+    actions: int | None = Field(default=None, ge=0)
+
+
 class ReceiptSize(BaseModel):
     """The size of the receipt a check job wrote; its contents never reach the status."""
 
@@ -277,7 +290,8 @@ class RunRecord(LaterFields):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     LATER = ("kind", "harness", "beats_seen", "certificate", "certificate_used",
              "store_import", "episode_summary", "config", "model_run", "model_link",
-             "model_spend", "batch_id", "seed_ref", "receipt", "classification")
+             "model_spend", "batch_id", "seed_ref", "receipt", "classification",
+             "seeded_summary")
 
     run_id: str
     # The batch launched with the run, named by its first run, for a batch of two or more.
@@ -341,6 +355,9 @@ class RunRecord(LaterFields):
     # The episode a play run imported, kept from its verification while its import is
     # directory_sync_failed.
     episode_summary: EpisodeSummary | None = None
+    # A seeded run's imported game, in place of its episode, which only its private record
+    # names.
+    seeded_summary: SeededSummary | None = None
     cancel_requested: bool = False
     teardown_reason: str | None = None
     teardown_started_at: AwareDatetime | None = None
@@ -359,11 +376,13 @@ class RunRecord(LaterFields):
     @property
     def import_pending(self):
         """A play run's copied archive awaits its import: the record keeps the archive's
-        descriptor, and its import has not ended, or ended with the sync of its rename
-        failed. A certify run, or a record kept from the scripted driver, never has one."""
+        descriptor, or for a seeded run its private record does, and its import has not
+        ended, or ended with the sync of its rename failed. A certify run, or a record kept
+        from the scripted driver, never has one."""
         status = self.worker_status
-        return (self.kind == "play" and self.results_copy == "copied"
-                and status is not None and status.evidence_archive is not None
+        described = self.classification == "seeded" or (
+            status is not None and status.evidence_archive is not None)
+        return (self.kind == "play" and self.results_copy == "copied" and described
                 and self.store_import in (None, "directory_sync_failed"))
 
     def resource_ids(self):

@@ -34,7 +34,20 @@ def run_episode(args, store, config):
         return operator_request(
             "/runs", "POST", {"agent": "human", "seed": seed, "offline": args.offline, "preset": "pilot"}
         )
+    if args.boundary_file is not None:
+        if not args.seed_file:
+            raise ValueError("BOUNDARY_NEEDS_SEED_FILE")
+        guard_game(service, seed, args.boundary_file)
     return service.execute(config, args.agent, seed, offline=args.offline, calibration=args.calibration)
+
+
+def guard_game(service, seed, boundary):
+    """Every game the service builds checks the seed and marks the boundary."""
+    from balatro_horizons.harness.seeded import SeededGame
+
+    create_game = service.create_game
+    service.create_game = lambda *arguments, **options: SeededGame(
+        create_game(*arguments, **options), seed, boundary)
 
 
 def run_batch(args, store, config):
