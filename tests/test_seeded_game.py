@@ -12,15 +12,20 @@ import pytest
 
 from balatro_horizons.cli import main
 from balatro_horizons.game.fake import FakeGame
-from balatro_horizons.harness.seeded import (
-    BOUNDARY_UNWRITABLE,
-    EXIT_CODES,
-    SEED_NOT_APPLIED,
-    SeededGame,
-    SeededStop,
-)
 
 SENTINEL = "ZZSENTNL"
+SEED_NOT_APPLIED = "SEED_NOT_APPLIED"
+BOUNDARY_UNWRITABLE = "BOUNDARY_UNWRITABLE"
+
+
+def guards():
+    """The guards' module, imported where it is used, so a tree without it fails a test's
+    assertion rather than its collection."""
+    try:
+        from balatro_horizons.harness import seeded
+    except ImportError as error:
+        raise AssertionError(f"no seeded guards: {error}") from None
+    return seeded
 
 
 def engine_raw(seed):
@@ -51,7 +56,7 @@ class StubGame:
 def seeded(tmp_path, observations, name="boundary"):
     boundary = tmp_path / name
     inner = StubGame(observations, boundary)
-    return SeededGame(inner, SENTINEL, boundary), inner, boundary
+    return guards().SeededGame(inner, SENTINEL, boundary), inner, boundary
 
 
 def test_matching_seed_passes_and_later_observations_are_not_rechecked(tmp_path):
@@ -71,7 +76,7 @@ def test_matching_seed_passes_and_later_observations_are_not_rechecked(tmp_path)
 ])
 def test_a_seed_not_applied_stops_at_the_first_observation_with_nothing_played(tmp_path, raw):
     game, inner, boundary = seeded(tmp_path, [raw])
-    with pytest.raises(SeededStop) as stop:
+    with pytest.raises(guards().SeededStop) as stop:
         game.observe_private()
     assert stop.value.code == SEED_NOT_APPLIED
     assert inner.applied == []
@@ -102,8 +107,8 @@ def test_an_unwritable_boundary_stops_before_anything_is_played(tmp_path, kind):
         boundary = tmp_path / "link"
         os.symlink(target, boundary)
     inner = StubGame([engine_raw(SENTINEL)])
-    game = SeededGame(inner, SENTINEL, boundary)
-    with pytest.raises(SeededStop) as stop:
+    game = guards().SeededGame(inner, SENTINEL, boundary)
+    with pytest.raises(guards().SeededStop) as stop:
         game.apply_public_action("go")
     assert stop.value.code == BOUNDARY_UNWRITABLE
     assert inner.applied == []
@@ -120,8 +125,8 @@ def test_other_attributes_pass_through_to_the_inner_game(tmp_path):
 
 
 def test_exit_codes_are_distinct_from_the_cli_s_own():
-    assert EXIT_CODES == {SEED_NOT_APPLIED: 80, BOUNDARY_UNWRITABLE: 81}
-    assert len({0, 1, 2, *EXIT_CODES.values()}) == 5
+    assert guards().EXIT_CODES == {SEED_NOT_APPLIED: 80, BOUNDARY_UNWRITABLE: 81}
+    assert len({0, 1, 2, *guards().EXIT_CODES.values()}) == 5
 
 
 # --- through `bh run`, offline, heuristic agent -------------------------------------------
@@ -155,7 +160,7 @@ def test_a_matching_engine_seed_runs_to_the_end_and_marks_the_boundary(
     boundary = tmp_path / "boundary"
     assert main(run_command(tmp_path, "--boundary-file", str(boundary))) == 0
     assert boundary.read_text() == "crossed\n"
-    assert json.loads(capsys.readouterr().out).get("reason") not in EXIT_CODES
+    assert json.loads(capsys.readouterr().out).get("reason") not in guards().EXIT_CODES
 
 
 def test_an_engine_that_reports_no_seed_exits_80_with_no_boundary(tmp_path, capsys):
@@ -200,4 +205,4 @@ def test_a_boundary_file_without_a_seed_file_is_refused_and_runs_nothing(
 def test_without_a_boundary_file_the_guards_are_off(tmp_path, capsys):
     # The unpatched fake reports no engine seed, which would stop a guarded run with 80.
     assert main(run_command(tmp_path)) == 0
-    assert json.loads(capsys.readouterr().out).get("reason") not in EXIT_CODES
+    assert json.loads(capsys.readouterr().out).get("reason") not in guards().EXIT_CODES
