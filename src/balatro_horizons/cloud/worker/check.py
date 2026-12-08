@@ -139,22 +139,29 @@ def clean(layout, seed, scratch):
 
 def saves(layout):
     """The profile's save folders under the Wine prefix, for each Wine user there, and
-    whether any users folder or entry could not be read. Only a missing users folder holds
-    no saves: any other error leaves saves unaccounted for, so they can't read as absent."""
+    whether any users folder or entry could not be read. Only a users folder missing when
+    its listing opens holds no saves. Any error after that, a missing folder included,
+    leaves saves unaccounted for, so they can't read as absent; the users listed before it
+    keep their folders on the list, to be removed."""
     found, unread = [], False
     for top in PREFIX_ROOTS:
         users = layout.prefix / top / "drive_c/users"
+        try:
+            listing = os.scandir(users)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            unread = True
+            continue
         names = []
         try:
-            with os.scandir(users) as entries:
+            with listing as entries:
                 for entry in entries:
                     try:
                         if entry.is_dir(follow_symlinks=False):
                             names.append(entry.name)
                     except OSError:
                         unread = True
-        except FileNotFoundError:
-            continue
         except OSError:
             unread = True
         found += [users.parent.parent / parent.format(name) / SAVE_IDENTITY
