@@ -24,8 +24,8 @@ ALERT_MESSAGES = {
     "UNMATCHED_DROPLET": "Droplet {droplet_id} is one this controller may not delete: it lost "
                          "its run's tags, or carries the owner tag with no usable run tag. New "
                          "launches are refused, and no read clears it.",
-    "INVENTORY_UNVERIFIED": "The last read of the owned inventory failed. New launches are "
-                            "refused until a complete read.",
+    "INVENTORY_UNVERIFIED": "The last read of the owned inventory failed or couldn't show "
+                            "ownership tags. New launches are refused until a complete read.",
     "RUN_OVERDUE": "Run {run_id} is still live {minutes_past_deadline} minutes past its "
                    "deadline: neither its controller nor a reconcile has ended it. New "
                    "launches are refused until it is torn down.",
