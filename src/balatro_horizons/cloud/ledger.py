@@ -197,7 +197,7 @@ class WorkerStatus(LaterFields):
     moves and how its play ended; nothing writes those now."""
 
     model_config = ConfigDict(extra="forbid")
-    LATER = ("beats", "evidence_archive", "receipt")
+    LATER = ("beats", "evidence_archive", "receipt", "boundary")
 
     stage: Stage
     # Only records kept from before play existed carry "ready".
@@ -220,6 +220,9 @@ class WorkerStatus(LaterFields):
     evidence_archive: Archive | None = None
     # A check job's receipt, once written: its size only.
     receipt: ReceiptSize | None = None
+    # A seeded play job's boundary mark: once its episode is about to cross it, every later
+    # status carries it.
+    boundary: Literal["crossed"] | None = None
 
     @field_validator("observed")
     @classmethod
@@ -274,7 +277,7 @@ class RunRecord(LaterFields):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     LATER = ("kind", "harness", "beats_seen", "certificate", "certificate_used",
              "store_import", "episode_summary", "config", "model_run", "model_link",
-             "model_spend", "batch_id", "seed_ref", "receipt")
+             "model_spend", "batch_id", "seed_ref", "receipt", "classification")
 
     run_id: str
     # The batch launched with the run, named by its first run, for a batch of two or more.
@@ -286,6 +289,9 @@ class RunRecord(LaterFields):
     # A check run's reference to the seed the controller keeps privately; random, never
     # derived from the seed or its file.
     seed_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    # Set at admission: a seeded play run's artifacts live only under the private root, and
+    # a record without a classification, as one written before them, fails closed.
+    classification: Literal["ordinary", "seeded"] | None = None
     # A check run's receipt outcome: a code, never the receipt's contents or digest.
     receipt: str | None = None
     # The config a play run's episode runs, a path inside the harness; unset, the smoke

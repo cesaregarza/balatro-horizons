@@ -61,7 +61,8 @@ class EpisodeChoice:
     allow_paid: bool = False
     max_episode_cost_usd: float | None = None
     max_batch_cost_usd: float | None = None
-    # A check run's seed file on this machine, and the slot of it to check.
+    # The seed file on this machine: a check's slot of it, or a seeded play batch's seeds,
+    # one a run in order.
     seed_file: Path | None = None
     slot: int = 0
 
@@ -73,8 +74,6 @@ class EpisodeChoice:
 def choice_refusal(choice, kind, size=1):
     """The checks of the choice itself, for a batch of `size` runs that each take it, before
     anything is read or recorded."""
-    if choice.seed_file is not None and kind != "check":
-        return "SEED_FILE_ONLY_FOR_CHECK"
     if kind == "check":
         return check_refusal(choice)
     if kind != "play" and choice != EpisodeChoice():

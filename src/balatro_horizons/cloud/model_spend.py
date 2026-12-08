@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from balatro_horizons.harness.transport.openai import request_rates
 
 from .durable import durable_json
-from .ledger import ModelSpend, present
+from .ledger import LaterFields, ModelSpend, present
 
 OPEN = ("reserved", "dispatched")
 State = Literal["reserved", "dispatched", "measured", "exposure", "released"]
@@ -78,8 +78,9 @@ class Attempt(BaseModel):
     measured_micro_usd: int | None = Field(default=None, ge=0)
 
 
-class Spend(BaseModel):
+class Spend(LaterFields):
     model_config = ConfigDict(extra="forbid")
+    LATER = ("boundary",)
 
     run_id: str
     model: str
@@ -90,6 +91,8 @@ class Spend(BaseModel):
     refusals: dict[str, int] = Field(default_factory=dict)
     reservation_exceeded: bool = False
     reasoning_digests: list[str] = Field(default_factory=list)
+    # A seeded run's boundary: written before the first request of any kind goes upstream.
+    boundary: bool = False
     final: bool = False
 
 

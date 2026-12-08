@@ -58,7 +58,8 @@ class Model(BaseModel):
 
 class LaunchRequest(Model):
     preset: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")
-    count: int = Field(ge=1, le=4, strict=True)
+    # The operator's setting bounds it, checked before any run ID is expanded.
+    count: int = Field(ge=1, strict=True)
     preview_hash: str = Field(pattern=HASH)
 
 

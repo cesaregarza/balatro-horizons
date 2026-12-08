@@ -128,8 +128,9 @@ def bad_file(**changes):
 
 REFUSALS = {
     "no-seed-file": ("check", lambda tmp: EpisodeChoice(config=CONFIG), "CHECK_NEEDS_SEED_FILE"),
-    "play-with-file": ("play", bad_file(), "SEED_FILE_ONLY_FOR_CHECK"),
-    "certify-with-file": ("certify", bad_file(), "SEED_FILE_ONLY_FOR_CHECK"),
+    # A play run with a file is a seeded play run, which needs its private root first.
+    "play-with-file": ("play", bad_file(), "SEEDED_ROOT_UNSAFE"),
+    "certify-with-file": ("certify", bad_file(), "EPISODE_OPTIONS_NEED_PLAY"),
     "model-agent": ("check", lambda tmp: choice(seed_file(tmp), agent="luna6"),
                     "CHECK_TAKES_THE_HEURISTIC"),
     "allow-paid": ("check", lambda tmp: choice(seed_file(tmp), allow_paid=True),

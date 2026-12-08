@@ -46,11 +46,13 @@ from .model_run import (
     final_spend,
     packed_config,
 )
+from .played import judge_attempt
 from .preflight import preflight_refusals
 from .provider import DropletSpec
 from .reconcile import reconcile_inventory
 from .results import copy_evidence, copy_receipt, evidence_path
 from .seed_checks import MISSING, make_ref, store_receipt
+from .seeded import arithmetic_refusals, bind, is_seeded, private_root, seeded_refusals
 from .settings import droplet_name, run_tag, utc_now
 from .stores import import_store
 from .teardown import Teardown
@@ -179,10 +181,16 @@ class Controller:
         for run_id in run_ids:
             require_run_id(run_id)
         choice = choice or EpisodeChoice()
+        reasons, seeds = self.front_refusals(run_ids, kind, choice)
+        if reasons:
+            results = [refused(run_id, reasons) for run_id in run_ids]
+            for result in results if report is not None else ():
+                report(result)
+            return results
         results = []
         try:
             with self.ledger.lock(LOCK_WAIT_SECONDS):
-                for result in self.batch_results(run_ids, kind, choice):
+                for result in self.batch_results(run_ids, kind, choice, seeds):
                     results.append(result)
                     if report is not None:
                         report(result)
@@ -192,7 +200,23 @@ class Controller:
             raise
         return results
 
-    def batch_results(self, run_ids, kind, choice):
+    def front_refusals(self, run_ids, kind, choice):
+        """The refusals that need no record read, ledger lock, pack, create or call, all
+        before any of those: the batch's IDs and kind, its choice, its count and worst case,
+        then a seeded batch's root and seeds, read once here and returned."""
+        if len(set(run_ids)) < len(run_ids):
+            return ["RUN_ID_REPEATED"], None
+        if kind in ("certify", "check") and len(run_ids) > 1:
+            return [f"{kind.upper()}_TAKES_ONE_RUN"], None
+        reason = self.choice_refusal(run_ids, kind, choice)
+        if reason:
+            return [reason], None
+        reasons = arithmetic_refusals(self.settings, kind, choice, len(run_ids))
+        if reasons or not is_seeded(kind, choice):
+            return reasons, None
+        return seeded_refusals(self.settings, self.ledger.root, choice, len(run_ids))
+
+    def batch_results(self, run_ids, kind, choice, seeds=None):
         """Each run's result, in order. A batch whose runs are all recorded already reports
         each as a duplicate. The harness is packed once, so every run carries the same
         commit and certificate. The creates stop at the first run not launched, and every
@@ -204,34 +228,27 @@ class Controller:
             for record in existing:
                 yield {"outcome": "duplicate", "run_id": record.run_id, "state": record.state}
             return
-        reasons, shared = self.batch_refusals(run_ids, kind, choice, existing), None
+        reasons, shared = self.batch_refusals(run_ids, existing), None
         if not reasons:
             reason, shared = self.pack(run_ids[0], kind, choice)
             reasons = [reason] if reason else []
         batch_id = run_ids[0] if len(run_ids) > 1 else None
         launched = []
-        for run_id, record in zip(run_ids, existing, strict=True):
+        for slot, (run_id, record) in enumerate(zip(run_ids, existing, strict=True)):
+            seed = None if seeds is None else (slot, seeds[slot])
             result = (refused(run_id, reasons, record) if reasons
-                      else self.create(run_id, kind, choice, shared, batch_id, launched))
+                      else self.create(run_id, kind, choice, shared, batch_id, launched, seed))
             if result["outcome"] == "launched":
                 launched.append(run_id)
             elif not reasons:
                 reasons = result.get("reasons") or [result["outcome"].upper()]
             yield result
 
-    def batch_refusals(self, run_ids, kind, choice, existing):
-        """Why the batch can't launch as a whole: a repeated or recorded run ID, a certify
-        batch of more than one, the choice, a run still under supervision, or the admission
-        checks for all its runs."""
-        if len(set(run_ids)) < len(run_ids):
-            return ["RUN_ID_REPEATED"]
+    def batch_refusals(self, run_ids, existing):
+        """Why the batch can't launch as a whole, once its front checks passed: a recorded
+        run ID, a run still under supervision, or the admission checks for all its runs."""
         if any(existing):
             return ["RUN_ID_EXISTS"]
-        if kind in ("certify", "check") and len(run_ids) > 1:
-            return [f"{kind.upper()}_TAKES_ONE_RUN"]
-        reason = self.choice_refusal(run_ids, kind, choice)
-        if reason:
-            return [reason]
         # A run still supervised, such as a running run the launch's recovery kept, gets no
         # step until the creates end, and their checks count only the batch's own runs, so
         # the batch is refused before anything is read or created.
@@ -291,7 +308,7 @@ class Controller:
                 return str(refusal), None
         return None, (harness, certificate, model)
 
-    def create(self, run_id, kind, choice, shared, batch_id=None, earlier=()):
+    def create(self, run_id, kind, choice, shared, batch_id=None, earlier=(), seed=None):
         """Pin a fresh host key, persist the run, and create its Droplet. `earlier` names the
         runs this batch created before it, which get no step until the creates end. Only the
         key and the create are bounded: before the key, both their time limits and a poll
@@ -300,7 +317,8 @@ class Controller:
         those runs past a deadline before their first step, which then ends them as it ends
         any run past one. Right before the send, the create's limit and a poll must still
         fit, so this create is never sent late. A create known to have made nothing ends its
-        run at once."""
+        run at once. A seeded run's `seed`, its slot and value, is bound before its record is
+        written, so no seeded record lacks its binding."""
         harness, certificate, model = shared
         if earlier and self.too_near(earlier, KEYGEN_SECONDS + REQUEST_SECONDS):
             return refused(run_id, ["DEADLINE_TOO_NEAR"])
@@ -320,10 +338,14 @@ class Controller:
                        else choice.config)
         try:
             seed_ref = make_ref(self.ledger.root, choice) if kind == "check" else None
+            if seed is not None:
+                bind(private_root(self.settings, self.ledger.root), run_id, *seed)
         except ValueError as refusal:
             return refused(run_id, [str(refusal)])
+        except OSError:
+            return refused(run_id, ["SEEDED_ROOT_UNSAFE"])
         record = self.persist_new(run_id, kind, harness, certificate, config_path, model_run,
-                                  batch_id, seed_ref)
+                                  batch_id, seed_ref, seed is not None)
         if earlier and self.too_near(earlier, REQUEST_SECONDS):
             return self.close_unsent(record, "DEADLINE_TOO_NEAR")
         try:
@@ -366,6 +388,7 @@ class Controller:
         record.settled_usd = 0.0
         record.move("torn_down", now, record.teardown_reason)
         self.ledger.save(record)
+        judge_attempt(self.ledger.root, self.settings, record)
         return created("refused", record) | {"reasons": [code]}
 
     def create_failed(self, record, error, deferred=False):
@@ -390,15 +413,16 @@ class Controller:
         return created(outcome, record)
 
     def persist_new(self, run_id, kind="play", harness=None, certificate=None, config=None,
-                    model_run=None, batch_id=None, seed_ref=None):
-        """Write the run, its kind, batch and absolute deadline, its harness, a play or
-        check run's certificate and config, a check run's seed reference, and a model run's
-        agent, model and caps, before the create."""
+                    model_run=None, batch_id=None, seed_ref=None, seeded=False):
+        """Write the run, its kind, batch, classification and absolute deadline, its
+        harness, a play or check run's certificate and config, a check run's seed reference,
+        and a model run's agent, model and caps, before the create."""
         now = self.clock()
         record = RunRecord(
             run_id=run_id, kind=kind, batch_id=batch_id, harness=harness,
             certificate_used=certificate, config=config, model_run=model_run,
-            seed_ref=seed_ref, state="provisioning", created_at=now,
+            seed_ref=seed_ref, classification="seeded" if seeded else "ordinary",
+            state="provisioning", created_at=now,
             deadline=now + timedelta(hours=self.settings.max_run_hours),
             reserved_usd=self.settings.worst_case_usd, create_attempted_at=now,
         )

@@ -15,8 +15,6 @@ from ..gate import launch_refusals, remaining_budget_usd
 from ..harness import HarnessRefused, harness_path
 from ..model_run import EpisodeChoice, choice_refusal
 
-COUNT_LIMIT = 4
-
 
 def run_ids(request_id, count):
     """Short run IDs, so a model run's proxy socket path stays within a unix socket's limit."""
@@ -96,7 +94,10 @@ def build_plan(controller, settings, settings_sha256, request, request_id, ledge
     """The plan rebuilt from the launcher's own files, with no provider call, and the reasons
     it can't launch. Given the dashboard's `preview_hash`, terms that hash otherwise have
     changed since the preview. The harness is packed as the batch will pack it, then the
-    archive is removed: only a launch keeps one."""
+    archive is removed: only a launch keeps one. A count over the setting is refused before
+    any record is read or run ID expanded."""
+    if request.count > settings.max_concurrent_workers:
+        return None, ["CONCURRENCY_LIMIT"]
     records = controller.ledger.read()
     if request.preset not in settings.launch_presets:
         return None, ["CLOUD_LAUNCH_PLAN_CHANGED"]

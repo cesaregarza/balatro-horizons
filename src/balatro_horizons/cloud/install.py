@@ -25,6 +25,7 @@ from .harness import harness_path
 from .hostkey import known_hosts_path
 from .ledger import CheckStatus, WorkerStatus
 from .seed_checks import SeedRefUnavailable, bound_seed
+from .seeded import mark_start_sent
 from .ssh import RETRIED, Reply, ssh
 
 # On the Droplet, root-only and outside any login home. The worker uses the same paths.
@@ -182,6 +183,12 @@ class Install:
                 stop, left = self.time_left(record)
                 if stop:
                     return Progress(failure=stop)
+                if step == "start" and record.classification == "seeded":
+                    try:
+                        mark_start_sent(self.settings, self.ledger.root, record.run_id)
+                    except (OSError, ValueError):
+                        # Unrecorded, a start could be sent and its game later judged unplayed.
+                        return Progress(failure="start_unrecorded")
                 if step == "start" and record.model_run is not None:
                     failure = self.models.open(record)
                     if failure:

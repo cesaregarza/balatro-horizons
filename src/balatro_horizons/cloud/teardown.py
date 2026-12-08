@@ -12,6 +12,7 @@ from datetime import timedelta
 
 from .creation import CLOCK_SKEW_SECONDS
 from .ledger import DestroyEvidence
+from .played import judge_attempt
 from .settings import run_tag
 
 # The lookup only adds evidence to a run already settled, so a slow log may not hold the loop.
@@ -229,6 +230,8 @@ class Teardown:
         record.settled_usd = round(max(hours, 0) * self.settings.hourly_price_usd, 6)
         record.move("torn_down", record.verified_at, record.teardown_reason)
         self.ledger.save(record)
+        # The worker is verified gone and its proxy closed, so its marks can no longer change.
+        judge_attempt(self.ledger.root, self.settings, record)
         # Never retried: a crash before it leaves a settled run with no lookup recorded.
         lookup_ends = self.clock() + timedelta(seconds=LOOKUP_SECONDS)
         self.corroborate(record, self.until(lookup_ends))

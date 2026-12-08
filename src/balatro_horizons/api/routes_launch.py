@@ -26,7 +26,6 @@ from balatro_horizons.cloud import durable
 from balatro_horizons.cloud.launch.identity import IDENTIFIED, read_identity
 from balatro_horizons.cloud.launch.owner import confirmation_refusal, read_owner, request_options
 from balatro_horizons.cloud.launch.plan import (
-    COUNT_LIMIT,
     count_refusals,
     preview_terms,
     public_terms,
@@ -133,14 +132,19 @@ class Reading:
         return preview_terms(self.settings, self.settings_sha256, preset, count,
                              self.records.runs, self.now, self.ledger_id, request_id)
 
+    def require_count(self, count):
+        """The operator's setting is the only count limit, checked before any run ID is
+        expanded."""
+        if count is not None and not 1 <= count <= self.settings.max_concurrent_workers:
+            raise refused(400, "CLOUD_LAUNCH_COUNT_INVALID")
+
     def preview(self, preset, count):
         presets = self.settings.launch_presets
         if preset is not None and preset not in presets:
             raise refused(400, "CLOUD_LAUNCH_PRESET_UNKNOWN")
-        if count is not None and not 1 <= count <= COUNT_LIMIT:
-            raise refused(400, "CLOUD_LAUNCH_COUNT_INVALID")
+        self.require_count(count)
         request_id = secrets.token_hex(16)
-        slots = min(self.settings.max_concurrent_workers, COUNT_LIMIT)
+        slots = self.settings.max_concurrent_workers
         counts = []
         if preset is not None:
             for size in range(1, slots + 1):
@@ -259,6 +263,7 @@ def filed_start(binding, body):
             raise refused(409, "CLOUD_LAUNCH_BUSY")
         if body.preset not in reading.settings.launch_presets:
             raise refused(409, "CLOUD_LAUNCH_PLAN_CHANGED")
+        reading.require_count(body.count)
         terms = reading.terms(body.preset, body.count, request_id)
         if digest(terms) != body.preview_hash:
             raise refused(409, "CLOUD_LAUNCH_PLAN_CHANGED",
