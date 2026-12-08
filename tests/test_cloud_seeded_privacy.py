@@ -328,6 +328,75 @@ def test_every_reader_still_reads_an_unmarked_store(tmp_path):
     assert private_reads_refused(store) == {name: False for name in ALL_REFUSED}
 
 
+def outcome(read):
+    """"refused" when `read` is refused as a private store's read; else what happened, so a
+    surface that reads on, or fails some other way, fails the assertion with its reason."""
+    try:
+        read()
+    except PermissionError as error:
+        if str(error) == "PRIVATE_STORE_REFUSED":
+            return "refused"
+        return f"PermissionError: {error}"
+    except Exception as error:  # noqa: BLE001 - any other failure is a read that wasn't refused
+        return f"{type(error).__name__}: {error}"
+    return "read"
+
+
+def cli_outcome(capsys, *argv):
+    """The same for `bh`, whose own envelope turns the refusal into exit 1 and stderr."""
+    from balatro_horizons.cli import main
+
+    def read():
+        code = main([str(argument) for argument in argv])
+        error = capsys.readouterr().err
+        if code == 1 and "PRIVATE_STORE_REFUSED" in error:
+            raise PermissionError("PRIVATE_STORE_REFUSED")
+        raise RuntimeError(f"exit {code}: {error.strip()[-200:]}")
+
+    return outcome(read)
+
+
+def surfaces(store, monkeypatch, capsys):
+    """Each named reader surface, through its own entry point, on `store`. The store sits in
+    a folder named `data`, where publish and certify look under the root they are given."""
+    import uvicorn
+
+    from balatro_horizons.api.app import create_app
+    from balatro_horizons.evidence.publish import publish
+    from balatro_horizons.evidence.release import certify_release
+
+    # `bh review` builds its app before serving it; nothing is served.
+    monkeypatch.setattr(uvicorn, "run", lambda *arguments, **options: None)
+    output = store.parent / "out"
+    return {
+        "review": lambda: cli_outcome(capsys, "review", "--view-only", "--data-dir", store),
+        "review-summary": lambda: cli_outcome(
+            capsys, "--data-dir", store, "summarize", "--episode-id", EPISODE_ID,
+            "--output", output / "summary.json"),
+        "dashboard-api": lambda: outcome(lambda: create_app(store, view_only=True)),
+        "export": lambda: cli_outcome(capsys, "--data-dir", store, "export", "--batch-id",
+                                      "b1", "--output", output, "--public"),
+        "publish": lambda: outcome(lambda: publish(store.parent)),
+        "evidence-certify": lambda: outcome(lambda: certify_release(store.parent)),
+    }
+
+
+@pytest.mark.parametrize("own_marker", [True, False], ids=["store-marked", "root-marked-only"])
+@pytest.mark.parametrize("surface", ["review", "review-summary", "dashboard-api", "export",
+                                     "publish", "evidence-certify"])
+def test_each_reader_surface_refuses_a_store_under_the_private_root(
+        tmp_path, monkeypatch, capsys, surface, own_marker):
+    root = tmp_path / "private"
+    store = a_store(root / "stores" / "data")
+    (root / ROOT_MARKER).write_text("{}")
+    if own_marker:
+        (store / STORE_MARKER).write_text("{}")
+    before = sorted(path.relative_to(root) for path in root.rglob("*"))
+    assert surfaces(store, monkeypatch, capsys)[surface]() == "refused"
+    # Refused before anything was written under the root, an index or output included.
+    assert sorted(path.relative_to(root) for path in root.rglob("*")) == before
+
+
 def test_a_store_moved_into_the_data_directory_keeps_its_marker_and_is_refused(tmp_path):
     cloud, root, store = imported(tmp_path)
     moved = tmp_path / "data" / "copied-by-hand"
@@ -336,6 +405,38 @@ def test_a_store_moved_into_the_data_directory_keeps_its_marker_and_is_refused(t
     assert private_reads_refused(moved) == ALL_REFUSED
     # So is the data directory around it, and any data directory a reader is pointed at.
     assert refused(lambda: Store(moved / "public_runs" / EPISODE_ID))
+
+
+def native_episode(store):
+    """An episode the run listings all show: a native run played by a configured model."""
+    eid = store.create({"evidence_kind": "NATIVE", "agent": "m",
+                        "config": {"models": {"m": {"model": "x"}}}})
+    store.append(eid, "observation", {"observation_id": 1})
+    return eid
+
+
+@pytest.mark.parametrize("placed", ["copied-by-hand", "public_runs/copied-by-hand"])
+def test_the_run_listings_show_only_the_ordinary_episode_beside_a_marked_store(
+        tmp_path, placed):
+    """A regression guard: no listing walks into a store nested in the data directory, so a
+    marked store copied there is neither listed nor a failure."""
+    from fastapi.testclient import TestClient
+
+    from balatro_horizons.api.app import create_app
+
+    data = tmp_path / "data"
+    ordinary = native_episode(Store(data))
+    marked = tmp_path / "private" / "stores" / "r1"
+    hidden = native_episode(Store(marked))
+    (marked / STORE_MARKER).write_text("{}")
+    shutil.copytree(marked, data / placed)
+    assert [row["episode_id"] for row in Store(data).list_episodes()] == [ordinary]
+    assert honesty_report.run_ids(data) == [ordinary]
+    with TestClient(create_app(data, view_only=True)) as client:
+        headers = {"X-BH-Operator": client.get("/api/bootstrap").json()["operator_token"]}
+        listed = client.get("/api/episodes", headers=headers)
+    assert listed.status_code == 200
+    assert [row["episode_id"] for row in listed.json()] == [ordinary] != [hidden]
 
 
 def test_an_ordinary_store_reads_as_before(tmp_path):
