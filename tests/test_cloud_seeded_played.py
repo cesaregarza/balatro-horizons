@@ -8,15 +8,19 @@ the shared ledger never holds the judgment.
 """
 
 import json
+import os
 
 import pytest
 from cloud_support import EPISODE_ARCHIVE, worker_status
 from pydantic import ValidationError
 from seeded_support import SEEDS, private_record, seed_file, seeded_cloud
+from test_cloud_worker_check import push_seed, traces
+from worker_support import layout_in
 
 from balatro_horizons.cloud.ledger import WorkerStatus
 from balatro_horizons.cloud.model_run import EpisodeChoice
 from balatro_horizons.cloud.model_spend import Spend
+from balatro_horizons.cloud.worker import check
 
 NEVER = 10**9
 CLEAN = {"seed": "deleted", "scratch": "deleted", "ledger": "deleted",
@@ -200,6 +204,43 @@ def test_any_other_report_settles_the_files_only_on_the_verified_destruction(
     cloud.assert_torn_down("r1", ended)
     assert private_record(root, "r1").files_gone == "destruction_verified"
 
+
+
+def worker_cleanup(tmp_path, monkeypatch, scan):
+    """The cleanup report the worker's own check makes on a machine the seed reached, with
+    the Wine users folder `scan`: "unreadable" raises a permission error when listed;
+    "missing" was never made."""
+    layout = layout_in(tmp_path / "worker")
+    push_seed(layout)
+    scratch = layout.worker / "store"
+    scratch.mkdir()
+    users, scandir = layout.prefix / "drive_c/users", os.scandir
+
+    def scanning(path=".", *arguments, **keywords):
+        if not isinstance(path, int) and os.fspath(path) == os.fspath(users):
+            raise PermissionError(13, "refused")
+        return scandir(path, *arguments, **keywords)
+
+    with monkeypatch.context() as patched:
+        if scan == "unreadable":
+            traces(layout)
+            patched.setattr(os, "scandir", scanning)
+        return check.clean(layout, layout.worker / "seed.json", scratch)
+
+
+@pytest.mark.parametrize(("scan", "saves", "settled_on"), [
+    ("unreadable", "failed", "destruction_verified"), ("missing", "absent", "worker_report")])
+def test_a_save_scan_that_failed_settles_the_files_only_on_the_verified_destruction(
+        tmp_path, monkeypatch, scan, saves, settled_on):
+    cleanup = worker_cleanup(tmp_path, monkeypatch, scan)
+    assert cleanup["saves"] == saves
+    cloud, root, controller = running(tmp_path)
+    reads(cloud, controller, status("finished", cleanup=cleanup, crossed=True,
+                                    archive=EPISODE_ARCHIVE))
+    record = cloud.assert_torn_down("r1", "import_pending")
+    assert private_record(root, "r1").files_gone == settled_on
+    # Billing settles at the teardown either way.
+    assert record.settled_usd is not None and record.verified_at is not None
 
 def test_an_unverified_teardown_settles_neither_the_files_nor_the_attempt(tmp_path):
     cloud, root, controller = running(tmp_path)

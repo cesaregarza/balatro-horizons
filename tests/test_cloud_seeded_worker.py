@@ -290,3 +290,58 @@ def test_the_seed_reaches_the_archive_alone(machine, layout, code):
     assert SENTINEL not in json.dumps(status)
     # The archive is the one intended private transfer.
     assert SENTINEL.encode() in archive_bytes(layout)
+
+
+def unreadable(monkeypatch, failing, *, entries=False):
+    """Reading the Wine users folder under `failing` raises a permission error: listing it,
+    or with `entries`, asking each of its entries what it is."""
+    scandir = os.scandir
+
+    class Entry:
+        def __init__(self, entry):
+            self.name = entry.name
+
+        def is_dir(self, follow_symlinks=True):
+            raise PermissionError(13, "refused")
+
+    class Listing:
+        def __init__(self, path):
+            self.listing = scandir(path)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.listing.close()
+
+        def __iter__(self):
+            return (Entry(entry) for entry in self.listing)
+
+    def scanning(path=".", *arguments, **keywords):
+        if not isinstance(path, int) and os.fspath(path) == os.fspath(failing):
+            if not entries:
+                raise PermissionError(13, "refused")
+            return Listing(path)
+        return scandir(path, *arguments, **keywords)
+
+    monkeypatch.setattr(os, "scandir", scanning)
+
+
+@pytest.mark.parametrize(("top", "entries"), [("", False), ("pfx", False), ("", True)],
+                         ids=["prefix-root-listing", "pfx-root-listing", "an-entry"])
+def test_a_save_scan_that_fails_reads_failed_and_everything_else_is_still_cleaned(
+        machine, layout, monkeypatch, top, entries):
+    push_seed(layout)
+    fake_play(machine, layout, leave_traces=True)
+    (layout.prefix / "pfx/drive_c/users").mkdir(parents=True)
+    unreadable(monkeypatch, layout.prefix / top / "drive_c/users", entries=entries)
+    code, status, _ = seeded_run(machine, layout)
+    assert (code, status["state"]) == (0, "finished")
+    cleanup_of(status, saves="failed")
+    gone = [path for path in left_behind(layout) if path.name != "check-scratch"
+            and "AppData" not in str(path)]
+    assert all(not os.path.lexists(path) for path in gone)
+    assert not (layout.worker / "store").exists()
+    # Saves found under a root that could be read are still removed.
+    saves = [path for path in left_behind(layout) if "AppData" in str(path)]
+    assert all(os.path.lexists(path) for path in saves) == (top == "")
