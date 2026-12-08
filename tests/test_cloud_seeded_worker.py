@@ -1,0 +1,279 @@
+"""The worker's seeded play job on a fake machine: no root, apt, network, display, game or
+episode.
+
+A seeded play job plays the one seed the controller pushed, root-only beside the worker,
+never in an argument list. These tests pin its command, the exits `bh run` gives it of its
+own, the boundary mark its status carries, the deletions after its archive is packed, its
+closed failure report without tails, and that the seed reaches no file the controller reads
+but the archive. The fake machine lives in `worker_support` and the seed's traces in the
+check job's tests.
+"""
+
+import json
+import os
+import tarfile
+from pathlib import Path
+
+import pytest
+from test_cloud_worker_check import SENTINEL, TARGETS, left_behind, push_seed, traces
+from worker_support import (
+    EPISODE_ID,
+    Clock,
+    FakeMachine,
+    episode_files,
+    job_arguments,
+    layout_in,
+    run,
+)
+
+from balatro_horizons.cloud.worker import check, worker
+
+SEEDED = ("--seeded",)
+
+
+@pytest.fixture
+def layout(tmp_path):
+    return layout_in(tmp_path)
+
+
+@pytest.fixture
+def machine(layout):
+    return FakeMachine(layout, Clock())
+
+
+def seeded_run(machine, layout):
+    return run(machine, layout, episode=SEEDED)
+
+
+def fake_play(machine, layout, *, code=0, mark=True, remove_mark=False, leave_traces=False):
+    """`bh run` as the fake machine runs it: the boundary file is written before the
+    heartbeats, as the real command writes it before the game's first action, and removed
+    again after them when `remove_mark` says so. A run that exits 80 or 81 wrote none."""
+    watch = machine.watch
+    machine.episode_exit = code
+
+    def watching(argv, **arguments):
+        boundary = Path(argv[argv.index("--boundary-file") + 1]) if mark else None
+        if boundary is not None:
+            boundary.write_text("crossed")
+        if leave_traces:
+            traces(layout)
+        exit_code = watch(argv, **arguments)
+        if remove_mark:
+            boundary.unlink()
+        return exit_code
+
+    machine.watch = watching
+
+
+@pytest.fixture
+def seeded(machine, layout):
+    """The seed pushed and a play command that crosses the boundary and succeeds."""
+    push_seed(layout)
+    fake_play(machine, layout)
+
+
+def archive_bytes(layout):
+    with tarfile.open(layout.worker / "evidence.tar.gz") as opened:
+        return b"".join(opened.extractfile(member).read() for member in opened.getmembers())
+
+
+def cleanup_of(status, **expected):
+    """The reported cleanup is exactly the five fixed names, each with one closed value."""
+    reported = status["observed"]["check_cleanup"]
+    assert set(reported) == set(TARGETS) and set(reported.values()) <= {
+        "deleted", "absent", "failed"}
+    assert reported == {name: "deleted" for name in TARGETS} | expected
+
+
+def test_a_seeded_play_command_names_the_pushed_files_and_no_seed(seeded, machine, layout):
+    code, _, runner = seeded_run(machine, layout)
+    argv = machine.watched[0][0]
+    harness = layout.worker / "harness"
+    assert code == 0 and len(machine.watched) == 1
+    assert argv[argv.index("run"):] == [
+        "run", "--config", str(harness / "configs/smoke.yaml"), "--agent", "heuristic",
+        "--seed-file", str(layout.worker / "seed.json"), "--slot", "0",
+        "--boundary-file", str(layout.worker / "boundary")]
+    assert SENTINEL not in str(machine.commands) + str(machine.watched)
+    assert runner.token not in str(machine.commands)
+
+
+def test_an_unseeded_play_command_has_no_seed_slot_or_boundary_flag(machine, layout):
+    run(machine, layout)
+    argv = machine.watched[0][0]
+    assert not {"--seed-file", "--slot", "--boundary-file"} & set(argv)
+
+
+@pytest.mark.parametrize("make", [
+    lambda path: None, lambda path: path.symlink_to(path.parent / "elsewhere"),
+    lambda path: path.mkdir()], ids=["absent", "symlink", "directory"])
+def test_a_missing_or_irregular_seed_file_refuses_before_any_bh_run(machine, layout, make):
+    make(layout.worker / "seed.json")
+    fake_play(machine, layout)
+    code, status, _ = seeded_run(machine, layout)
+    assert (code, status["state"], status["stage"], status["reason"]) == (
+        1, "failed", "episode", "seed file missing")
+    assert machine.watched == []
+
+
+@pytest.mark.parametrize("kind", ["check", "certify"])
+def test_the_seeded_argument_is_refused_for_a_check_or_certify_job(kind):
+    assert worker.parse_job(job_arguments(kind=kind)).seeded is False
+    with pytest.raises(worker.StageFailed, match="^bad arguments$"):
+        worker.parse_job(job_arguments(kind=kind, episode=SEEDED))
+
+
+def test_the_seeded_argument_is_accepted_for_a_play_job_only_when_named():
+    assert worker.parse_job(job_arguments(episode=SEEDED)).seeded is True
+    assert worker.parse_job(job_arguments()).seeded is False
+
+
+@pytest.mark.parametrize("exit_code,reason", [(80, "seed_not_applied"),
+                                              (81, "boundary_unwritable")])
+def test_bh_run_s_own_exits_end_a_seeded_run_under_their_own_name(
+        machine, layout, exit_code, reason):
+    push_seed(layout)
+    fake_play(machine, layout, code=exit_code, mark=False)
+    code, status, _ = seeded_run(machine, layout)
+    assert (code, status["state"], status["stage"], status["reason"]) == (
+        1, "failed", "episode", reason)
+    assert "boundary" not in status and not (layout.worker / "boundary").exists()
+
+
+def test_exit_80_on_an_unseeded_play_job_is_an_ordinary_exit(machine, layout):
+    machine.episode_exit = 80
+    code, status, _ = run(machine, layout)
+    assert (code, status["reason"]) == (1, "bh run exit 80")
+    assert "boundary" not in status
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_the_status_carries_the_boundary_mark_on_success_and_on_failure(
+        machine, layout, exit_code):
+    push_seed(layout)
+    fake_play(machine, layout, code=exit_code)
+    code, status, _ = seeded_run(machine, layout)
+    assert code == exit_code and status["boundary"] == "crossed"
+
+
+def test_the_mark_survives_later_writes_after_the_file_is_gone(machine, layout):
+    push_seed(layout)
+    fake_play(machine, layout, remove_mark=True)
+    code, status, _ = seeded_run(machine, layout)
+    assert code == 0 and not (layout.worker / "boundary").exists()
+    assert status["boundary"] == "crossed"
+
+
+def test_a_mark_that_cannot_be_checked_reads_as_crossed(machine, layout, monkeypatch):
+    push_seed(layout)
+    fake_play(machine, layout, mark=False)
+    lstat = os.lstat
+
+    def refusing(path, *arguments, **keywords):
+        if Path(path).name == "boundary":
+            raise PermissionError(13, "refused")
+        return lstat(path, *arguments, **keywords)
+
+    monkeypatch.setattr(worker.os, "lstat", refusing)
+    code, status, _ = seeded_run(machine, layout)
+    assert code == 0 and not (layout.worker / "boundary").exists()
+    assert status["boundary"] == "crossed"
+
+
+def test_an_unseeded_job_never_carries_the_mark(machine, layout):
+    (layout.worker / "boundary").write_text("crossed")
+    _, status, _ = run(machine, layout)
+    assert "boundary" not in status
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_everything_the_seed_reached_is_deleted_once_the_archive_is_packed(
+        machine, layout, code):
+    push_seed(layout)
+    fake_play(machine, layout, code=code, leave_traces=True)
+    exit_code, status, _ = seeded_run(machine, layout)
+    assert exit_code == code
+    cleanup_of(status)
+    assert all(not os.path.lexists(path) for path in left_behind(layout) if path.name !=
+               "check-scratch")
+    assert not (layout.worker / "store").exists()
+    # The archive was packed before the store, the scratch, was deleted.
+    with tarfile.open(layout.worker / "evidence.tar.gz") as opened:
+        names = sorted(opened.getnames())
+    assert names == sorted(
+        name for name in episode_files() if name.startswith(("public_runs/", "private_runs/"))
+        and not name.endswith(".lock")) + [f"review/{EPISODE_ID}-exposure.jsonl"]
+
+
+def test_a_seeded_job_with_nothing_else_left_reports_the_rest_absent(seeded, machine, layout):
+    _, status, _ = seeded_run(machine, layout)
+    cleanup_of(status, ledger="absent", lovely_log="absent", saves="absent")
+
+
+def test_a_deletion_that_fails_is_reported_and_changes_nothing_else(
+        machine, layout, monkeypatch):
+    push_seed(layout)
+    fake_play(machine, layout, leave_traces=True)
+    unlink = os.unlink
+
+    def refusing(path, *arguments, **keywords):
+        if str(path).endswith("request-ledger.json.tmp"):
+            raise PermissionError(13, "refused")
+        return unlink(path, *arguments, **keywords)
+
+    monkeypatch.setattr(os, "unlink", refusing)
+    code, status, _ = seeded_run(machine, layout)
+    assert (code, status["state"], status["reason"]) == (0, "finished", None)
+    cleanup_of(status, ledger="failed")
+    assert (layout.worker / "evidence.tar.gz").exists()
+    assert not (layout.worker / "store").exists()
+
+
+def test_a_failed_seeded_job_reports_no_tails_and_an_unseeded_one_does(machine, layout):
+    push_seed(layout)
+    fake_play(machine, layout, code=1, leave_traces=True)
+    _, status, _ = seeded_run(machine, layout)
+    assert status["state"] == "failed" and "evidence" not in status
+    plain = FakeMachine(layout, Clock())
+    plain.episode_exit = 1
+    _, status, _ = run(plain, layout)
+    assert status["state"] == "failed" and "evidence" in status
+
+
+@pytest.mark.parametrize("error,reason", [
+    (RuntimeError(SENTINEL), "unexpected RuntimeError"),
+    (worker.StageFailed(f"free text with {SENTINEL}"), check.FALLBACK)])
+def test_a_free_text_or_unexpected_error_reports_only_a_closed_reason(
+        machine, layout, error, reason):
+    push_seed(layout)
+
+    def raising(argv, **arguments):
+        raise error
+
+    machine.watch = raising
+    code, status, _ = seeded_run(machine, layout)
+    assert (code, status["reason"]) == (1, reason)
+    assert SENTINEL not in json.dumps(status) and "evidence" not in status
+    assert status["observed"]["check_cleanup"]["seed"] == "deleted"
+
+
+def test_a_closed_reason_of_the_seeded_job_is_kept(seeded, machine, layout):
+    # The seeded job's own pattern for an exit of bh run that has no name of its own.
+    fake_play(machine, layout, code=7)
+    _, status, _ = seeded_run(machine, layout)
+    assert status["reason"] == "bh run exit 7"
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_the_seed_reaches_the_archive_alone(machine, layout, code):
+    push_seed(layout)
+    machine.store_files = episode_files() | {
+        f"private_runs/{EPISODE_ID}/manifest.json": json.dumps({"seed": SENTINEL})}
+    fake_play(machine, layout, code=code, leave_traces=True)
+    exit_code, status, _ = seeded_run(machine, layout)
+    assert exit_code == code
+    assert SENTINEL.encode() not in (layout.worker / "status.json").read_bytes()
+    assert SENTINEL not in json.dumps(status)
+    # The archive is the one intended private transfer.
+    assert SENTINEL.encode() in archive_bytes(layout)
