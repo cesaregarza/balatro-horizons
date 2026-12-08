@@ -9,7 +9,7 @@ drifts from what a submission is checked against.
 """
 
 import pytest
-from cloud_launch_support import Launch, run_record
+from cloud_launch_support import BASELINE, Launch, paid_preset, run_record
 
 from balatro_horizons.api import routes_launch
 from balatro_horizons.cloud.gate import blockers
@@ -100,31 +100,39 @@ def saved(launch, *records):
 
 
 @pytest.mark.parametrize("case", ["clear", "live-runs", "tight-budget", "blocker",
-                                  "recorded-id", "not-enrolled"])
+                                  "recorded-id", "not-enrolled", "batch-cap"])
 def test_each_offered_count_carries_the_launcher_s_refusals_for_it(
         tmp_path, monkeypatch, capsys, fixed_request_id, case):
     budget = 0.25 if case == "tight-budget" else 10.0
-    launch = Launch(tmp_path, monkeypatch, capsys, max_concurrent_workers=5,
+    # A batch cap over the finite limit from three games: a refusal of the choice itself.
+    presets = BASELINE + paid_preset("400000")
+    preset = "luna" if case == "batch-cap" else "baseline"
+    launch = Launch(tmp_path, monkeypatch, capsys, presets, max_concurrent_workers=5,
                     infrastructure_budget_usd=budget, **ONE_RUN)
     now = launch.clock()
     if case == "live-runs":
-        saved(launch, run_record("other-1", "running", now), run_record("other-2", "running", now))
+        # Every slot taken: count 1 is refused for capacity as well as for the busy ledger.
+        saved(launch, *(run_record(f"other-{index}", "running", now) for index in range(5)))
     elif case == "blocker":
         saved(launch, run_record("other-1", "cleanup_unverified", now))
     elif case == "recorded-id":
-        # Recorded under this request's prefix: every count from 3 up would reuse it.
-        saved(launch, run_record(f"d{REQUEST_ID[:12]}-3", "torn_down", now, settled=0.0),
-              run_record(f"d{REQUEST_ID[:12]}-03", "torn_down", now, settled=0.0),
-              run_record(f"d{REQUEST_ID[:12]}-x", "torn_down", now, settled=0.0))
+        # Recorded under this request's prefix: every count from 3 up would reuse "-3". No
+        # count writes "-02", "-0" or "-x".
+        saved(launch, *(run_record(f"d{REQUEST_ID[:12]}-{index}", "torn_down", now,
+                                   settled=0.0) for index in ("3", "02", "0", "x")))
     elif case == "not-enrolled":
         (launch.launch_dir / "owner" / "owner.json").unlink()
     reading = routes_launch.Reading(launch.dashboard().state.launch)
-    preview = reading.preview("baseline", 1)
-    assert offered(preview) == launchers_offer(reading, "baseline", REQUEST_ID)
+    preview = reading.preview(preset, 1)
+    assert offered(preview) == launchers_offer(reading, preset, REQUEST_ID)
     expected = {
         "clear": [1, 2, 3, 4, 5], "live-runs": [1], "tight-budget": [1, 2, 3],
-        "blocker": [1], "recorded-id": [1, 2, 3, 4, 5], "not-enrolled": [1]}[case]
+        "blocker": [1], "recorded-id": [1, 2, 3, 4, 5], "not-enrolled": [1],
+        "batch-cap": [1, 2, 3, 4, 5]}[case]
     assert [option["count"] for option in preview["counts"]] == expected
-    if case == "recorded-id":
-        assert [("RUN_ID_EXISTS" in option["refusals"]) for option in preview["counts"]] == [
+    if case == "live-runs":
+        assert "CONCURRENCY_LIMIT" in preview["counts"][0]["refusals"]
+    marked = {"recorded-id": "RUN_ID_EXISTS", "batch-cap": "PAID_EXECUTION_NOT_AUTHORIZED"}
+    if case in marked:
+        assert [(marked[case] in option["refusals"]) for option in preview["counts"]] == [
             False, False, True, True, True]
