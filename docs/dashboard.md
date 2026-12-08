@@ -118,7 +118,8 @@ passkey is bound to, written as a browser sends it. If one is missing, the serve
 refuses to start with `CLOUD_LAUNCH_NEEDS_VIEW_ONLY`,
 `CLOUD_LAUNCH_NEEDS_CLOUD_CONFIG` or `CLOUD_LAUNCH_NEEDS_PUBLIC_ORIGIN`.
 
-1. **Pick.** A preset and a number of games, from 1 up to the slot limit, at most 4.
+1. **Pick.** A preset and a number of games, from 1 up to the slot limit, which is
+   `max_concurrent_workers`; a larger count is refused before any run ID is expanded.
    With several presets none is chosen for the owner. The count starts at 1 and
    changes only when the owner changes it. A count that can't launch now is
    disabled, with the controller's reasons in plain words and, for money, the
