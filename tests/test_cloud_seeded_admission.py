@@ -4,90 +4,26 @@ checked before any run record is read, run ID expanded, harness packed, tunnel o
 provider called. All-or-nothing holds for admission; the creates still stop at the first
 failure, and each run created before it stays supervised."""
 
-import json
 from concurrent.futures import wait
 
 import pytest
 from cloud_launch_support import BASELINE, Launch
-from cloud_support import Cloud, cloud_settings
+from cloud_support import Cloud
 from pydantic import ValidationError
+from seeded_support import (
+    SEEDS,
+    Watched,
+    assert_nothing_touched,
+    bound,
+    private_record,
+    seed_file,
+    seeded_cloud,
+)
 
 from balatro_horizons.cloud.controller import Controller
 from balatro_horizons.cloud.ledger import Ledger
 from balatro_horizons.cloud.model_run import EpisodeChoice
 from balatro_horizons.cloud.provider import ProviderError
-
-# Made-up seeds, never real ones.
-SEEDS = [f"ZZSENTINEL{index:02d}" for index in range(8)]
-
-
-def settings_of(**overrides):
-    """Settings as the controller validates them; a count the code still caps fails here."""
-    try:
-        return cloud_settings(**overrides)
-    except ValidationError as error:
-        raise AssertionError(f"settings refused: {error.errors()[0]['msg']}") from None
-
-
-def private_root(tmp_path):
-    root = tmp_path / "private"
-    root.mkdir(mode=0o700)
-    root.chmod(0o700)
-    return root
-
-
-def seed_file(tmp_path, seeds):
-    path = tmp_path / "operator" / "seeds.json"
-    path.parent.mkdir(exist_ok=True)
-    path.write_text(json.dumps({"seeds": seeds}))
-    path.chmod(0o600)
-    return path
-
-
-def seeded_cloud(tmp_path, workers, seeded=True, **overrides):
-    """A cloud whose data directory holds the ledger, with room for `workers` live runs and
-    their worst case, and a private root beside the data directory."""
-    root = private_root(tmp_path)
-    worst = 2 * 0.1
-    private = {"seeded_root": str(root)} if seeded else {}
-    settings = settings_of(**{"max_concurrent_workers": workers,
-                              "infrastructure_budget_usd": workers * worst + 0.01}
-                           | private | overrides)
-    return Cloud(tmp_path / "data" / "cloud", settings=settings), root
-
-
-class Watched:
-    """Counts every read of the ledger's run records."""
-
-    def __init__(self, ledger):
-        self.reads = []
-        for name in ("get", "runs", "read"):
-            setattr(ledger, name, self.counted(name, getattr(ledger, name)))
-
-    def counted(self, name, read):
-        def call(*arguments, **options):
-            self.reads.append(name)
-            return read(*arguments, **options)
-        return call
-
-
-def assert_nothing_touched(cloud, watched, calls_before):
-    assert watched.reads == []
-    assert cloud.provider.calls[calls_before:] == []
-    assert cloud.git.commands == []
-    assert cloud.transport.calls == []
-
-
-def private_record(root, run_id):
-    from balatro_horizons.cloud import seeded
-
-    return seeded.seeded_run(root, run_id)
-
-
-def bound(root, ref):
-    from balatro_horizons.cloud import seeded
-
-    return seeded.bound_seed(root, ref)
 
 
 def test_six_seeded_runs_are_admitted_with_the_setting_at_six_each_with_its_own_seed(
