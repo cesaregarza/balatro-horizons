@@ -185,4 +185,3 @@ def worker_failure(record, status):
     if record.kind == "play" and status.reason in PLAY_FAILURES:
         return status.reason
     return f"worker_failed:{status.stage}"
-

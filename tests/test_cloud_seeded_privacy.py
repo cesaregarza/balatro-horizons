@@ -607,4 +607,3 @@ def test_a_create_the_provider_refuses_still_leaves_a_record_in_the_new_format(
     assert result["outcome"] == "create_failed"
     kept = json.loads((cloud.root / "runs" / "r1.json").read_text())
     assert kept["classification"] == ("seeded" if seeded else "ordinary")
-

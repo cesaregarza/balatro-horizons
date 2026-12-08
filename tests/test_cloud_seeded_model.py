@@ -194,4 +194,3 @@ def test_a_first_upstream_call_that_times_out_leaves_the_run_played(
     # Its delivery is uncertain, so the proxy's mark alone makes it played.
     assert run.attempt == "played"
     assert read_spend(spend_path(cloud.root, "r1")).boundary
-
