@@ -27,7 +27,7 @@ records them.
 | Command | Provider calls | Purpose |
 | --- | --- | --- |
 | `bh cloud status` | none | Ledger, launch gate, budget, the last inventory read and active alerts. Exits 1 while an alert is active. |
-| `bh cloud launch RUN_ID [RUN_ID ...] --allow-provider-calls [--kind KIND] [--config CONFIG] [--agent AGENT --allow-paid --max-episode-cost-usd USD --max-batch-cost-usd USD] [--access-config FILE]` | yes | Start the controller, re-evaluate existing runs and the owned inventory, run the preflight, launch a batch of one or more runs, each on a Droplet of its own, supervise until every run is torn down, then import any pending store. See [Batches](#batches). `KIND` is `play`, the default, which runs one harness episode, `certify`, or `check` (with `--seed-file FILE` and `--slot N`); see [The episode](#the-episode), [Certification job](#certification-job) and [Fixed-seed opening checks](#fixed-seed-opening-checks). A play run's episode runs `CONFIG`, a path inside the harness, `configs/smoke.yaml` unless named. Any `AGENT` but `heuristic` makes a model run, which needs `--allow-paid` and both caps; see [Model runs](#model-runs). Prints one line for each run named. Exits nonzero if any line is neither `launched` nor `duplicate`, or if any alert is active at the end. |
+| `bh cloud launch RUN_ID [RUN_ID ...] --allow-provider-calls [--kind KIND] [--config CONFIG] [--deck DECK] [--stake STAKE] [--agent AGENT --allow-paid --max-episode-cost-usd USD --max-batch-cost-usd USD] [--access-config FILE]` | yes | Start the controller, re-evaluate existing runs and the owned inventory, run the preflight, launch a batch of one or more runs, each on a Droplet of its own, supervise until every run is torn down, then import any pending store. See [Batches](#batches). `KIND` is `play`, the default, which runs one harness episode, `certify`, or `check` (with `--seed-file FILE` and `--slot N`); see [The episode](#the-episode), [Certification job](#certification-job) and [Fixed-seed opening checks](#fixed-seed-opening-checks). A play run's episode runs `CONFIG`, a path inside the harness, `configs/smoke.yaml` unless named, with the deck and stake its config names unless `--deck` or `--stake` replaces one; see [Deck and stake](#deck-and-stake). Any `AGENT` but `heuristic` makes a model run, which needs `--allow-paid` and both caps; see [Model runs](#model-runs). Prints one line for each run named. Exits nonzero if any line is neither `launched` nor `duplicate`, or if any alert is active at the end. |
 | `bh cloud cancel RUN_ID [--allow-provider-calls]` | only with the flag | Without the flag, record the request for the controller. With it, also tear down now, then seal any model run's spend that no proxy holds; see [The spend file](#the-spend-file). |
 | `bh cloud reconcile --allow-provider-calls [--ledger-id ID]` | yes | Tear down expired runs and orphans, look for the Droplets of unresolved creates, and verify each, then seal any model run's spend that no proxy holds. Safe from a timer while the controller is down. Given `--ledger-id`, it first refuses any other ledger, or one minted for a controller other than the settings' `controller_id`; see [Cleanup timer and phone alert](#cleanup-timer-and-phone-alert). |
 | `bh cloud alert --ledger-id ID --cloud-config FILE` | none | Post the active alerts to the phone when they change. The URL and the token come from `BH_ALERT_URL` and `BH_ALERT_TOKEN`. See [The phone alert](#the-phone-alert). |
@@ -501,6 +501,7 @@ with no outcome.
 | The episode or the battery not started within `boot_timeout_seconds`, or the Droplet gone during boot | `boot_failed` |
 | The episode or the battery not started within `boot_timeout_seconds`, and the last SSH attempt met a host key other than the pinned one | `host_key_mismatch` |
 | The active Droplet has no public IPv4 address | `no_public_ipv4` |
+| A play worker stops before play on a pair that isn't the launch's: its `bh run` arguments didn't carry the job's pair, or `bh run` found its config lost it. See [Deck and stake](#deck-and-stake) | `configuration_not_applied` |
 | The worker reports a failed stage, `certificate`, `model_link`, `episode` or `battery` included. Once the episode has begun, a play run's archive is still copied first and imported after the teardown | `worker_failed:<stage>` |
 | A model run's proxy or tunnel cannot start just before the worker's start, a controller process other than the launch's reaches that start, or an error on the shared loop fenced every link before it | `model_link_unavailable` |
 | During boot, an SSH call fails, or it times out with time still left before the boot and run deadlines. The step is `probe`, `push_worker`, `push_bundle`, `push_harness`, `push_certificate`, `push_token`, `start` or `status`. A call that times out with no time left is named by the deadline instead: `deadline`, `boot_failed` or `host_key_mismatch`. The bundle and harness pushes may take all the time left, so neither gets `ssh_timed_out` | `ssh_failed:<step>` or `ssh_timed_out:<step>` |
@@ -728,6 +729,46 @@ limits, and N runs can send 30N count calls a minute; see
 [What the proxy forwards](#what-the-proxy-forwards). Infrastructure spend is reserved
 at admission, the batch's runs times the worst case, and is not a cap on the bill;
 see [Budget](#budget).
+
+## Deck and stake
+
+`--deck DECK` and `--stake STAKE` choose a play batch's pair without editing a config.
+Each replaces one half of the config's pair, and an omitted one keeps the config's:
+`--deck PLASMA` on `configs/smoke.yaml` plays Plasma Deck on White Stake. Names are the
+catalog's, as `run_options.json` lists them. An unknown one is refused as `UNKNOWN_DECK`
+or `UNKNOWN_STAKE`, and either flag on a `certify` or `check` launch as
+`EPISODE_OPTIONS_NEED_PLAY`, before any record is read. The pair is resolved once for the
+batch, where its config is loaded, and the selected certificate is checked for it; the
+one Linux certificate covers every catalog pair. With neither flag, nothing changes: the
+record has no pair, and the start passes none.
+
+```
+bh cloud launch r1 r2 --deck PLASMA --stake GOLD --allow-provider-calls
+bh cloud launch s1 s2 --seed-file ~/seeds/plasma-gold.json --deck PLASMA --stake GOLD \
+    --allow-provider-calls
+```
+
+An ordinary run's record keeps the pair as `configuration`, and status shows it. A seeded
+run keeps it in its private record, beside its seed's binding, and its start reads it from
+there; a private record that can't be read sends no start. Its shared record and status
+row hold no pair. A launch has one pair, so seeds that need different pairs go in separate
+launches with seed files of their own.
+
+The worker takes a pair only on a play job, with both names, and refuses anything else as
+`bad arguments`. Its `episode` stage then checks both names in the harness's own catalog,
+also as `bad arguments`, and builds `bh run`'s arguments with `--deck` and `--stake`. As
+its last step before starting `bh run`, it checks those arguments carry exactly the job's
+pair, or none for a job without one; otherwise the run ends as
+`configuration_not_applied`, with no command started. `bh run` applies the pair to its
+own copy of the config, never the file, and takes it as the expected value: before the
+agent sees the game or any model request is made, token counts included, the config the
+game is built from must hold it. If it doesn't, `bh run` exits 82, and the run ends as
+`configuration_not_applied` too. Either way nothing was played on the wrong pair, so a
+seeded attempt stopped there has no boundary mark and is unplayed. The native start check
+stays: a game that starts a pair other than its config's ends as
+`NATIVE_CONFIGURATION_MISMATCH`. The episode freezes its pair into its protocol, which
+comes home in the archive and stays in the imported store, the private one for a seeded
+run.
 
 ## Model runs
 
@@ -1442,7 +1483,8 @@ A record leaves out each later field while it holds its default, so a record
 written before a field existed still reads. A certify run's record adds `kind`,
 `harness`, `beats_seen` and `certificate`. A play run's record now adds `harness` and
 `certificate_used` at launch, and `beats_seen`, `store_import` and `episode_summary`
-as it runs. Both kinds' status adds the `harness`, `lock` and job stages, `beats` and
+as it runs. A play run launched with `--deck` or `--stake` adds `configuration`, under
+the same deploy precondition as `classification`. Both kinds' status adds the `harness`, `lock` and job stages, `beats` and
 `evidence_archive`. A release from before the certification job rejects all of
 these, and one from before the harness episode rejects a play run's new fields and
 the `certificate` and `episode` stages. Update every controller, reconciler and
