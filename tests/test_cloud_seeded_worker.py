@@ -42,7 +42,20 @@ def machine(layout):
 
 
 def seeded_run(machine, layout):
+    """A seeded play job's run; a worker that refuses the job's argument fails the test's
+    assertion."""
+    try:
+        worker.parse_job(job_arguments(episode=SEEDED))
+    except worker.StageFailed as refused:
+        raise AssertionError(f"the worker refuses a seeded play job: {refused}") from None
     return run(machine, layout, episode=SEEDED)
+
+
+def parsed(arguments):
+    try:
+        return worker.parse_job(arguments)
+    except worker.StageFailed as refused:
+        raise AssertionError(f"the worker refuses the job: {refused}") from None
 
 
 def fake_play(machine, layout, *, code=0, mark=True, remove_mark=False, leave_traces=False):
@@ -119,14 +132,14 @@ def test_a_missing_or_irregular_seed_file_refuses_before_any_bh_run(machine, lay
 
 @pytest.mark.parametrize("kind", ["check", "certify"])
 def test_the_seeded_argument_is_refused_for_a_check_or_certify_job(kind):
-    assert worker.parse_job(job_arguments(kind=kind)).seeded is False
+    assert getattr(worker.parse_job(job_arguments(kind=kind)), "seeded", None) is False
     with pytest.raises(worker.StageFailed, match="^bad arguments$"):
         worker.parse_job(job_arguments(kind=kind, episode=SEEDED))
 
 
 def test_the_seeded_argument_is_accepted_for_a_play_job_only_when_named():
-    assert worker.parse_job(job_arguments(episode=SEEDED)).seeded is True
-    assert worker.parse_job(job_arguments()).seeded is False
+    assert parsed(job_arguments(episode=SEEDED)).seeded is True
+    assert getattr(parsed(job_arguments()), "seeded", None) is False
 
 
 @pytest.mark.parametrize("exit_code,reason", [(80, "seed_not_applied"),

@@ -28,6 +28,14 @@ def guards():
     return seeded
 
 
+def bh(argv):
+    """`bh` as the worker runs it; a parser that refuses an argument fails the test's
+    assertion, not its run."""
+    try:
+        return main(argv)
+    except SystemExit as stopped:
+        raise AssertionError(f"bh refused its arguments: exit {stopped.code}") from None
+
 def engine_raw(seed):
     return {"raw_engine": {"bh": {"rng": {"seed": seed}}}}
 
@@ -158,14 +166,14 @@ def run_command(tmp_path, *extra, seed_file=True):
 def test_a_matching_engine_seed_runs_to_the_end_and_marks_the_boundary(
         tmp_path, capsys, engine_seed_reported):
     boundary = tmp_path / "boundary"
-    assert main(run_command(tmp_path, "--boundary-file", str(boundary))) == 0
+    assert bh(run_command(tmp_path, "--boundary-file", str(boundary))) == 0
     assert boundary.read_text() == "crossed\n"
     assert json.loads(capsys.readouterr().out).get("reason") not in guards().EXIT_CODES
 
 
 def test_an_engine_that_reports_no_seed_exits_80_with_no_boundary(tmp_path, capsys):
     boundary = tmp_path / "boundary"
-    assert main(run_command(tmp_path, "--boundary-file", str(boundary))) == 80
+    assert bh(run_command(tmp_path, "--boundary-file", str(boundary))) == 80
     assert not boundary.exists()
     result = json.loads(capsys.readouterr().out)
     assert result["reason"] == SEED_NOT_APPLIED
@@ -182,7 +190,7 @@ def test_an_unwritable_boundary_exits_81_before_any_action_is_committed(
 
     monkeypatch.setattr(FakeGame, "apply_public_action", recording)
     boundary = tmp_path / "absent" / "boundary"
-    assert main(run_command(tmp_path, "--boundary-file", str(boundary))) == 81
+    assert bh(run_command(tmp_path, "--boundary-file", str(boundary))) == 81
     # The seed check passed (else the code would be 80); the first action never reached the game.
     assert committed == []
     assert json.loads(capsys.readouterr().out)["reason"] == BOUNDARY_UNWRITABLE
@@ -196,7 +204,7 @@ def test_a_boundary_file_without_a_seed_file_is_refused_and_runs_nothing(
 
     monkeypatch.setattr("balatro_horizons.service.FakeGame", NoGameAllowed)
     boundary = tmp_path / "boundary"
-    code = main(run_command(tmp_path, "--boundary-file", str(boundary), seed_file=False))
+    code = bh(run_command(tmp_path, "--boundary-file", str(boundary), seed_file=False))
     assert code == 1
     assert json.loads(capsys.readouterr().err) == {"error": "BOUNDARY_NEEDS_SEED_FILE"}
     assert not boundary.exists()
@@ -204,5 +212,5 @@ def test_a_boundary_file_without_a_seed_file_is_refused_and_runs_nothing(
 
 def test_without_a_boundary_file_the_guards_are_off(tmp_path, capsys):
     # The unpatched fake reports no engine seed, which would stop a guarded run with 80.
-    assert main(run_command(tmp_path)) == 0
+    assert bh(run_command(tmp_path)) == 0
     assert json.loads(capsys.readouterr().out).get("reason") not in guards().EXIT_CODES

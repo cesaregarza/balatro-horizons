@@ -216,8 +216,12 @@ def test_an_unverified_teardown_settles_neither_the_files_nor_the_attempt(tmp_pa
 def judged(record_changes=(), spend=None, start_sent=True):
     """The judgment of a model run's attempt on a final status without the mark."""
     from balatro_horizons.cloud.ledger import ModelRun, RunRecord
-    from balatro_horizons.cloud.played import judgment
-    from balatro_horizons.cloud.seeded import SeededRun
+
+    try:
+        from balatro_horizons.cloud.played import judgment
+        from balatro_horizons.cloud.seeded import SeededRun
+    except ImportError as error:
+        raise AssertionError(f"no attempt judgment: {error}") from None
 
     record = RunRecord.model_construct(
         run_id="r1", model_run=ModelRun(agent="luna6", model="gpt-6-luna",
@@ -253,7 +257,11 @@ def test_a_model_run_is_unplayed_only_when_its_final_spend_file_lacks_the_mark(
 
 def test_an_unreadable_spend_file_reads_as_none_and_so_as_played(tmp_path):
     from balatro_horizons.cloud.model_spend import spend_path
-    from balatro_horizons.cloud.played import final_spend_of
+
+    try:
+        from balatro_horizons.cloud.played import final_spend_of
+    except ImportError as error:
+        raise AssertionError(f"no attempt judgment: {error}") from None
 
     record = type("Record", (), {"run_id": "r1", "model_run": object()})()
     path = spend_path(tmp_path, "r1")

@@ -36,13 +36,21 @@ def upstream():
 
 @pytest.fixture
 def seeded(tmp_path, upstream):
-    """A seeded cloud with room for one model run, and the model links of its process."""
-    cloud, root = seeded_cloud(tmp_path, 1, infrastructure_budget_usd=5.0)
-    links = ModelLinks(cloud.root, cloud.transport,
-                       AccessSettings.model_validate(cloud.access_file()), environ=KEYED,
-                       upstream=httpx.Client(transport=httpx.MockTransport(upstream)))
-    yield cloud, root, links
-    links.close_all()
+    """Makes a seeded cloud with room for one model run, and the model links of its
+    process, inside the test, so a tree without seeded play fails its assertion."""
+    made = []
+
+    def make():
+        cloud, root = seeded_cloud(tmp_path, 1, infrastructure_budget_usd=5.0)
+        links = ModelLinks(cloud.root, cloud.transport,
+                           AccessSettings.model_validate(cloud.access_file()), environ=KEYED,
+                           upstream=httpx.Client(transport=httpx.MockTransport(upstream)))
+        made.append(links)
+        return cloud, root, links
+
+    yield make
+    for links in made:
+        links.close_all()
 
 
 def engine_reports(monkeypatch, seed=None):
@@ -93,7 +101,7 @@ def ends(cloud, controller, droplet, failure, archive):
 
 def test_no_request_forwarded_upstream_names_the_seed_and_the_boundary_comes_first(
         seeded, tmp_path, monkeypatch, capsys, upstream):
-    cloud, root, links = seeded
+    cloud, root, links = seeded()
     engine_reports(monkeypatch)
     controller = started(cloud, root, links, tmp_path, upstream)
     droplet = Droplet(tmp_path / "droplet", cloud, monkeypatch)
@@ -122,7 +130,7 @@ def test_no_request_forwarded_upstream_names_the_seed_and_the_boundary_comes_fir
 
 def test_an_engine_that_starts_another_seed_ends_the_run_before_any_model_request(
         seeded, tmp_path, monkeypatch, capsys, upstream):
-    cloud, root, links = seeded
+    cloud, root, links = seeded()
     engine_reports(monkeypatch, seed="ZZOTHER0")
     controller = started(cloud, root, links, tmp_path, upstream)
     droplet = Droplet(tmp_path / "droplet", cloud, monkeypatch)
@@ -140,7 +148,7 @@ def test_an_engine_that_starts_another_seed_ends_the_run_before_any_model_reques
                          ids=["the-mark-alone-fails", "every-later-write-fails"])
 def test_a_proxy_mark_that_cant_be_written_forwards_nothing_and_names_the_run(
         seeded, tmp_path, monkeypatch, capsys, upstream, every_write):
-    cloud, root, links = seeded
+    cloud, root, links = seeded()
     engine_reports(monkeypatch)
     controller = started(cloud, root, links, tmp_path, upstream)
     book = links.links["r1"].proxy.book
@@ -171,7 +179,7 @@ def test_a_proxy_mark_that_cant_be_written_forwards_nothing_and_names_the_run(
 
 def test_a_first_upstream_call_that_times_out_leaves_the_run_played(
         seeded, tmp_path, monkeypatch, capsys, upstream):
-    cloud, root, links = seeded
+    cloud, root, links = seeded()
     engine_reports(monkeypatch)
     controller = started(cloud, root, links, tmp_path, upstream)
     upstream.counts = [httpx.ReadTimeout("timed out")]
