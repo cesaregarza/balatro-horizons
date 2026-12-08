@@ -68,6 +68,9 @@ class FakeProvider:
     destroy_page_seconds: float = 0
     # Created Droplets get no public IPv4 address.
     no_public_ipv4: bool = False
+    # A token without tag:read: listings still filter by tag, but every Droplet listed or
+    # read by ID comes back with no tags.
+    hidden_tags: bool = False
     # The preflight's reads: registered fingerprints, then firewalls and sizes as the API
     # returns them.
     ssh_keys: set[str] = field(default_factory=set)
@@ -141,7 +144,10 @@ class FakeProvider:
             self.read_while_destroyed(droplet_id)
         elif droplet is not None and self.boot and droplet.status == "new":
             droplet = self.inventory[droplet_id] = replace(droplet, status="active")
-        return droplet
+        return self.shown(droplet)
+
+    def shown(self, droplet):
+        return replace(droplet, tags=()) if droplet is not None and self.hidden_tags else droplet
 
     def read_while_destroyed(self, droplet_id):
         """Count one read of a Droplet being destroyed. After its last, it is gone and its
@@ -165,7 +171,7 @@ class FakeProvider:
         if self.list_failures:
             self.list_failures -= 1
             raise ProviderError("HTTP_503")
-        found = [d for d in self.inventory.values()
+        found = [self.shown(d) for d in self.inventory.values()
                  if matches(d) and not self.hidden.get(d.id)]
         self.hidden = {i: max(n - 1, 0) for i, n in self.hidden.items()}
         return found

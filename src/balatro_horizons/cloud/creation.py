@@ -48,6 +48,8 @@ class CreateResolver:
         self.settings = settings
         self.teardown = teardown
         self.clock = clock
+        # Per run, the Droplets its last resolve found listed with no tags at all.
+        self.unverifiable = {}
 
     def tear_down(self, record, reason):
         """The one way in to teardown; a create with no known outcome is held instead."""
@@ -68,16 +70,26 @@ class CreateResolver:
 
     def resolve(self, record):
         """Tear down what is found; anything less, including nothing, keeps the hold."""
-        found = self.listed(record) | self.named_by_actions(record)
+        listed = self.listed(record)
+        # The provider matched these rows by our run tag or our name, yet they show no tags:
+        # the token can't see tags, so they can't be told ours, and the hold stays.
+        hidden = sorted({d.id for d in listed if not d.tags})
+        if hidden:
+            self.unverifiable[record.run_id] = hidden
+            return record
+        self.unverifiable.pop(record.run_id, None)
+        found = {d.id for d in listed if self.owned(d, record.run_id)}
+        found |= self.named_by_actions(record)
         return self.tear(record, found) if found else record
 
     def listed(self, record):
+        """Droplets listed under the run tag or the run's exact name; none when a read fails."""
         try:
             tagged = self.provider.list_droplets(run_tag(record.run_id))
             named = self.provider.find_droplets_by_name(droplet_name(record.run_id))
         except Exception:
-            return set()
-        return {d.id for d in tagged + named if self.owned(d, record.run_id)}
+            return []
+        return tagged + named
 
     def named_by_actions(self, record):
         """Our Droplets among those the action log names by ID since the attempt.
@@ -91,7 +103,8 @@ class CreateResolver:
                        if action.resource_id is not None]
         except Exception:
             return set()
-        # A Droplet with another owner's tags is never touched.
+        # A Droplet with another owner's tags is never touched. One read with no tags may be
+        # someone else's untagged Droplet, so it isn't held on: the listings catch hidden tags.
         return {d.id for d in current if d is not None and self.owned(d, record.run_id)}
 
     def owned(self, droplet, run_id):

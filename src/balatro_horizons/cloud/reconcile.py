@@ -35,11 +35,11 @@ def reconcile(ledger, provider, settings, *, clock=utc_now, sleep=time.sleep,
                     continue
                 record = ledger.get(run_id)
                 if record.state == "create_unresolved":
-                    torn.append(summary(resolver.resolve(record)))
+                    torn.append(summary(resolver.resolve(record), resolver))
                     continue
                 reason = stale_reason(record, clock(), settings)
                 if reason:
-                    torn.append(summary(resolver.tear_down(record, reason)))
+                    torn.append(summary(resolver.tear_down(record, reason), resolver))
         return {"runs": torn} | reconcile_inventory(ledger, provider, settings, teardown, clock)
 
 
@@ -55,16 +55,22 @@ def reconcile_inventory(ledger, provider, settings, teardown, clock):
         # A failed listing proves nothing, so it deletes nothing and closes the gate.
         ledger.save_inventory(False, clock())
         return {"orphans": [], "unmatched": [], "orphan_scan": "LIST_FAILED"}
-    owned = [droplet for droplet in listed if settings.owner_tag in droplet.tags]
+    unverifiable = sorted(d.id for d in listed if settings.owner_tag not in d.tags)
+    if unverifiable:
+        # Listed by the owner tag yet read without it: the token can't see tags, so no row
+        # can be told ours or another's, and the sweep proves nothing.
+        ledger.save_inventory(False, clock())
+        return {"orphans": [], "unmatched": [], "orphan_scan": "OWNERSHIP_UNVERIFIABLE",
+                "unverifiable": unverifiable}
     orphans = []
-    for droplet, run_id in orphan_droplets(ledger, owned):
+    for droplet, run_id in orphan_droplets(ledger, listed):
         with ExitStack() as held:
             # A step still settling the run may hold it; a later sweep adopts the Droplet.
             if not ledger.claim(held, run_id):
                 continue
             record = adopt(ledger, run_id, droplet, clock(), settings)
             orphans.append(summary(teardown.run(record, "orphan")) | {"droplet_id": droplet.id})
-    unmatched = watch_unmatched(ledger, owned, clock())
+    unmatched = watch_unmatched(ledger, listed, clock())
     ledger.save_inventory(True, clock())
     return {"orphans": orphans, "unmatched": unmatched, "orphan_scan": "COMPLETE"}
 
@@ -114,5 +120,7 @@ def watch_unmatched(ledger, owned, now):
             for record in ledger.unmatched()]
 
 
-def summary(record):
-    return {"run_id": record.run_id, "state": record.state, "reason": record.teardown_reason}
+def summary(record, resolver=None):
+    found = {"run_id": record.run_id, "state": record.state, "reason": record.teardown_reason}
+    hidden = resolver.unverifiable.get(record.run_id) if resolver else None
+    return (found | {"unverifiable": hidden}) if hidden else found

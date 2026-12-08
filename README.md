@@ -87,10 +87,14 @@ uv run bh evidence plan --gameplay-only
 `evidence collect`, `evidence certify`, and `evidence publish` require the
 operator's licensed native environment and are never fresh-clone setup steps.
 
-A certificate covers only its pinned runtime, source identity, environment,
-deck, stake, and recorded restoration scope. A successful save call alone does
-not establish checkpoint fidelity. Failed or missing evidence is retained as
-unresolved and is never silently converted into a pass.
+A matching certificate is tied to its runtime, source, environment and frozen
+launch profile. The same certificate admits standard decks and stakes, and the
+runner verifies the requested pair after startup. This does not mean every pair
+was tested separately or that saved runs can be restored across configurations.
+See [Standard deck and stake
+coverage](docs/evidence.md#standard-deck-and-stake-coverage). A successful save
+call alone does not establish checkpoint fidelity. Failed or missing evidence is
+retained as unresolved and is never silently converted into a pass.
 
 ## Operational commands
 
