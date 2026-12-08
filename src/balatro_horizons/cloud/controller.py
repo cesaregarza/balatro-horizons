@@ -532,7 +532,7 @@ class Controller:
             return reason
         if report.failure:
             self.home.copy(record, report.status)
-            return report.failure
+            return self.named_failure(record, report.failure)
         if report.finished:
             # The teardown follows the copy and a certify run's store. A copied play run's
             # import follows the teardown, and its result then replaces this reason.
@@ -552,6 +552,13 @@ class Controller:
         if read_at - record.grace_from > timedelta(seconds=self.settings.heartbeat_grace_seconds):
             return "heartbeat_lost"
         return None
+
+    def named_failure(self, record, failure):
+        """A seeded model run whose proxy could not mark its boundary ends under that name,
+        ahead of the provider error its worker then reports."""
+        if self.models is not None and self.models.boundary_unwritable(record.run_id):
+            return "boundary_unwritable"
+        return failure
 
     def keep_status(self, record, status):
         """The worker's status as the ledger keeps it: a seeded run's without its archive's
@@ -593,7 +600,8 @@ class Controller:
             self.keep_status(record, progress.status)
         if progress.failure:
             self.home.copy(record, progress.status)
-            return self.resolver.tear_down(record, progress.failure)
+            return self.resolver.tear_down(record, self.named_failure(record,
+                                                                      progress.failure))
         # The step took time, so a stop reason that holds once it has returned comes first:
         # the start is then too late, and no news is not waited on.
         returned_at = self.clock()

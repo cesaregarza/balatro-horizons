@@ -157,7 +157,8 @@ class WorkerReport:
     actions: int | None = None
     beats: int | None = None
     finished: bool = False
-    # worker_failed:<stage>, or worker_status_malformed for a status that does not parse.
+    # worker_failed:<stage>, a seeded worker's own failure, or worker_status_malformed for
+    # a status that does not parse.
     failure: str | None = None
     # The status the read found, which the run keeps.
     status: WorkerStatus | None = None
@@ -168,3 +169,16 @@ class WorkerChannel(Protocol):
 
     def report(self, run_id: str, timeout: float) -> WorkerReport:
         """One read, which may take no more than `timeout` seconds."""
+
+
+# The two failures a seeded worker names itself, which end the run under their own names.
+SEEDED_FAILURES = ("seed_not_applied", "boundary_unwritable")
+
+
+def worker_failure(record, status):
+    """How a failed worker's run ends: a seeded worker's own failure by its name, any
+    other by the stage that failed."""
+    if record.classification == "seeded" and status.reason in SEEDED_FAILURES:
+        return status.reason
+    return f"worker_failed:{status.stage}"
+

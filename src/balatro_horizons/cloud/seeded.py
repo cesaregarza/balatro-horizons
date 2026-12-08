@@ -48,6 +48,10 @@ class SeededRun(BaseModel):
     # The archive the worker reported, kept before its copy, and the episode it imported.
     archive: Archive | None = None
     episode: EpisodeSummary | None = None
+    # What the files the seed reached on the worker count as gone on, once settled: the
+    # worker's own clean report, or its Droplet's verified destruction. Billing never
+    # rests on either; it waits for the verified teardown.
+    files_gone: Literal["worker_report", "destruction_verified"] | None = None
 
 
 def is_seeded(kind, choice):

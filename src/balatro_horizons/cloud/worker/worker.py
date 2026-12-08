@@ -72,6 +72,9 @@ GLXINFO_SECONDS = 20
 CLOUD_INIT_SECONDS = 30
 # The stages whose games the Linux bridge launches, each in its own unit.
 BRIDGE_STAGES = ("battery", "episode")
+# A seeded play job's mark that its game crossed the boundary, beside the worker, written by
+# `bh run` before the game's first action.
+BOUNDARY_NAME = "boundary"
 # The exits of `systemctl is-active` that report a unit stopped: 3 for one that is not
 # active, and 4 for one it does not know, as a stopped transient unit is unloaded.
 STOPPED_EXITS = (3, 4)
@@ -274,6 +277,9 @@ class Worker:
             state = "failed"
             self.status.update(state=state, reason=self.closed(problem))
             self.describe_failure()
+        if self.seeded and self.kind_stages is not None:
+            # Once its archive is packed, on success and on failure alike.
+            self.status["observed"]["seed_cleanup"] = self.kind_stages.cleanup()
         self.write_status()
         return 0 if state == "finished" else 1
 
@@ -300,15 +306,31 @@ class Worker:
         summary of the game's own log. Each is collected on its own and none can raise, so
         a diagnostic that fails reads unavailable and never changes the failure, the
         packing or the final status. A check job reports no tails, which could hold a seed,
-        and reads its diagnostics itself, before its stage deletes the files they read."""
+        and reads its diagnostics itself, before its stage deletes the files they read. A
+        seeded play job reports no tails either; its cleanup follows its packing."""
         log("failed: " + self.status["reason"])
         if self.job and self.job.kind == "check":
             return
         if self.status["stage"] in BRIDGE_STAGES:
             self.status["observed"] |= self.diagnostics.observed()
-        self.status["evidence"] = self.evidence()
+        if not self.seeded:
+            self.status["evidence"] = self.evidence()
+
+    @property
+    def seeded(self):
+        return bool(self.job and getattr(self.job, "seeded", False))
 
     def write_status(self):
+        """Every status a seeded job writes once its game crossed the boundary carries the
+        mark, and one whose mark can't be checked carries it too, so none can drop it."""
+        if self.seeded:
+            try:
+                os.lstat(self.layout.worker / BOUNDARY_NAME)
+                self.status["boundary"] = "crossed"
+            except FileNotFoundError:
+                pass
+            except OSError:
+                self.status["boundary"] = "crossed"
         write_private(self.layout.status, json.dumps(self.status, sort_keys=True))
 
     def install_packages(self):
@@ -587,6 +609,7 @@ def parse_job(argv):
     parser.add_argument("--bundle-bytes", type=int, required=True)
     parser.add_argument("--bundle-sha256", required=True)
     parser.add_argument("--deadline", type=datetime.fromisoformat, required=True)
+    parser.add_argument("--seeded", action="store_true")
     job = parser.parse_args(argv)
     certified = job.kind in ("play", "check")
     model = job.agent != HEURISTIC
@@ -597,6 +620,7 @@ def parse_job(argv):
             or not CONFIG_PATH.fullmatch(job.config) or not AGENT.fullmatch(job.agent)
             or not certified and (job.config, model) != (SMOKE_CONFIG, False)
             or job.kind == "check" and model
+            or job.seeded and job.kind != "play"
             or any(model != (cap is not None) for cap in caps)
             or model and not all(0 < cap < float("inf") for cap in caps)):
         raise StageFailed("bad arguments")

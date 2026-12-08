@@ -6,8 +6,16 @@ The episode is `bh run` with the job's config, the smoke config unless it names 
 and its agent. The heuristic builds no model client and reads no key. A model run's agent
 runs paid with the job's caps, with the run's token where the key would be, and reaches
 its provider only through the socket its tunnel forwards to the controller's proxy, which
-holds the key. Root alone can open that socket, so the game's run user can't. The episode
-runs with neither calibration nor a seed file, so the run gate holds and the seed is fresh.
+holds the key. Root alone can open that socket, so the game's run user can't. An ordinary
+episode runs with neither calibration nor a seed file, so the run gate holds and the seed is
+fresh.
+
+A seeded episode plays the one seed the controller pushed, slot 0 of a root-only file
+beside the worker, never in an argument list. `bh run` checks the engine started exactly
+that seed before the agent sees the game, and writes the boundary file before the game's
+first action; each failure exits with its own status, which ends the run under its own
+name. Its reasons are closed as the check job's are, and once its store is packed, the
+check job's cleanup deletes everything the seed reached here, the store included.
 
 The worker loads this file by its path for a play job, beside the stages both jobs share,
 and hands it the worker, the worker's module and those stages. It uses only the standard
@@ -26,6 +34,13 @@ INSTALLED = "private/capability-certificate.json"
 TOKEN_NAME = "model-token"
 SOCKET_NAME = "model.sock"
 TOKEN = re.compile(r"[0-9a-f]{64}")
+# A seeded episode's seed, as the controller pushes it, and `bh run`'s two exits of its own.
+SEED_NAME = "seed.json"
+SEEDED_EXITS = {80: "seed_not_applied", 81: "boundary_unwritable"}
+# A seeded episode's own fixed messages, beside the check job's.
+SEEDED_REASONS = (r"seed_not_applied", r"boundary_unwritable", r"bh run exit \d{1,3}",
+                  r"model (socket missing|socket not a socket|socket owner wrong|"
+                  r"socket open to others|token missing|token malformed)")
 # The variables that send the harness's OpenAI runtime through the socket.
 KEY_VARIABLE = "OPENAI_API_KEY"
 SOCKET_VARIABLE = "BH_MODEL_PROXY_SOCKET"
@@ -51,6 +66,8 @@ class KindStages:
         self.store = worker.layout.worker / "store"
         self.token_file = worker.layout.worker / TOKEN_NAME
         self.socket = worker.layout.worker / SOCKET_NAME
+        self.seed = worker.layout.worker / SEED_NAME
+        self.boundary = worker.layout.worker / base.BOUNDARY_NAME
         self.token = None
 
     def stages(self):
@@ -103,9 +120,26 @@ class KindStages:
                           "--max-episode-cost-usd", repr(job.max_episode_cost_usd),
                           "--max-batch-cost-usd", repr(job.max_batch_cost_usd)]
             env = {KEY_VARIABLE: self.token, SOCKET_VARIABLE: str(self.socket)}
+        if self.worker.seeded:
+            if not self.base.regular(self.seed):
+                raise self.base.StageFailed("seed file missing")
+            arguments += ["--seed-file", str(self.seed), "--slot", "0",
+                          "--boundary-file", str(self.boundary)]
         code = setup.run_bh(*arguments, env=env)
         if code != 0:
+            if self.worker.seeded and code in SEEDED_EXITS:
+                raise self.base.StageFailed(SEEDED_EXITS[code])
             raise self.base.StageFailed(f"bh run exit {code}")
+
+    def closed_reason(self, reason):
+        """A seeded episode's reason, closed as the check job's are; any other as it is."""
+        if not self.worker.seeded:
+            return reason
+        return self.base.load_beside("check").closed(reason, SEEDED_REASONS)
+
+    def cleanup(self):
+        """The check job's cleanup, with the store as the episode's scratch."""
+        return self.base.load_beside("check").clean(self.worker.layout, self.seed, self.store)
 
     def pack(self):
         """Pack the store's one episode; None once packed, else the check or the error's

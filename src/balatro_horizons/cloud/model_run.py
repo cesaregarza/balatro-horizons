@@ -250,7 +250,8 @@ class ModelLinks:
         try:
             book = SpendBook(spend_path(self.root, record.run_id), record.run_id,
                              prepared.model.model,
-                             cap_micro_usd(record.model_run.max_episode_cost_usd))
+                             cap_micro_usd(record.model_run.max_episode_cost_usd),
+                             seeded=record.classification == "seeded")
             proxy = ModelProxy(book, prepared.model, prepared.limits, prepared.key,
                                prepared.token, socket_path(self.root, record.run_id),
                                upstream=self.upstream)
@@ -285,6 +286,14 @@ class ModelLinks:
         except Exception:
             # The spend file keeps what was written; the teardown must not wait on it.
             pass
+        if link is not None and link.proxy.book.boundary_unwritable:
+            # The book's own snapshot, which holds the refusal even when no write landed.
+            record.model_spend = link.proxy.book.totals()
+
+    def boundary_unwritable(self, run_id):
+        """Whether the run's proxy, in this process, failed to mark its boundary."""
+        link = self.links.get(run_id)
+        return link is not None and link.proxy.book.boundary_unwritable
 
     def fence(self):
         """On a shared stop, at once: close every proxy's admission for good, so no run's

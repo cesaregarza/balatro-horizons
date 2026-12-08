@@ -24,6 +24,7 @@ from .durable import durable_json
 from .harness import harness_path
 from .hostkey import known_hosts_path
 from .ledger import CheckStatus, WorkerStatus
+from .provider import worker_failure
 from .seed_checks import SeedRefUnavailable, bound_seed
 from .seeded import mark_start_sent
 from .seeded import run_seed as seeded_bound_seed
@@ -230,7 +231,9 @@ class Install:
         model run's link opens just before the start."""
         bundle = self.link.access.bundle
         yield "probe", "true", None, CALL_SECONDS
-        kinds = (record.kind, *KIND_NEEDS.get(record.kind, ()))
+        seeded = record.classification == "seeded"
+        # A seeded play job deletes what its seed reached with the check job's cleanup.
+        kinds = (record.kind, *KIND_NEEDS.get(record.kind, ()), *(("check",) if seeded else ()))
         for name in (*WORKER_FILES, *(KIND_FILES[kind] for kind in kinds)):
             source = (WORKER_SOURCE / name).read_bytes()
             yield "push_worker", push_command(name), source, CALL_SECONDS
@@ -249,12 +252,20 @@ class Install:
             seed = bound_seed(self.ledger.root, record.seed_ref)
             yield ("push_seed", push_command(SEED_NAME),
                    json.dumps({"seeds": [seed]}).encode(), CALL_SECONDS)
+        if seeded:
+            # As a check run's, on stdin and on every attempt, read through its private record.
+            try:
+                seed = seeded_bound_seed(self.settings, self.ledger.root, record.run_id)
+            except (OSError, ValueError):
+                raise SeedRefUnavailable from None
+            yield ("push_seed", push_command(SEED_NAME),
+                   json.dumps({"seeds": [seed]}).encode(), CALL_SECONDS)
         if record.model_run is not None:
             # On stdin, so the token is in no argument list.
             yield ("push_token", push_command(TOKEN_NAME),
                    self.models.token(record.run_id).encode(), CALL_SECONDS)
         command = start_command(bundle, record.deadline, record.kind, record.harness,
-                                certificate, record.config, record.model_run)
+                                certificate, record.config, record.model_run, seeded)
         yield "start", command, None, CALL_SECONDS
 
     def check_worker(self, record):
@@ -271,7 +282,7 @@ class Install:
         if status is None:
             return Progress()
         if status.state == "failed":
-            return Progress(failure=f"worker_failed:{status.stage}", status=status)
+            return Progress(failure=worker_failure(record, status), status=status)
         if status.state == "finished" or (status.stage, status.state) in STARTED:
             return Progress(playing=True, status=status)
         return Progress()
@@ -318,10 +329,10 @@ def push_command(name):
 
 
 def start_command(bundle, deadline, kind, harness, certificate=None, config=None,
-                  model_run=None):
+                  model_run=None, seeded=False):
     """The worker's start, with the job's kind, the harness archive's descriptor and, for a
-    play job, the certificate's, then a config other than the smoke config, and a model
-    run's agent and caps."""
+    play job, the certificate's, then a config other than the smoke config, a model run's
+    agent and caps, and whether a play job is seeded. The seed itself is never here."""
     log = f"{WORKER_DIR}/worker.log"
     described = ["--harness-bytes", str(harness.bytes), "--harness-sha256", harness.sha256]
     if certificate is not None:
@@ -333,6 +344,8 @@ def start_command(bundle, deadline, kind, harness, certificate=None, config=None
         described += ["--agent", model_run.agent,
                       "--max-episode-cost-usd", repr(model_run.max_episode_cost_usd),
                       "--max-batch-cost-usd", repr(model_run.max_batch_cost_usd)]
+    if seeded:
+        described.append("--seeded")
     return shlex.join([
         "systemd-run", "--unit=bh-worker", "--collect", "--property=UMask=0077",
         f"--property=StandardOutput=append:{log}", f"--property=StandardError=append:{log}",
