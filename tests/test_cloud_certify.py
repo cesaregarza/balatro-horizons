@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 from cloud_support import (
+    AUDITS,
     BUNDLE_SHA256,
     CERTIFICATE_ID,
     COMMIT,
@@ -29,7 +30,6 @@ from cloud_support import (
     described,
     evidence_files,
     packed,
-    three_process_audit,
     worker_status,
 )
 from test_cloud_worker_certify import fails_in_a_case, members
@@ -211,9 +211,10 @@ def generations(cloud):
 
 
 def kept(files):
-    """What a store keeps of a battery's evidence files: the private ones, by file name."""
-    return {name.removeprefix("private/"): data for name, data in files.items()
-            if name.startswith("private/")}
+    """What a store keeps of a battery's evidence files: the private ones and the bound
+    audits, by file name."""
+    return {Path(name).name: data for name, data in files.items()
+            if name.startswith("private/") or name in AUDITS}
 
 
 def test_a_passed_battery_is_copied_checked_and_stored_before_its_verified_teardown(cloud):
@@ -260,6 +261,7 @@ def test_the_pointer_is_written_last_once_its_generation_is_whole(cloud, monkeyp
     monkeypatch.setattr(certificates, "durable_bytes", recording_bytes)
     monkeypatch.setattr(certificates, "durable_json", recording_json)
     finishes(cloud)
+    assert selected(cloud) is not None
     generation = folder(cloud) / "generations" / selected(cloud)
     assert written[-1] == folder(cloud) / "selected.json"
     assert sorted(written[:-1]) == sorted(generation / name for name in kept(evidence_files()))
@@ -441,36 +443,25 @@ def test_evidence_the_store_cannot_read_stores_nothing_and_is_named(cloud, evide
     assert not (cloud.root / "certified").exists()
 
 
-PAIRS = "reports/verification/runtime-audit-pairs.json"
-LISTED = json.loads(evidence_files()[CERTIFICATE])["profile_only_pairs"]
-PROFILES = json.loads(evidence_files()[CERTIFICATE])["profile_hashes"]
-BASE = [["RED", "WHITE"], ["RED", "GOLD"]]
+OTHER = "c" * 64
 
 
 @pytest.mark.parametrize(("files", "named"), [
-    (evidence_files({"profile_only_pairs": LISTED | {"pairs": [["BLUE", "GOLD"], ["RED", "BLACK"]]}}),
-     "pairs_mismatch"),
-    (evidence_files({"profile_only_pairs": LISTED | {"pairs": [["BLUE", "WHITE"]]}}),
-     "pairs_mismatch"),
-    (evidence_files({"configurations": [*BASE, ["BLUE", "GOLD"]]}), "pairs_mismatch"),
-    (evidence_files({"profile_hashes": PROFILES | {"BLUE/GOLD": "c" * 64}}),
-     "pair_audit_mismatch"),
-    (evidence_files({"profile_hashes": PROFILES | {"BLACK/GOLD": "c" * 64}}), "pairs_mismatch"),
-    ({name: data for name, data in evidence_files().items() if name != PAIRS},
-     "evidence_unreadable"),
-    (evidence_files() | {PAIRS: evidence_files(audit={"profile_stable": {"BLUE/GOLD": False}})[PAIRS]},
-     "pair_audit_mismatch"),
-    (evidence_files(audit={"native_implementation_hash": "e" * 64}), "pair_audit_mismatch"),
-    (evidence_files(audit={key: three_process_audit()[key] for key in ("fresh_processes", "cases")}),
-     "pair_audit_mismatch"),
-    (evidence_files({"profile_only_pairs": LISTED | {"report_hash": "d" * 64}}),
-     "pair_audit_mismatch"),
+    ({name: data for name, data in evidence_files().items() if name != AUDITS[1]},
+     "profile_evidence_mismatch"),
+    (evidence_files(audit={"launch_profile_hashes": None}), "profile_evidence_mismatch"),
+    (evidence_files(audit={"launch_profile_hashes": ["a" * 64, OTHER]}),
+     "profile_evidence_mismatch"),
+    (evidence_files(audit={"launch_profile_hashes": ["a" * 64]}), "profile_evidence_mismatch"),
+    (evidence_files(audit={"launch_profile_hashes": [OTHER] * 2}), "profile_evidence_mismatch"),
+    (evidence_files(audit={"environment_hash": OTHER}), "profile_evidence_mismatch"),
+    (evidence_files({"profile_hash": None, "configurations": [["RED", "WHITE"]],
+                     "profile_hashes": {"RED/WHITE": "a" * 64}}), "profile_evidence_mismatch"),
     ({name: data for name, data in evidence_files().items() if name != CERTIFICATE},
      "evidence_unreadable"),
-], ids=["extra_pair", "wrong_pair", "blue_gold_in_configurations", "profile_not_the_audits",
-        "extra_profile", "audit_missing", "audit_edited", "audit_native_hash",
-        "three_processes", "report_hash_not_the_audits", "certificate_missing"])
-def test_a_certificate_whose_profile_only_pairs_fail_leaves_the_selection_whole(
+], ids=["audit_missing", "launch_hashes_missing", "launch_hashes_divergent", "one_process",
+        "profile_not_the_audits", "audits_not_the_locks", "old_schema", "certificate_missing"])
+def test_a_certificate_without_launch_profile_evidence_leaves_the_selection_whole(
         cloud, files, named):
     first_name, first_files = certified_once(cloud)
     pointer = (folder(cloud) / "selected.json").read_bytes()

@@ -22,6 +22,15 @@ def make_bridge(environment):
     return WindowsBridge(environment)
 
 
+def launch_profile_hash(state):
+    """The digest of the profile a fresh process reports at launch, or None without one."""
+    from balatro_horizons.storage.journal import digest
+
+    bh = state.get("bh") if isinstance(state, dict) else None
+    profile = bh.get("profile") if isinstance(bh, dict) else None
+    return digest(profile) if isinstance(profile, dict) else None
+
+
 class NativeGame:
     evidence_kind = "NATIVE"
 
@@ -43,7 +52,11 @@ class NativeGame:
             certificate = require_environment_certificate(self.lock, environment)
         try:
             if launch:
-                self.bridge.launch()
+                state = self.bridge.launch()
+                # The fresh process's own profile, before any menu or start request.
+                found = launch_profile_hash(state)
+                if certificate and (found is None or found != certificate.get("profile_hash")):
+                    raise NativeFailure("FROZEN_PROFILE_MISMATCH")
             else:
                 # Verify the owned process before submitting a menu/start reset.
                 if not self.bridge.instance_id:
@@ -53,17 +66,12 @@ class NativeGame:
             self.raw = self.bridge.rpc("bh_inspect")
             self.bridge.verify_identity(self.raw)
             self.wait_ready()
+            if certificate and (self.raw.get("deck"), self.raw.get("stake")) != (
+                    environment.deck, environment.stake):
+                raise NativeFailure("NATIVE_CONFIGURATION_MISMATCH")
         except BaseException:
             self.close()
             raise
-        if certificate:
-            from balatro_horizons.storage.journal import digest
-
-            if digest(self.raw["bh"]["profile"]) != certificate.get("profile_hashes", {}).get(
-                environment.deck + "/" + environment.stake
-            ):
-                self.close()
-                raise NativeFailure("FROZEN_PROFILE_MISMATCH")
 
     def _require_open(self):
         if self._closed:
@@ -260,13 +268,14 @@ class NativeSession:
         self._closed = False
         self._failed = False
         self._profiles = {}
+        self.launch_profile_hash = None
 
     def __enter__(self):
         if self._started or self._closed:
             raise NativeFailure("NATIVE_SESSION_NOT_NEW")
         self._started = True
         try:
-            self.bridge.launch()
+            self.launch_profile_hash = launch_profile_hash(self.bridge.launch())
         except BaseException:
             self.close()
             raise

@@ -7,15 +7,10 @@ from pathlib import Path
 from balatro_horizons.config import ROOT, load_config
 from balatro_horizons.evidence.collect import acceptance, faults, invalid, runs, runtime
 from balatro_horizons.evidence.lock import lock_digest
-from balatro_horizons.evidence.profile_pairs import validate_pair_audit
-from balatro_horizons.evidence.provenance import (
-    implementation_fingerprint,
-    native_implementation_fingerprint,
-)
+from balatro_horizons.evidence.provenance import implementation_fingerprint
 from balatro_horizons.evidence.stages import (
     FUNCTIONAL_COLLECTION,
     GAMEPLAY_COLLECTION_ONLY,
-    PROFILE_ONLY_PAIRS,
     REORDER_ACCEPTANCE_FIXTURE,
     RESUMED_FUNCTIONAL_COLLECTION,
     STARTUP_PROFILE_STABILITY,
@@ -48,25 +43,13 @@ def collect_functional_cases(
 
 
 def collect_profiles_and_functionals(configs, session_factory, functional_collector):
-    """Use two fresh profile processes, retaining the second for functional cases. On Linux
-    each process also measures the profile-only pairs."""
-    linux = _linux(configs[0])
-    samples = []
+    """Use two fresh profile processes, retaining the second for functional cases."""
     with session_factory(configs[0].environment, reason="startup") as first_session:
         first = runtime.audit_session(configs, first_session.new_game, persist_rules=True)
-        if linux:
-            samples.append(runtime.audit_pairs(
-                first_session.new_game, PROFILE_ONLY_PAIRS, configs[0].environment
-            ))
     with session_factory(configs[0].environment, reason="startup") as second_session:
         second = runtime.audit_session(configs, second_session.new_game, persist_rules=False)
-        if linux:
-            samples.append(runtime.audit_pairs(
-                second_session.new_game, PROFILE_ONLY_PAIRS, configs[0].environment
-            ))
-        profiles = runtime.write_profile_audits(configs, [first, second])
-        if linux:
-            runtime.write_pair_audits(samples, PROFILE_ONLY_PAIRS)
+        profiles = runtime.write_profile_audits(configs, [first, second], [
+            first_session.launch_profile_hash, second_session.launch_profile_hash])
         functional = functional_collector(second_session)
     return profiles, functional
 
@@ -123,31 +106,20 @@ def _collect_functional_stage(root, config, smoke_config, session_factory):
     return functional
 
 
-def _linux(config):
-    return config.environment.platform == "linux"
-
-
-def _validate_prior_profiles(root, linux):
+def _validate_prior_profiles(root):
     environment_hash = lock_digest(root)
     for stake in ("WHITE", "GOLD"):
         path = root / f"reports/verification/runtime-audit-{stake}.json"
         audit = json.loads(path.read_text())
         if audit["environment_hash"] != environment_hash or not audit["profile_stable"]:
             raise ValueError("PRIOR_PROFILE_COLLECTION_INVALID")
-    if not linux:
-        return environment_hash
-    try:
-        audit = json.loads((root / "reports/verification/runtime-audit-pairs.json").read_text())
-        validate_pair_audit(audit, environment_hash, native_implementation_fingerprint())
-    except (OSError, ValueError):
-        raise ValueError("PRIOR_PROFILE_COLLECTION_INVALID") from None
     return environment_hash
 
 
 def _resume_actions(root, config, smoke, session_factory, episode_id):
     if not episode_id:
         raise ValueError("RESUMED_ACTION_EPISODE_REQUIRED")
-    environment_hash = _validate_prior_profiles(root, _linux(config))
+    environment_hash = _validate_prior_profiles(root)
     invalid_result = json.loads(
         (root / "reports/verification/native-invalid.json").read_text()
     )
@@ -176,7 +148,7 @@ def _resume_actions(root, config, smoke, session_factory, episode_id):
 
 
 def _resume_certification(root, smoke, session_factory):
-    _validate_prior_profiles(root, _linux(smoke))
+    _validate_prior_profiles(root)
     with session_factory(smoke.environment, reason="startup") as session:
         acceptance.exercise_reorder(smoke, game_factory=session.new_game)
     from balatro_horizons.evidence.release import certify_release
@@ -212,7 +184,7 @@ def collect(*, from_stage=None, gameplay_only=False, action_episode_id=None,
     elif first == REORDER_ACCEPTANCE_FIXTURE:
         return _resume_certification(root, smoke, session_factory)
     elif first == FUNCTIONAL_COLLECTION:
-        _validate_prior_profiles(root, _linux(config))
+        _validate_prior_profiles(root)
         functional = _collect_functional_stage(root, config, smoke, session_factory)
     else:
         _, functional = collect_profiles_and_functionals(

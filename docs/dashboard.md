@@ -287,9 +287,9 @@ New runs also freeze the selected names into the model's stable rules prefix.
 Restore and branching preserve the original prefix, including its absence on
 legacy runs; see the [model context contract](harness.md#what-the-model-receives).
 Ordinary native launch preflight requires a matching capability certificate for the
-selected pair before creating a run. Additional pairs require the measured
-[configuration coverage](evidence.md#standard-deck-and-stake-coverage) receipt;
-adding a dropdown does not expand certification or bypass spending consent.
+selected pair before creating a run. Every standard pair is admitted under a valid
+[certificate](evidence.md#standard-deck-and-stake-coverage);
+the dropdown does not bypass spending consent.
 
 The ordinary explorer includes unfinished requests and links to a failed final
 attempt. Spend remains first; exports, legends and debugging are secondary.

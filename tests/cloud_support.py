@@ -41,11 +41,11 @@ from balatro_horizons.cloud.reconcile import reconcile
 from balatro_horizons.cloud.results import EVIDENCE_NAME, RECEIPT_NAME
 from balatro_horizons.cloud.settings import CloudSettings, run_tag
 from balatro_horizons.config import ROOT
-from balatro_horizons.evidence.configurations import CHECKS
-from balatro_horizons.evidence.profile_pairs import KIND, PAIRS_ARTIFACT, PAIRS_SCOPE
 from balatro_horizons.evidence.provenance import native_implementation_fingerprint
 from balatro_horizons.storage.journal import Store, digest
 
+# The runtime audits a certificate binds, named here rather than imported from the store.
+AUDITS = tuple(f"reports/verification/runtime-audit-{stake}.json" for stake in ("WHITE", "GOLD"))
 FOREIGN_OWNER = "bh-owner:someone-else"
 FINGERPRINT = "00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff"
 # A made-up firewall ID, in the UUID form the provider uses.
@@ -105,56 +105,32 @@ CERTIFICATE_ID = "c3" * 16
 LOCK = {"schema_version": 1, "platform": "linux", "identity": "BalatroHorizons",
         "game_sha256": "1" * 64, "injector_sha256": "2" * 64, "mods_sha256": "3" * 64,
         "bundle_sha256": BUNDLE_SHA256}
-# The lock and native implementation a passing pairs audit is bound to, unless rebound.
-PAIRS_LOCK, PAIRS_NATIVE = {"lock": "synthetic"}, "n" * 8
-
-
-def profile_hash(tag):
-    return digest({"profile": tag})
-
-
-def good_audit():
-    """A pairs audit that passes: both fresh processes saw Blue/Gold with one profile."""
-    row = {"deck": "BLUE", "stake": "GOLD", "observed_deck": "BLUE", "observed_stake": "GOLD",
-           "phase": "BLIND_SELECT", "checks": CHECKS, "profile_hash": profile_hash("a")}
-    return {"schema_version": 1, "kind": KIND, "fresh_processes": 2,
-            "environment_hash": digest(PAIRS_LOCK), "native_implementation_hash": PAIRS_NATIVE,
-            "pairs": [["BLUE", "GOLD"]], "cases": [{"process": 1, **row}, {"process": 2, **row}],
-            "profile_stable": {"BLUE/GOLD": True}}
-
-
-def three_process_audit():
-    """A pairs audit consistent with itself, but from three fresh processes, not the two."""
-    audit = good_audit()
-    audit["cases"].append({**audit["cases"][0], "process": 3})
-    return audit | {"fresh_processes": 3}
+PROFILE_HASH = "a" * 64
 
 
 def evidence_files(certificate=(), lock=(), record=(), audit=()):
     """A battery's evidence as the worker packs it, its certificate and lock changed by
     `certificate` and `lock`. The certificate's environment hash is the digest of the lock
     as changed, unless `certificate` names one. The record holds the certificate's bytes,
-    as publish writes both from one object, unless `record` changes its fields. The pairs
-    audit is bound to the lock as changed and to the native fingerprint, then changed by
-    `audit`; the certificate reports its digest."""
+    as publish writes both from one object, unless `record` changes its fields. Each
+    stake's runtime audit holds both fresh processes' launch hashes, the certificate's
+    profile hash, against the lock as changed, then is changed by `audit`; the certificate
+    binds the audits' bytes."""
     locked = LOCK | dict(lock)
-    audited = good_audit() | {"environment_hash": digest(locked),
-                              "native_implementation_hash": NATIVE_FINGERPRINT} | dict(audit)
+    profile = dict(certificate).get("profile_hash") or PROFILE_HASH
+    audited = json.dumps({"fresh_processes": 2, "launch_profile_hashes": [profile] * 2,
+                          "environment_hash": digest(locked)} | dict(audit), indent=2).encode()
     issued = {"status": "passed", "platform": "linux", "certificate_id": CERTIFICATE_ID,
               "environment_hash": digest(locked),
-              "native_implementation_hash": NATIVE_FINGERPRINT,
-              "configurations": [["RED", "WHITE"], ["RED", "GOLD"]],
-              "profile_hashes": {"RED/WHITE": "a" * 64, "RED/GOLD": "b" * 64,
-                                 "BLUE/GOLD": profile_hash("a")},
-              "profile_only_pairs": {"pairs": [["BLUE", "GOLD"]], "artifact": PAIRS_ARTIFACT,
-                                     "report_hash": digest(audited), "scope": PAIRS_SCOPE,
-                                     "restoration_certified": False}} | dict(certificate)
+              "native_implementation_hash": NATIVE_FINGERPRINT, "profile_hash": PROFILE_HASH,
+              "runtime_audits": {name: hashlib.sha256(audited).hexdigest() for name in AUDITS},
+              } | dict(certificate)
     return {"private/environment.lock.json": json.dumps(locked, indent=2).encode(),
             "private/capability-certificate.json": json.dumps(issued, indent=2).encode(),
             f"private/capability-record-{issued['certificate_id']}.json":
                 json.dumps(issued | dict(record), indent=2).encode(),
             "reports/verification/native-evidence.json": b"{}\n",
-            PAIRS_ARTIFACT: json.dumps(audited, indent=2).encode()}
+            **dict.fromkeys(AUDITS, audited)}
 
 
 EVIDENCE_ARCHIVE = packed(evidence_files())
@@ -165,8 +141,8 @@ GENERATION = "r0.stored00"
 def certificate_files(certificate=(), lock=(), record=()):
     """A stored generation's files by name, as the store keeps a passed battery's, changed
     as `evidence_files` changes them."""
-    return {name.removeprefix("private/"): data for name, data
-            in evidence_files(certificate, lock, record).items() if name.startswith("private/")}
+    return {Path(name).name: data for name, data in evidence_files(certificate, lock, record).items()
+            if name.startswith("private/") or name in AUDITS}
 
 
 def seed_certificate(root, files=None, generation=GENERATION):

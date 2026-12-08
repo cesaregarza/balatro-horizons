@@ -126,7 +126,7 @@ def failed_collection(monkeypatch, root, game):
     monkeypatch.setattr(acceptance, "implementation_fingerprint", lambda: "source")
     monkeypatch.setattr(orchestrator, "implementation_fingerprint", lambda: "source")
     monkeypatch.setattr(orchestrator, "load_config", lambda path: Config())
-    monkeypatch.setattr(orchestrator, "_validate_prior_profiles", lambda root, linux: "environment")
+    monkeypatch.setattr(orchestrator, "_validate_prior_profiles", lambda root: "environment")
     with pytest.raises(NativeFailure) as raised:
         orchestrator.collect(
             from_stage="functional collection", session_factory=Sessions(game), root=root

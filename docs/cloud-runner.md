@@ -160,7 +160,9 @@ that fails refuses the launch:
 | `CERTIFICATE_NOT_PASSED_ON_LINUX` | The certificate did not pass, or its platform is not `linux`. |
 | `CERTIFICATE_LOCK_MISMATCH` | Its `environment_hash` is not the digest of the generation's lock, or that lock's `bundle_sha256` is not the pushed bundle's. |
 | `CERTIFICATE_HARNESS_MISMATCH` | Its `native_implementation_hash` is not this harness archive's native fingerprint. |
-| `CERTIFICATE_CONFIGURATION_MISSING` | Its `configurations` lack the config's deck and stake, such as `RED`/`WHITE`, or it has no SHA256 profile hash for them, such as `RED/WHITE`. |
+| `CERTIFICATE_CONFIGURATION_MISSING` | The config's deck or stake is not on the standard list. |
+| `CERTIFICATE_PROFILE_MISSING` | The certificate has no single SHA256 `profile_hash`, as an old-schema certificate does. |
+| `CERTIFICATE_PROFILE_EVIDENCE_MISMATCH` | The generation's two runtime audits fail the store's check 6, or are missing, as in a generation an older store wrote. |
 
 On one of these refusals nothing is recorded or created, and the packed harness is
 removed. The launch only reads the store. A launch that passes records
@@ -1213,11 +1215,11 @@ its game units ended, in `observed.game_units`; see
 
 ### The certificate store
 
-Once a finished battery's archive is copied, the controller reads four of its
+Once a finished battery's archive is copied, the controller reads five of its
 members by name, without unpacking it: the lock, the certificate, the
-certificate's record, `private/capability-record-<certificate_id>.json`, and the pairs
-audit, `reports/verification/runtime-audit-pairs.json`. Each must be a JSON object of at
-most 1 MiB. They are stored only when all six checks hold, in this order:
+certificate's record, `private/capability-record-<certificate_id>.json`, and the two
+runtime audits, `reports/verification/runtime-audit-WHITE.json` and `-GOLD.json`. Each
+must be a JSON object of at most 1 MiB. They are stored only when all six checks hold, in this order:
 
 1. The record's bytes are the certificate's: `publish` writes both as canonical JSON
    from one object.
@@ -1225,15 +1227,15 @@ most 1 MiB. They are stored only when all six checks hold, in this order:
 3. Its `environment_hash` is the lock's digest.
 4. The lock's `bundle_sha256` is the SHA256 of the bundle the controller pushed.
 5. Its `native_implementation_hash` is the fingerprint recorded at launch.
-6. Its `configurations` are exactly Red/White and Red/Gold, its `profile_only_pairs`
-   are exactly the committed list (Blue/Gold) with restoration not certified, and their
-   profiles are those of the pairs audit, whose digest the certificate records and which
-   was taken against this lock and native fingerprint
-   ([the evidence guide](evidence.md#standard-deck-and-stake-coverage)).
+6. The certificate's `runtime_audits` binds exactly those two audits by SHA256, and
+   both are present with those bytes. Each audit's `environment_hash` is the lock's
+   digest, its `launch_profile_hashes` has one hash per declared `fresh_processes`, at
+   least two, and every hash is the certificate's well-formed `profile_hash`. Publish
+   makes the same check ([the evidence guide](evidence.md#standard-deck-and-stake-coverage)).
 
 Each store makes a new generation: an owner-only directory under
 `cloud/certified/<bundle sha256>/generations/`, its name starting with the run's ID.
-The record, the lock and the certificate go into it exactly as read, each through the
+The record, the lock, the certificate and the two audits go into it exactly as read, each through the
 ledger's durable write, and nothing writes to the generation again. Only then does
 the store replace the pointer, `selected.json` beside `generations/`, to name the new
 generation, through the same durable write. The pointer is the only file a store
@@ -1257,8 +1259,8 @@ see [The certificate a play run uses](#the-certificate-a-play-run-uses). The run
 | `selection_uncertain` | All six checks held and the pointer names the new generation, but the sync of its directory failed after the replace, so a power loss may undo the selection. |
 | `record_mismatch` | Check 1 failed: the record is not the certificate. |
 | `not_passed_on_linux`, `environment_hash_mismatch`, `bundle_mismatch`, `native_hash_mismatch` | Check 2, 3, 4 or 5 failed. |
-| `pairs_mismatch`, `pair_audit_mismatch` | Check 6 failed: the pairs are not the committed ones, or their profiles are not the audit's. |
-| `evidence_unreadable` | The archive cannot be read, or a member is missing, repeated, not a regular file, over 1 MiB or not a JSON object. |
+| `profile_evidence_mismatch` | Check 6 failed: an audit is missing, not the bound bytes, from another lock, miscounted, or not the certificate's `profile_hash`. |
+| `evidence_unreadable` | The archive cannot be read, or the lock, certificate or record is missing, a member is repeated, not a regular file, over 1 MiB or not a JSON object. |
 | `certificate_unwritable` | The controller could not write the generation, or the pointer failed before its replace. |
 
 A failed battery's evidence is copied but never stored.
@@ -1283,11 +1285,8 @@ shop, and the worker writes a receipt: the deck, stake and version, whether the 
 reports the seed it was given, the ante 1 blinds and skip tags, the first hand, the
 actions taken, and the first shop. The run passes a play run's gates, the provider flag,
 the budget and the certificate for the config's deck and stake, and takes one run, no model
-and no paid call. The check alone may also start a pair the certificate lists in
-`profile_only_pairs`, certified for its start and profile only: the controller admits it
-for a check launch, and the opening check opts in at the worker's certificate gate for
-its one game creation. Play runs and batches admit only the certificate's
-`configurations`.
+and no paid call.
+A check run is admitted by the same rule as a play run.
 
 `FILE` is `{"seeds": [...]}`, kept by the operator at mode 0600 outside any repository; a
 file others can read, or a slot that is not a string, is refused before anything is

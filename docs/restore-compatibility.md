@@ -77,7 +77,7 @@ but they are inside the implementation fingerprint, so checkpoints recorded at t
 #67/#68 source `8c2e8503…`, the full fingerprint of both `94c5752` and `2dfde43`,
 are refused with `RESTORE_SOURCE_INCOMPATIBLE`. No checkpoint in the production
 store was recorded at that source, so no upgrade group admits it: a migration
-would have no consumer.
+would have no consumer. Those two modules were later removed.
 
 ### Layered request layout: no migration
 

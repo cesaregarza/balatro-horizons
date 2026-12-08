@@ -123,12 +123,13 @@ REFUSALS = {
                "CERTIFICATE_LOCK_MISMATCH"),
     "native": (seeded(certificate_files({"native_implementation_hash": "e" * 64})),
                "CERTIFICATE_HARNESS_MISMATCH"),
-    "no-configuration": (seeded(certificate_files({"configurations": [["BLUE", "WHITE"]]})),
-                         "CERTIFICATE_CONFIGURATION_MISSING"),
-    "no-profile": (seeded(certificate_files({"profile_hashes": {}})),
-                   "CERTIFICATE_CONFIGURATION_MISSING"),
-    "bad-profile": (seeded(certificate_files({"profile_hashes": {"RED/WHITE": "not a hash"}})),
-                    "CERTIFICATE_CONFIGURATION_MISSING"),
+    "no-profile": (seeded(certificate_files({"profile_hash": None})),
+                   "CERTIFICATE_PROFILE_MISSING"),
+    "bad-profile": (seeded(certificate_files({"profile_hash": "not a hash"})),
+                    "CERTIFICATE_PROFILE_MISSING"),
+    "old-schema": (seeded(certificate_files({"profile_hash": None, "configurations": [
+        ["RED", "WHITE"]], "profile_hashes": {"RED/WHITE": "a" * 64}})),
+                   "CERTIFICATE_PROFILE_MISSING"),
 }
 
 

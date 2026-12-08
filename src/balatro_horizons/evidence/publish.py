@@ -1,20 +1,20 @@
 """Publish native capability only from current completed evidence artifacts."""
 
+import hashlib
 import html
 import json
 import uuid
 from pathlib import Path
 
+from balatro_horizons.cloud.certificates import AUDITS, bound_profile
 from balatro_horizons.config import ROOT, load_config
 from balatro_horizons.evaluation.reports import episode_export, scan
 from balatro_horizons.evidence.certification import require_checkpoint_certificate
 from balatro_horizons.evidence.lock import read_with_digest
-from balatro_horizons.evidence.profile_pairs import PAIRS_ARTIFACT, PAIRS_SCOPE, validate_pair_audit
 from balatro_horizons.evidence.provenance import (
     implementation_fingerprint,
     native_implementation_fingerprint,
 )
-from balatro_horizons.evidence.stages import BASE_PAIRS, PROFILE_ONLY_PAIRS
 from balatro_horizons.evidence.validation import require
 from balatro_horizons.game.environment import VISIBLE_GAME_SPEED
 from balatro_horizons.game.session import make_bridge
@@ -88,7 +88,6 @@ def _validate_functional(root: Path, store, release: dict, lock_hash: str):
             "MISSING_TIMEOUT_EVIDENCE")
     require({row["outcome"] for row in faults} == {"GAME_LOSS", "INFRASTRUCTURE_FAILURE"},
             "TIMEOUT_OUTCOMES_INVALID")
-    profiles = {}
     for preset, stake in (("smoke", "WHITE"), ("pilot", "GOLD")):
         audit = _read(root, f"runtime-audit-{stake}.json")
         require(audit["profile_stable"] and audit["fresh_processes"] >= 2, "PROFILE_DRIFT")
@@ -99,9 +98,23 @@ def _validate_functional(root: Path, store, release: dict, lock_hash: str):
         eid = summary["episode_id"]
         require(store.summary(eid)["journal_head"] == summary["journal_head"], "RUN_JOURNAL_CHANGED")
         raw = json.loads((store.episode_path(eid, True) / "raw-0.json").read_text())
-        profiles["RED/" + stake] = digest(raw["raw_engine"]["bh"]["profile"])
-        require(profiles["RED/" + stake] == audit["profile_hashes"][0], "INITIAL_PROFILE_MISMATCH")
-    return profiles
+        require(digest(raw["raw_engine"]["bh"]["profile"]) == audit["profile_hashes"][0],
+                "INITIAL_PROFILE_MISMATCH")
+
+
+def launch_profile(root: Path, lock_hash: str) -> tuple[str, dict]:
+    """The one launch-state profile hash every fresh startup process reported, and the
+    sha256 of each stake's audit bytes it was read from, checked as the store and admission
+    check them; missing, malformed, stale or divergent evidence refuses."""
+    data = {name: (root / name).read_bytes() for name in AUDITS}
+    first = json.loads(data[AUDITS[0]])
+    hashes = first.get("launch_profile_hashes") if isinstance(first, dict) else None
+    binding = {name: hashlib.sha256(value).hexdigest() for name, value in data.items()}
+    profile = hashes[0] if isinstance(hashes, list) and hashes else None
+    require(profile is not None and bound_profile(
+        {"runtime_audits": binding, "profile_hash": profile}, lock_hash, data.__getitem__
+    ) == profile, "PROFILE_DRIFT")
+    return profile, binding
 
 
 def _validate_certificates(store, release: dict):
@@ -125,24 +138,19 @@ def _validate_certificates(store, release: dict):
     return gold, child, phases
 
 
-def _certificate(lock_hash: str, source: str, native_hash: str, profiles: dict, phases: set,
-                 platform: str = "windows", pair_audit: dict | None = None):
+def _certificate(lock_hash: str, source: str, native_hash: str, profile_hash: str, phases: set,
+                 platform: str = "windows", runtime_audits: dict | None = None):
     certificate = {
         "schema_version": 2, "certificate_id": uuid.uuid4().hex, "status": "passed",
         "created_at": now(), "environment_hash": lock_hash, "implementation_hash": source,
         "accepted_implementation_hash": source, "native_implementation_hash": native_hash,
-        "validation_kind": "native_suite", "configurations": [list(pair) for pair in BASE_PAIRS],
-        "profile_hashes": profiles, "phases": sorted(phases), "headless": False,
+        "validation_kind": "native_suite", "profile_hash": profile_hash,
+        "runtime_audits": runtime_audits, "phases": sorted(phases), "headless": False,
         "accelerated": True, "gamespeed": VISIBLE_GAME_SPEED, "fast": False,
         "paid_provider_validation": False,
         "evidence": "reports/verification/native-release.json",
         "platform": platform,
     }
-    if pair_audit is not None:
-        certificate["profile_only_pairs"] = {
-            "pairs": [list(pair) for pair in PROFILE_ONLY_PAIRS], "artifact": PAIRS_ARTIFACT,
-            "report_hash": digest(pair_audit), "scope": PAIRS_SCOPE, "restoration_certified": False,
-        }
     if platform == "linux":
         certificate["not_applicable"] = dict(LINUX_NOT_APPLICABLE)
     return certificate
@@ -178,16 +186,11 @@ def publish(root: Path | None = None):
     source = implementation_fingerprint()
     _validate_release(root, release, lock_hash, source)
     native_hash = native_implementation_fingerprint()
-    profiles = _validate_functional(root, store, release, lock_hash)
-    # Only the Linux battery measures the profile-only pairs; Windows certifies Red alone.
-    # Linux must have the audit, whatever the file holds; a missing file fails at _read.
-    linux = environment.platform == "linux"
-    pair_audit = _read(root, "runtime-audit-pairs.json") if linux else None
-    if linux:
-        profiles = {**profiles, **validate_pair_audit(pair_audit, lock_hash, native_hash)}
+    _validate_functional(root, store, release, lock_hash)
+    profile_hash, runtime_audits = launch_profile(root, lock_hash)
     gold, child, phases = _validate_certificates(store, release)
     certificate = _certificate(
-        lock_hash, source, native_hash, profiles, phases, environment.platform, pair_audit=pair_audit
+        lock_hash, source, native_hash, profile_hash, phases, environment.platform, runtime_audits
     )
     evidence = {
         "environment_hash": lock_hash, "implementation_hash": source,
@@ -201,11 +204,6 @@ def publish(root: Path | None = None):
     ]
     for key in ("AT-04", "AT-05", "AT-07", "AT-08", "AT-09", "AT-10", "AT-11", "AT-12", "AT-23"):
         evidence[key] = {"status": "passed", "evidence_kind": "NATIVE", "artifacts": artifacts}
-    if linux:
-        evidence["profile_only_pairs"] = {
-            "status": "passed", "evidence_kind": "NATIVE", "artifacts": [PAIRS_ARTIFACT],
-            "scope": PAIRS_SCOPE, "restoration_certified": False,
-        }
     public = _public(store, lock, gold, child, environment.platform)
     atomic_json(root / "reports/verification/public-native-diagnostic.json", public)
     summary = {
@@ -219,7 +217,7 @@ def publish(root: Path | None = None):
     (root / "reports/verification/native-diagnostic-report.html").write_text(html_report)
     atomic_json(root / "reports/verification/native-diagnostic-report.json", summary)
     _publish_gate(root, certificate, evidence)
-    return {"native_capability": "passed", "configurations": certificate["configurations"],
+    return {"native_capability": "passed", "profile_hash": profile_hash,
             "phases": sorted(phases), "paid_calls": 0}
 
 

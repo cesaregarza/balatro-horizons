@@ -18,9 +18,9 @@ uv run bh evidence plan --resume-certification
 uv run bh evidence plan --connection-only
 ```
 
-The cold plan has 12 physical launches and 22 resets on Windows, the sums of the
-first four stage rows below. On Linux, `bh evidence plan --platform linux` shows 24:
-its startup row also measures the profile-only pairs, 2 / 6 with `runtime-audit-pairs.json`. Functional collection reuses the retained process. The
+The cold plan has 12 physical launches and 22 resets on every platform, the sums of the
+first four stage rows below. The startup audits also record each fresh process's launch-state
+profile hash. Functional collection reuses the retained process. The
 gameplay-only plan (last row) does not certify restoration.
 
 | Stage | Launches / resets | Evidence artifact |
@@ -340,8 +340,7 @@ them as constants. Reuse and configuration acceptance build the new certificate
 from the old one, so the platform carries over.
 
 **Windows-only diagnostics.** The connection diagnostic and the
-`--continuation-only`, `--interruption-only`, `--session-expiry-only` and
-`--configurations-only` collectors need the Windows interop session or the bridge
+`--continuation-only`, `--interruption-only` and `--session-expiry-only` collectors need the Windows interop session or the bridge
 script. On a Linux environment each one refuses with `DIAGNOSTIC_WINDOWS_ONLY`
 before any launch.
 
@@ -416,55 +415,30 @@ history. Recover the matching history or choose a verified explicit baseline;
 do not rewrite the certificate hash.
 
 Public exports are schema-selected and privacy-scanned. Seeds, raw state, saves,
-credentials, private paths, and divergence payloads stay private. Red/White and
-Red/Gold remain the base full-suite configurations. Additional standard pairs
-require the measured startup/profile extension below. Paid-provider compatibility
-and scientific evaluation require separate evidence and budgets; this pipeline
-makes no paid calls.
+credentials, private paths, and divergence payloads stay private. Paid-provider
+compatibility and scientific evaluation require separate evidence and budgets;
+this pipeline makes no paid calls.
 
 ### Standard deck and stake coverage
 
-On Linux the battery itself also measures the profile-only pairs listed in
-`evidence/stages.py`, now Blue Deck at Gold Stake; Windows certifies Red alone, as
-before. Each starts once in each of exactly two fresh profile processes, with this collector's start checks, and both must agree on its
-profile; `runtime-audit-pairs.json` records them against the lock and the native
-implementation. Publish keeps them out of the certificate's `configurations` and lists
-them, with their profiles, in `profile_only_pairs`: certified for the starting
-configuration and profile only, not restoration. Only an opening check may start one;
-play, batches, restoration and ordinary runs stay on Red/White and Red/Gold.
+One rule admits play, batches, checks, and local resume and recovery. The deck and
+stake must be on the standard list in `src/balatro_horizons/run_options.json`.
+The capability certificate must pass its checks (platform, environment and lock
+hash, accepted source, native fingerprint, status `passed`) and carry one valid
+`profile_hash`. The certificate's `configurations` list admits and refuses
+nothing.
 
-The dashboard offers every standard deck/stake pair, but native admission still
-checks the exact pair and its measured profile hash. Extend a candidate only from
-a retained, passing certificate with identical native components and environment,
-plus a current source-bound offline report. Keep the retained checkout unchanged;
-the candidate must have exact copies of its private certificate records, lock and
-native evidence artifacts, and a valid registered Windows connection.
+When a certificate-gated game launches a fresh process, it hashes the profile in
+the launch state and compares it with `profile_hash` before any menu or start
+request. A missing, malformed or mismatched value fails closed with
+`FROZEN_PROFILE_MISMATCH` and closes the process. After the start, it checks that
+the deck and stake the game reports are the ones requested
+(`NATIVE_CONFIGURATION_MISMATCH`). A deck or stake off the standard list is
+refused.
 
-```bash
-uv run bh offline --web --report reports/verification/offline-run-setup.json
-uv run bh evidence plan --configurations-only
-uv run bh evidence collect --configurations-only \
-  --baseline-root ../retained-certified-release \
-  --offline-report reports/verification/offline-run-setup.json \
-  --report reports/verification/native-configurations.json
-uv run bh evidence configurations --root . --baseline auto \
-  --offline-report reports/verification/offline-run-setup.json \
-  --report reports/verification/native-configurations.json
-```
+Admission is not restore compatibility. Resume and recovery still apply the saved
+run's own build, configuration and checkpoint checks.
 
-The collector takes the candidate and baseline native-worker locks nonblockingly
-and uses **one owned calibration process with 120 menu/start resets**. Each start
-checks the actual deck and stake, ready blind-selection boundary, public
-observation and profile hash. It records no seeds or raw observations and makes
-no provider calls or gameplay actions. It stops on the first unexpected result,
-retains a failed receipt, and never launches a replacement process or publishes
-a certificate. Do not rerun an unchanged passing collection.
-
-The final command is a read-only acceptance plan. Add `--apply` only to activate
-the complete, current receipt in the prepared candidate. Acceptance requires all
-120 distinct pairs, unchanged already-certified profile hashes, exact parent
-certificate/source/environment/catalog bindings, and passed offline checks.
-It preserves the original immutable certificate and writes a new derived record;
-it neither broadens checkpoint/restoration scope nor migrates historical runs.
-The extension proves configuration selection and initial profile compatibility,
-not 120 complete games, model quality, or per-configuration replay certification.
+Existing Windows certificates carry the old per-pair schema and stop matching.
+Re-certifying a Windows environment needs a Windows machine to run the battery
+and publish again.

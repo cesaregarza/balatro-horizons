@@ -105,7 +105,7 @@ def linux_certificate(tmp_path, monkeypatch):
     certificate = {
         "status": "passed", "platform": "linux", "environment_hash": digest(GATE_LOCK),
         "native_implementation_hash": provenance.native_implementation_fingerprint(),
-        "configurations": [["RED", "GOLD"]],
+        "profile_hash": "a" * 64,
     }
     path = tmp_path / "private" / "capability-certificate.json"
     path.parent.mkdir()

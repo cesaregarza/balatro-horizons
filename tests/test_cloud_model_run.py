@@ -285,9 +285,9 @@ REFUSALS = {
     "no-ceiling": (packing({"configs/other.yaml": luna_without_a_window("medium")}),
                    model(config="configs/other.yaml"), "MODEL_REASONING_REPLAY_UNBOUNDED"),
     "another-deck": (packing({"configs/other.yaml": luna_with("  stake: WHITE",
-                                                               "  deck: BLUE\n  stake: WHITE")}),
+                                                               "  deck: NOT_A_DECK\n  stake: WHITE")}),
                      model(config="configs/other.yaml"), "CERTIFICATE_CONFIGURATION_MISSING"),
-    "another-stake": (packing({"configs/other.yaml": luna_with("stake: WHITE", "stake: RED")}),
+    "another-stake": (packing({"configs/other.yaml": luna_with("stake: WHITE", "stake: NOT_A_STAKE")}),
                       model(config="configs/other.yaml"), "CERTIFICATE_CONFIGURATION_MISSING"),
 }
 
