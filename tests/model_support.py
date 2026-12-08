@@ -314,6 +314,8 @@ def wait_for(condition, seconds=5):
 
 # Where the install starts the worker, as its start command names it.
 WORKER_SCRIPT = "/var/lib/bh-worker/worker.py"
+# The catalog of decks and stakes inside a harness.
+CATALOG = "src/balatro_horizons/run_options.json"
 
 
 class Droplet:
@@ -343,9 +345,9 @@ class Droplet:
         self.stages = episode.KindStages(self.runner, worker,
                                          harness_setup.HarnessSetup(self.runner, worker))
         # The catalog the unpacked harness holds, which a job's pair is checked in.
-        catalog = self.stages.setup.harness / episode.CATALOG
+        catalog = self.stages.setup.harness / CATALOG
         catalog.parent.mkdir(parents=True, exist_ok=True)
-        catalog.write_bytes((ROOT / episode.CATALOG).read_bytes())
+        catalog.write_bytes((ROOT / CATALOG).read_bytes())
         self.monkeypatch = monkeypatch
         self.watched = []
 

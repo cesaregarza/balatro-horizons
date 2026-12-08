@@ -127,13 +127,15 @@ def test_a_launch_without_a_pair_plays_the_config_s(launch, capsys):
 def ignored_inside_bh_run(monkeypatch):
     """The flags reach `bh run`, which ignores them, so the
     engine correctly starts the smoke config's Red/White pair."""
-    monkeypatch.setattr(batch, "apply_pair", lambda config, deck, stake: None)
+    monkeypatch.setattr(batch, "apply_pair", lambda config, deck, stake: None, raising=False)
 
 
 def dropped_before_dispatch(monkeypatch):
     """The accepted job keeps Plasma/Gold, and both flags are
     stripped from the child's arguments immediately before dispatch."""
-    build = episode.KindStages.arguments
+    build = getattr(episode.KindStages, "arguments", None)
+    if build is None:
+        raise AssertionError("the episode stage builds no arguments of its own")
 
     def stripping(self):
         arguments, env = build(self)

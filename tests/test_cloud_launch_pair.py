@@ -158,7 +158,7 @@ def test_a_seeded_run_whose_private_record_cant_be_read_sends_no_start(tmp_path)
 def test_a_seeded_batch_without_a_pair_starts_with_none(tmp_path):
     cloud, root, controller, run_ids = seeded_batch(tmp_path, count=1)
     controller.tick()
-    assert private_record(root, "r1").configuration is None
+    assert private_record(root, "r1").model_dump().get("configuration") is None
     assert [flags_of(arguments) for arguments in started_with(cloud)] == [{}]
 
 

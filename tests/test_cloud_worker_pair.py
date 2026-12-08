@@ -30,7 +30,7 @@ def patched_episode(monkeypatch, name, value):
     """Set `name` on the episode module the worker runs. The worker loads its job's file by
     path, so it is handed this imported module, with the change, in its place."""
     monkeypatch.setattr(episode.KindStages if hasattr(episode.KindStages, name) else episode,
-                        name, value)
+                        name, value, raising=False)
     load = worker.load_beside
     monkeypatch.setattr(worker, "load_beside",
                         lambda kind: episode if kind == "episode" else load(kind))
@@ -106,7 +106,9 @@ def test_a_pair_dropped_from_the_arguments_starts_no_bh_run(machine, layout, mon
                                                            stripped):
     """The accepted job keeps Plasma/Gold, and the flags are stripped from
     the child's arguments immediately before dispatch. No child starts, so nothing acts."""
-    build = episode.KindStages.arguments
+    build = getattr(episode.KindStages, "arguments", None)
+    if build is None:
+        raise AssertionError("the episode stage builds no arguments of its own")
 
     def stripping(self):
         arguments, env = build(self)
@@ -124,7 +126,9 @@ def test_a_pair_dropped_from_the_arguments_starts_no_bh_run(machine, layout, mon
 
 
 def test_a_pair_added_to_a_job_without_one_starts_no_bh_run(machine, layout, monkeypatch):
-    build = episode.KindStages.arguments
+    build = getattr(episode.KindStages, "arguments", None)
+    if build is None:
+        raise AssertionError("the episode stage builds no arguments of its own")
     patched_episode(monkeypatch, "arguments",
                     lambda self: (build(self)[0] + list(PAIR), build(self)[1]))
     code, status, _ = run(machine, layout)

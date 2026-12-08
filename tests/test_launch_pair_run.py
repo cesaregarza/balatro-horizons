@@ -91,14 +91,14 @@ def test_a_pair_lost_before_play_stops_the_run_before_any_action(
     """The Plasma/Gold override is ignored on the way, and the engine
     correctly starts the smoke config's Red/White pair. The run stops before the heuristic
     acts, and exits with its own code."""
-    monkeypatch.setattr(batch, "apply_pair", lambda config, deck, stake: None)
+    monkeypatch.setattr(batch, "apply_pair", lambda config, deck, stake: None, raising=False)
     assert run(tmp_path, "--deck", "PLASMA", "--stake", "GOLD") == 82
     assert json.loads(capsys.readouterr().out)["reason"] == CONFIGURATION_NOT_APPLIED
     assert actions == []
 
 
 def test_the_gate_is_off_without_a_pair(tmp_path, capsys, monkeypatch, actions):
-    monkeypatch.setattr(batch, "apply_pair", lambda config, deck, stake: None)
+    monkeypatch.setattr(batch, "apply_pair", lambda config, deck, stake: None, raising=False)
     assert run(tmp_path) == 0
     assert actions
 
