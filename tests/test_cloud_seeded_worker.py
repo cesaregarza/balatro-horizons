@@ -327,6 +327,33 @@ def unreadable(monkeypatch, failing, *, entries=False):
     monkeypatch.setattr(os, "scandir", scanning)
 
 
+def interrupted(monkeypatch, failing):
+    """Listing the Wine users folder under `failing` yields its first entry, then raises
+    FileNotFoundError, as a listing does when the folder goes away partway through."""
+    scandir = os.scandir
+
+    class Listing:
+        def __init__(self, path):
+            self.listing = scandir(path)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.listing.close()
+
+        def __iter__(self):
+            yield next(self.listing)
+            raise FileNotFoundError(2, "gone")
+
+    def scanning(path=".", *arguments, **keywords):
+        if not isinstance(path, int) and os.fspath(path) == os.fspath(failing):
+            return Listing(path)
+        return scandir(path, *arguments, **keywords)
+
+    monkeypatch.setattr(os, "scandir", scanning)
+
+
 @pytest.mark.parametrize(("top", "entries"), [("", False), ("pfx", False), ("", True)],
                          ids=["prefix-root-listing", "pfx-root-listing", "an-entry"])
 def test_a_save_scan_that_fails_reads_failed_and_everything_else_is_still_cleaned(
@@ -359,3 +386,17 @@ def test_saves_under_a_readable_root_are_removed_after_another_root_failed(
     _, status, _ = seeded_run(machine, layout)
     cleanup_of(status, ledger="absent", lovely_log="absent", saves="failed")
     assert not os.path.lexists(save)
+
+
+def test_a_listing_interrupted_after_a_user_reads_failed_and_that_user_s_saves_are_removed(
+        machine, layout, monkeypatch):
+    push_seed(layout)
+    fake_play(machine, layout, leave_traces=True)
+    interrupted(monkeypatch, layout.prefix / "drive_c/users")
+    code, status, _ = seeded_run(machine, layout)
+    assert (code, status["state"]) == (0, "finished")
+    cleanup_of(status, saves="failed")
+    # The one user it yielded keeps its saves on the list, so they are still removed.
+    assert all(not os.path.lexists(path) for path in left_behind(layout)
+               if path.name != "check-scratch")
+    assert not (layout.worker / "store").exists()

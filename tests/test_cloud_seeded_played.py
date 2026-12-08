@@ -14,6 +14,7 @@ import pytest
 from cloud_support import EPISODE_ARCHIVE, worker_status
 from pydantic import ValidationError
 from seeded_support import SEEDS, private_record, seed_file, seeded_cloud
+from test_cloud_seeded_worker import interrupted
 from test_cloud_worker_check import push_seed, traces
 from worker_support import layout_in
 
@@ -208,7 +209,8 @@ def test_any_other_report_settles_the_files_only_on_the_verified_destruction(
 def worker_cleanup(tmp_path, monkeypatch, scan):
     """The cleanup report the worker's own check makes on a machine the seed reached, with
     the Wine users folder `scan`: "unreadable" raises a permission error when listed;
-    "missing" was never made."""
+    "interrupted" yields its one user, then raises FileNotFoundError; "missing" was never
+    made."""
     layout = layout_in(tmp_path / "worker")
     push_seed(layout)
     scratch = layout.worker / "store"
@@ -224,11 +226,15 @@ def worker_cleanup(tmp_path, monkeypatch, scan):
         if scan == "unreadable":
             traces(layout)
             patched.setattr(os, "scandir", scanning)
+        elif scan == "interrupted":
+            traces(layout)
+            interrupted(patched, users)
         return check.clean(layout, layout.worker / "seed.json", scratch)
 
 
 @pytest.mark.parametrize(("scan", "saves", "settled_on"), [
-    ("unreadable", "failed", "destruction_verified"), ("missing", "absent", "worker_report")])
+    ("unreadable", "failed", "destruction_verified"),
+    ("interrupted", "failed", "destruction_verified"), ("missing", "absent", "worker_report")])
 def test_a_save_scan_that_failed_settles_the_files_only_on_the_verified_destruction(
         tmp_path, monkeypatch, scan, saves, settled_on):
     cleanup = worker_cleanup(tmp_path, monkeypatch, scan)
