@@ -116,6 +116,7 @@ def closed(reason, own=()):
     known = (*CLOSED_REASONS, *(re.compile(pattern) for pattern in own))
     return reason if any(pattern.fullmatch(reason) for pattern in known) else FALLBACK
 
+
 def clean(layout, seed, scratch):
     """Delete everything a seed reached here and report each target by its fixed name:
     "failed" when any of its paths could not be removed, else "deleted" when something was

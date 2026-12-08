@@ -15,9 +15,6 @@ from ..gate import blockers, launch_refusals, remaining_budget_usd
 from ..harness import HarnessRefused, harness_path
 from ..model_run import EpisodeChoice, choice_refusal
 
-# The refusals that grow with the count: once a count has one, every larger count does too.
-CAPACITY_REFUSALS = ("CONCURRENCY_LIMIT", "INFRASTRUCTURE_BUDGET")
-
 
 def run_prefix(request_id):
     return f"d{request_id[:12]}-"
@@ -125,11 +122,6 @@ class CountOffer:
     def shortfall_usd(self, count):
         short = count * self.settings.worst_case_usd - self.remaining
         return round(short, 6) if short > 0 else 0.0
-
-
-def shortfall_usd(settings, count, runs, now):
-    short = count * settings.worst_case_usd - remaining_budget_usd(runs, settings, now)
-    return round(short, 6) if short > 0 else 0.0
 
 
 def build_plan(controller, settings, settings_sha256, request, request_id, ledger_id, now,

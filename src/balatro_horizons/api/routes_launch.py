@@ -26,7 +26,6 @@ from balatro_horizons.cloud import durable
 from balatro_horizons.cloud.launch.identity import IDENTIFIED, read_identity
 from balatro_horizons.cloud.launch.owner import confirmation_refusal, read_owner, request_options
 from balatro_horizons.cloud.launch.plan import (
-    CAPACITY_REFUSALS,
     CountOffer,
     count_refusals,
     preview_terms,
@@ -160,10 +159,10 @@ class Reading:
         }
 
     def offer(self, preset, request_id):
-        """The counts the picker offers, from one read: each from 1 that could launch, then
-        the first refused for capacity or budget, with why, or up to the setting. A refusal
-        that stops every count offers count 1 alone, carrying it. The selected count is
-        checked on its own, with the launcher's checks."""
+        """The counts the picker offers, from one read: every count from 1 that could launch,
+        then the first that can't and why, or up to the setting. A refusal that stops every
+        count offers count 1 alone, carrying it. The selected count is checked on its own,
+        with the launcher's checks."""
         common = self.common_refusals()
         offer = CountOffer(self.settings, preset, self.records, self.now, request_id)
         counts = []
@@ -171,7 +170,8 @@ class Reading:
             reasons = common + offer.refusals(size)
             short = offer.shortfall_usd(size) if "INFRASTRUCTURE_BUDGET" in reasons else 0.0
             counts.append({"count": size, "refusals": reasons, "shortfall_usd": short})
-            if common or offer.blocked or any(code in reasons for code in CAPACITY_REFUSALS):
+            # Every refusal is the same at each count or tightens as it grows, so none clears.
+            if reasons:
                 break
         return counts
 
