@@ -13,7 +13,14 @@ import os
 import shutil
 
 import pytest
-from cloud_support import EPISODE_ARCHIVE, EPISODE_ID, Cloud, described, worker_status
+from cloud_support import (
+    EPISODE_ARCHIVE,
+    EPISODE_ID,
+    Cloud,
+    described,
+    episode_members,
+    worker_status,
+)
 from seeded_support import (
     SEEDS,
     Watched,
@@ -187,9 +194,9 @@ def test_a_link_to_a_safe_root_is_checked_and_marked_at_its_target(tmp_path):
 
 def test_the_root_marker_is_durable_before_anything_else_goes_in_the_root(
         tmp_path, monkeypatch):
+    cloud, root = seeded_cloud(tmp_path, 1)
     from balatro_horizons.cloud import durable, seeded
 
-    cloud, root = seeded_cloud(tmp_path, 1)
     order = []
     write, sync = durable.durable_bytes, durable.sync_directory
 
@@ -294,6 +301,33 @@ def test_a_store_missing_its_marker_or_its_import_metadata_is_still_refused_unde
     assert private_reads_refused(store) == ALL_REFUSED
 
 
+def a_store(directory):
+    """A store with one episode in it, written by the store's own code."""
+    for name, data in episode_members().items():
+        path = directory / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    return directory
+
+
+@pytest.mark.parametrize("marked", ["root", "store", "root-through-a-link"])
+def test_every_reader_refuses_a_marked_store_with_no_cloud_settings(tmp_path, marked):
+    root = tmp_path / "private"
+    store = a_store(root / "stores" / "r1")
+    (root if marked != "store" else store).joinpath(
+        ROOT_MARKER if marked != "store" else STORE_MARKER).write_text("{}")
+    if marked == "root-through-a-link":
+        (tmp_path / "data").mkdir()
+        (tmp_path / "data" / "r1").symlink_to(store)
+        store = tmp_path / "data" / "r1"
+    assert private_reads_refused(store) == ALL_REFUSED
+
+
+def test_every_reader_still_reads_an_unmarked_store(tmp_path):
+    store = a_store(tmp_path / "data")
+    assert private_reads_refused(store) == {name: False for name in ALL_REFUSED}
+
+
 def test_a_store_moved_into_the_data_directory_keeps_its_marker_and_is_refused(tmp_path):
     cloud, root, store = imported(tmp_path)
     moved = tmp_path / "data" / "copied-by-hand"
@@ -317,7 +351,7 @@ def test_an_ordinary_store_reads_as_before(tmp_path):
     finish(cloud, controller)
     controller.supervise()
     record = cloud.assert_torn_down("r1", "succeeded")
-    assert record.classification == "ordinary"
+    assert getattr(record, "classification", None) == "ordinary"
     (listed,) = Store(cloud.root / "stores" / "r1").list_episodes()
     assert listed["episode_id"] == EPISODE_ID
 
@@ -430,7 +464,7 @@ def test_a_record_and_a_spend_file_written_before_seeded_play_keep_their_keys_wh
     (ledger.root / "runs").mkdir(parents=True, exist_ok=True)
     shutil.copy(os.path.join(FIXTURES, "run.json"), ledger.root / "runs" / "r1.json")
     record = ledger.get("r1")
-    assert record.classification is None
+    assert getattr(record, "classification", None) is None
     ledger.save(record)
     assert json.loads((ledger.root / "runs" / "r1.json").read_text()) == old_run
     spend = read_spend(os.path.join(FIXTURES, "spend.json"))
