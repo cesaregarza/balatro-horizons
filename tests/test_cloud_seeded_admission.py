@@ -8,7 +8,7 @@ import json
 from concurrent.futures import wait
 
 import pytest
-from cloud_launch_support import Launch
+from cloud_launch_support import BASELINE, Launch
 from cloud_support import Cloud, cloud_settings
 from pydantic import ValidationError
 
@@ -44,14 +44,15 @@ def seed_file(tmp_path, seeds):
     return path
 
 
-def seeded_cloud(tmp_path, workers, **overrides):
+def seeded_cloud(tmp_path, workers, seeded=True, **overrides):
     """A cloud whose data directory holds the ledger, with room for `workers` live runs and
     their worst case, and a private root beside the data directory."""
     root = private_root(tmp_path)
     worst = 2 * 0.1
+    private = {"seeded_root": str(root)} if seeded else {}
     settings = settings_of(**{"max_concurrent_workers": workers,
-                              "infrastructure_budget_usd": workers * worst + 0.01,
-                              "seeded_root": str(root)} | overrides)
+                              "infrastructure_budget_usd": workers * worst + 0.01}
+                           | private | overrides)
     return Cloud(tmp_path / "data" / "cloud", settings=settings), root
 
 
@@ -132,6 +133,11 @@ REFUSALS = {
                       "SEED_FILE_REPEATS_A_SEED"),
     "over-the-ceiling": (3, SEEDS[:3], ["r1", "r2", "r3"], {"infrastructure_budget_usd": 0.5},
                          "INFRASTRUCTURE_BUDGET"),
+    # Any batch, seeded or not.
+    "unseeded-over-the-setting": (2, None, ["r1", "r2", "r3"], {"infrastructure_budget_usd": 5.0},
+                                  "CONCURRENCY_LIMIT"),
+    "unseeded-over-the-ceiling": (3, None, ["r1", "r2", "r3"], {"infrastructure_budget_usd": 0.5},
+                                  "INFRASTRUCTURE_BUDGET"),
 }
 
 
@@ -139,10 +145,11 @@ REFUSALS = {
 def test_a_batch_is_refused_whole_before_any_record_read_pack_tunnel_or_provider_call(
         tmp_path, case):
     workers, seeds, runs, overrides, code = REFUSALS[case]
-    cloud, root = seeded_cloud(tmp_path, workers, **overrides)
+    cloud, root = seeded_cloud(tmp_path, workers, seeds is not None, **overrides)
     watched, calls = Watched(cloud.ledger), len(cloud.provider.calls)
-    results = cloud.controller().launch_batch(runs, "play",
-                                              EpisodeChoice(seed_file=seed_file(tmp_path, seeds)))
+    choice = EpisodeChoice() if seeds is None else EpisodeChoice(
+        seed_file=seed_file(tmp_path, seeds))
+    results = cloud.controller().launch_batch(runs, "play", choice)
     assert results == [{"outcome": "refused", "run_id": run_id, "reasons": [code]}
                        for run_id in runs]
     assert_nothing_touched(cloud, watched, calls)
@@ -252,3 +259,25 @@ def test_the_dashboard_previews_signs_and_launches_an_allowed_count_above_four(
     assert [(run["outcome"], run["state"]) for run in record["runs"]] == [
         ("launched", "torn_down")] * 6
     assert len(launch.creates()) == 6
+
+
+def test_the_launcher_refuses_a_signed_count_over_the_setting_before_expanding_ids(
+        tmp_path, monkeypatch, capsys):
+    from balatro_horizons.cloud.launch import plan
+
+    launch = launch_with(tmp_path, monkeypatch, capsys, max_concurrent_workers=5,
+                         infrastructure_budget_usd=10.0)
+    with launch.browser() as client:
+        request_id = launch.issued(client, "baseline", 5)
+        launch.confirmed(client, request_id)
+        # The operator lowers the setting after the owner signed.
+        launch.write_settings(BASELINE, max_concurrent_workers=4)
+        expanded, run_ids = [], plan.run_ids
+        monkeypatch.setattr(plan, "run_ids", lambda *arguments: expanded.append(arguments)
+                            or run_ids(*arguments))
+        launch.started()
+        view = launch.view(client, request_id)
+    assert (view["code"], view["reasons"]) == (
+        "CLOUD_LAUNCH_PLAN_CHANGED", ["CLOUD_LAUNCH_PLAN_CHANGED", "CONCURRENCY_LIMIT"])
+    assert expanded == []
+    assert launch.creates() == []
