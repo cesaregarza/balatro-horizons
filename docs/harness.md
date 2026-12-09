@@ -377,3 +377,5 @@ inherits frozen protocol and knowledge but gets a new immutable identity. Human
 and assisted branches are diagnostic and excluded from autonomous scores.
 Offline fakes are application tests only. Native reuse requires an explicit
 offline report and matching certificate; see [evidence](evidence.md).
+Seed panels (`bh seeds`, POST /api/panels) and a batch's private.json hold seeds
+in clear, so they are written at 0600; tighten older ones with `chmod 600`.
