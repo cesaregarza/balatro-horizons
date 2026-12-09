@@ -10,6 +10,7 @@ import hmac
 import json
 import os
 import stat
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -17,6 +18,7 @@ from seeded_support import private_root, settings_of
 from test_launch_pair_run import bh
 
 from balatro_horizons.cli.batch import apply_pair
+from balatro_horizons.cloud.worker.episode import KindStages
 from balatro_horizons.config import ROOT, load_config
 from balatro_horizons.observations.projection import canonical_json
 from balatro_horizons.results import plan as results_plan
@@ -48,10 +50,24 @@ def setup(tmp_path):
     return tmp_path / "data", settings_of(seeded_root=str(root)), root, panel
 
 
-def planned(setup, **options):
+class Clean:
+    """Stands in for the checkout: a clean tree, or a dirty one, at `commit`."""
+
+    def __init__(self, commit=COMMIT, dirty=False):
+        self.commit, self.dirty = commit, dirty
+
+    def refusals(self):
+        return ["HARNESS_TREE_DIRTY"] if self.dirty else []
+
+    def git(self, *arguments):
+        assert arguments == ("rev-parse", "--verify", "HEAD^{commit}")
+        return self.commit.encode() + b"\n"
+
+
+def planned(setup, conditions=CONDITIONS, **options):
     data, settings, root, panel = setup
     options = {"panel": panel} | options if "count" not in options else options
-    plan = make_plan(data, settings, CONDITIONS, 2, **options)
+    plan = make_plan(data, settings, conditions, 2, checkout=Clean(), **options)
     return plan, root / "results" / plan["plan_id"]
 
 
@@ -147,7 +163,8 @@ def test_the_public_plan_fixes_the_conditions_and_holds_nothing_private(setup):
     apply_pair(config, "PLASMA", "GOLD")
     assert guide == {"name": "guide", "agent": "heuristic", "model": None,
                      "config": "configs/smoke.yaml", "deck": "PLASMA", "stake": "GOLD",
-                     "harness_commit": COMMIT, "config_digest": digest(config.public()),
+                     "harness_commit": COMMIT, "max_episode_cost_usd": None,
+                     "max_batch_cost_usd": None, "config_digest": digest(config.public()),
                      "knowledge_condition": config.skills}
     plain = load_config(ROOT / "configs/smoke.yaml")
     assert (baseline["deck"], baseline["stake"]) == (plain.environment.deck,
@@ -169,6 +186,53 @@ def test_a_condition_s_digest_is_the_one_its_runs_freeze(setup, tmp_path, capsys
     assert digest(manifest["config"]) == plan["conditions"][0]["config_digest"]
 
 
+def test_a_paid_condition_s_digest_is_the_one_its_worker_s_flags_give(setup, tmp_path, capsys):
+    """The worker's own `bh run` arguments for a model run, with its caps, give the config
+    the plan fixed; a dry run prints that config without calling anything."""
+    paid = Condition(name="luna", agent="luna", config="configs/luna-smoke.yaml",
+                     deck="PLASMA", stake="GOLD", harness_commit=COMMIT,
+                     max_episode_cost_usd=0.25, max_batch_cost_usd=0.75)
+    plan, _ = planned(setup, conditions=[paid])
+    (condition,) = plan["conditions"]
+    assert condition["model"] == load_config(ROOT / paid.config).models["luna"].model
+    job = SimpleNamespace(config=paid.config, agent=paid.agent, max_episode_cost_usd=0.25,
+                          max_batch_cost_usd=0.75)
+    stages = SimpleNamespace(setup=SimpleNamespace(harness=ROOT), store=tmp_path / "store",
+                             worker=SimpleNamespace(job=job, seeded=False), model_run=True,
+                             token="stand-in", socket=tmp_path / "model.sock",
+                             pair={"deck": "PLASMA", "stake": "GOLD"})
+    arguments, _ = KindStages.arguments(stages)
+    assert "--allow-paid" in arguments
+    capsys.readouterr()
+    assert bh([*arguments, "--dry-run"]) == 0
+    config = json.loads(capsys.readouterr().out)["config"]
+    assert config["budgets"]["paid_calls_enabled"] is True
+    assert digest(config) == condition["config_digest"]
+
+
+@pytest.mark.parametrize("case", ["model-without-caps", "baseline-with-caps"])
+def test_a_condition_s_caps_must_match_whether_its_agent_has_a_model(setup, case):
+    condition = {"model-without-caps": Condition(
+        name="luna", agent="luna", config="configs/luna-smoke.yaml", harness_commit=COMMIT,
+        max_episode_cost_usd=0.25), "baseline-with-caps": Condition(
+        name="heuristic", agent="heuristic", harness_commit=COMMIT, max_episode_cost_usd=0.25,
+        max_batch_cost_usd=0.75)}[case]
+    with pytest.raises(ValueError, match="RESULTS_CONDITION_CAPS_INVALID"):
+        planned(setup, conditions=[condition])
+    assert not (setup[0] / "results").exists()
+
+
+@pytest.mark.parametrize(("checkout", "code"), [
+    (Clean("d1" * 20), "RESULTS_HARNESS_COMMIT_NOT_HEAD"),
+    (Clean(dirty=True), "HARNESS_TREE_DIRTY")], ids=["other-commit", "dirty-tree"])
+def test_a_plan_is_made_only_from_a_clean_checkout_at_its_conditions_commit(
+        setup, checkout, code):
+    data, settings, root, panel = setup
+    with pytest.raises(ValueError, match=code):
+        make_plan(data, settings, CONDITIONS, 2, panel=panel, checkout=checkout)
+    assert not (data / "results").exists() and not (root / "results").exists()
+
+
 @pytest.mark.parametrize("case", ["repeated-seed", "both-sources", "neither-source",
                                   "no-replicates"])
 def test_a_plan_that_can_t_hold_is_refused_and_writes_nothing_public(setup, case):
@@ -178,12 +242,14 @@ def test_a_plan_that_can_t_hold_is_refused_and_writes_nothing_public(setup, case
     options = {"repeated-seed": {"panel": panel}, "both-sources": {"panel": panel, "count": 3},
                "neither-source": {}, "no-replicates": {"panel": panel}}[case]
     with pytest.raises(ValueError):
-        make_plan(data, settings, CONDITIONS, 0 if case == "no-replicates" else 2, **options)
+        make_plan(data, settings, CONDITIONS, 0 if case == "no-replicates" else 2,
+                  checkout=Clean(), **options)
     assert not (data / "results").exists()
 
 
-def test_the_command_writes_the_plan_and_prints_its_id(setup, tmp_path, capsys):
+def test_the_command_writes_the_plan_and_prints_its_id(setup, tmp_path, capsys, monkeypatch):
     data, settings, root, panel = setup
+    monkeypatch.setattr(results_plan, "Checkout", lambda root: Clean())
     conditions = tmp_path / "conditions.yaml"
     conditions.write_text(yaml.safe_dump(
         {"conditions": [condition.model_dump() for condition in CONDITIONS]}))

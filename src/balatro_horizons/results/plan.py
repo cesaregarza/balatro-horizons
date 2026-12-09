@@ -8,8 +8,9 @@ salt are written under the seeded private root, each created exclusively at 0600
 plan, which holds neither, goes in the data directory.
 
 A condition's config digest is the digest of the public config a run freezes in its
-manifest: the condition's config with its deck and stake applied, as the worker applies
-them. A plan made at the conditions' harness commit computes the digest those runs record.
+manifest: the condition's config with its deck and stake applied, and a model run's paid
+execution and caps, each as the worker's flags apply them. A plan is made only from a clean
+checkout at the conditions' harness commit, so it computes the digest those runs record.
 """
 
 import hashlib
@@ -18,13 +19,15 @@ import json
 import re
 import secrets
 import uuid
+from argparse import Namespace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
-from balatro_horizons.cli.batch import apply_pair
+from balatro_horizons.cli.batch import apply_budget_flags, apply_pair
+from balatro_horizons.cloud.harness import COMMIT, Checkout
 from balatro_horizons.cloud.seeded import private_root
 from balatro_horizons.config import ROOT, load_config
 from balatro_horizons.evaluation.batches import _write_private, seed_panel
@@ -42,21 +45,32 @@ class Condition(BaseModel):
 
     name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,47}$")
     agent: str = Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
-    # The model a run requests; none for a baseline that calls no model.
-    model: str | None = Field(default=None, min_length=1, max_length=200)
     config: str = "configs/smoke.yaml"
     deck: str | None = Field(default=None, pattern=r"^[A-Z_]{1,32}$")
     stake: str | None = Field(default=None, pattern=r"^[A-Z_]{1,32}$")
     harness_commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+    # A model run's caps, as its launch passes them; a condition without a model has none.
+    max_episode_cost_usd: float | None = Field(default=None, gt=0)
+    max_batch_cost_usd: float | None = Field(default=None, gt=0)
 
 
 def fixed(condition, root=ROOT):
-    """The condition as the plan fixes it: its deck and stake resolved against its config,
-    and the digest and knowledge condition of the public config its runs freeze."""
+    """The condition as the plan fixes it: the model its agent names in its config, its
+    deck and stake resolved against the config, and the digest and knowledge condition of
+    the public config its runs freeze. An agent with a model runs paid and needs both caps;
+    one without takes neither."""
     config = load_config(Path(root) / condition.config)
+    entry = config.models.get(condition.agent)
+    caps = (condition.max_episode_cost_usd, condition.max_batch_cost_usd)
+    if (None in caps) if entry is not None else caps != (None, None):
+        raise ValueError("RESULTS_CONDITION_CAPS_INVALID")
     apply_pair(config, condition.deck, condition.stake)
+    apply_budget_flags(config, Namespace(allow_paid=entry is not None,
+                                         max_episode_cost_usd=caps[0],
+                                         max_batch_cost_usd=caps[1]))
     return {
         **condition.model_dump(),
+        "model": None if entry is None else entry.model,
         "deck": config.environment.deck,
         "stake": config.environment.stake,
         "config_digest": digest(config.public()),
@@ -84,11 +98,25 @@ def read_conditions(path):
     return conditions
 
 
+def checked_out(checkout):
+    """The checkout's HEAD commit, refused unless its tree is clean."""
+    refusals = checkout.refusals()
+    if refusals:
+        raise ValueError(refusals[0])
+    commit = checkout.git("rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+    if not COMMIT.fullmatch(commit):
+        raise ValueError("HARNESS_UNAVAILABLE")
+    return commit
+
+
 def make_plan(data_dir, settings, conditions, replicates, *, root=ROOT, panel=None, count=None,
-              clock=lambda: datetime.now(UTC)):
+              clock=lambda: datetime.now(UTC), checkout=None):
     """Write the plan's private files, then its public plan.json; return the public plan."""
     if not 1 <= replicates <= 10 or (panel is None) == (count is None):
         raise ValueError("RESULTS_PLAN_INVALID")
+    head = checked_out(checkout or Checkout(root))
+    if any(condition.harness_commit != head for condition in conditions):
+        raise ValueError("RESULTS_HARNESS_COMMIT_NOT_HEAD")
     fixed_conditions = [fixed(condition, root) for condition in conditions]
     private = private_root(settings, Path(data_dir) / "cloud")
     plan_id = uuid.uuid4().hex
