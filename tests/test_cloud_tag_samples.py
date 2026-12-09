@@ -14,7 +14,7 @@ from cloud_support import Cloud
 
 from balatro_horizons.cloud import tag_samples, teardown
 from balatro_horizons.cloud.gate import launch_refusals
-from balatro_horizons.cloud.ledger import Ledger
+from balatro_horizons.cloud.ledger import Ledger, LedgerBusy
 from balatro_horizons.cloud.provider import Droplet
 from balatro_horizons.cloud.settings import run_tag
 from balatro_horizons.cloud.tag_samples import SAMPLES_KEPT, samples_dir, tag_flags, write_samples
@@ -192,3 +192,132 @@ def test_a_droplet_keeps_at_most_its_cap_of_samples(tmp_path):
     # The later samples are the ones dropped.
     last = start + timedelta(seconds=SAMPLES_KEPT - 1)
     assert json.loads(lines[-2])["at"] == last.isoformat()
+
+
+def lock_checked(cloud, monkeypatch, before=lambda: None):
+    """Route the sample write through a check that the ledger lock is free, taken with no
+    wait, so a write made under the lock is seen. Returns each write's (lock free, count)."""
+    write, seen = teardown.write_samples, []
+
+    def checked(ledger_root, samples):
+        try:
+            with Ledger(ledger_root).lock(0):
+                free = True
+        except LedgerBusy:
+            free = False
+        seen.append((free, len(samples)))
+        before()
+        write(ledger_root, samples)
+
+    monkeypatch.setattr(teardown, "write_samples", checked)
+    return seen
+
+
+def assert_written_after_the_lock(seen):
+    assert seen and all(free for free, _ in seen)
+    assert sum(count for _, count in seen) > 0
+
+
+def stale_running(cloud, run_id):
+    """A running run on a Droplet of its own, which the controller then stopped watching."""
+    droplet = cloud.provider.seed(cloud.settings.owner_tag, run_tag(run_id))
+    record = cloud.controller().persist_new(run_id, cloud.kind)
+    record.remember(droplet.id)
+    record.worker_started_at = record.grace_from = cloud.clock()
+    record.move("running", cloud.clock())
+    cloud.ledger.save(record)
+
+
+def reconcile_pass(cloud, monkeypatch, before=None):
+    """Two runs past their deadline and an orphan, each read present once after our DELETE,
+    torn down by one reconcile pass. Returns what the pass did and what it left."""
+    stale_running(cloud, "r1")
+    stale_running(cloud, "r2")
+    cloud.provider.seed(cloud.settings.owner_tag, run_tag("lost"))
+    cloud.clock.advance(2 * 3600)
+    cloud.provider.destroy_reads = 1
+    with monkeypatch.context() as patch:
+        seen = lock_checked(cloud, patch, before) if before else patch.setattr(
+            teardown, "write_samples", lambda *arguments: None)
+        result = cloud.reconcile()
+    files = {path.name: path.read_bytes() for path in sorted(cloud.ledger.runs_dir.iterdir())}
+    return (cloud.provider.calls, files, cloud.ledger.inventory_path.read_bytes(),
+            result), seen
+
+
+@pytest.mark.parametrize("failure", ["slow", "raises"])
+def test_a_reconcile_pass_writes_its_samples_after_the_lock_and_changes_nothing_else(
+    tmp_path, job_kind, monkeypatch, capsys, failure,
+):
+    expected, _ = reconcile_pass(Cloud(tmp_path / "off", kind=job_kind), monkeypatch)
+    assert [run["state"] for run in expected[3]["runs"] + expected[3]["orphans"]] == [
+        "torn_down"] * 3
+    cloud = Cloud(tmp_path / failure, kind=job_kind)
+
+    def slow():
+        cloud.clock.advance(cloud.settings.cleanup_verify_seconds + 1)
+
+    if failure == "raises":
+        def raising(*arguments):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(tag_samples, "append_sample", raising)
+    capsys.readouterr()
+    observed, seen = reconcile_pass(cloud, monkeypatch, slow if failure == "slow" else
+                                    lambda: None)
+    assert observed == expected
+    assert_written_after_the_lock(seen)
+    logged = [json.loads(line) for line in capsys.readouterr().err.split("\n")
+              if "TAG_SAMPLE" in line]
+    if failure == "raises":
+        assert {entry["run_id"] for entry in logged} == {"r1", "r2", "lost"}
+    else:
+        assert logged == [] and len(samples(cloud)) == 3
+
+
+def test_a_reconcile_pass_that_raises_still_writes_its_samples(cloud, monkeypatch):
+    cloud.provider.seed(cloud.settings.owner_tag, run_tag("lost"))
+    cloud.provider.destroy_reads = 1
+
+    def failing(*arguments):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cloud.ledger, "save_inventory", failing)
+    with pytest.raises(OSError):
+        cloud.reconcile()
+    assert len(samples(cloud)) == 1
+
+
+def cancelled(cloud, monkeypatch):
+    controller = cloud.launched()
+    cloud.provider.destroy_reads = 1
+    seen = lock_checked(cloud, monkeypatch)
+    controller.cancel("r1", now=True)
+    return seen
+
+
+def recovered(cloud, monkeypatch):
+    cloud.launched()
+    cloud.clock.advance(2 * 3600)
+    cloud.provider.destroy_reads = 1
+    seen = lock_checked(cloud, monkeypatch)
+    cloud.restarted().recover()
+    cloud.assert_torn_down("r1", "deadline")
+    return seen
+
+
+def launched_past_an_orphan(cloud, monkeypatch):
+    """The launch's admission sweep tears an orphan down under the ledger lock."""
+    controller = cloud.controller()
+    cloud.provider.seed(cloud.settings.owner_tag, run_tag("lost"))
+    cloud.provider.destroy_reads = 1
+    seen = lock_checked(cloud, monkeypatch)
+    assert controller.launch("r1")["outcome"] == "launched"
+    cloud.assert_torn_down("lost", "orphan")
+    return seen
+
+
+@pytest.mark.parametrize("path", [cancelled, recovered, launched_past_an_orphan])
+def test_each_controller_path_writes_its_samples_after_the_ledger_lock(cloud, monkeypatch,
+                                                                       path):
+    assert_written_after_the_lock(path(cloud, monkeypatch))

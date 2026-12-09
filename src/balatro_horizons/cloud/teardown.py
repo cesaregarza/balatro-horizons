@@ -8,6 +8,8 @@ provider documents no read-after-write guarantee, so a 404 or an empty listing o
 own proves nothing. Powering a Droplet off never counts: it still bills.
 """
 
+import threading
+from contextlib import contextmanager
 from datetime import timedelta
 
 from .creation import CLOCK_SKEW_SECONDS
@@ -36,20 +38,35 @@ class Teardown:
         # Called first on every path in, before anything is deleted: the launch's process
         # stops a model run's proxy, then its tunnel, here.
         self.before = lambda record: None
-        # Tag flags read during this call's verification, written once its outcome is saved.
-        self.samples = []
+        # Per thread: the tag flags verification read, not yet written. None when no
+        # teardown or held block is under way on the thread.
+        self.pending = threading.local()
 
     def run(self, record, reason):
         """Tear a run down; repeated delivery after verification is a no-op.
 
         The tag samples are written only after the run's state is decided and saved, so a
-        slow or failing disk takes no time from the cleanup window.
+        slow or failing disk takes no time from the cleanup window. Inside `held_samples`
+        they wait for the end of that block instead.
         """
-        self.samples = []
-        record = self.decide(record, reason)
-        write_samples(self.ledger.root, self.samples)
-        self.samples = []
-        return record
+        with self.held_samples():
+            return self.decide(record, reason)
+
+    @contextmanager
+    def held_samples(self):
+        """Keep the tag samples of every teardown in this block, on this thread, and write
+        them as the block exits, raising or not. A caller that tears down under the ledger
+        lock takes the lock inside this block, so the writes start once it is let go and
+        hold up no other writer. A nested block leaves the writing to the outer one."""
+        if getattr(self.pending, "samples", None) is not None:
+            yield
+            return
+        self.pending.samples = []
+        try:
+            yield
+        finally:
+            samples, self.pending.samples = self.pending.samples, None
+            write_samples(self.ledger.root, samples)
 
     def decide(self, record, reason):
         if record.state == "torn_down":
@@ -227,7 +244,7 @@ class Teardown:
         if current is None:
             return True
         if record.resource(droplet_id).acknowledged_at is not None:
-            self.samples.append(tag_flags(record.run_id, current, self.clock(),
+            self.pending.samples.append(tag_flags(record.run_id, current, self.clock(),
                                           self.settings.owner_tag))
         return False
 
