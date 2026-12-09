@@ -53,18 +53,24 @@ def test_the_page_and_the_csv_show_every_metric_the_results_hold(world, tmp_path
     files = written(report(world.data, world.settings, world.plan["plan_id"], tmp_path / "out"))
     found = json.loads(files["results.json"])
     page = files["index.html"].decode()
-    for column in (*CONDITION_COLUMNS, *PAIRED_COLUMNS):
-        assert f"<th>{column}</th>" in page
+
+    def section(caption):
+        return page.split(f"<caption>{caption}</caption>")[1].split("</table>")[0]
+
+    conditions, pairs = section("Conditions"), section("Seed-paired differences")
     (guide, _), (paired,) = found["conditions"], found["paired_differences"]
     cost = guide["cost_per_valid_game_usd"]
-    shown = [*guide["seed_bootstrap_95"], *guide["missing_outcome_bounds"], cost["mean"],
-             cost["median"], cost["max"], *paired["seed_bootstrap_95"]]
-    assert None not in shown
-    for value in shown:
-        assert f"<td>{value}</td>" in page
-    assert guide["ante_reached"] == {"8": len(SEEDS)}
-    assert f"<td>8: {len(SEEDS)}</td>" in page
-    assert f"<td>{guide['seed_bootstrap_diagnostic']['status']}</td>" in page
+    for table, columns, values in (
+            (conditions, CONDITION_COLUMNS, [
+                *guide["seed_bootstrap_95"], *guide["missing_outcome_bounds"], cost["mean"],
+                cost["median"], cost["max"], f"8: {len(SEEDS)}",
+                guide["seed_bootstrap_diagnostic"]["status"]]),
+            (pairs, PAIRED_COLUMNS, [*paired["seed_bootstrap_95"],
+                                     paired["seed_bootstrap_diagnostic"]["status"]])):
+        assert [f"<th>{column}</th>" in table for column in columns] == [True] * len(columns)
+        assert None not in values
+        for value in values:
+            assert f"<td>{value}</td>" in table
     header = files["conditions.csv"].decode().splitlines()[0]
     assert header == ",".join(CONDITION_COLUMNS)
 
