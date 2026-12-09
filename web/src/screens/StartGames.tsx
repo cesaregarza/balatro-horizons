@@ -11,6 +11,7 @@ const STORED = "cloud-launch-request";
 const LAUNCHER_CHECKS = "Only the launcher checks the provider preflight, its checkout, the bundle, the certificate and the model key. The card shows what it found.";
 const EXPIRED = "The confirmation expired, so nothing started. Below is a new preview: starting needs a new choice and a new confirmation.";
 const CHANGED = "The terms changed, so nothing started on the old ones. Below is a new preview: starting needs a new choice and a new confirmation.";
+const LIMIT_CHANGED = "The worker limit changed, so that count isn't offered now. Choose how many games to start.";
 // A refusal after the take stays open until every run it recorded is verified torn down.
 const CLEANUP_PENDING = "Refused: no game started. A worker may still exist until its cleanup is verified.";
 const STATES: Record<string, string> = {
@@ -45,7 +46,8 @@ export function StartGames() {
   const [view, setView] = useState<LaunchView | null>(null);
   const [preview, setPreview] = useState<LaunchPreview | null>(null);
   const [preset, setPreset] = useState<string | null>(null);
-  const [count, setCount] = useState(1);
+  // None while the owner must choose again.
+  const [count, setCount] = useState<number | null>(1);
   const [notice, setNotice] = useState("");
   // A code, or "" when the server didn't answer at all.
   const [readError, setReadError] = useState<string | null>(null);
@@ -68,8 +70,14 @@ export function StartGames() {
         if (preset === null && next.presets.length === 1) setPreset(next.presets[0].name);
       } catch (caught) {
         if (!active) return;
-        setReadError(caught instanceof ApiError ? caught.message : "");
-        if (caught instanceof ApiError && caught.message === "CLOUD_LAUNCH_PRESET_UNKNOWN") setPreset(null);
+        // The worker limit dropped below the chosen count: its terms go, the counts are read
+        // again, and the owner chooses one. The count never changes on its own.
+        if (caught instanceof ApiError && caught.message === "CLOUD_LAUNCH_COUNT_INVALID") {
+          setPreview(null); setCount(null); setReadError(null); setNotice(LIMIT_CHANGED);
+        } else {
+          setReadError(caught instanceof ApiError ? caught.message : "");
+          if (caught instanceof ApiError && caught.message === "CLOUD_LAUNCH_PRESET_UNKNOWN") setPreset(null);
+        }
       }
       if (active) timer = setTimeout(read, PREVIEW_MS);
     };
@@ -93,7 +101,7 @@ export function StartGames() {
   function drop(message: string) {
     store(null); setStarted(null); setUnsent(null); setView(null); setPreview(null); setRefusal(null); setNotice(message);
   }
-  function choose(nextPreset: string, nextCount: number) {
+  function choose(nextPreset: string, nextCount: number | null) {
     setPreset(nextPreset); setCount(nextCount); setRefusal(null); setNotice("");
   }
 
@@ -119,7 +127,7 @@ export function StartGames() {
   }
   function startPreview() {
     const hash = preview?.preview_hash;
-    if (preset === null || !preview || !hash) return;
+    if (preset === null || count === null || !preview || !hash) return;
     void start({ request_id: preview.request_id, preset, count, preview_hash: hash });
   }
 
@@ -137,14 +145,14 @@ export function StartGames() {
 }
 
 type PickerProps = {
-  preview: LaunchPreview; preset: string | null; count: number; choose: (preset: string, count: number) => void;
+  preview: LaunchPreview; preset: string | null; count: number | null; choose: (preset: string, count: number | null) => void;
   refusal: Refusal | null; submitting: boolean; start: () => void;
 };
 
 function Picker({ preview, preset, count, choose, refusal, submitting, start }: PickerProps) {
   // The preview answers the choice it was read for; until the new one arrives, nothing starts.
   const current = preview.preset === preset && preview.count === count;
-  const ready = current && preview.terms !== null && preview.preview_hash !== null && preview.refusals.length === 0 && !submitting;
+  const ready = current && count !== null && preview.terms !== null && preview.preview_hash !== null && preview.refusals.length === 0 && !submitting;
   const refused = preview.counts.filter((item) => item.refusals.length > 0);
   const pick = (next: number) => { if (preset !== null) choose(preset, next); };
   return <>
@@ -165,7 +173,7 @@ function Picker({ preview, preset, count, choose, refusal, submitting, start }: 
       {current && preview.refusals.length > 0 && <ul className="launch-refused" aria-label="Why this count can't launch">{preview.refusals.map((code) => <li key={code}><Reason code={code} /></li>)}</ul>}
       <p className="muted">{LAUNCHER_CHECKS}</p>
       {refusal && <p role="alert" className="error">{(refusal.reasons.length > 0 ? refusal.reasons : [refusal.code]).map((code) => <Reason key={code} code={code} />)}</p>}
-      <div className="actions"><button className="primary" disabled={!ready} onClick={start}>Start {count} {games(count)}</button></div>
+      <div className="actions"><button className="primary" disabled={!ready} onClick={start}>{count === null ? "Choose how many games" : `Start ${count} ${games(count)}`}</button></div>
     </>}
   </>;
 }
