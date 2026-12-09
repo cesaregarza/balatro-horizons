@@ -50,6 +50,9 @@ function view(requestId: string, changes: Json = {}): Json {
 class Server {
   presets = [BASELINE, PAID];
   refused: Record<number, { refusals: string[]; shortfall_usd: number }> = {};
+  // The worker setting: the counts offered, and the largest a preview accepts.
+  slots = 4;
+  previews: (number | null)[] = [];
   hourly = 0.036;
   answering = true;
   starts: Json[] = [];
@@ -65,9 +68,9 @@ class Server {
     const preset = this.presets.find((item) => item.name === name);
     const shown = preset && count !== null ? terms(preset, count, request_id, this.hourly) : null;
     return {
-      request_id, ledger: { id: LEDGER, state: "IDENTIFIED" }, owner_enrolled: true, slots: 4, presets: this.presets,
+      request_id, ledger: { id: LEDGER, state: "IDENTIFIED" }, owner_enrolled: true, slots: this.slots, presets: this.presets,
       preset: preset ? name : null, count: preset ? count : null,
-      counts: preset ? [1, 2, 3, 4].map((size) => ({ count: size, refusals: this.refused[size]?.refusals ?? [], shortfall_usd: this.refused[size]?.shortfall_usd ?? 0 })) : [],
+      counts: preset ? Array.from({ length: this.slots }, (_, index) => index + 1).map((size) => ({ count: size, refusals: this.refused[size]?.refusals ?? [], shortfall_usd: this.refused[size]?.shortfall_usd ?? 0 })) : [],
       terms: shown, refusals: shown && count !== null ? this.refused[count]?.refusals ?? [] : [],
       preview_hash: shown ? sha256(JSON.stringify(shown)) : null,
     };
@@ -103,8 +106,11 @@ class Server {
       if (["/api/episodes", "/api/panels", "/api/batches"].includes(path)) return route.fulfill({ json: [] });
       if (path === "/api/operator/status") return route.fulfill({ json: { running: false, active_episode: null, episodes: [], error: null } });
       if (path === "/api/cloud/launch/preview") {
-        const count = url.searchParams.get("count");
-        return route.fulfill({ json: this.preview(url.searchParams.get("preset"), count === null ? null : Number(count)) });
+        const text = url.searchParams.get("count");
+        const count = text === null ? null : Number(text);
+        this.previews.push(count);
+        if (count !== null && count > this.slots) return route.fulfill({ status: 400, json: { error: "CLOUD_LAUNCH_COUNT_INVALID" } });
+        return route.fulfill({ json: this.preview(url.searchParams.get("preset"), count) });
       }
       if (path === "/api/cloud/launch/start") {
         const body = request.postDataJSON();
@@ -202,6 +208,55 @@ test("counts the controller refuses are disabled with their reasons, and nothing
   await expect(panel.getByRole("region", { name: "Model spend" })).toContainText("None: this preset makes no model calls.");
   await expect(panel).toContainText("Only the launcher checks the provider preflight");
   expect(server.starts).toEqual([]);
+});
+
+test("a lowered worker limit drops the chosen count's terms and asks for a new choice", async ({ page }) => {
+  const limit = "The worker limit changed, so that count isn't offered now. Choose how many games to start.";
+  const server = new Server();
+  server.presets = [BASELINE];
+  const panel = await open(page, server);
+  const counts = panel.getByRole("group", { name: "Number of games" });
+  await counts.getByRole("button", { name: "3", exact: true }).click();
+  await expect(panel.getByRole("button", { name: "Start 3 games" })).toBeEnabled();
+  await expect(panel.getByRole("region", { name: "Infrastructure" })).toContainText("$0.432");
+  const lowered = server.previews.length;
+  server.slots = 2;
+  // The next poll is refused for count 3: its terms go, and no count is chosen for the owner.
+  await expect(panel.getByText(limit)).toBeVisible({ timeout: 10000 });
+  await expect(counts.getByRole("button")).toHaveText(["1", "2"]);
+  await expect(counts.locator("[aria-pressed=true]")).toHaveCount(0);
+  await expect(panel.getByRole("region", { name: "Infrastructure" })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "Choose how many games" })).toBeDisabled();
+  await expect(panel.getByRole("button", { name: /^Start / })).toHaveCount(0);
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+  const asked = server.previews.slice(lowered);
+  expect(asked).toContain(null);
+  expect(asked.every((count) => count === 3 || count === null)).toBe(true);
+  // An explicit choice reads its own terms, and the notice goes.
+  await counts.getByRole("button", { name: "2", exact: true }).click();
+  await expect(panel.getByRole("button", { name: "Start 2 games" })).toBeEnabled();
+  await expect(panel.getByRole("region", { name: "Infrastructure" })).toContainText("$0.288");
+  await expect(panel.getByText(limit)).toHaveCount(0);
+  expect(server.starts).toEqual([]);
+});
+
+test("a lowered worker limit leaves a request already filed as it was", async ({ page }) => {
+  const server = new Server();
+  server.presets = [BASELINE];
+  const panel = await open(page, server);
+  await panel.getByRole("group", { name: "Number of games" }).getByRole("button", { name: "2", exact: true }).click();
+  await panel.getByRole("button", { name: "Start 2 games" }).click();
+  const card = panel.getByRole("region", { name: "Confirmation card" });
+  const requestId = server.starts[0].request_id;
+  await expect(card).toContainText(`2 games · plan ${sha256(requestId).slice(0, 8)}`);
+  server.slots = 1;
+  // Longer than a preview poll and several request polls.
+  await page.waitForTimeout(6000);
+  await expect(panel.getByText("Check the terms on the card, then confirm with your passkey.")).toBeVisible();
+  await expect(card).toContainText(`2 games · plan ${sha256(requestId).slice(0, 8)}`);
+  await expect(panel).not.toContainText("The worker limit changed");
+  expect(server.starts).toHaveLength(1);
+  expect(await page.evaluate((key) => JSON.parse(sessionStorage.getItem(key) ?? "null")?.count, STORED)).toBe(2);
 });
 
 test("the card shows what the passkey signs, and a double tap starts once and confirms once", async ({ page }) => {
