@@ -22,16 +22,22 @@ def samples_dir(ledger_root):
     return Path(ledger_root) / "tag-samples"
 
 
-def note_tags(ledger_root, run_id, droplet, at, owner_tag):
-    """Append one sample for `droplet`. A failed write is logged and changes nothing else."""
-    sample = {"at": at.isoformat(), "run_id": run_id, "droplet_id": droplet.id,
-              "owner_tag": owner_tag in droplet.tags,
-              "run_tag": run_tag(run_id) in droplet.tags}
-    try:
-        append_sample(samples_dir(ledger_root), droplet.id, sample)
-    except OSError:
-        print(json.dumps({"code": "TAG_SAMPLE_UNWRITTEN", "run_id": run_id}), file=sys.stderr,
-              flush=True)
+def tag_flags(run_id, droplet, at, owner_tag):
+    """The sample for one read of `droplet`: its time and two flags, never the tags."""
+    return {"at": at.isoformat(), "run_id": run_id, "droplet_id": droplet.id,
+            "owner_tag": owner_tag in droplet.tags,
+            "run_tag": run_tag(run_id) in droplet.tags}
+
+
+def write_samples(ledger_root, samples):
+    """Append each sample to its Droplet's file. A failed write is logged and changes
+    nothing else."""
+    for sample in samples:
+        try:
+            append_sample(samples_dir(ledger_root), sample["droplet_id"], sample)
+        except OSError:
+            print(json.dumps({"code": "TAG_SAMPLE_UNWRITTEN", "run_id": sample["run_id"]}),
+                  file=sys.stderr, flush=True)
 
 
 def append_sample(directory, droplet_id, sample):

@@ -14,7 +14,7 @@ from .creation import CLOCK_SKEW_SECONDS
 from .ledger import DestroyEvidence
 from .played import judge_attempt
 from .settings import run_tag
-from .tag_samples import note_tags
+from .tag_samples import tag_flags, write_samples
 
 # The lookup only adds evidence to a run already settled, so a slow log may not hold the loop.
 LOOKUP_SECONDS = 60
@@ -36,9 +36,22 @@ class Teardown:
         # Called first on every path in, before anything is deleted: the launch's process
         # stops a model run's proxy, then its tunnel, here.
         self.before = lambda record: None
+        # Tag flags read during this call's verification, written once its outcome is saved.
+        self.samples = []
 
     def run(self, record, reason):
-        """Tear a run down; repeated delivery after verification is a no-op."""
+        """Tear a run down; repeated delivery after verification is a no-op.
+
+        The tag samples are written only after the run's state is decided and saved, so a
+        slow or failing disk takes no time from the cleanup window.
+        """
+        self.samples = []
+        record = self.decide(record, reason)
+        write_samples(self.ledger.root, self.samples)
+        self.samples = []
+        return record
+
+    def decide(self, record, reason):
         if record.state == "torn_down":
             return record
         self.before(record)
@@ -209,13 +222,13 @@ class Teardown:
 
     def reads_gone(self, record, droplet_id):
         """Whether the ID reads 404 by ID. A Droplet still present after our acknowledged
-        DELETE leaves a sample of its tag flags, from this same read."""
+        DELETE leaves a sample of its tag flags, from this same read, kept in memory."""
         current = self.provider.get_droplet(droplet_id)
         if current is None:
             return True
         if record.resource(droplet_id).acknowledged_at is not None:
-            note_tags(self.ledger.root, record.run_id, current, self.clock(),
-                      self.settings.owner_tag)
+            self.samples.append(tag_flags(record.run_id, current, self.clock(),
+                                          self.settings.owner_tag))
         return False
 
     def deleted(self, record, resource):

@@ -17,7 +17,7 @@ from balatro_horizons.cloud.gate import launch_refusals
 from balatro_horizons.cloud.ledger import Ledger
 from balatro_horizons.cloud.provider import Droplet
 from balatro_horizons.cloud.settings import run_tag
-from balatro_horizons.cloud.tag_samples import SAMPLES_KEPT, note_tags, samples_dir
+from balatro_horizons.cloud.tag_samples import SAMPLES_KEPT, samples_dir, tag_flags, write_samples
 
 
 def samples(cloud):
@@ -123,7 +123,7 @@ def provider_calls(root, kind, monkeypatch, sampling):
     cloud = Cloud(root, kind=kind)
     with monkeypatch.context() as patch:
         if not sampling:
-            patch.setattr(teardown, "note_tags", lambda *arguments: None)
+            patch.setattr(teardown, "write_samples", lambda *arguments: None)
         controller = cloud.launched()
         cloud.provider.destroy_reads = 3
         controller.cancel("r1", now=True)
@@ -139,37 +139,54 @@ def test_the_provider_sees_the_same_calls_with_sampling_on_and_off(tmp_path, job
     assert sum(map(len, kept.values())) == 3 and none == {}
 
 
-def test_a_failed_sample_write_changes_nothing_but_the_log(tmp_path, job_kind, monkeypatch,
-                                                           capsys):
-    def failing(*arguments):
+def outcome(cloud, monkeypatch, write):
+    """One cancel whose single verification read shows the Droplet present, then 404, with
+    `write` in place of the sample write."""
+    with monkeypatch.context() as patch:
+        patch.setattr(tag_samples, "append_sample", write)
+        controller = cloud.launched()
+        cloud.provider.destroy_reads = 1
+        controller.cancel("r1", now=True)
+    record = Ledger(cloud.root).get("r1")
+    refusals = launch_refusals(Ledger(cloud.root).read(), cloud.settings, cloud.clock())
+    return (cloud.provider.calls, record.state, record.verified_at, record.settled_usd, refusals,
+            cloud.alert_codes())
+
+
+@pytest.mark.parametrize("failure", ["slow", "raises"])
+def test_a_slow_or_failed_sample_write_changes_no_call_or_decision(tmp_path, job_kind,
+                                                                  monkeypatch, capsys, failure):
+    off = Cloud(tmp_path / "off", kind=job_kind)
+    expected = outcome(off, monkeypatch, lambda *arguments: None)
+    cloud = Cloud(tmp_path / failure, kind=job_kind)
+    append = tag_samples.append_sample
+
+    def slow(*arguments):
+        # Past the whole cleanup window: written during verification, this would give up.
+        cloud.clock.advance(cloud.settings.cleanup_verify_seconds + 1)
+        append(*arguments)
+
+    def raising(*arguments):
         raise OSError("disk full")
 
-    results = []
-    for name, broken in (("written", False), ("unwritten", True)):
-        cloud = Cloud(tmp_path / name, kind=job_kind)
-        with monkeypatch.context() as patch:
-            if broken:
-                patch.setattr(tag_samples, "append_sample", failing)
-            controller = cloud.launched()
-            cloud.provider.destroy_reads = 1
-            capsys.readouterr()
-            controller.cancel("r1", now=True)
-            logged = capsys.readouterr().err
-        record = cloud.assert_torn_down("r1", "cancelled")
-        refusals = launch_refusals(Ledger(cloud.root).read(), cloud.settings, cloud.clock())
-        results.append((record.state, record.settled_usd, refusals, cloud.alert_codes()))
-        if broken:
-            assert [json.loads(line) for line in logged.splitlines() if "TAG_SAMPLE" in line] == [
-                {"code": "TAG_SAMPLE_UNWRITTEN", "run_id": "r1"}]
-            assert samples(cloud) == {}
-    assert results[0] == results[1]
+    capsys.readouterr()
+    assert outcome(cloud, monkeypatch, {"slow": slow, "raises": raising}[failure]) == expected
+    assert expected[1] == "torn_down"
+    logged = [json.loads(line) for line in capsys.readouterr().err.split("\n")
+              if "TAG_SAMPLE" in line]
+    if failure == "raises":
+        assert logged == [{"code": "TAG_SAMPLE_UNWRITTEN", "run_id": "r1"}]
+        assert samples(cloud) == {}
+    else:
+        assert logged == [] and sum(map(len, samples(cloud).values())) == 1
 
 
 def test_a_droplet_keeps_at_most_its_cap_of_samples(tmp_path):
     droplet = Droplet(id=7, name="worker", status="active", tags=("owner", run_tag("r1")))
     start = datetime(2026, 11, 24, 12, 0, tzinfo=UTC)
     for second in range(SAMPLES_KEPT + 1):
-        note_tags(tmp_path, "r1", droplet, start + timedelta(seconds=second), "owner")
+        write_samples(tmp_path, [tag_flags("r1", droplet, start + timedelta(seconds=second),
+                                           "owner")])
     lines = (samples_dir(tmp_path) / "7.jsonl").read_text().split("\n")
     assert lines[-1] == "" and len(lines) - 1 == SAMPLES_KEPT
     # The later samples are the ones dropped.
