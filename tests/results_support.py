@@ -24,10 +24,10 @@ from balatro_horizons.results.plan import Condition, make_plan
 
 SEEDS = [f"ZZRESULT{index:02d}" for index in range(4)]
 COMMIT = "c0" * 20
-PAID = "configs/luna-smoke.yaml"
-MODEL = load_config(ROOT / PAID).models["luna"].model
+PAID = "configs/gpt6-luna-smoke.yaml"
+MODEL = load_config(ROOT / PAID).models["luna6"].model
 CONDITIONS = [
-    Condition(name="guide", agent="luna", config=PAID, deck="PLASMA", stake="GOLD",
+    Condition(name="guide", agent="luna6", config=PAID, deck="PLASMA", stake="GOLD",
               harness_commit=COMMIT, max_episode_cost_usd=1.0, max_batch_cost_usd=5.0),
     Condition(name="heuristic", agent="heuristic", harness_commit=COMMIT),
 ]
@@ -90,7 +90,7 @@ class World:
                             native_fingerprint="b" * 64),
             certificate_used=CertificateUsed(bytes=1, sha256="d" * 64, generation="first"),
             model_run=None if model is None else ModelRun(
-                agent="luna", model=model, max_episode_cost_usd=1.0, max_batch_cost_usd=5.0),
+                agent="luna6", model=model, max_episode_cost_usd=1.0, max_batch_cost_usd=5.0),
             seeded_summary=SeededSummary(outcome=outcome, ante=ante, rounds=3, actions=40))
         if spend is not None and model is not None:
             record.model_spend = ModelSpend(cap_usd=1.0, measured_usd=spend, exposure_usd=spend,
