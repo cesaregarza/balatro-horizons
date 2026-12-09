@@ -14,6 +14,7 @@ from .creation import CLOCK_SKEW_SECONDS
 from .ledger import DestroyEvidence
 from .played import judge_attempt
 from .settings import run_tag
+from .tag_samples import note_tags
 
 # The lookup only adds evidence to a run already settled, so a slow log may not hold the loop.
 LOOKUP_SECONDS = 60
@@ -195,10 +196,8 @@ class Teardown:
         if not all(self.deleted(record, resource) for resource in record.resources):
             return False
         try:
-            gone_by_id = all(
-                self.provider.get_droplet(droplet_id) is None
-                for droplet_id in record.resource_ids()
-            )
+            gone_by_id = all(self.reads_gone(record, droplet_id)
+                             for droplet_id in record.resource_ids())
         except Exception:
             return False
         droplets = self.listing(record.run_id)
@@ -207,6 +206,17 @@ class Teardown:
         tags = {self.settings.owner_tag, run_tag(record.run_id)}
         listed = {d.id for d in droplets if d.id in record.resource_ids() or tags <= set(d.tags)}
         return gone_by_id and not listed
+
+    def reads_gone(self, record, droplet_id):
+        """Whether the ID reads 404 by ID. A Droplet still present after our acknowledged
+        DELETE leaves a sample of its tag flags, from this same read."""
+        current = self.provider.get_droplet(droplet_id)
+        if current is None:
+            return True
+        if record.resource(droplet_id).acknowledged_at is not None:
+            note_tags(self.ledger.root, record.run_id, current, self.clock(),
+                      self.settings.owner_tag)
+        return False
 
     def deleted(self, record, resource):
         """Our DELETE was acknowledged, or the action log shows this ID's completed destroy.
