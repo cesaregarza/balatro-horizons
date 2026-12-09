@@ -226,6 +226,42 @@ def test_a_crash_between_the_record_and_the_removal_holds_and_a_rerun_finishes(c
     assert watched(cloud) == []
 
 
+def test_a_crash_before_the_root_sync_is_synced_by_the_rerun_before_the_removal(cloud,
+                                                                                monkeypatch):
+    droplet = watched_owner_only(cloud)
+    gone_by_hand(cloud, droplet)
+    root = clearances_dir(cloud.root).parent
+    sync, remove = clearance.sync_directory, clearance.remove_watch
+    events = []
+
+    def recording_sync(path):
+        events.append(("sync", path))
+        sync(path)
+
+    def recording_remove(path):
+        events.append(("remove", path))
+        remove(path)
+
+    def crashing_sync(path):
+        if path == root:
+            raise SimulatedCrash("after the mkdir, before the root sync")
+        sync(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(clearance, "sync_directory", crashing_sync)
+        with pytest.raises(SimulatedCrash):
+            clear(cloud, droplet.id)
+    assert clearances_dir(cloud.root).is_dir() and clearances(cloud) == []
+    assert droplet.id in watched(cloud)
+    with monkeypatch.context() as patch:
+        patch.setattr(clearance, "sync_directory", recording_sync)
+        patch.setattr(clearance, "remove_watch", recording_remove)
+        clear(cloud, droplet.id)
+    assert watched(cloud) == [] and len(clearances(cloud)) == 1
+    removal = [kind for kind, _ in events].index("remove")
+    assert ("sync", root) in events[:removal]
+
+
 def test_a_cleared_id_listed_again_without_a_run_tag_is_watched_again(cloud):
     droplet = watched_owner_only(cloud)
     gone_by_hand(cloud, droplet)

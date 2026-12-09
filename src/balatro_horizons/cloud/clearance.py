@@ -117,9 +117,13 @@ def record_clearance(ledger_root, watch, clearance):
     half-written, and an existing one is never replaced.
     """
     directory = clearances_dir(ledger_root)
-    if not directory.is_dir():
+    try:
         os.mkdir(directory, 0o700)
-        sync_directory(directory.parent)
+    except FileExistsError:
+        pass
+    # Synced on every run, not only on creation: a run that crashed after the mkdir left a
+    # visible directory whose entry may not be durable, and the watch is removed after this.
+    sync_directory(directory.parent)
     stamp = watch.found_at.astimezone(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     path = directory / f"{watch.droplet_id}-{stamp}.json"
     temporary = directory / f"{path.name}.{uuid.uuid4().hex}.tmp"
