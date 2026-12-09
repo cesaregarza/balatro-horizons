@@ -75,6 +75,9 @@ def test_the_page_and_the_csv_show_every_metric_the_results_hold(world, tmp_path
             assert f"<td>{value}</td>" in table
     header = files["conditions.csv"].decode().splitlines()[0]
     assert header == ",".join(CONDITION_COLUMNS)
+    # Every column has a value in this world, the cost statuses and coverage among them.
+    for row in render.condition_rows(found):
+        assert [column for column in CONDITION_COLUMNS if row[column] is None] == []
 
 
 def test_the_page_is_static_and_fetches_nothing(world, tmp_path):
