@@ -5,7 +5,8 @@ Where an archive and a store go is read from the run's classification first. An 
 run's go under the ledger root. A seeded run's go only under the private root: its partial
 and failed copies, the import's hidden directory and the store, which is marked private
 before its commit. Its archive's size and SHA256 and its episode stay in its private record;
-the ledger keeps only a typed summary. A run with no classification, or a seeded run whose
+the ledger keeps only a typed summary, and the run's public facts go in a file of their own
+beside it (run_facts). A run with no classification, or a seeded run whose
 private root or record can't be read, copies and imports nothing, and nothing falls back to
 the ledger root.
 """
@@ -19,6 +20,7 @@ from balatro_horizons.storage.journal import Store
 from .certificates import store_certificate
 from .ledger import LedgerBusy, SeededSummary
 from .results import copy_evidence, copy_receipt, evidence_path
+from .run_facts import record_facts
 from .seed_checks import MISSING, store_receipt
 from .seeded import private_root, save_run, seeded_run
 from .stores import import_store, stores_path, terminal_code
@@ -212,4 +214,6 @@ class Homecoming:
         except Exception:
             # The store is in place, but what the run keeps of it isn't: import again.
             return {"store_import": "directory_sync_failed"}
+        record_facts(self.ledger.root, stores_path(root) / record.run_id, episode.episode_id,
+                     record.run_id)
         return {"store_import": store_import, "seeded_summary": summary}

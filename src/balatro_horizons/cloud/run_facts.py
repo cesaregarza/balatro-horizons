@@ -1,0 +1,124 @@
+"""What a seeded run's import records of its game beside the ledger, for the results report.
+
+The ledger's typed summary stays as it is, so an earlier release still reads every row. The
+facts go in a file of their own per run, under the ledger root's `facts/`, created once and
+never rewritten: the run's closing reason when it is a known code, the model the provider
+served, the digest of the public config the run froze, its knowledge condition and its
+protocol version. Nothing in them is private: codes, a model ID, a digest and two names.
+
+A run imported before facts existed has no file, and a run whose facts couldn't be written
+keeps its import; the report reads either as unknown.
+"""
+
+import json
+import logging
+import os
+import re
+import uuid
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from balatro_horizons.observations.projection import canonical_json
+from balatro_horizons.results.categories import KNOWN_REASONS, known_reason
+from balatro_horizons.storage.journal import Store, digest
+
+from .ledger import RUN_ID_PATTERN
+
+UNKNOWN = "unknown"
+UNWRITTEN = "RUN_FACTS_UNWRITTEN"
+MODEL_ID = re.compile(r"[A-Za-z0-9._:/@-]{1,200}")
+VERSION = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}")
+logger = logging.getLogger(__name__)
+
+
+class RunFacts(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str = Field(pattern=RUN_ID_PATTERN)
+    reason: str = UNKNOWN
+    # The one model every provider response named; "none" with no response, as for a
+    # baseline, and "mixed" when they differ.
+    served_model: str = Field(default=UNKNOWN, pattern=rf"^{MODEL_ID.pattern}$")
+    config_digest: str = Field(default=UNKNOWN, pattern=r"^(?:[0-9a-f]{64}|unknown)$")
+    knowledge_condition: Literal["balatro-guide-v1", "none", "unknown"] = UNKNOWN
+    protocol_version: str = Field(default=UNKNOWN, pattern=rf"^{VERSION.pattern}$")
+
+    @field_validator("reason")
+    @classmethod
+    def closed(cls, value):
+        if value != UNKNOWN and value not in KNOWN_REASONS:
+            raise ValueError("RUN_FACTS_REASON_UNKNOWN")
+        return value
+
+
+def facts_path(ledger_root, run_id):
+    return ledger_root / "facts" / f"{run_id}.json"
+
+
+def served(events):
+    models = {event["payload"].get("body", {}).get("model") for event in events
+              if event["type"] == "provider_response"}
+    if not models:
+        return "none"
+    if len(models) > 1:
+        return "mixed"
+    (model,) = models
+    return model if isinstance(model, str) and MODEL_ID.fullmatch(model) else UNKNOWN
+
+
+def read_facts(store_root, episode, run_id):
+    """The facts of the run's imported store, which only the controller's import opens."""
+    store = Store(store_root, private=True)
+    config = store.manifest(episode).get("config")
+    protocol = store.episode_path(episode, True) / "agent-protocol.json"
+    try:
+        version = json.loads(protocol.read_text()).get("version")
+    except (OSError, ValueError, AttributeError):
+        version = None
+    skills = config.get("skills") if isinstance(config, dict) else None
+    # Each value the run recorded is kept only in its expected shape, else read unknown.
+    return RunFacts(
+        run_id=run_id,
+        reason=known_reason((store.summary(episode) or {}).get("reason")),
+        served_model=served(store.events(episode)),
+        config_digest=digest(config) if isinstance(config, dict) else UNKNOWN,
+        knowledge_condition=skills if skills in ("balatro-guide-v1", "none") else UNKNOWN,
+        protocol_version=(version if isinstance(version, str) and VERSION.fullmatch(version)
+                          else UNKNOWN))
+
+
+def write_facts(ledger_root, facts):
+    """Create the run's facts file whole or not at all: written beside it and synced, then
+    linked to its name, which fails when the name exists. A file already there, as after a
+    retried import, is left as it is."""
+    path = facts_path(ledger_root, facts.run_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temporary.open("x", encoding="utf8") as stream:
+            stream.write(canonical_json(facts.model_dump()) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            pass
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def record_facts(ledger_root, store_root, episode, run_id):
+    """Write the run's facts; a failure is logged by name and never fails the import."""
+    try:
+        write_facts(ledger_root, read_facts(store_root, episode, run_id))
+    except Exception:
+        logger.warning("%s %s", UNWRITTEN, run_id)
+
+
+def load_facts(ledger_root, run_id):
+    """The run's facts; None when it has no file, and an error when its file can't be read."""
+    path = facts_path(ledger_root, run_id)
+    if not path.exists():
+        return None
+    return RunFacts.model_validate_json(path.read_text())
