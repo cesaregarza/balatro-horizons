@@ -116,6 +116,21 @@ def test_a_planted_secret_is_refused_before_any_file_or_directory_is_made(
     assert os.listdir(shared) == []
 
 
+def test_a_write_that_fails_once_staging_began_leaves_nothing(world, tmp_path, monkeypatch):
+    found = Report(world.data, world.settings, world.plan)
+    write_bytes = render.Path.write_bytes
+
+    def failing(path, data):
+        if path.name == "results.json":
+            raise OSError("stand-in")
+        return write_bytes(path, data)
+
+    monkeypatch.setattr(render.Path, "write_bytes", failing)
+    with pytest.raises(OSError):
+        write_report(tmp_path / "out", found.results(), found.outcomes(), found.secrets)
+    assert not (tmp_path / "out").exists() and staged(tmp_path) == []
+
+
 def test_a_secret_reaching_the_report_through_a_run_fails_it_whole(tmp_path, monkeypatch):
     # Facts written straight to disk, as from before the import's screen or changed by
     # hand, naming a seed in lower case as the served model.
