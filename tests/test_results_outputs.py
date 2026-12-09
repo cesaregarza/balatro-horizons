@@ -10,7 +10,8 @@ import pytest
 from results_support import CONDITIONS, SEEDS, World
 from test_launch_pair_run import bh
 
-from balatro_horizons.results.plan import Condition, private_files
+from balatro_horizons.results import render
+from balatro_horizons.results.plan import private_files
 from balatro_horizons.results.render import CONDITION_COLUMNS, PAIRED_COLUMNS, write_report
 from balatro_horizons.results.report import Report, report
 
@@ -89,24 +90,37 @@ def staged(tmp_path):
 
 
 @pytest.mark.parametrize("planted", ["seed", "seed-lower", "seed-ref", "salt", "salt-upper"])
-def test_a_planted_secret_in_any_byte_leaves_no_output_file(world, tmp_path, planted):
+def test_a_planted_secret_is_refused_before_any_file_or_directory_is_made(
+        world, tmp_path, monkeypatch, planted):
     found = Report(world.data, world.settings, world.plan)
     mapping, salt = private_files(world.settings, world.data, world.plan["plan_id"])
     secret = {"seed": SEEDS[0], "seed-lower": SEEDS[0].lower(), "seed-ref": world.refs[0],
               "salt": salt.hex(), "salt-upper": salt.hex().upper()}[planted]
     results = found.results()
     results["conditions"][0]["name"] = f"named {secret}"
-    output = tmp_path / "out"
-    with pytest.raises(ValueError, match="RESULTS_PRIVACY_SCAN_FAILED"):
-        write_report(output, results, found.outcomes(), found.secrets)
-    assert not output.exists() and staged(tmp_path) == []
+    # A parent anyone could read a half-written file in.
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+
+    def written(*arguments, **options):
+        raise AssertionError("a write before the screen")
+
+    for owner, name in ((render.tempfile, "mkdtemp"), (render.Path, "mkdir"),
+                        (render.Path, "write_bytes"), (render.os, "rename"),
+                        (render.os, "chmod")):
+        monkeypatch.setattr(owner, name, written)
+    with pytest.raises(ValueError, match="^RESULTS_PRIVACY_SCAN_FAILED$"):
+        write_report(shared / "out", results, found.outcomes(), found.secrets)
+    monkeypatch.undo()
+    assert os.listdir(shared) == []
 
 
 def test_a_secret_reaching_the_report_through_a_run_fails_it_whole(tmp_path, monkeypatch):
-    # A condition named, in lower case, like one of the seeds.
-    named = Condition(**{**CONDITIONS[0].model_dump(), "name": SEEDS[0].lower()})
-    world = World(tmp_path, monkeypatch, [named])
-    world.run(SEEDS[1], named.name)
+    # Facts written straight to disk, as from before the import's screen or changed by
+    # hand, naming a seed in lower case as the served model.
+    world = World(tmp_path, monkeypatch)
+    world.run(SEEDS[1], served=f"fixture-{SEEDS[0].lower()}")
     assert bh(["--data-dir", world.data, "results", "report", world.plan["plan_id"],
                "--output", tmp_path / "out", "--cloud-config", config(world, tmp_path)]) == 2
     assert not (tmp_path / "out").exists() and staged(tmp_path) == []

@@ -1,8 +1,9 @@
 """A report's public files, written whole into place or not at all.
 
-Every file is rendered into a hidden directory beside the output, and every byte of every
-file is searched for each seed, each seed reference and the salt, as stored and in lower
-case. Any hit deletes the directory and fails; otherwise it is renamed into place. Keys are
+Every file is rendered in memory, and every byte of every file is searched for each seed,
+each seed reference and the salt, as stored and in lower case. A hit fails before anything
+is created. Only then are the files written into a hidden directory beside the output,
+created owner-only, which is opened to the ordinary mode and renamed into place. Keys are
 sorted, floats have six places and the only time is the plan's own, so a rerun writes the
 same bytes.
 """
@@ -14,8 +15,10 @@ import io
 import json
 import os
 import shutil
-import uuid
+import tempfile
 from pathlib import Path
+
+from .screen import leaks
 
 # The page shows the same columns the CSV holds.
 CONDITION_COLUMNS = ("name", "planned", "attempts", "valid", "wins", "win_rate",
@@ -127,25 +130,19 @@ def rendered(results, outcomes):
     return data
 
 
-def leaks(data, secrets):
-    """Whether any file holds any secret, as stored or in lower case."""
-    return any(secret and (secret.encode() in found or secret.lower().encode() in found.lower())
-               for found in data.values() for secret in secrets)
-
-
 def write_report(output, results, outcomes, secrets):
     output = Path(output)
     if output.exists():
         raise ValueError("RESULTS_OUTPUT_EXISTS")
+    files = rendered(results, outcomes)
+    if leaks(files, secrets):
+        raise ValueError("RESULTS_PRIVACY_SCAN_FAILED")
     output.parent.mkdir(parents=True, exist_ok=True)
-    staging = output.parent / f".{output.name}.{uuid.uuid4().hex}.tmp"
-    staging.mkdir()
+    staging = Path(tempfile.mkdtemp(prefix=f".{output.name}.", suffix=".tmp", dir=output.parent))
     try:
-        for name, data in rendered(results, outcomes).items():
+        for name, data in files.items():
             (staging / name).write_bytes(data)
-        written = {path.name: path.read_bytes() for path in staging.iterdir()}
-        if leaks(written, secrets):
-            raise ValueError("RESULTS_PRIVACY_SCAN_FAILED")
+        os.chmod(staging, 0o755)
         os.rename(staging, output)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)

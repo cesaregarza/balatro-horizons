@@ -42,6 +42,15 @@ bh results plan --conditions conditions.yaml (--panel panel.json | --count N) --
   plan ID, its creation time, the conditions, the labels, the replicate count and the
   commitment. Publishing the map and salt later lets anyone recompute the commitment and
   check that the labels were fixed before the runs.
+- **Screen.** The exact bytes `plan.json` will hold are searched for every seed and the
+  salt, as stored and in lower case, before the map, the salt or the plan is written. A hit
+  (a condition's name, agent, config, deck or stake holding a seed) refuses with
+  `RESULTS_PLAN_PRIVACY_SCAN_FAILED`. With `--count`, the generated panel is the only file
+  written before the screen; a refusal removes the plan's private folder, so nothing is
+  left.
+- **Replicates.** Any count of one or more. A plan launches nothing: spend and
+  parallelism are bounded at launch, by the cloud's caps, the shared ceiling and the live
+  worker limit, and each launch needs the owner's go.
 
 ## Run facts
 
@@ -56,8 +65,13 @@ holds:
 - the knowledge condition;
 - the protocol version.
 
-A run imported before facts existed, or whose facts couldn't be written (logged as
-`RUN_FACTS_UNWRITTEN`), reads as unknown.
+What the worker's store names isn't trusted. Before the facts are written, their exact bytes
+are searched for the run's seed, read from the binding the controller made, and its seed
+reference, as stored and in lower case. Facts that hold either, or whose binding can't be
+read, aren't written. The import still succeeds, and the log names only
+`RUN_FACTS_UNWRITTEN` and the run ID.
+
+A run imported before facts existed, or whose facts weren't written, reads as unknown.
 
 ## Matching runs to the plan
 
@@ -140,10 +154,20 @@ holds:
   includes its bootstrap interval and diagnostic;
 - `SHA256SUMS`.
 
-The files are rendered into a hidden directory beside the output. Every byte is searched for
-each seed, each seed reference and the salt, both as stored and in lower case. Any hit
-deletes everything and the command fails with `RESULTS_PRIVACY_SCAN_FAILED`. Otherwise the
-directory is renamed into place. An existing output directory is refused.
+Before anything is read from the runs, the report checks the plan's private files against
+its commitment: both files name the plan, the salt is 32 bytes, the map's labels and seeds
+are each unique, its labels are the plan's, the algorithm and salt length are the plan's,
+and the commitment recomputes. Each failure refuses with its own code
+(`RESULTS_PLAN_FILES_UNREADABLE`, `RESULTS_PLAN_FILES_OTHER_PLAN`,
+`RESULTS_SALT_LENGTH_INVALID`, `RESULTS_MAP_LABELS_REPEATED`, `RESULTS_MAP_SEEDS_REPEATED`,
+`RESULTS_MAP_LABELS_NOT_THE_PLAN_S`, `RESULTS_COMMITMENT_FORMAT_INVALID` or
+`RESULTS_COMMITMENT_MISMATCH`).
+
+The files are rendered in memory first. Every byte is searched for each seed, each seed
+reference and the salt, both as stored and in lower case. Any hit fails the command with
+`RESULTS_PRIVACY_SCAN_FAILED` before any directory or file is created. Otherwise the files
+are written into a hidden directory beside the output, created owner-only, which then gets
+the ordinary mode and is renamed into place. An existing output directory is refused.
 
 ## Reproducibility
 

@@ -3,6 +3,8 @@ one valid game per slot, Wilson and seed-bootstrap intervals, failure categories
 seed-paired differences and the pinning block. Unplanned and surplus runs are listed and
 counted nowhere else."""
 
+import json
+
 import pytest
 from results_support import CONDITIONS, MODEL, SEEDS, World
 
@@ -181,3 +183,52 @@ def test_a_run_whose_facts_hold_no_protocol_shows_unknown(tmp_path, monkeypatch)
     path.write_text(facts.model_copy(update={"protocol_version": "unknown"}).model_dump_json())
     (pinned,) = results(world)["pinning"]
     assert pinned["protocol_versions"] == {"unknown": 1}
+
+
+def tamper(world, case):
+    """Change the plan's private files, or the plan itself, as `case` names."""
+    folder = world.root / "results" / world.plan["plan_id"]
+    kept = json.loads((folder / "map.json").read_text())
+    salted = json.loads((folder / "salt.json").read_text())
+    entries, plan = kept["labels"], json.loads(json.dumps(world.plan))
+    if case == "changed-map":
+        entries[0]["seed"], entries[1]["seed"] = entries[1]["seed"], entries[0]["seed"]
+    elif case == "changed-salt":
+        salted["salt"] = ("00" if salted["salt"][:2] != "00" else "11") + salted["salt"][2:]
+    elif case == "short-salt":
+        salted["salt"] = salted["salt"][:32]
+    elif case == "duplicate-label":
+        entries[1]["label"] = entries[0]["label"]
+    elif case == "duplicate-seed":
+        entries[1]["seed"] = entries[0]["seed"]
+    elif case == "missing-label":
+        entries.pop()
+    elif case == "format":
+        plan["commitment"]["salt_bytes"] = 16
+    elif case == "other-plan":
+        kept["plan_id"] = salted["plan_id"] = "f" * 32
+    (folder / "map.json").write_text(json.dumps(kept))
+    (folder / "salt.json").write_text(json.dumps(salted))
+    return plan
+
+
+@pytest.mark.parametrize(("case", "code"), [
+    ("changed-map", "RESULTS_COMMITMENT_MISMATCH"),
+    ("changed-salt", "RESULTS_COMMITMENT_MISMATCH"),
+    ("other-plan", "RESULTS_PLAN_FILES_OTHER_PLAN"),
+    ("short-salt", "RESULTS_SALT_LENGTH_INVALID"),
+    ("duplicate-label", "RESULTS_MAP_LABELS_REPEATED"),
+    ("duplicate-seed", "RESULTS_MAP_SEEDS_REPEATED"),
+    ("missing-label", "RESULTS_MAP_LABELS_NOT_THE_PLAN_S"),
+    ("format", "RESULTS_COMMITMENT_FORMAT_INVALID"),
+    ("valid", None)])
+def test_the_report_refuses_private_files_its_commitment_wasn_t_made_over(
+        tmp_path, monkeypatch, case, code):
+    world = World(tmp_path, monkeypatch)
+    world.run(SEEDS[0])
+    plan = tamper(world, case)
+    if code is None:
+        assert Report(world.data, world.settings, plan).results()["conditions"][0]["valid"] == 1
+        return
+    with pytest.raises(ValueError, match=f"^{code}$"):
+        Report(world.data, world.settings, plan)

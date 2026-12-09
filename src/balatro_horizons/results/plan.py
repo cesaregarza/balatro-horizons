@@ -187,9 +187,44 @@ def plan_path(data_dir, plan_id):
     return Path(data_dir) / "results" / plan_id / "plan.json"
 
 
+def private_documents(settings, data_dir, plan_id):
+    folder = private_root(settings, Path(data_dir) / "cloud") / "results" / plan_id
+    return (json.loads((folder / "map.json").read_text()),
+            json.loads((folder / "salt.json").read_text()))
+
+
 def private_files(settings, data_dir, plan_id):
     """The plan's label-to-seed list and salt, read from the private root."""
-    folder = private_root(settings, Path(data_dir) / "cloud") / "results" / plan_id
-    mapping = json.loads((folder / "map.json").read_text())["labels"]
-    salt = bytes.fromhex(json.loads((folder / "salt.json").read_text())["salt"])
+    kept, salted = private_documents(settings, data_dir, plan_id)
+    return kept["labels"], bytes.fromhex(salted["salt"])
+
+
+def verified_files(settings, data_dir, plan):
+    """The plan's label-to-seed list and salt, once they are shown to be the ones its
+    commitment was made over: both name the plan, the salt has its length, the labels and
+    seeds are each unique, the labels are the plan's, and the commitment recomputes. Each
+    failure is refused with its code."""
+    try:
+        kept, salted = private_documents(settings, data_dir, plan["plan_id"])
+        mapping, salt = kept["labels"], bytes.fromhex(salted["salt"])
+        names = [entry["label"] for entry in mapping]
+        seeds = [entry["seed"] for entry in mapping]
+        claimed = plan["commitment"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ValueError("RESULTS_PLAN_FILES_UNREADABLE") from None
+    if kept.get("plan_id") != plan["plan_id"] or salted.get("plan_id") != plan["plan_id"]:
+        raise ValueError("RESULTS_PLAN_FILES_OTHER_PLAN")
+    if len(salt) != SALT_BYTES:
+        raise ValueError("RESULTS_SALT_LENGTH_INVALID")
+    if len(set(names)) != len(names):
+        raise ValueError("RESULTS_MAP_LABELS_REPEATED")
+    if len(set(seeds)) != len(seeds):
+        raise ValueError("RESULTS_MAP_SEEDS_REPEATED")
+    if names != plan["labels"]:
+        raise ValueError("RESULTS_MAP_LABELS_NOT_THE_PLAN_S")
+    if (claimed.get("algorithm"), claimed.get("salt_bytes")) != ("HMAC-SHA256", SALT_BYTES):
+        raise ValueError("RESULTS_COMMITMENT_FORMAT_INVALID")
+    value = claimed.get("value")
+    if not (isinstance(value, str) and hmac.compare_digest(commitment(salt, mapping), value)):
+        raise ValueError("RESULTS_COMMITMENT_MISMATCH")
     return mapping, salt

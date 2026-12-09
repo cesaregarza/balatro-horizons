@@ -29,7 +29,7 @@ from balatro_horizons.evaluation.batches import VALID, cluster_diagnostic, clust
 from balatro_horizons.evaluation.intervals import wilson
 
 from .categories import Category, category
-from .plan import plan_path, private_files
+from .plan import plan_path, verified_files
 from .render import write_report
 
 SCHEMA = "public-results-v1"
@@ -76,7 +76,7 @@ class Report:
         self.plan = plan
         self.ledger = Ledger(Path(data_dir) / "cloud")
         self.root = private_root(settings, self.ledger.root)
-        mapping, self.salt = private_files(settings, data_dir, plan["plan_id"])
+        mapping, self.salt = verified_files(settings, data_dir, plan)
         self.labels = {entry["seed"]: entry["label"] for entry in mapping}
         self.created = datetime.fromisoformat(plan["created_at"])
         # Everything private the outputs must never hold.
