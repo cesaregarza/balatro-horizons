@@ -23,6 +23,7 @@ from balatro_horizons.results.categories import (
     ENGINE_TERMINAL,
     Category,
     category,
+    grouped,
     known_reason,
 )
 
@@ -134,3 +135,10 @@ def test_the_categories_are_one_closed_set():
         "win", "game_loss", "agent_protocol", "agent_abort", "budget", "context_limit",
         "token_limit", "provider", "native", "harness", "setup", "interrupted", "operator",
         "invalid_evaluation", "unknown"]
+
+
+def test_a_code_two_sources_put_in_different_categories_is_refused():
+    assert grouped([(("A", "B"), Category.HARNESS), (("B",), Category.HARNESS)]) == {
+        "A": Category.HARNESS, "B": Category.HARNESS}
+    with pytest.raises(ValueError, match="B is in harness and native"):
+        grouped([(("A", "B"), Category.HARNESS), (("B",), Category.NATIVE)])

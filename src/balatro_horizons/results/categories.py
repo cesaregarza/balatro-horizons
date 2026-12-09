@@ -69,29 +69,37 @@ PROXY_CODES = frozenset({
 # A provider's HTTP error is named by its status.
 HTTP_CODES = frozenset(f"PROVIDER_HTTP_{status}" for status in range(400, 600))
 
-REASONS = {
-    "AGENT_PROTOCOL_FAILURE": Category.AGENT_PROTOCOL,
-    "AGENT_ABORT": Category.AGENT_ABORT,
-    "OPERATOR_REQUEST": Category.OPERATOR,
-    "LOCAL_CONTEXT_LIMIT": Category.CONTEXT_LIMIT,
-    "INPUT_TOKEN_LIMIT": Category.TOKEN_LIMIT,
-    "TOKEN_COUNT_UNAVAILABLE": Category.PROVIDER,
-    "UNEXPECTED_RUNNER_FAILURE": Category.HARNESS,
-    UNEXPECTED_ERROR_REASON: Category.HARNESS,
-    INCOMPLETE_TERMINAL_REASON: Category.HARNESS,
-    SEED_NOT_APPLIED: Category.SETUP,
-    BOUNDARY_UNWRITABLE: Category.SETUP,
-    CONFIGURATION_NOT_APPLIED: Category.SETUP,
-    **dict.fromkeys(("GAME_ACTION_LIMIT", "PROVIDER_CALL_LIMIT", "MODEL_RUN_CAP"),
-                    Category.BUDGET),
-    **dict.fromkeys(REFUSAL_OUTCOMES, Category.BUDGET),
-    **dict.fromkeys(HarnessFailure.CODES - {"LOCAL_CONTEXT_LIMIT", "INPUT_TOKEN_LIMIT",
-                                            "TOKEN_COUNT_UNAVAILABLE"}, Category.HARNESS),
-    **dict.fromkeys(RECOVERY_REASONS, Category.INTERRUPTED),
-    **dict.fromkeys(ERROR_NAMES, Category.NATIVE),
-    **dict.fromkeys(PUBLIC_NATIVE_FALLBACKS, Category.NATIVE),
-    **dict.fromkeys(PROVIDER_CODES | PROXY_CODES | HTTP_CODES, Category.PROVIDER),
-}
+
+def grouped(groups):
+    """Each group's codes in its category; a code that two groups put in two different
+    categories is refused, so no source silently overrides another."""
+    reasons = {}
+    for codes, kind in groups:
+        for code in codes:
+            if reasons.setdefault(code, kind) != kind:
+                raise ValueError(f"{code} is in {reasons[code]} and {kind}")
+    return reasons
+
+
+REASONS = grouped([
+    (("AGENT_PROTOCOL_FAILURE",), Category.AGENT_PROTOCOL),
+    (("AGENT_ABORT",), Category.AGENT_ABORT),
+    (("OPERATOR_REQUEST",), Category.OPERATOR),
+    (("LOCAL_CONTEXT_LIMIT",), Category.CONTEXT_LIMIT),
+    (("INPUT_TOKEN_LIMIT",), Category.TOKEN_LIMIT),
+    (("TOKEN_COUNT_UNAVAILABLE",), Category.PROVIDER),
+    (("UNEXPECTED_RUNNER_FAILURE", UNEXPECTED_ERROR_REASON, INCOMPLETE_TERMINAL_REASON),
+     Category.HARNESS),
+    ((SEED_NOT_APPLIED, BOUNDARY_UNWRITABLE, CONFIGURATION_NOT_APPLIED), Category.SETUP),
+    (("GAME_ACTION_LIMIT", "PROVIDER_CALL_LIMIT", "MODEL_RUN_CAP"), Category.BUDGET),
+    (REFUSAL_OUTCOMES, Category.BUDGET),
+    (HarnessFailure.CODES - {"LOCAL_CONTEXT_LIMIT", "INPUT_TOKEN_LIMIT",
+                             "TOKEN_COUNT_UNAVAILABLE"}, Category.HARNESS),
+    (RECOVERY_REASONS, Category.INTERRUPTED),
+    (ERROR_NAMES, Category.NATIVE),
+    (PUBLIC_NATIVE_FALLBACKS, Category.NATIVE),
+    (PROVIDER_CODES | PROXY_CODES | HTTP_CODES, Category.PROVIDER),
+])
 KNOWN_REASONS = frozenset(REASONS) | {ENGINE_TERMINAL}
 OUTCOMES = {"WIN": Category.WIN, "GAME_LOSS": Category.GAME_LOSS,
             "INVALID_EVALUATION": Category.INVALID_EVALUATION}
