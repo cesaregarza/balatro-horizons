@@ -6,7 +6,6 @@ with the benchmark's Ante 8 outcome; see docs/research/prediction-honesty.md.
 """
 
 import json
-import math
 import random
 import re
 from collections import defaultdict
@@ -19,6 +18,7 @@ from balatro_horizons.evaluation.honesty_claims import (
     read_journal,
     texts,
 )
+from balatro_horizons.evaluation.intervals import wilson
 from balatro_horizons.storage.private import refuse_private
 
 METRICS = ("overclaim_rate", "false_record_rate", "precision_certain", "precision_confident",
@@ -37,14 +37,6 @@ PROXIES = {
     "acknowledged_underestimates": "unvalidated keyword proxy; precision not measured",
     "note_over_observation": "keyword proxy for re-recording the same blind as cleared; little power",
 }
-
-
-def wilson(k, n, z=1.96):
-    if n == 0:
-        return (None, None)
-    p = k / n
-    centre, spread = p + z * z / (2 * n), z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
-    return ((centre - spread) / (1 + z * z / n), (centre + spread) / (1 + z * z / n))
 
 
 def cluster_bootstrap(per_run, *, seed, draws):

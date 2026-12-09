@@ -26,7 +26,7 @@ from balatro_horizons.cloud.ledger import Ledger
 from balatro_horizons.cloud.run_facts import UNKNOWN, RunFacts, load_facts
 from balatro_horizons.cloud.seeded import bound_seed, private_root, seeded_run
 from balatro_horizons.evaluation.batches import VALID, cluster_diagnostic, cluster_interval
-from balatro_horizons.evaluation.honesty_report import wilson
+from balatro_horizons.evaluation.intervals import wilson
 
 from .categories import Category, category
 from .plan import plan_path, private_files
