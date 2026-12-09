@@ -22,7 +22,7 @@ from .ledger import LedgerBusy, SeededSummary
 from .results import copy_evidence, copy_receipt, evidence_path
 from .run_facts import record_facts
 from .seed_checks import MISSING, store_receipt
-from .seeded import private_root, save_run, seeded_run
+from .seeded import bound_seed, private_root, save_run, seeded_run
 from .stores import import_store, stores_path, terminal_code
 
 # A finished play run's reason from its teardown until its import ends.
@@ -214,6 +214,12 @@ class Homecoming:
         except Exception:
             # The store is in place, but what the run keeps of it isn't: import again.
             return {"store_import": "directory_sync_failed"}
+        # The facts are screened for the run's seed, read from the binding the controller
+        # made; a binding that can't be read leaves them unwritten.
+        try:
+            secrets = (bound_seed(root, run.seed_ref), run.seed_ref)
+        except Exception:
+            secrets = None
         record_facts(self.ledger.root, stores_path(root) / record.run_id, episode.episode_id,
-                     record.run_id)
+                     record.run_id, secrets)
         return {"store_import": store_import, "seeded_summary": summary}

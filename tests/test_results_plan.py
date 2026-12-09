@@ -240,6 +240,37 @@ def test_a_plan_is_made_only_from_a_clean_checkout_at_its_conditions_commit(
     assert not (data / "results").exists() and not (root / "results").exists()
 
 
+def files_under(path):
+    return sorted(str(item.relative_to(path)) for item in path.rglob("*") if item.is_file())
+
+
+@pytest.mark.parametrize("source", ["panel", "count"])
+def test_a_public_field_holding_a_seed_is_refused_before_any_file_is_left(
+        setup, tmp_path, monkeypatch, source):
+    data, settings, root, panel = setup
+    if source == "count":
+        # The generator's panel, with seeds the test knows.
+        monkeypatch.setattr(results_plan, "seed_panel", lambda path, count: results_plan
+                            ._write_private(path, {"seeds": SEEDS[:count]}))
+    # The root's own marker is made on first use, as by any seeded command.
+    results_plan.private_root(settings, data / "cloud")
+    before = files_under(tmp_path)
+    planted = Condition(name=SEEDS[1].lower(), agent="heuristic", harness_commit=COMMIT)
+    options = {"panel": panel} if source == "panel" else {"count": 3}
+    with pytest.raises(ValueError, match="^RESULTS_PLAN_PRIVACY_SCAN_FAILED$"):
+        make_plan(data, settings, [planted], 2, checkout=Clean(), **options)
+    assert files_under(tmp_path) == before
+    assert not (data / "results").exists()
+
+
+def test_the_screened_bytes_are_the_plan_s_and_the_replicates_have_no_upper_cap(setup):
+    data, settings, root, panel = setup
+    plan = make_plan(data, settings, CONDITIONS, 25, panel=panel, checkout=Clean())
+    path = data / "results" / plan["plan_id"] / "plan.json"
+    assert path.read_bytes() == (canonical_json(plan) + "\n").encode()
+    assert plan["replicates"] == 25
+
+
 @pytest.mark.parametrize("case", ["repeated-seed", "both-sources", "neither-source",
                                   "no-replicates"])
 def test_a_plan_that_can_t_hold_is_refused_and_writes_nothing_public(setup, case):

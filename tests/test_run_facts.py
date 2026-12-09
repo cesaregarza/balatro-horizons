@@ -43,7 +43,10 @@ def archive(reason="LOCAL_CONTEXT_LIMIT", outcome="INFRASTRUCTURE_FAILURE",
 
 
 def imported(tmp_path, data):
+    """The run imported with `data`, or with what `data(seed_ref)` gives once it's bound."""
     cloud, root, controller = seeded_running(tmp_path)
+    if callable(data):
+        data = data(private_record(root, "r1").seed_ref)
     finish(cloud, controller, data)
     controller.supervise()
     return cloud, root, cloud.ledger.get("r1")
@@ -152,6 +155,38 @@ def test_a_failed_facts_write_keeps_the_import_and_names_the_warning(
     facts = cloud.root / "facts"
     # Nothing at the final name, and no temporary file left behind.
     assert not facts.exists() or os.listdir(facts) == []
+
+
+@pytest.mark.parametrize("planted", ["seed", "seed-lower", "seed-ref"])
+def test_facts_that_hold_the_run_s_seed_or_its_reference_are_never_written(
+        tmp_path, caplog, planted):
+    def served(ref):
+        model = {"seed": SEEDS[0], "seed-lower": SEEDS[0].lower(), "seed-ref": ref}[planted]
+        return archive(models=(f"fixture-{model}",))
+
+    with caplog.at_level(logging.WARNING, logger=run_facts.__name__):
+        cloud, root, record = imported(tmp_path, served)
+    assert record.store_import == "imported" and record.seeded_summary is not None
+    assert load_facts(cloud.root, "r1") is None
+    assert not (cloud.root / "facts").exists() or os.listdir(cloud.root / "facts") == []
+    assert "RUN_FACTS_UNWRITTEN r1" in caplog.text
+
+
+def test_an_unreadable_seed_binding_writes_no_facts_and_logs_neither_seed_nor_ref(
+        tmp_path, monkeypatch, caplog):
+    from balatro_horizons.cloud import homecoming
+
+    def unreadable(root, ref):
+        raise ValueError(f"{root}/refs/{ref}.json {SEEDS[0]}")
+
+    monkeypatch.setattr(homecoming, "bound_seed", unreadable)
+    with caplog.at_level(logging.DEBUG):
+        cloud, root, record = imported(tmp_path, archive())
+    assert record.store_import == "imported" and record.seeded_summary is not None
+    assert load_facts(cloud.root, "r1") is None
+    assert "RUN_FACTS_UNWRITTEN r1" in caplog.text
+    ref = private_record(root, "r1").seed_ref
+    assert SEEDS[0] not in caplog.text and ref not in caplog.text
 
 
 def test_a_facts_file_is_never_rewritten(tmp_path):

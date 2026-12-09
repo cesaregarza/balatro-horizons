@@ -7,7 +7,9 @@ served, the digest of the public config the run froze, its knowledge condition a
 protocol version. Nothing in them is private: codes, a model ID, a digest and two names.
 
 A run imported before facts existed has no file, and a run whose facts couldn't be written
-keeps its import; the report reads either as unknown.
+keeps its import; the report reads either as unknown. What the worker's store names is not
+trusted: the bytes are screened for the run's seed and seed reference before they're written,
+and facts that hold either, or that have nothing to be screened against, aren't written.
 """
 
 import json
@@ -22,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from balatro_horizons.config import Config
 from balatro_horizons.observations.projection import canonical_json
 from balatro_horizons.results.categories import KNOWN_REASONS, known_reason
+from balatro_horizons.results.screen import leaks
 from balatro_horizons.storage.journal import Store, digest
 
 from .durable import sync_directory
@@ -104,6 +107,10 @@ def read_facts(store_root, episode, run_id):
                           else UNKNOWN))
 
 
+def serialized(facts):
+    return (canonical_json(facts.model_dump()) + "\n").encode()
+
+
 def write_facts(ledger_root, facts):
     """Create the run's facts file whole or not at all: written beside it and synced, then
     linked to its name, which fails when the name exists, and the folder synced so the name
@@ -112,8 +119,8 @@ def write_facts(ledger_root, facts):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
-        with temporary.open("x", encoding="utf8") as stream:
-            stream.write(canonical_json(facts.model_dump()) + "\n")
+        with temporary.open("xb") as stream:
+            stream.write(serialized(facts))
             stream.flush()
             os.fsync(stream.fileno())
         try:
@@ -125,10 +132,15 @@ def write_facts(ledger_root, facts):
     sync_directory(path.parent)
 
 
-def record_facts(ledger_root, store_root, episode, run_id):
-    """Write the run's facts; a failure is logged by name and never fails the import."""
+def record_facts(ledger_root, store_root, episode, run_id, secrets):
+    """Write the run's facts unless their bytes hold one of `secrets`, the run's seed and
+    seed reference, or `secrets` is None because those couldn't be read. A failure is logged
+    by its code and the run ID alone, and never fails the import."""
     try:
-        write_facts(ledger_root, read_facts(store_root, episode, run_id))
+        facts = read_facts(store_root, episode, run_id)
+        if secrets is None or leaks({"facts": serialized(facts)}, secrets):
+            raise ValueError(UNWRITTEN)
+        write_facts(ledger_root, facts)
     except Exception:
         logger.warning("%s %s", UNWRITTEN, run_id)
 
