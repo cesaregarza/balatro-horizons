@@ -16,14 +16,13 @@ through cloud/seeded.py, and its facts file. No store is opened.
 """
 
 import json
-import re
 import statistics
 from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 
 from balatro_horizons.cloud.ledger import Ledger
-from balatro_horizons.cloud.run_facts import UNKNOWN, RunFacts, load_facts
+from balatro_horizons.cloud.run_facts import DIFFERENT, UNKNOWN, RunFacts, load_facts, trusted
 from balatro_horizons.cloud.seeded import bound_seed, private_root, seeded_run
 from balatro_horizons.evaluation.batches import VALID, cluster_diagnostic, cluster_interval
 from balatro_horizons.evaluation.intervals import wilson
@@ -41,11 +40,27 @@ def number(value):
     return None if value is None else round(float(value), 6) + 0.0
 
 
-def same_model(requested, served):
-    """Whether the served ID is the requested one, or that ID with a dated snapshot suffix
-    as providers name a model in the response."""
-    snapshot = re.escape(requested) + r"-\d{4}-\d{2}-\d{2}"
-    return served == requested or re.fullmatch(snapshot, served) is not None
+# Each attempt's cost is one of these. Only a measured cost is priced.
+COST_STATUSES = ("measured", "model_spend_missing", "unsettled")
+
+
+def differs(requested, served):
+    """Whether what the facts say was served differs from the requested model, by the rule
+    the facts were written under. Unknown and mixed trusted forms don't; no response does
+    only for a run that requested a model."""
+    if served in (UNKNOWN, "mixed"):
+        return False
+    if served == "none":
+        return requested is not None
+    return trusted(requested, served) == DIFFERENT
+
+
+def costs(attempts):
+    """The measured costs of `attempts`, each status's count and the measured share."""
+    counted = Counter(item.cost_status for item in attempts)
+    return ([item.cost for item in attempts if item.cost_status == "measured"],
+            {status: counted[status] for status in COST_STATUSES},
+            number(counted["measured"] / len(attempts)) if attempts else None)
 
 
 def interval(found):
@@ -67,8 +82,15 @@ class Attempt:
         self.category = category(self.outcome, facts.reason)
         self.facts = facts
         self.record = record
-        spend = record.model_spend.measured_usd if record.model_spend is not None else 0.0
-        self.cost = None if record.settled_usd is None else record.settled_usd + spend
+        # Zero model spend is only a run's that requested no model: a model run without its
+        # spend record has no complete cost.
+        if record.settled_usd is None:
+            self.cost_status, self.cost = "unsettled", None
+        elif record.model_run is not None and record.model_spend is None:
+            self.cost_status, self.cost = "model_spend_missing", None
+        else:
+            spend = record.model_spend.measured_usd if record.model_spend is not None else 0.0
+            self.cost_status, self.cost = "measured", record.settled_usd + spend
 
 
 class Report:
@@ -164,8 +186,9 @@ class Report:
         clusters = defaultdict(list)
         for (label, _), item in sorted(chosen.items()):
             clusters[label].append(int(item.win))
-        costs = [item.cost for item in chosen.values() if item.cost is not None]
+        priced, valid_status, valid_coverage = costs(list(chosen.values()))
         every = attempts + self.surplus[name]
+        spent, attempt_status, attempt_coverage = costs(every)
         lower, upper = wilson(wins, valid)
         counted = Counter(item.category for item in attempts)
         return {
@@ -185,13 +208,15 @@ class Report:
             "ante_reached": {str(ante): count for ante, count in sorted(
                 Counter(item.ante for item in chosen.values() if item.ante is not None).items())},
             "cost_per_valid_game_usd": {
-                "mean": number(statistics.fmean(costs)) if costs else None,
-                "median": number(statistics.median(costs)) if costs else None,
-                "max": number(max(costs)) if costs else None,
-                "games": len(costs)},
-            "all_attempt_cost_usd": number(sum(item.cost for item in every
-                                               if item.cost is not None)),
-            "unsettled_attempts": sum(item.cost is None for item in every),
+                "mean": number(statistics.fmean(priced)) if priced else None,
+                "median": number(statistics.median(priced)) if priced else None,
+                "max": number(max(priced)) if priced else None,
+                "games": len(priced)},
+            "valid_game_cost_status": valid_status,
+            "valid_game_cost_coverage": valid_coverage,
+            "all_attempt_cost_usd": number(sum(spent)),
+            "attempt_cost_status": attempt_status,
+            "attempt_cost_coverage": attempt_coverage,
             "surplus_attempts": len(self.surplus[name]),
         }
 
@@ -223,9 +248,7 @@ class Report:
             "condition": condition["name"],
             "requested_model": requested,
             "served_models": dict(sorted(served.items())),
-            "served_model_differs": any(
-                model != "unknown" and not same_model(requested or "none", model)
-                for model in served),
+            "served_model_differs": any(differs(requested, model) for model in served),
             "harness_commits": sorted({r.harness.commit for r in records if r.harness}),
             "native_fingerprints": sorted({r.harness.native_fingerprint for r in records
                                            if r.harness}),

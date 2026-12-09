@@ -59,8 +59,11 @@ When a seeded run's store is imported, the controller writes the run's facts to
 holds:
 
 - the closing reason, when it is a known terminal code, else `unknown`;
-- the model the provider served: its ID, `none` with no provider response, `mixed`, or
-  `unknown` when any response names no valid ID;
+- the model the provider served, kept only in a form the controller's record vouches for:
+  the run's requested model, or that ID with a dated snapshot suffix (`-YYYY-MM-DD` or
+  `-YYYYMMDD`, a real date). Any other ID is written as `different`, never as itself, and a
+  run that requested no model has no trusted ID. `none` means no provider response,
+  `mixed` more than one trusted form, and `unknown` a response with no valid ID;
 - the config digest;
 - the knowledge condition;
 - the protocol version.
@@ -119,18 +122,22 @@ Per condition:
   operator, invalid_evaluation and unknown. Context-limit and token-limit endings have their
   own categories and are not valid games.
 - **Ante reached.** A histogram over valid games, as a secondary result.
-- **Cost.** Each game's cost is its Droplet's settled cost plus its measured model spend.
-  The report gives the mean, median and max over valid games, and the all-attempt total,
-  surplus included. An unsettled run is counted, not priced.
+- **Cost.** Each attempt's cost is `measured` (its Droplet's settled cost, plus the
+  measured spend of a model run), `model_spend_missing` (a model run whose Droplet settled
+  but which has no spend record) or `unsettled`. Zero model spend counts only for a run
+  that requested no model. The mean, median and max over valid games and the all-attempt
+  total, surplus included, use measured costs only. Beside them, the report counts each
+  other status and gives the coverage: measured games over valid games, and measured
+  attempts over all attempts. A missing receipt can never lower a condition's cost.
 
 Between each pair of conditions, the report gives the seed-paired win difference, with the
 counts of pairs each side won alone and a seed-cluster bootstrap interval.
 
 The pinning block gives, per condition:
 
-- the requested model and every served model, by its exact ID. A served ID that is the
-  requested one, or that ID followed by a dated snapshot suffix (`-YYYY-MM-DD`), is the same
-  model; any other is flagged;
+- the requested model and every served model as the facts record it. By the facts' own
+  rule, `different` is flagged, and so is no response on a run that requested a model; the
+  requested ID, its dated snapshots, `mixed` trusted forms and `unknown` are not;
 - the harness commits and native fingerprints;
 - the certificate generations;
 - the protocol versions, as the facts record them, or `unknown`.
@@ -155,10 +162,12 @@ holds:
 - `SHA256SUMS`.
 
 Before anything is read from the runs, the report checks the plan's private files against
-its commitment: both files name the plan, the salt is 32 bytes, the map's labels and seeds
-are each unique, its labels are the plan's, the algorithm and salt length are the plan's,
-and the commitment recomputes. Each failure refuses with its own code
-(`RESULTS_PLAN_FILES_UNREADABLE`, `RESULTS_PLAN_FILES_OTHER_PLAN`,
+its commitment: each field has its type (each file an object, the labels a list of objects
+with a string label and a seed in the panel's format, the salt a hex string), both files
+name the plan, the salt is 32 bytes, the map's labels and seeds are each unique, its labels
+are the plan's, the algorithm and salt length are the plan's, and the commitment
+recomputes. Each failure refuses with its own code (`RESULTS_PLAN_FILES_UNREADABLE`,
+`RESULTS_PLAN_FILES_MALFORMED`, `RESULTS_PLAN_FILES_OTHER_PLAN`,
 `RESULTS_SALT_LENGTH_INVALID`, `RESULTS_MAP_LABELS_REPEATED`, `RESULTS_MAP_SEEDS_REPEATED`,
 `RESULTS_MAP_LABELS_NOT_THE_PLAN_S`, `RESULTS_COMMITMENT_FORMAT_INVALID`,
 `RESULTS_COMMITMENT_VALUE_INVALID` or `RESULTS_COMMITMENT_MISMATCH`).

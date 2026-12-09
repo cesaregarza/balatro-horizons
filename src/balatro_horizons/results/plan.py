@@ -46,6 +46,8 @@ from balatro_horizons.storage.journal import atomic_json, digest
 from .screen import leaks
 
 SCHEMA = "results-plan-v1"
+# A seed as a panel holds it.
+SEED = re.compile(r"[A-Za-z0-9]{1,64}")
 SALT_BYTES = 32
 
 
@@ -157,7 +159,7 @@ def planned(data_dir, plan_id, folder, fixed_conditions, replicates, panel, coun
         panel = folder / "panel.json"
     seeds = json.loads(Path(panel).read_text())["seeds"]
     if not seeds or len(set(seeds)) != len(seeds) or not all(
-            isinstance(seed, str) and re.fullmatch(r"[A-Za-z0-9]{1,64}", seed) for seed in seeds):
+            isinstance(seed, str) and SEED.fullmatch(seed) for seed in seeds):
         raise ValueError("INVALID_SEED_PANEL")
     order = list(seeds)
     secrets.SystemRandom().shuffle(order)
@@ -195,16 +197,26 @@ def private_documents(settings, data_dir, plan_id):
 
 def verified_files(settings, data_dir, plan):
     """The plan's label-to-seed list and salt, once they are shown to be the ones its
-    commitment was made over: both name the plan, the salt has its length, the labels and
-    seeds are each unique, the labels are the plan's, and the commitment recomputes. Each
-    failure is refused with its code."""
+    commitment was made over: each field has its type, both name the plan, the salt has its
+    length, the labels and seeds are each unique, the labels are the plan's, and the
+    commitment recomputes. Each failure is refused with its code."""
     try:
         kept, salted = private_documents(settings, data_dir, plan["plan_id"])
-        mapping, salt = kept["labels"], bytes.fromhex(salted["salt"])
-        names = [entry["label"] for entry in mapping]
-        seeds = [entry["seed"] for entry in mapping]
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError):
         raise ValueError("RESULTS_PLAN_FILES_UNREADABLE") from None
+    mapping = kept.get("labels") if isinstance(kept, dict) else None
+    hexed = salted.get("salt") if isinstance(salted, dict) else None
+    if not (isinstance(mapping, list) and isinstance(hexed, str) and all(
+            isinstance(entry, dict) and isinstance(entry.get("label"), str)
+            and isinstance(entry.get("seed"), str) and SEED.fullmatch(entry["seed"])
+            for entry in mapping)):
+        raise ValueError("RESULTS_PLAN_FILES_MALFORMED")
+    try:
+        salt = bytes.fromhex(hexed)
+    except ValueError:
+        raise ValueError("RESULTS_PLAN_FILES_MALFORMED") from None
+    names = [entry["label"] for entry in mapping]
+    seeds = [entry["seed"] for entry in mapping]
     if kept.get("plan_id") != plan["plan_id"] or salted.get("plan_id") != plan["plan_id"]:
         raise ValueError("RESULTS_PLAN_FILES_OTHER_PLAN")
     if len(salt) != SALT_BYTES:

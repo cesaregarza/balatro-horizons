@@ -131,14 +131,42 @@ def test_a_served_model_other_than_the_requested_one_is_flagged(tmp_path, monkey
 
 
 @pytest.mark.parametrize(("served", "differs"), [
-    (MODEL, False), (f"{MODEL}-0000-00-00", False), (f"{MODEL}-mini", True),
-    ("another-model-2", True)], ids=["exact", "snapshot", "longer-name", "other-model"])
-def test_a_dated_snapshot_of_the_requested_model_is_the_same_model(
+    (MODEL, False), (f"{MODEL}-2000-01-01", False), (f"{MODEL}-20000101", False),
+    ("mixed", False), ("unknown", False), (f"{MODEL}-0000-00-00", True),
+    (f"{MODEL}-mini", True), ("different", True), ("none", True)],
+    ids=["exact", "snapshot", "compact-snapshot", "mixed", "unknown", "not-a-date",
+         "longer-name", "different", "no-response"])
+def test_the_pinning_reads_the_served_model_by_the_facts_own_rule(
         tmp_path, monkeypatch, served, differs):
     world = World(tmp_path, monkeypatch, ONE)
     world.run(SEEDS[0], served=served)
     (pinned,) = results(world)["pinning"]
     assert (pinned["served_models"], pinned["served_model_differs"]) == ({served: 1}, differs)
+
+
+@pytest.mark.parametrize(("missing", "per_game", "total"), [
+    (True, {"mean": 0.35, "median": 0.35, "max": 0.5, "games": 2}, 0.7),
+    (False, {"mean": 0.4, "median": 0.5, "max": 0.5, "games": 3}, 1.2)],
+    ids=["spend-missing", "all-measured"])
+def test_a_model_run_with_no_spend_record_has_no_cost(tmp_path, monkeypatch, missing,
+                                                      per_game, total):
+    """Zero spend counts only for a run that requested no model. Beside the missing run: a
+    model run whose spend is zero, one with measured spend, and a heuristic run."""
+    world = World(tmp_path, monkeypatch)
+    world.run(SEEDS[0], settled=0.2, spend=0.0)
+    world.run(SEEDS[1], settled=0.2, spend=0.3)
+    world.run(SEEDS[2], settled=0.4, spend=None if missing else 0.1)
+    world.run(SEEDS[0], "heuristic", settled=0.1)
+    guide, heuristic = results(world)["conditions"]
+    assert guide["cost_per_valid_game_usd"] == per_game
+    assert guide["all_attempt_cost_usd"] == total
+    status = {"measured": per_game["games"], "model_spend_missing": int(missing),
+              "unsettled": 0}
+    assert guide["valid_game_cost_status"] == guide["attempt_cost_status"] == status
+    assert guide["valid_game_cost_coverage"] == guide["attempt_cost_coverage"] == (
+        round(2 / 3, 6) if missing else 1.0)
+    assert heuristic["cost_per_valid_game_usd"]["mean"] == 0.1
+    assert heuristic["valid_game_cost_status"]["measured"] == 1
 
 
 def test_seed_paired_differences_count_the_discordant_pairs(tmp_path, monkeypatch):
@@ -185,6 +213,33 @@ def test_a_run_whose_facts_hold_no_protocol_shows_unknown(tmp_path, monkeypatch)
     assert pinned["protocol_versions"] == {"unknown": 1}
 
 
+def replaced(document, key, value):
+    return {**document, key: value}
+
+
+def entry(kept, index, **fields):
+    entries = list(kept["labels"])
+    entries[index] = {**entries[index], **fields} if fields else "S01"
+    return replaced(kept, "labels", entries)
+
+
+# Each way a private file's fields can have the wrong type, as (map, salt) -> (map, salt).
+MALFORMED = {
+    "map-not-an-object": lambda kept, salted: ([kept], salted),
+    "salt-file-not-an-object": lambda kept, salted: (kept, [salted]),
+    "labels-not-a-list": lambda kept, salted: (replaced(kept, "labels", {"S01": "x"}), salted),
+    "entry-not-an-object": lambda kept, salted: (entry(kept, 0), salted),
+    "list-label": lambda kept, salted: (entry(kept, 0, label=["S01"]), salted),
+    "list-seed": lambda kept, salted: (entry(kept, 0, seed=[kept["labels"][0]["seed"]]),
+                                       salted),
+    "number-seed": lambda kept, salted: (entry(kept, 0, seed=7), salted),
+    "seed-outside-the-panel-format": lambda kept, salted: (entry(kept, 0, seed="not a seed!"),
+                                                           salted),
+    "salt-not-a-string": lambda kept, salted: (kept, replaced(salted, "salt", 7)),
+    "salt-not-hex": lambda kept, salted: (kept, replaced(salted, "salt", "zz" * 32)),
+}
+
+
 def tamper(world, case):
     """Change the plan's private files, or the plan itself, as `case` names."""
     folder = world.root / "results" / world.plan["plan_id"]
@@ -211,8 +266,12 @@ def tamper(world, case):
         plan["commitment"]["value"] = "é" * 64
     elif case == "upper-case-value":
         plan["commitment"]["value"] = plan["commitment"]["value"].upper()
-    elif case == "other-plan":
-        kept["plan_id"] = salted["plan_id"] = "f" * 32
+    elif case == "map-other-plan":
+        kept["plan_id"] = "f" * 32
+    elif case == "salt-other-plan":
+        salted["plan_id"] = "f" * 32
+    elif case in MALFORMED:
+        kept, salted = MALFORMED[case](kept, salted)
     (folder / "map.json").write_text(json.dumps(kept))
     (folder / "salt.json").write_text(json.dumps(salted))
     return plan
@@ -221,7 +280,9 @@ def tamper(world, case):
 @pytest.mark.parametrize(("case", "code"), [
     ("changed-map", "RESULTS_COMMITMENT_MISMATCH"),
     ("changed-salt", "RESULTS_COMMITMENT_MISMATCH"),
-    ("other-plan", "RESULTS_PLAN_FILES_OTHER_PLAN"),
+    ("map-other-plan", "RESULTS_PLAN_FILES_OTHER_PLAN"),
+    ("salt-other-plan", "RESULTS_PLAN_FILES_OTHER_PLAN"),
+    *((case, "RESULTS_PLAN_FILES_MALFORMED") for case in MALFORMED),
     ("short-salt", "RESULTS_SALT_LENGTH_INVALID"),
     ("duplicate-label", "RESULTS_MAP_LABELS_REPEATED"),
     ("duplicate-seed", "RESULTS_MAP_SEEDS_REPEATED"),
