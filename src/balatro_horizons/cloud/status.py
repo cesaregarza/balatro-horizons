@@ -25,7 +25,8 @@ ALERT_MESSAGES = {
                          "empty reads never clear it.",
     "UNMATCHED_DROPLET": "Droplet {droplet_id} is one this controller may not delete: it lost "
                          "its run's tags, or carries the owner tag with no usable run tag. New "
-                         "launches are refused, and no read clears it.",
+                         "launches are refused until `bh cloud clear-unmatched {droplet_id}` "
+                         "clears it on a completed destroy, a 404 and no owner-tag listing.",
     "INVENTORY_UNVERIFIED": "The last read of the owned inventory failed or couldn't show "
                             "ownership tags. New launches are refused until a complete read.",
     "RUN_OVERDUE": "Run {run_id} is still live {minutes_past_deadline} minutes past its "

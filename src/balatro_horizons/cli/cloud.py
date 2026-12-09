@@ -7,6 +7,7 @@ from pathlib import Path
 
 from balatro_horizons.cloud import alert
 from balatro_horizons.cloud.access import load_access
+from balatro_horizons.cloud.clearance import clear_unmatched
 from balatro_horizons.cloud.controller import Controller, seal_spend, utc_now
 from balatro_horizons.cloud.digitalocean import client_from_environment
 from balatro_horizons.cloud.launch.identity import ledger_refusal, load_deployment, mint_identity
@@ -69,6 +70,12 @@ def configure_parser(parser):
         "reconcile", help="Tear down expired runs and orphans, then verify")
     reconciler.add_argument("--ledger-id",
                             help="Refuse unless the data directory's ledger has this ID")
+    clearing = operations.add_parser(
+        "clear-unmatched",
+        help="Clear one unmatched watch on a completed destroy, a 404 and no owner-tag listing")
+    clearing.add_argument("droplet_id", type=int, metavar="DROPLET_ID")
+    clearing.add_argument("--reason", required=True,
+                          help="Why the Droplet is known gone; kept in the clearance record")
     operations.add_parser("mint-identity",
                           help="Give the ledger its identity, once; prints its ledger ID")
     for name, sub in operations.choices.items():
@@ -222,8 +229,12 @@ def sealed_spend(ledger):
         return {"skipped": error_code(error)}
 
 
+def clear_command(args, ledger, settings, provider):
+    return emit(clear_unmatched(ledger, provider, settings, args.droplet_id, args.reason))
+
+
 OPERATIONS = {"launch": launch_command, "cancel": cancel_command,
-              "reconcile": reconcile_command}
+              "reconcile": reconcile_command, "clear-unmatched": clear_command}
 
 
 def show_status(ledger, settings):
