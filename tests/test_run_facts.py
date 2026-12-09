@@ -72,7 +72,9 @@ def test_a_seeded_import_writes_the_run_s_facts_beside_the_ledger(tmp_path):
                          ids=["no-response", "one-model", "two-models"])
 def test_the_served_model_is_the_one_every_response_named(tmp_path, models, served):
     cloud, _, _ = imported(tmp_path, archive(models=models))
-    assert load_facts(cloud.root, "r1").served_model == served
+    facts = load_facts(cloud.root, "r1")
+    assert facts is not None, "no facts written"
+    assert facts.served_model == served
 
 
 @pytest.mark.parametrize("reason", ["SOMETHING_NEW_ENTIRELY", "not a code"])
