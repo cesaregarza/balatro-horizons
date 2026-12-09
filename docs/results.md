@@ -10,17 +10,27 @@ and check. No file the report writes holds a seed, a seed reference or the plan'
 bh results plan --conditions conditions.yaml (--panel panel.json | --count N) --replicates R
 ```
 
-- **Conditions.** Each condition is one arm of the comparison: a name, the agent, the model
-  it requests (none for a baseline), its config, deck, stake and the harness commit its
-  runs use. The plan records each condition's resolved deck and stake, its knowledge
-  condition (the config's `skills`: `balatro-guide-v1` is the primary condition and `none`,
-  rules only, the ablation) and its config digest. The config digest is the digest of the
-  public config a run freezes in its manifest, after its deck and stake are applied as the
-  worker applies them.
-- **Making the plan.** Make the plan from a checkout at the conditions' harness commit. The
-  public config includes the model presets, which come from code, so a plan made at another
-  commit may compute a different digest. Its runs then read as unplanned: the report fails
-  closed rather than counting them.
+- **Conditions.** Each condition is one arm of the comparison: a name, the agent, its
+  config, deck, stake, the harness commit its runs use and, for a model run, both caps
+  (`max_episode_cost_usd` and `max_batch_cost_usd`). The model is the one the agent's entry
+  in the config names; the heuristic has none. The plan records each condition's model, its
+  resolved deck and stake, its knowledge condition (the config's `skills`:
+  `balatro-guide-v1` is the primary condition and `none`, rules only, the ablation) and its
+  config digest. The config digest is the digest of the public config a run freezes in its
+  manifest, after its deck and stake, and a model run's paid execution and caps, are
+  applied as the worker's flags apply them.
+- **Admission.** A plan can't change once it's made, so a condition the cloud would refuse
+  to launch is refused here, with the cloud's own code, by the checks a launch of one run
+  passes. Every agent but the heuristic is a model run: it needs both caps and an OpenAI
+  model in the config whose paid limits pass (for example `MODEL_AGENT_UNKNOWN`,
+  `MODEL_RUN_NOT_PAID`, `MODEL_REASONING_REPLAY_UNBOUNDED` or
+  `EPISODE_CAP_BELOW_RESERVATION`). The heuristic takes no caps. An unknown deck or stake
+  is refused too.
+- **Making the plan.** The plan is made only from a clean checkout whose HEAD is every
+  condition's harness commit; a dirty tree is refused with `HARNESS_TREE_DIRTY`, and another
+  commit with `RESULTS_HARNESS_COMMIT_NOT_HEAD`. The public config includes the model
+  presets, which come from code, so this is what makes the plan's digest the one its runs
+  record.
 - **Seeds.** Seeds come from a private panel file, or are generated with `bh seeds`'s
   generator into the plan's private folder.
 - **Labels.** Each seed gets a public label, S01 to Snn. The order comes from the system's
@@ -40,7 +50,8 @@ When a seeded run's store is imported, the controller writes the run's facts to
 holds:
 
 - the closing reason, when it is a known terminal code, else `unknown`;
-- the model the provider served: its ID, `none` with no provider response, or `mixed`;
+- the model the provider served: its ID, `none` with no provider response, `mixed`, or
+  `unknown` when any response names no valid ID;
 - the config digest;
 - the knowledge condition;
 - the protocol version.
@@ -66,7 +77,9 @@ The report lists a run as unplanned, with the reason, and counts it nowhere, whe
   (`facts_missing`);
 - matches no condition or more than one.
 
-A facts file that can't be read is also listed by run ID.
+A facts file that can't be read is also listed by run ID. Make the report once every
+launched run is imported: a run still in flight has no facts yet, and reads
+`facts_missing`.
 
 A condition and label's attempts fill its replicates in the order they started, and each
 replicate closes at its first valid game. Attempts after every replicate closed are surplus:
@@ -101,11 +114,12 @@ counts of pairs each side won alone and a seed-cluster bootstrap interval.
 
 The pinning block gives, per condition:
 
-- the requested model and every served model, flagged when one differs;
+- the requested model and every served model, by its exact ID. A served ID that is the
+  requested one, or that ID followed by a dated snapshot suffix (`-YYYY-MM-DD`), is the same
+  model; any other is flagged;
 - the harness commits and native fingerprints;
 - the certificate generations;
-- the protocol versions, as the facts record them, or marked declared where they say
-  unknown.
+- the protocol versions, as the facts record them, or `unknown`.
 
 The report has no composite score, no 0–100 number and no cost per win.
 
@@ -121,7 +135,9 @@ holds:
 - `results.json`, schema `public-results-v1`;
 - `conditions.csv`;
 - `seeds.csv`: label × condition × replicate → outcome category, or `missing`;
-- a static `index.html`, with no scripts and nothing fetched;
+- a static `index.html`, with no scripts and nothing fetched. It shows every metric above:
+  the conditions table has the same columns as `conditions.csv`, and the paired table
+  includes its bootstrap interval and diagnostic;
 - `SHA256SUMS`.
 
 The files are rendered into a hidden directory beside the output. Every byte is searched for

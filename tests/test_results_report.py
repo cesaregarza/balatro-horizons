@@ -125,8 +125,18 @@ def test_a_served_model_other_than_the_requested_one_is_flagged(tmp_path, monkey
     assert guide["harness_commits"] == [world.conditions["guide"]["harness_commit"]]
     assert (guide["native_fingerprints"], guide["certificate_generations"]) == (
         ["b" * 64], ["first"])
-    assert guide["protocol_versions"] == [{"version": "agent-protocol-v1",
-                                           "source": "recorded", "runs": 2}]
+    assert guide["protocol_versions"] == {"agent-protocol-v1": 2}
+
+
+@pytest.mark.parametrize(("served", "differs"), [
+    (MODEL, False), (f"{MODEL}-2026-09-18", False), (f"{MODEL}-mini", True),
+    ("another-model-2", True)], ids=["exact", "snapshot", "longer-name", "other-model"])
+def test_a_dated_snapshot_of_the_requested_model_is_the_same_model(
+        tmp_path, monkeypatch, served, differs):
+    world = World(tmp_path, monkeypatch, ONE)
+    world.run(SEEDS[0], served=served)
+    (pinned,) = results(world)["pinning"]
+    assert (pinned["served_models"], pinned["served_model_differs"]) == ({served: 1}, differs)
 
 
 def test_seed_paired_differences_count_the_discordant_pairs(tmp_path, monkeypatch):
@@ -160,7 +170,7 @@ def test_the_results_have_no_score_and_name_their_schema(tmp_path, monkeypatch):
     assert not [key for key in keys(found) if "score" in key or "per_win" in key]
 
 
-def test_a_run_whose_facts_hold_no_protocol_shows_the_declared_one(tmp_path, monkeypatch):
+def test_a_run_whose_facts_hold_no_protocol_shows_unknown(tmp_path, monkeypatch):
     from balatro_horizons.cloud.run_facts import RunFacts, facts_path
 
     world = World(tmp_path, monkeypatch, ONE)
@@ -170,22 +180,4 @@ def test_a_run_whose_facts_hold_no_protocol_shows_the_declared_one(tmp_path, mon
     path.unlink()
     path.write_text(facts.model_copy(update={"protocol_version": "unknown"}).model_dump_json())
     (pinned,) = results(world)["pinning"]
-    assert pinned["protocol_versions"] == [{"version": "agent-protocol-v1",
-                                            "source": "declared", "runs": 1}]
-
-
-def test_the_declared_protocol_is_the_one_runs_freeze(tmp_path, capsys):
-    import json
-
-    from test_launch_pair_run import bh
-
-    from balatro_horizons.config import ROOT
-    from balatro_horizons.results.report import DECLARED_PROTOCOL
-    from balatro_horizons.storage.journal import Store
-
-    assert bh(["--data-dir", tmp_path, "run", "--offline", "--agent", "heuristic",
-               "--config", ROOT / "configs/smoke.yaml"]) == 0
-    store = Store(tmp_path)
-    (listed,) = store.list_episodes()
-    frozen = store.episode_path(listed["episode_id"], True) / "agent-protocol.json"
-    assert json.loads(frozen.read_text())["version"] == DECLARED_PROTOCOL
+    assert pinned["protocol_versions"] == {"unknown": 1}

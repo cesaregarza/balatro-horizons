@@ -11,7 +11,7 @@ from results_support import CONDITIONS, SEEDS, World
 from test_launch_pair_run import bh
 
 from balatro_horizons.results.plan import Condition, private_files
-from balatro_horizons.results.render import write_report
+from balatro_horizons.results.render import CONDITION_COLUMNS, PAIRED_COLUMNS, write_report
 from balatro_horizons.results.report import Report, report
 
 FILES = ["SHA256SUMS", "conditions.csv", "index.html", "results.json", "seeds.csv"]
@@ -47,6 +47,26 @@ def test_the_report_writes_its_five_files_and_a_rerun_writes_the_same_bytes(worl
     assert f"{world.label(SEEDS[1])},guide,1,win" in rows
     assert f"{world.label(SEEDS[0])},heuristic,1,game_loss" in rows
     assert files["conditions.csv"].decode().splitlines()[0].startswith("name,planned,")
+
+
+def test_the_page_and_the_csv_show_every_metric_the_results_hold(world, tmp_path):
+    files = written(report(world.data, world.settings, world.plan["plan_id"], tmp_path / "out"))
+    found = json.loads(files["results.json"])
+    page = files["index.html"].decode()
+    for column in (*CONDITION_COLUMNS, *PAIRED_COLUMNS):
+        assert f"<th>{column}</th>" in page
+    (guide, _), (paired,) = found["conditions"], found["paired_differences"]
+    cost = guide["cost_per_valid_game_usd"]
+    shown = [*guide["seed_bootstrap_95"], *guide["missing_outcome_bounds"], cost["mean"],
+             cost["median"], cost["max"], *paired["seed_bootstrap_95"]]
+    assert None not in shown
+    for value in shown:
+        assert f"<td>{value}</td>" in page
+    assert guide["ante_reached"] == {"8": len(SEEDS)}
+    assert f"<td>8: {len(SEEDS)}</td>" in page
+    assert f"<td>{guide['seed_bootstrap_diagnostic']['status']}</td>" in page
+    header = files["conditions.csv"].decode().splitlines()[0]
+    assert header == ",".join(CONDITION_COLUMNS)
 
 
 def test_the_page_is_static_and_fetches_nothing(world, tmp_path):

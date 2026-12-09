@@ -17,9 +17,16 @@ import shutil
 import uuid
 from pathlib import Path
 
+# The page shows the same columns the CSV holds.
 CONDITION_COLUMNS = ("name", "planned", "attempts", "valid", "wins", "win_rate",
-                     "wilson_95_low", "wilson_95_high", "coverage", "surplus_attempts",
+                     "wilson_95_low", "wilson_95_high", "seed_bootstrap_95_low",
+                     "seed_bootstrap_95_high", "seed_bootstrap_diagnostic", "coverage",
+                     "missing_outcome_low", "missing_outcome_high", "cost_mean_usd",
+                     "cost_median_usd", "cost_max_usd", "ante_reached", "surplus_attempts",
                      "all_attempt_cost_usd")
+PAIRED_COLUMNS = ("left", "right", "matched_pairs", "left_only_wins", "right_only_wins",
+                  "difference", "seed_bootstrap_95_low", "seed_bootstrap_95_high",
+                  "seed_bootstrap_diagnostic")
 
 
 def table(rows, columns):
@@ -30,9 +37,26 @@ def table(rows, columns):
     return stream.getvalue()
 
 
+def ends(prefix, found):
+    low, high = found or (None, None)
+    return {f"{prefix}_low": low, f"{prefix}_high": high}
+
+
+def flat(row, columns):
+    """A row's own values for `columns`, with each interval split into its two ends and the
+    bootstrap diagnostic given by its status."""
+    return {**{column: row.get(column) for column in columns},
+            **ends("seed_bootstrap_95", row["seed_bootstrap_95"]),
+            "seed_bootstrap_diagnostic": row["seed_bootstrap_diagnostic"]["status"]}
+
+
 def condition_rows(results):
-    return [{**{column: row.get(column) for column in CONDITION_COLUMNS},
-             "wilson_95_low": row["wilson_95"][0], "wilson_95_high": row["wilson_95"][1]}
+    return [{**flat(row, CONDITION_COLUMNS), **ends("wilson_95", row["wilson_95"]),
+             **ends("missing_outcome", row["missing_outcome_bounds"]),
+             **{f"cost_{key}_usd": row["cost_per_valid_game_usd"][key]
+                for key in ("mean", "median", "max")},
+             "ante_reached": "; ".join(f"{ante}: {count}"
+                                       for ante, count in row["ante_reached"].items())}
             for row in results["conditions"]]
 
 
@@ -53,8 +77,8 @@ def page(results):
     categories = [{"name": row["name"], **row["categories"]} for row in results["conditions"]]
     pinning = [{**row, "served_models": ", ".join(f"{k} ({v})" for k, v in
                                                   row["served_models"].items()),
-                "protocol_versions": ", ".join(f"{item['version']} ({item['source']})"
-                                               for item in row["protocol_versions"])}
+                "protocol_versions": ", ".join(f"{k} ({v})" for k, v in
+                                               row["protocol_versions"].items())}
                for row in results["pinning"]]
     differs = [row["condition"] for row in results["pinning"] if row["served_model_differs"]]
     sections = [
@@ -62,14 +86,17 @@ def page(results):
         f"<p>Plan made {cell(plan['created_at'])}: {len(plan['labels'])} seeds, "
         f"{cell(plan['replicates'])} replicates, commitment "
         f"{cell(plan['commitment']['algorithm'])} {cell(plan['commitment']['value'])}.</p>",
-        "<p>Ante 8 wins over valid games, with a Wilson 95% interval. No score combines "
-        "these numbers.</p>",
+        "<p>Ante 8 wins over valid games, with a Wilson 95% interval and a seed-cluster "
+        "bootstrap 95% interval. A bootstrap diagnostic of <code>degenerate</code> means "
+        "every seed's mean was the same, so a collapsed interval shows no certainty. The "
+        "missing-outcome bounds are the win rate if every missing slot had lost or won. "
+        "No score combines these numbers.</p>",
         html_table("Conditions", condition_rows(results), CONDITION_COLUMNS),
         html_table("Endings by category", categories, ["name", *results["conditions"][0][
             "categories"]] if results["conditions"] else ["name"]),
-        html_table("Seed-paired differences", results["paired_differences"],
-                   ["left", "right", "matched_pairs", "left_only_wins", "right_only_wins",
-                    "difference"]),
+        html_table("Seed-paired differences",
+                   [flat(row, PAIRED_COLUMNS) for row in results["paired_differences"]],
+                   PAIRED_COLUMNS),
         html_table("Pinning", pinning, ["condition", "requested_model", "served_models",
                                         "served_model_differs", "harness_commits",
                                         "certificate_generations", "protocol_versions"]),

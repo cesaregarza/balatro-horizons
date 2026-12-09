@@ -16,6 +16,7 @@ through cloud/seeded.py, and its facts file. No store is opened.
 """
 
 import json
+import re
 import statistics
 from collections import Counter, defaultdict
 from datetime import datetime
@@ -32,15 +33,19 @@ from .plan import plan_path, private_files
 from .render import write_report
 
 SCHEMA = "public-results-v1"
-# The version every run's frozen protocol has named; shown, marked declared, for a run
-# whose facts don't record one.
-DECLARED_PROTOCOL = "agent-protocol-v1"
 
 
 def number(value):
     """Floats to six places, so a rerun writes the same bytes."""
     # Adding zero turns a rounded -0.0 into 0.0.
     return None if value is None else round(float(value), 6) + 0.0
+
+
+def same_model(requested, served):
+    """Whether the served ID is the requested one, or that ID with a dated snapshot suffix
+    as providers name a model in the response."""
+    snapshot = re.escape(requested) + r"-\d{4}-\d{2}-\d{2}"
+    return served == requested or re.fullmatch(snapshot, served) is not None
 
 
 def interval(found):
@@ -212,23 +217,21 @@ class Report:
         attempts += self.surplus[condition["name"]]
         requested = condition["model"]
         served = Counter(item.facts.served_model for item in attempts)
-        expected = {"none"} if requested is None else {requested}
         protocols = Counter(item.facts.protocol_version for item in attempts)
         records = [item.record for item in attempts]
         return {
             "condition": condition["name"],
             "requested_model": requested,
             "served_models": dict(sorted(served.items())),
-            "served_model_differs": any(model not in expected | {"unknown"} for model in served),
+            "served_model_differs": any(
+                model != "unknown" and not same_model(requested or "none", model)
+                for model in served),
             "harness_commits": sorted({r.harness.commit for r in records if r.harness}),
             "native_fingerprints": sorted({r.harness.native_fingerprint for r in records
                                            if r.harness}),
             "certificate_generations": sorted({r.certificate_used.generation for r in records
                                                if r.certificate_used}),
-            "protocol_versions": [
-                {"version": DECLARED_PROTOCOL if version == "unknown" else version,
-                 "source": "declared" if version == "unknown" else "recorded", "runs": runs}
-                for version, runs in sorted(protocols.items())],
+            "protocol_versions": dict(sorted(protocols.items())),
         }
 
     def results(self):
