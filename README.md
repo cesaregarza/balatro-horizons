@@ -112,6 +112,7 @@ Use `uv run bh COMMAND --help` for flags and required inputs:
 | `review session` / `review status` | Preview/apply launch context / bounded worker status |
 | `credentials` | Preview/apply owner-only backend provider credentials without printing values or private paths |
 | `cloud launch` / `status` / `cancel` / `reconcile` | Throwaway Droplet workers; teardown confirms that the provider no longer has the Droplet; if it cannot, the run stays flagged and new launches are held; recovery while the controller is down needs the reconciler; provider calls require `--allow-provider-calls` ([cloud runner](docs/cloud-runner.md)) |
+| `results plan` / `report` | Fix a seeded comparison's conditions and seed commitment before launch / write its public results; seed material never reaches an output ([results](docs/results.md)) |
 
 `scripts/` keeps only native bootstrap and the two-line offline CI entry point.
 Browser-native verification lives at `web/scripts/verify_browser_native.mjs`;
