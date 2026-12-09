@@ -5,13 +5,14 @@ as stored or in lower case, leaves nothing behind; a rerun writes the same bytes
 import hashlib
 import json
 import os
+import stat
 
 import pytest
 from results_support import CONDITIONS, SEEDS, World
 from test_launch_pair_run import bh
 
 from balatro_horizons.results import render
-from balatro_horizons.results.plan import private_files
+from balatro_horizons.results.plan import verified_files
 from balatro_horizons.results.render import CONDITION_COLUMNS, PAIRED_COLUMNS, write_report
 from balatro_horizons.results.report import Report, report
 
@@ -93,7 +94,7 @@ def staged(tmp_path):
 def test_a_planted_secret_is_refused_before_any_file_or_directory_is_made(
         world, tmp_path, monkeypatch, planted):
     found = Report(world.data, world.settings, world.plan)
-    mapping, salt = private_files(world.settings, world.data, world.plan["plan_id"])
+    mapping, salt = verified_files(world.settings, world.data, world.plan)
     secret = {"seed": SEEDS[0], "seed-lower": SEEDS[0].lower(), "seed-ref": world.refs[0],
               "salt": salt.hex(), "salt-upper": salt.hex().upper()}[planted]
     results = found.results()
@@ -114,6 +115,32 @@ def test_a_planted_secret_is_refused_before_any_file_or_directory_is_made(
         write_report(shared / "out", results, found.outcomes(), found.secrets)
     monkeypatch.undo()
     assert os.listdir(shared) == []
+
+
+def test_the_staging_directory_is_owner_only_until_it_is_opened_and_renamed(
+        world, tmp_path, monkeypatch):
+    found = Report(world.data, world.settings, world.plan)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    modes, write_bytes, rename = [], render.Path.write_bytes, render.os.rename
+
+    def mode(path):
+        return stat.S_IMODE(os.stat(path).st_mode)
+
+    def writing(path, data):
+        modes.append(("write", mode(path.parent)))
+        return write_bytes(path, data)
+
+    def renaming(source, target):
+        modes.append(("rename", mode(source)))
+        return rename(source, target)
+
+    monkeypatch.setattr(render.Path, "write_bytes", writing)
+    monkeypatch.setattr(render.os, "rename", renaming)
+    output = write_report(shared / "out", found.results(), found.outcomes(), found.secrets)
+    assert modes == [("write", 0o700)] * len(FILES) + [("rename", 0o755)]
+    assert os.listdir(shared) == ["out"] and mode(output) == 0o755
 
 
 def test_a_write_that_fails_once_staging_began_leaves_nothing(world, tmp_path, monkeypatch):

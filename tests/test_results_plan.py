@@ -22,7 +22,7 @@ from balatro_horizons.cloud.worker.episode import KindStages
 from balatro_horizons.config import ROOT, load_config
 from balatro_horizons.observations.projection import canonical_json
 from balatro_horizons.results import plan as results_plan
-from balatro_horizons.results.plan import Condition, commitment, make_plan, private_files
+from balatro_horizons.results.plan import Condition, commitment, make_plan, verified_files
 from balatro_horizons.storage.journal import Store, digest
 
 # Made-up seeds, never real ones.
@@ -81,21 +81,21 @@ class Reversing:
 def test_the_labels_come_from_the_system_random_permutation(setup, monkeypatch):
     monkeypatch.setattr(results_plan.secrets, "SystemRandom", Reversing)
     plan, _ = planned(setup)
-    mapping, _ = private_files(setup[1], setup[0], plan["plan_id"])
+    mapping, _ = verified_files(setup[1], setup[0], plan)
     assert [entry["label"] for entry in mapping] == [f"S{index:02d}" for index in range(1, 13)]
     assert [entry["seed"] for entry in mapping] == SEEDS[::-1]
     assert plan["labels"] == [entry["label"] for entry in mapping]
 
 
 def test_two_plans_of_the_same_seeds_label_them_differently(setup):
-    orders = {tuple(entry["seed"] for entry in private_files(
-        setup[1], setup[0], planned(setup)[0]["plan_id"])[0]) for _ in range(3)}
+    orders = {tuple(entry["seed"] for entry in verified_files(
+        setup[1], setup[0], planned(setup)[0])[0]) for _ in range(3)}
     assert len(orders) > 1
 
 
 def test_the_commitment_verifies_against_the_private_files_and_needs_the_salt(setup):
     plan, folder = planned(setup)
-    mapping, salt = private_files(setup[1], setup[0], plan["plan_id"])
+    mapping, salt = verified_files(setup[1], setup[0], plan)
     assert len(salt) == 32 and sorted(entry["seed"] for entry in mapping) == sorted(SEEDS)
     ordered = canonical_json(sorted(mapping, key=lambda entry: entry["label"])).encode()
     expected = hmac.new(salt, ordered, hashlib.sha256).hexdigest()
@@ -146,8 +146,8 @@ def test_generated_seeds_come_from_the_existing_generator(setup, monkeypatch):
     plan, folder = planned(setup, count=5)
     assert calls == [5] and plan["labels"] == ["S01", "S02", "S03", "S04", "S05"]
     generated = json.loads((folder / "panel.json").read_text())["seeds"]
-    assert sorted(entry["seed"] for entry in private_files(
-        setup[1], setup[0], plan["plan_id"])[0]) == sorted(generated)
+    assert sorted(entry["seed"] for entry in verified_files(
+        setup[1], setup[0], plan)[0]) == sorted(generated)
 
 
 def test_the_public_plan_fixes_the_conditions_and_holds_nothing_private(setup):
@@ -169,7 +169,7 @@ def test_the_public_plan_fixes_the_conditions_and_holds_nothing_private(setup):
     plain = load_config(ROOT / "configs/smoke.yaml")
     assert (baseline["deck"], baseline["stake"]) == (plain.environment.deck,
                                                      plain.environment.stake)
-    mapping, salt = private_files(settings, data, plan["plan_id"])
+    mapping, salt = verified_files(settings, data, plan)
     text = path.read_text()
     for private in [entry["seed"] for entry in mapping] + [salt.hex()]:
         assert private not in text and private.lower() not in text.lower()

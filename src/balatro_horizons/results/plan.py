@@ -193,12 +193,6 @@ def private_documents(settings, data_dir, plan_id):
             json.loads((folder / "salt.json").read_text()))
 
 
-def private_files(settings, data_dir, plan_id):
-    """The plan's label-to-seed list and salt, read from the private root."""
-    kept, salted = private_documents(settings, data_dir, plan_id)
-    return kept["labels"], bytes.fromhex(salted["salt"])
-
-
 def verified_files(settings, data_dir, plan):
     """The plan's label-to-seed list and salt, once they are shown to be the ones its
     commitment was made over: both name the plan, the salt has its length, the labels and
@@ -209,7 +203,6 @@ def verified_files(settings, data_dir, plan):
         mapping, salt = kept["labels"], bytes.fromhex(salted["salt"])
         names = [entry["label"] for entry in mapping]
         seeds = [entry["seed"] for entry in mapping]
-        claimed = plan["commitment"]
     except (OSError, ValueError, KeyError, TypeError):
         raise ValueError("RESULTS_PLAN_FILES_UNREADABLE") from None
     if kept.get("plan_id") != plan["plan_id"] or salted.get("plan_id") != plan["plan_id"]:
@@ -222,9 +215,14 @@ def verified_files(settings, data_dir, plan):
         raise ValueError("RESULTS_MAP_SEEDS_REPEATED")
     if names != plan["labels"]:
         raise ValueError("RESULTS_MAP_LABELS_NOT_THE_PLAN_S")
-    if (claimed.get("algorithm"), claimed.get("salt_bytes")) != ("HMAC-SHA256", SALT_BYTES):
+    claimed = plan.get("commitment")
+    if not isinstance(claimed, dict) or (claimed.get("algorithm"), claimed.get(
+            "salt_bytes")) != ("HMAC-SHA256", SALT_BYTES):
         raise ValueError("RESULTS_COMMITMENT_FORMAT_INVALID")
     value = claimed.get("value")
-    if not (isinstance(value, str) and hmac.compare_digest(commitment(salt, mapping), value)):
+    # compare_digest takes only ASCII text, so the value's shape is checked first.
+    if not (isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)):
+        raise ValueError("RESULTS_COMMITMENT_VALUE_INVALID")
+    if not hmac.compare_digest(commitment(salt, mapping), value):
         raise ValueError("RESULTS_COMMITMENT_MISMATCH")
     return mapping, salt

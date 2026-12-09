@@ -160,8 +160,8 @@ are each unique, its labels are the plan's, the algorithm and salt length are th
 and the commitment recomputes. Each failure refuses with its own code
 (`RESULTS_PLAN_FILES_UNREADABLE`, `RESULTS_PLAN_FILES_OTHER_PLAN`,
 `RESULTS_SALT_LENGTH_INVALID`, `RESULTS_MAP_LABELS_REPEATED`, `RESULTS_MAP_SEEDS_REPEATED`,
-`RESULTS_MAP_LABELS_NOT_THE_PLAN_S`, `RESULTS_COMMITMENT_FORMAT_INVALID` or
-`RESULTS_COMMITMENT_MISMATCH`).
+`RESULTS_MAP_LABELS_NOT_THE_PLAN_S`, `RESULTS_COMMITMENT_FORMAT_INVALID`,
+`RESULTS_COMMITMENT_VALUE_INVALID` or `RESULTS_COMMITMENT_MISMATCH`).
 
 The files are rendered in memory first. Every byte is searched for each seed, each seed
 reference and the salt, both as stored and in lower case. Any hit fails the command with

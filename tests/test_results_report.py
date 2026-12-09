@@ -205,6 +205,12 @@ def tamper(world, case):
         entries.pop()
     elif case == "format":
         plan["commitment"]["salt_bytes"] = 16
+    elif case == "not-an-object":
+        plan["commitment"] = "HMAC-SHA256"
+    elif case == "non-ascii-value":
+        plan["commitment"]["value"] = "é" * 64
+    elif case == "upper-case-value":
+        plan["commitment"]["value"] = plan["commitment"]["value"].upper()
     elif case == "other-plan":
         kept["plan_id"] = salted["plan_id"] = "f" * 32
     (folder / "map.json").write_text(json.dumps(kept))
@@ -221,6 +227,9 @@ def tamper(world, case):
     ("duplicate-seed", "RESULTS_MAP_SEEDS_REPEATED"),
     ("missing-label", "RESULTS_MAP_LABELS_NOT_THE_PLAN_S"),
     ("format", "RESULTS_COMMITMENT_FORMAT_INVALID"),
+    ("not-an-object", "RESULTS_COMMITMENT_FORMAT_INVALID"),
+    ("non-ascii-value", "RESULTS_COMMITMENT_VALUE_INVALID"),
+    ("upper-case-value", "RESULTS_COMMITMENT_VALUE_INVALID"),
     ("valid", None)])
 def test_the_report_refuses_private_files_its_commitment_wasn_t_made_over(
         tmp_path, monkeypatch, case, code):
