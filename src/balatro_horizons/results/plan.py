@@ -20,6 +20,7 @@ import hmac
 import json
 import re
 import secrets
+import shutil
 import uuid
 from argparse import Namespace
 from datetime import UTC, datetime
@@ -41,6 +42,8 @@ from balatro_horizons.config import ROOT, load_config
 from balatro_horizons.evaluation.batches import _write_private, seed_panel
 from balatro_horizons.observations.projection import canonical_json
 from balatro_horizons.storage.journal import atomic_json, digest
+
+from .screen import leaks
 
 SCHEMA = "results-plan-v1"
 SALT_BYTES = 32
@@ -126,8 +129,10 @@ def checked_out(checkout):
 
 def make_plan(data_dir, settings, conditions, replicates, *, root=ROOT, panel=None, count=None,
               clock=lambda: datetime.now(UTC), checkout=None):
-    """Write the plan's private files, then its public plan.json; return the public plan."""
-    if not 1 <= replicates <= 10 or (panel is None) == (count is None):
+    """Write the plan's private files, then its public plan.json; return the public plan.
+    The public bytes are screened for every seed and the salt before any file but a
+    generated panel is written; a refusal removes the plan's private folder."""
+    if replicates < 1 or (panel is None) == (count is None):
         raise ValueError("RESULTS_PLAN_INVALID")
     head = checked_out(checkout or Checkout(root))
     if any(condition.harness_commit != head for condition in conditions):
@@ -136,6 +141,16 @@ def make_plan(data_dir, settings, conditions, replicates, *, root=ROOT, panel=No
     private = private_root(settings, Path(data_dir) / "cloud")
     plan_id = uuid.uuid4().hex
     folder = private / "results" / plan_id
+    try:
+        return planned(data_dir, plan_id, folder, fixed_conditions, replicates, panel, count,
+                       clock)
+    except BaseException:
+        # The folder is this call's own: its ID is fresh.
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+
+
+def planned(data_dir, plan_id, folder, fixed_conditions, replicates, panel, count, clock):
     if panel is None:
         # The existing generator, writing its panel privately beside the map.
         seed_panel(folder / "panel.json", count)
@@ -149,8 +164,6 @@ def make_plan(data_dir, settings, conditions, replicates, *, root=ROOT, panel=No
     mapping = [{"label": label, "seed": seed}
                for label, seed in zip(labels(len(order)), order, strict=True)]
     salt = secrets.token_bytes(SALT_BYTES)
-    _write_private(folder / "map.json", {"plan_id": plan_id, "labels": mapping})
-    _write_private(folder / "salt.json", {"plan_id": plan_id, "salt": salt.hex()})
     public = {
         "schema": SCHEMA,
         "plan_id": plan_id,
@@ -161,6 +174,11 @@ def make_plan(data_dir, settings, conditions, replicates, *, root=ROOT, panel=No
         "commitment": {"algorithm": "HMAC-SHA256", "salt_bytes": SALT_BYTES,
                        "value": commitment(salt, mapping)},
     }
+    # The bytes atomic_json writes, screened before anything private or public is.
+    if leaks({"plan.json": (canonical_json(public) + "\n").encode()}, [*seeds, salt.hex()]):
+        raise ValueError("RESULTS_PLAN_PRIVACY_SCAN_FAILED")
+    _write_private(folder / "map.json", {"plan_id": plan_id, "labels": mapping})
+    _write_private(folder / "salt.json", {"plan_id": plan_id, "salt": salt.hex()})
     atomic_json(plan_path(data_dir, plan_id), public, immutable=True)
     return public
 
