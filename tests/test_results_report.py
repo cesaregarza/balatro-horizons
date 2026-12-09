@@ -129,7 +129,7 @@ def test_a_served_model_other_than_the_requested_one_is_flagged(tmp_path, monkey
 
 
 @pytest.mark.parametrize(("served", "differs"), [
-    (MODEL, False), (f"{MODEL}-2026-09-18", False), (f"{MODEL}-mini", True),
+    (MODEL, False), (f"{MODEL}-0000-00-00", False), (f"{MODEL}-mini", True),
     ("another-model-2", True)], ids=["exact", "snapshot", "longer-name", "other-model"])
 def test_a_dated_snapshot_of_the_requested_model_is_the_same_model(
         tmp_path, monkeypatch, served, differs):
