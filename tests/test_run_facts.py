@@ -15,7 +15,8 @@ from seeded_support import SEEDS, private_record
 from test_cloud_seeded_privacy import finish, seeded_running
 
 from balatro_horizons.cloud import run_facts
-from balatro_horizons.cloud.run_facts import RunFacts, load_facts, write_facts
+from balatro_horizons.cloud.ledger import ModelRun
+from balatro_horizons.cloud.run_facts import RunFacts, load_facts, trusted, write_facts
 from balatro_horizons.storage.journal import Store, digest
 
 EPISODE = "e7" * 16
@@ -42,11 +43,20 @@ def archive(reason="LOCAL_CONTEXT_LIMIT", outcome="INFRASTRUCTURE_FAILURE",
         return packed(store_members(directory, EPISODE))
 
 
-def imported(tmp_path, data):
-    """The run imported with `data`, or with what `data(seed_ref)` gives once it's bound."""
+REQUESTED = "fixture-model-1"
+
+
+def imported(tmp_path, data, requested=REQUESTED):
+    """The run imported with `data`, as a run whose record requested `requested` (none for a
+    heuristic run). Either may be a function of the seed reference, called once it's bound."""
     cloud, root, controller = seeded_running(tmp_path)
-    if callable(data):
-        data = data(private_record(root, "r1").seed_ref)
+    ref = private_record(root, "r1").seed_ref
+    data, requested = (value(ref) if callable(value) else value for value in (data, requested))
+    if requested is not None:
+        record = cloud.ledger.get("r1")
+        record.model_run = ModelRun(agent="luna6", model=requested, max_episode_cost_usd=1.0,
+                                    max_batch_cost_usd=5.0)
+        cloud.ledger.save(record)
     finish(cloud, controller, data)
     controller.supervise()
     return cloud, root, cloud.ledger.get("r1")
@@ -70,14 +80,30 @@ def test_a_seeded_import_writes_the_run_s_facts_beside_the_ledger(tmp_path):
     assert sorted(os.listdir(path.parent)) == ["r1.json"]
 
 
-@pytest.mark.parametrize(("models", "served"), [((), "none"), (("a-1", "a-1"), "a-1"),
-                                                (("a-1", "b-2"), "mixed")],
-                         ids=["no-response", "one-model", "two-models"])
-def test_the_served_model_is_the_one_every_response_named(tmp_path, models, served):
-    cloud, _, _ = imported(tmp_path, archive(models=models))
-    facts = load_facts(cloud.root, "r1")
-    assert facts is not None, "no facts written"
-    assert facts.served_model == served
+@pytest.mark.parametrize(("requested", "models", "served"), [
+    ("a-1", (), "none"),
+    ("a-1", ("a-1", "a-1"), "a-1"),
+    ("a-1", ("a-1-2026-02-28",), "a-1-2026-02-28"),
+    ("a-1", ("a-1-20260228",), "a-1-20260228"),
+    ("a-1", ("a-1", "a-1-2026-02-28"), "mixed"),
+    ("a-1", ("b-2",), "different"),
+    ("a-1", ("a-1", "b-2"), "different"),
+    ("a-1", ("a-1-20261399",), "different"),
+    ("a-1", ("a-1-2026-13-01",), "different"),
+    ("a-1", ("a-1x",), "different"),
+    (None, ("a-1",), "different"),
+], ids=["no-response", "requested", "dashed-snapshot", "compact-snapshot", "two-trusted",
+        "untrusted", "one-untrusted", "not-a-date", "no-such-month", "longer-name",
+        "heuristic"])
+def test_the_facts_keep_a_served_id_only_in_a_trusted_form(tmp_path, requested, models,
+                                                            served):
+    cloud, _, _ = imported(tmp_path, archive(models=models), requested)
+    text = (cloud.root / "facts" / "r1.json").read_text()
+    assert json.loads(text)["served_model"] == served
+    # An untrusted ID's own text is nowhere in the file.
+    for model in models:
+        if trusted(requested, model) == "different":
+            assert model not in text
 
 
 def response(payload):
@@ -91,7 +117,8 @@ def response(payload):
     [response({"body": "not a dict"})],
 ], ids=["one-without-id", "one-bad-id", "payload-not-dict", "body-not-dict"])
 def test_a_response_without_a_valid_model_id_makes_the_served_model_unknown(events):
-    assert run_facts.served([{"type": "observation", "payload": {}}, *events]) == "unknown"
+    assert run_facts.served([{"type": "observation", "payload": {}}, *events],
+                            "a-1") == "unknown"
 
 
 def test_the_facts_folder_is_synced_once_the_name_is_linked(tmp_path, monkeypatch):
@@ -160,12 +187,14 @@ def test_a_failed_facts_write_keeps_the_import_and_names_the_warning(
 @pytest.mark.parametrize("planted", ["seed", "seed-lower", "seed-ref"])
 def test_facts_that_hold_the_run_s_seed_or_its_reference_are_never_written(
         tmp_path, caplog, planted):
-    def served(ref):
-        model = {"seed": SEEDS[0], "seed-lower": SEEDS[0].lower(), "seed-ref": ref}[planted]
-        return archive(models=(f"fixture-{model}",))
+    def model(ref):
+        planting = {"seed": SEEDS[0], "seed-lower": SEEDS[0].lower(), "seed-ref": ref}[planted]
+        return f"fixture-{planting}"
 
+    # A requested model holding it is the one form the served ID is kept in.
     with caplog.at_level(logging.WARNING, logger=run_facts.__name__):
-        cloud, root, record = imported(tmp_path, served)
+        cloud, root, record = imported(tmp_path, lambda ref: archive(models=(model(ref),)),
+                                       model)
     assert record.store_import == "imported" and record.seeded_summary is not None
     assert load_facts(cloud.root, "r1") is None
     assert not (cloud.root / "facts").exists() or os.listdir(cloud.root / "facts") == []
