@@ -127,8 +127,14 @@ def test_a_listing_with_a_row_lacking_the_owner_tag_is_refused_though_the_id_is_
                         lambda tag, **options: [*listing(tag, **options), hidden])
     watch = Ledger(cloud.root).unmatched_dir / f"{droplet.id}.json"
     before = watch.read_bytes()
-    assert_refused(cloud, droplet.id, "OWNERSHIP_UNVERIFIABLE")
+    try:
+        clear(cloud, droplet.id)
+        refused = None
+    except ClearRefused as error:
+        refused = str(error)
+    assert refused == "OWNERSHIP_UNVERIFIABLE"
     assert watch.read_bytes() == before and not clearances_dir(cloud.root).exists()
+    assert droplet.id in watched(cloud) and "UNMATCHED_DROPLET" in cloud.alert_codes()
 
 
 def failing_get(*arguments, **options):
