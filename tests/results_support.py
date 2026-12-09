@@ -1,0 +1,96 @@
+"""A results plan and the seeded runs a report reads for it: each run's ledger record, its
+private binding and its facts, written as the controller writes them. Made-up seeds only."""
+
+import json
+from datetime import datetime, timedelta
+
+from seeded_support import private_root, settings_of
+
+from balatro_horizons.cloud.ledger import (
+    CertificateUsed,
+    Harness,
+    LaunchPair,
+    Ledger,
+    ModelRun,
+    ModelSpend,
+    RunRecord,
+    SeededSummary,
+)
+from balatro_horizons.cloud.run_facts import RunFacts, write_facts
+from balatro_horizons.cloud.seeded import bind
+from balatro_horizons.results import plan as results_plan
+from balatro_horizons.results.plan import Condition, make_plan
+
+SEEDS = [f"ZZRESULT{index:02d}" for index in range(4)]
+COMMIT = "c0" * 20
+MODEL = "fixture-model"
+CONDITIONS = [
+    Condition(name="guide", agent="luna", model=MODEL, deck="PLASMA", stake="GOLD",
+              harness_commit=COMMIT),
+    Condition(name="heuristic", agent="heuristic", harness_commit=COMMIT),
+]
+
+
+class Reversing:
+    def shuffle(self, items):
+        items.reverse()
+
+
+class World:
+    """A plan over SEEDS, labelled in reverse (S01 is the last seed), and its runs."""
+
+    def __init__(self, tmp_path, monkeypatch, conditions=CONDITIONS, replicates=1,
+                 seeds=SEEDS):
+        monkeypatch.setattr(results_plan.secrets, "SystemRandom", Reversing)
+        self.root = private_root(tmp_path)
+        self.data = tmp_path / "data"
+        self.settings = settings_of(seeded_root=str(self.root))
+        panel = tmp_path / "panel.json"
+        panel.write_text(json.dumps({"seeds": seeds}))
+        self.plan = make_plan(self.data, self.settings, conditions, replicates, panel=panel)
+        self.start = datetime.fromisoformat(self.plan["created_at"])
+        self.conditions = {item["name"]: item for item in self.plan["conditions"]}
+        self.ledger = Ledger(self.data / "cloud")
+        self.count = 0
+        self.refs = []
+
+    def label(self, seed):
+        return self.plan["labels"][len(SEEDS) - 1 - SEEDS.index(seed)]
+
+    def run(self, seed, condition="guide", outcome="WIN", *, minutes=None, reason=None,
+            served=None, ante=8, settled=0.1, spend=0.05, model=..., commit=COMMIT,
+            digest=None, pair=..., facts=True, state="torn_down"):
+        """One seeded run of `condition` on `seed`, started `minutes` after the plan."""
+        self.count += 1
+        run_id = f"r{self.count:03d}"
+        fixed = self.conditions[condition]
+        at = self.start + timedelta(minutes=self.count if minutes is None else minutes)
+        model = fixed["model"] if model is ... else model
+        pair = (fixed["deck"], fixed["stake"]) if pair is ... else pair
+        self.refs.append(bind(self.root, run_id, 0, seed,
+                              None if pair is None else LaunchPair(deck=pair[0], stake=pair[1])))
+        record = RunRecord(
+            run_id=run_id, kind="play", classification="seeded", state=state, created_at=at,
+            deadline=at + timedelta(hours=4), reserved_usd=0.5,
+            settled_usd=settled if state == "torn_down" else None,
+            harness=Harness(bytes=1, sha256="a" * 64, commit=commit,
+                            native_fingerprint="b" * 64),
+            certificate_used=CertificateUsed(bytes=1, sha256="d" * 64, generation="first"),
+            model_run=None if model is None else ModelRun(
+                agent="luna", model=model, max_episode_cost_usd=1.0, max_batch_cost_usd=5.0),
+            seeded_summary=SeededSummary(outcome=outcome, ante=ante, rounds=3, actions=40))
+        if spend is not None and model is not None:
+            record.model_spend = ModelSpend(cap_usd=1.0, measured_usd=spend, exposure_usd=spend,
+                                            open_usd=0.0, paid_calls=1, count_calls=0)
+        record.move(state, at, "succeeded" if state == "torn_down" else None)
+        self.ledger.save(record)
+        if facts:
+            default_reason = "VERIFIED_ENGINE_TERMINAL" if outcome in ("WIN", "GAME_LOSS") else (
+                "AGENT_PROTOCOL_FAILURE")
+            write_facts(self.ledger.root, RunFacts(
+                run_id=run_id, reason=reason or default_reason,
+                served_model=served or (model if model is not None else "none"),
+                config_digest=digest or fixed["config_digest"],
+                knowledge_condition=fixed["knowledge_condition"],
+                protocol_version="agent-protocol-v1"))
+        return run_id

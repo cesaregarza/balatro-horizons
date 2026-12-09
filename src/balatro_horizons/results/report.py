@@ -1,0 +1,266 @@
+"""What a plan's seeded runs show: each run matched to its slot, then counted per condition.
+
+A run belongs to a slot (condition × label × replicate) when its bound seed maps to the
+label, and its requested model, deck and stake, harness commit and frozen config digest all
+equal the condition's. A run that started before the plan, or matches no condition or more
+than one, is unplanned: listed with why, and counted nowhere.
+
+A condition and label's attempts fill its replicates in the order they started, and each
+replicate closes at its first valid game, as a batch's slots do. Attempts after every
+replicate closed are surplus: listed with a count, counted nowhere but in the all-attempt
+cost.
+
+Every value here comes from the ledger, each run's private record and bound seed, read
+through cloud/seeded.py, and its facts file. No store is opened.
+"""
+
+import json
+import statistics
+from collections import Counter, defaultdict
+from datetime import datetime
+from pathlib import Path
+
+from balatro_horizons.cloud.ledger import Ledger
+from balatro_horizons.cloud.run_facts import RunFacts, load_facts
+from balatro_horizons.cloud.seeded import bound_seed, private_root, seeded_run
+from balatro_horizons.evaluation.batches import VALID, cluster_diagnostic, cluster_interval
+from balatro_horizons.evaluation.honesty_report import wilson
+
+from .categories import Category, category
+from .plan import plan_path, private_files
+from .render import write_report
+
+SCHEMA = "public-results-v1"
+# The version every run's frozen protocol has named; shown, marked declared, for a run
+# whose facts don't record one.
+DECLARED_PROTOCOL = "agent-protocol-v1"
+
+
+def number(value):
+    """Floats to six places, so a rerun writes the same bytes."""
+    # Adding zero turns a rounded -0.0 into 0.0.
+    return None if value is None else round(float(value), 6) + 0.0
+
+
+def interval(found):
+    return None if found is None else [number(value) for value in found]
+
+
+class Attempt:
+    """One matched run, as the report counts it."""
+
+    def __init__(self, record, facts, condition, label):
+        self.run_id = record.run_id
+        self.started = record.created_at
+        self.condition, self.label = condition, label
+        summary = record.seeded_summary
+        self.outcome = summary.outcome if summary is not None else None
+        self.ante = summary.ante if summary is not None else None
+        self.valid = self.outcome in VALID
+        self.win = self.outcome == "WIN"
+        self.category = category(self.outcome, facts.reason)
+        self.facts = facts
+        self.record = record
+        spend = record.model_spend.measured_usd if record.model_spend is not None else 0.0
+        self.cost = None if record.settled_usd is None else record.settled_usd + spend
+
+
+class Report:
+    def __init__(self, data_dir, settings, plan):
+        self.plan = plan
+        self.ledger = Ledger(Path(data_dir) / "cloud")
+        self.root = private_root(settings, self.ledger.root)
+        mapping, self.salt = private_files(settings, data_dir, plan["plan_id"])
+        self.labels = {entry["seed"]: entry["label"] for entry in mapping}
+        self.created = datetime.fromisoformat(plan["created_at"])
+        # Everything private the outputs must never hold.
+        self.secrets = set(self.labels) | {self.salt.hex()}
+        self.unplanned, self.unreadable = [], []
+        self.slots, self.surplus = {}, defaultdict(list)
+        self.match_runs()
+
+    def facts(self, run_id):
+        try:
+            found = load_facts(self.ledger.root, run_id)
+        except (OSError, ValueError):
+            self.unreadable.append(run_id)
+            found = None
+        return found or RunFacts(run_id=run_id)
+
+    def conditions_of(self, record, run, facts):
+        requested = record.model_run.model if record.model_run is not None else None
+        commit = record.harness.commit if record.harness is not None else None
+        pair = (run.configuration.deck, run.configuration.stake) if (
+            run.configuration is not None) else None
+        return [condition for condition in self.plan["conditions"]
+                if condition["model"] == requested
+                and condition["harness_commit"] == commit
+                and condition["config_digest"] == facts.config_digest
+                # Without a recorded pair the config digest, which holds it, decides.
+                and pair in (None, (condition["deck"], condition["stake"]))]
+
+    def match(self, record):
+        """The run's condition and label, or why it is unplanned."""
+        run = seeded_run(self.root, record.run_id)
+        if run is None:
+            return "private_record_missing"
+        try:
+            seed = bound_seed(self.root, run.seed_ref)
+        except ValueError:
+            return "seed_unavailable"
+        self.secrets |= {seed, run.seed_ref}
+        if record.created_at < self.created:
+            return "started_before_plan"
+        if seed not in self.labels:
+            return "seed_not_in_plan"
+        facts = self.facts(record.run_id)
+        matched = self.conditions_of(record, run, facts)
+        if len(matched) != 1:
+            return "condition_ambiguous" if matched else "condition_not_in_plan"
+        return Attempt(record, facts, matched[0]["name"], self.labels[seed])
+
+    def match_runs(self):
+        attempts = defaultdict(list)
+        for record in self.ledger.read().runs:
+            if record.kind != "play" or record.classification != "seeded":
+                continue
+            found = self.match(record)
+            if isinstance(found, str):
+                self.unplanned.append({"run_id": record.run_id, "reason": found})
+            else:
+                attempts[found.condition, found.label].append(found)
+        replicates = self.plan["replicates"]
+        for key, found in attempts.items():
+            replicate = 1
+            for attempt in sorted(found, key=lambda item: (item.started, item.run_id)):
+                if replicate > replicates:
+                    self.surplus[key[0]].append(attempt)
+                    continue
+                self.slots.setdefault((*key, replicate), []).append(attempt)
+                if attempt.valid:
+                    replicate += 1
+
+    def chosen(self, name):
+        """Each slot's first valid game, by (label, replicate)."""
+        return {(label, replicate): next(item for item in found if item.valid)
+                for (condition, label, replicate), found in self.slots.items()
+                if condition == name and any(item.valid for item in found)}
+
+    def condition(self, condition):
+        name = condition["name"]
+        attempts = [item for (owner, _, _), found in self.slots.items() if owner == name
+                    for item in found]
+        chosen = self.chosen(name)
+        planned = len(self.plan["labels"]) * self.plan["replicates"]
+        valid, wins = len(chosen), sum(item.win for item in chosen.values())
+        clusters = defaultdict(list)
+        for (label, _), item in sorted(chosen.items()):
+            clusters[label].append(int(item.win))
+        costs = [item.cost for item in chosen.values() if item.cost is not None]
+        every = attempts + self.surplus[name]
+        lower, upper = wilson(wins, valid)
+        counted = Counter(item.category for item in attempts)
+        return {
+            "name": name,
+            "planned": planned,
+            "attempts": len(attempts),
+            "valid": valid,
+            "wins": wins,
+            "win_rate": number(wins / valid) if valid else None,
+            "wilson_95": [number(lower), number(upper)],
+            "seed_bootstrap_95": interval(cluster_interval(clusters)),
+            "seed_bootstrap_diagnostic": cluster_diagnostic(clusters),
+            "coverage": number(valid / planned) if planned else None,
+            "missing_outcome_bounds": [number(wins / planned),
+                                       number((wins + planned - valid) / planned)],
+            "categories": {member.value: counted[member] for member in Category},
+            "ante_reached": {str(ante): count for ante, count in sorted(
+                Counter(item.ante for item in chosen.values() if item.ante is not None).items())},
+            "cost_per_valid_game_usd": {
+                "mean": number(statistics.fmean(costs)) if costs else None,
+                "median": number(statistics.median(costs)) if costs else None,
+                "max": number(max(costs)) if costs else None,
+                "games": len(costs)},
+            "all_attempt_cost_usd": number(sum(item.cost for item in every
+                                               if item.cost is not None)),
+            "unsettled_attempts": sum(item.cost is None for item in every),
+            "surplus_attempts": len(self.surplus[name]),
+        }
+
+    def paired(self, left, right):
+        a, b = self.chosen(left), self.chosen(right)
+        pairs = sorted(set(a) & set(b))
+        differences = defaultdict(list)
+        for key in pairs:
+            differences[key[0]].append(int(a[key].win) - int(b[key].win))
+        return {
+            "left": left, "right": right, "matched_pairs": len(pairs),
+            "left_only_wins": sum(a[key].win and not b[key].win for key in pairs),
+            "right_only_wins": sum(b[key].win and not a[key].win for key in pairs),
+            "difference": number(sum(sum(values) for values in differences.values())
+                                 / len(pairs)) if pairs else None,
+            "seed_bootstrap_95": interval(cluster_interval(differences)),
+            "seed_bootstrap_diagnostic": cluster_diagnostic(differences),
+        }
+
+    def pinning(self, condition):
+        attempts = [item for (owner, _, _), found in self.slots.items()
+                    if owner == condition["name"] for item in found]
+        attempts += self.surplus[condition["name"]]
+        requested = condition["model"]
+        served = Counter(item.facts.served_model for item in attempts)
+        expected = {"none"} if requested is None else {requested}
+        protocols = Counter(item.facts.protocol_version for item in attempts)
+        records = [item.record for item in attempts]
+        return {
+            "condition": condition["name"],
+            "requested_model": requested,
+            "served_models": dict(sorted(served.items())),
+            "served_model_differs": any(model not in expected | {"unknown"} for model in served),
+            "harness_commits": sorted({r.harness.commit for r in records if r.harness}),
+            "native_fingerprints": sorted({r.harness.native_fingerprint for r in records
+                                           if r.harness}),
+            "certificate_generations": sorted({r.certificate_used.generation for r in records
+                                               if r.certificate_used}),
+            "protocol_versions": [
+                {"version": DECLARED_PROTOCOL if version == "unknown" else version,
+                 "source": "declared" if version == "unknown" else "recorded", "runs": runs}
+                for version, runs in sorted(protocols.items())],
+        }
+
+    def results(self):
+        conditions = self.plan["conditions"]
+        names = [condition["name"] for condition in conditions]
+        return {
+            "schema": SCHEMA,
+            "plan": {key: self.plan[key] for key in (
+                "plan_id", "created_at", "commitment", "labels", "replicates", "conditions")},
+            "conditions": [self.condition(condition) for condition in conditions],
+            "paired_differences": [self.paired(left, right) for index, left in enumerate(names)
+                                   for right in names[index + 1:]],
+            "pinning": [self.pinning(condition) for condition in conditions],
+            "unplanned_runs": sorted(self.unplanned, key=lambda item: item["run_id"]),
+            "unreadable_facts": sorted(self.unreadable),
+        }
+
+    def outcomes(self):
+        """Each slot's outcome code: its first valid game's category, else its last
+        attempt's, else `missing`."""
+        rows = []
+        for condition in self.plan["conditions"]:
+            chosen = self.chosen(condition["name"])
+            for label in self.plan["labels"]:
+                for replicate in range(1, self.plan["replicates"] + 1):
+                    found = self.slots.get((condition["name"], label, replicate), [])
+                    item = chosen.get((label, replicate)) or (found[-1] if found else None)
+                    rows.append({"label": label, "condition": condition["name"],
+                                 "replicate": replicate,
+                                 "outcome": item.category.value if item else "missing"})
+        return rows
+
+
+def report(data_dir, settings, plan_id, output):
+    """Write the plan's public results to `output`; return its path."""
+    plan = json.loads(plan_path(data_dir, plan_id).read_text())
+    found = Report(data_dir, settings, plan)
+    return write_report(output, found.results(), found.outcomes(), found.secrets)

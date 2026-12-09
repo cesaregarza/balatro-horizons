@@ -1,0 +1,105 @@
+"""The report's public files: results.json, conditions.csv, seeds.csv, a static index.html
+and SHA256SUMS, written whole into place. A seed, a seed reference or the salt in any byte,
+as stored or in lower case, leaves nothing behind; a rerun writes the same bytes."""
+
+import hashlib
+import json
+import os
+
+import pytest
+from results_support import CONDITIONS, SEEDS, World
+from test_launch_pair_run import bh
+
+from balatro_horizons.results.plan import Condition, private_files
+from balatro_horizons.results.render import write_report
+from balatro_horizons.results.report import Report, report
+
+FILES = ["SHA256SUMS", "conditions.csv", "index.html", "results.json", "seeds.csv"]
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    world = World(tmp_path, monkeypatch)
+    for index, seed in enumerate(SEEDS):
+        world.run(seed, outcome="WIN" if index % 2 else "GAME_LOSS")
+        world.run(seed, "heuristic", outcome="GAME_LOSS")
+    return world
+
+
+def written(path):
+    return {name: (path / name).read_bytes() for name in sorted(os.listdir(path))}
+
+
+def test_the_report_writes_its_five_files_and_a_rerun_writes_the_same_bytes(world, tmp_path):
+    first = report(world.data, world.settings, world.plan["plan_id"], tmp_path / "one")
+    second = report(world.data, world.settings, world.plan["plan_id"], tmp_path / "two")
+    assert sorted(os.listdir(first)) == FILES
+    assert written(first) == written(second)
+    files = written(first)
+    sums = {line.split("  ")[1]: line.split("  ")[0]
+            for line in files["SHA256SUMS"].decode().splitlines()}
+    assert sums == {name: hashlib.sha256(data).hexdigest() for name, data in files.items()
+                    if name != "SHA256SUMS"}
+    assert json.loads(files["results.json"])["schema"] == "public-results-v1"
+    rows = files["seeds.csv"].decode().splitlines()
+    assert rows[0] == "label,condition,replicate,outcome"
+    assert len(rows) == 1 + len(SEEDS) * len(CONDITIONS)
+    assert f"{world.label(SEEDS[1])},guide,1,win" in rows
+    assert f"{world.label(SEEDS[0])},heuristic,1,game_loss" in rows
+    assert files["conditions.csv"].decode().splitlines()[0].startswith("name,planned,")
+
+
+def test_the_page_is_static_and_fetches_nothing(world, tmp_path):
+    page = written(report(world.data, world.settings, world.plan["plan_id"],
+                          tmp_path / "out"))["index.html"].decode().lower()
+    assert page.startswith("<!doctype html>")
+    for fetching in ("<script", "src=", "href=", "<link", "http://", "https://", "url(",
+                     "@import"):
+        assert fetching not in page
+
+
+def staged(tmp_path):
+    return [name for name in os.listdir(tmp_path) if name.startswith(".")]
+
+
+@pytest.mark.parametrize("planted", ["seed", "seed-lower", "seed-ref", "salt", "salt-upper"])
+def test_a_planted_secret_in_any_byte_leaves_no_output_file(world, tmp_path, planted):
+    found = Report(world.data, world.settings, world.plan)
+    mapping, salt = private_files(world.settings, world.data, world.plan["plan_id"])
+    secret = {"seed": SEEDS[0], "seed-lower": SEEDS[0].lower(), "seed-ref": world.refs[0],
+              "salt": salt.hex(), "salt-upper": salt.hex().upper()}[planted]
+    results = found.results()
+    results["conditions"][0]["name"] = f"named {secret}"
+    output = tmp_path / "out"
+    with pytest.raises(ValueError, match="RESULTS_PRIVACY_SCAN_FAILED"):
+        write_report(output, results, found.outcomes(), found.secrets)
+    assert not output.exists() and staged(tmp_path) == []
+
+
+def test_a_secret_reaching_the_report_through_a_run_fails_it_whole(tmp_path, monkeypatch):
+    # A condition named, in lower case, like one of the seeds.
+    named = Condition(**{**CONDITIONS[0].model_dump(), "name": SEEDS[0].lower()})
+    world = World(tmp_path, monkeypatch, [named])
+    world.run(SEEDS[1], named.name)
+    assert bh(["--data-dir", world.data, "results", "report", world.plan["plan_id"],
+               "--output", tmp_path / "out", "--cloud-config", config(world, tmp_path)]) == 2
+    assert not (tmp_path / "out").exists() and staged(tmp_path) == []
+
+
+def config(world, tmp_path):
+    import yaml
+
+    path = tmp_path / "cloud.yaml"
+    path.write_text(yaml.safe_dump(json.loads(world.settings.model_dump_json())))
+    return path
+
+
+def test_the_command_writes_the_report_once(world, tmp_path, capsys):
+    arguments = ["--data-dir", world.data, "results", "report", world.plan["plan_id"],
+                 "--output", tmp_path / "out", "--cloud-config", config(world, tmp_path)]
+    assert bh(arguments) == 0
+    assert json.loads(capsys.readouterr().out)["output"] == str(tmp_path / "out")
+    before = written(tmp_path / "out")
+    assert bh(arguments) == 2
+    assert json.loads(capsys.readouterr().out) == {"error": "RESULTS_OUTPUT_EXISTS"}
+    assert written(tmp_path / "out") == before
