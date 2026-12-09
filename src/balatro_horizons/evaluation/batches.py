@@ -1,5 +1,6 @@
 """Precommitted slots, complete attempt accounting, seed-cluster uncertainty."""
 
+import os
 import random
 import secrets
 import uuid
@@ -7,9 +8,22 @@ from collections import Counter, defaultdict
 
 from balatro_horizons.cost_limits import require_capped_defaults
 from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES
+from balatro_horizons.observations.projection import canonical_json
 from balatro_horizons.storage.journal import atomic_json, digest
 
 VALID = {"WIN", "GAME_LOSS", "AGENT_PROTOCOL_FAILURE", "AGENT_ABORT", "BUDGET_EXHAUSTED"}
+
+
+def _write_private(path, value):
+    """Create a seed-bearing file at 0600 from its first byte, with the bytes and the
+    refusal to overwrite that atomic_json(immutable=True) gives. Parents are created as
+    there, and no parent's mode changes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "wb") as stream:
+        stream.write((canonical_json(value) + "\n").encode("utf8"))
+        stream.flush()
+        os.fsync(stream.fileno())
 
 
 def seed_panel(path, count=20):
@@ -17,7 +31,7 @@ def seed_panel(path, count=20):
         "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(8))
         for _ in range(count)
     ]
-    atomic_json(path, {"split": "development", "seeds": values}, immutable=True)
+    _write_private(path, {"split": "development", "seeds": values})
     return {"count": count, "commitment": digest(values)}
 
 
@@ -50,10 +64,9 @@ def plan_batch(store, config, panel, agents, replicates=2):
         "max_infrastructure_replacements": 1,
     }
     atomic_json(store.root / "batches" / bid / "plan.json", public, immutable=True)
-    atomic_json(
+    _write_private(
         store.root / "batches" / bid / "private.json",
         {"seed_by_group": dict(zip(groups, seeds, strict=True))},
-        immutable=True,
     )
     return public
 
