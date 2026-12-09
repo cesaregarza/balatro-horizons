@@ -1,0 +1,198 @@
+"""`bh results plan`: the conditions, seeds and replicates fixed before any launch.
+
+Labels come from a random permutation, never from the seeds. The commitment verifies against
+the private list and salt, which are created exclusively at 0600 under the private root, and
+the public plan holds neither. A condition's config digest is the one its runs freeze.
+"""
+
+import hashlib
+import hmac
+import json
+import os
+import stat
+
+import pytest
+import yaml
+from seeded_support import private_root, settings_of
+from test_launch_pair_run import bh
+
+from balatro_horizons.cli.batch import apply_pair
+from balatro_horizons.config import ROOT, load_config
+from balatro_horizons.observations.projection import canonical_json
+from balatro_horizons.results import plan as results_plan
+from balatro_horizons.results.plan import Condition, commitment, make_plan, private_files
+from balatro_horizons.storage.journal import Store, digest
+
+# Made-up seeds, never real ones.
+SEEDS = [f"ZZPLAN{index:02d}" for index in range(12)]
+COMMIT = "c0" * 20
+CONDITIONS = [
+    Condition(name="guide", agent="heuristic", deck="PLASMA", stake="GOLD", harness_commit=COMMIT),
+    Condition(name="baseline", agent="random_legal", harness_commit=COMMIT),
+]
+
+
+@pytest.fixture(autouse=True)
+def umask():
+    previous = os.umask(0o022)
+    yield
+    os.umask(previous)
+
+
+@pytest.fixture
+def setup(tmp_path):
+    root = private_root(tmp_path)
+    panel = tmp_path / "operator" / "panel.json"
+    panel.parent.mkdir()
+    panel.write_text(json.dumps({"seeds": SEEDS}))
+    return tmp_path / "data", settings_of(seeded_root=str(root)), root, panel
+
+
+def planned(setup, **options):
+    data, settings, root, panel = setup
+    options = {"panel": panel} | options if "count" not in options else options
+    plan = make_plan(data, settings, CONDITIONS, 2, **options)
+    return plan, root / "results" / plan["plan_id"]
+
+
+class Reversing:
+    """Stands in for the system's random source: its shuffle reverses."""
+
+    def shuffle(self, items):
+        items.reverse()
+
+
+def test_the_labels_come_from_the_system_random_permutation(setup, monkeypatch):
+    monkeypatch.setattr(results_plan.secrets, "SystemRandom", Reversing)
+    plan, _ = planned(setup)
+    mapping, _ = private_files(setup[1], setup[0], plan["plan_id"])
+    assert [entry["label"] for entry in mapping] == [f"S{index:02d}" for index in range(1, 13)]
+    assert [entry["seed"] for entry in mapping] == SEEDS[::-1]
+    assert plan["labels"] == [entry["label"] for entry in mapping]
+
+
+def test_two_plans_of_the_same_seeds_label_them_differently(setup):
+    orders = {tuple(entry["seed"] for entry in private_files(
+        setup[1], setup[0], planned(setup)[0]["plan_id"])[0]) for _ in range(3)}
+    assert len(orders) > 1
+
+
+def test_the_commitment_verifies_against_the_private_files_and_needs_the_salt(setup):
+    plan, folder = planned(setup)
+    mapping, salt = private_files(setup[1], setup[0], plan["plan_id"])
+    assert len(salt) == 32 and sorted(entry["seed"] for entry in mapping) == sorted(SEEDS)
+    ordered = canonical_json(sorted(mapping, key=lambda entry: entry["label"])).encode()
+    expected = hmac.new(salt, ordered, hashlib.sha256).hexdigest()
+    assert plan["commitment"] == {"algorithm": "HMAC-SHA256", "salt_bytes": 32,
+                                  "value": expected}
+    assert commitment(salt, mapping) == expected
+    assert commitment(bytes(32), mapping) != expected
+    assert hashlib.sha256(ordered).hexdigest() != expected
+
+
+@pytest.fixture
+def creations(monkeypatch):
+    created, chmods, original = {}, [], os.open
+
+    def opening(path, flags, *arguments, **options):
+        descriptor = original(path, flags, *arguments, **options)
+        if flags & os.O_CREAT:
+            created[os.fspath(path)] = (flags, stat.S_IMODE(os.fstat(descriptor).st_mode))
+        return descriptor
+
+    monkeypatch.setattr(os, "open", opening)
+    for name in ("chmod", "fchmod", "lchmod"):
+        monkeypatch.setattr(os, name, lambda *arguments, name=name, **options:
+                            chmods.append(name), raising=False)
+    return created, chmods
+
+
+@pytest.mark.parametrize("source", ["panel", "generated"])
+def test_the_private_files_are_created_exclusively_at_0600(setup, creations, source):
+    created, chmods = creations
+    plan, folder = planned(setup, **({"count": 5} if source == "generated" else {}))
+    names = ["map.json", "salt.json"] + (["panel.json"] if source == "generated" else [])
+    exclusive = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    for name in names:
+        path = os.fspath(folder / name)
+        assert path in created, f"no creation observed for {name}"
+        flags, mode = created[path]
+        assert flags & exclusive == exclusive and mode == 0o600
+        assert stat.S_IMODE((folder / name).stat().st_mode) == 0o600
+    assert sorted(os.listdir(folder)) == sorted(names)
+    assert chmods == []
+
+
+def test_generated_seeds_come_from_the_existing_generator(setup, monkeypatch):
+    calls, generate = [], results_plan.seed_panel
+    monkeypatch.setattr(results_plan, "seed_panel",
+                        lambda path, count: calls.append(count) or generate(path, count))
+    plan, folder = planned(setup, count=5)
+    assert calls == [5] and plan["labels"] == ["S01", "S02", "S03", "S04", "S05"]
+    generated = json.loads((folder / "panel.json").read_text())["seeds"]
+    assert sorted(entry["seed"] for entry in private_files(
+        setup[1], setup[0], plan["plan_id"])[0]) == sorted(generated)
+
+
+def test_the_public_plan_fixes_the_conditions_and_holds_nothing_private(setup):
+    plan, _ = planned(setup)
+    data, settings = setup[0], setup[1]
+    path = data / "results" / plan["plan_id"] / "plan.json"
+    assert json.loads(path.read_text()) == plan
+    assert set(plan) == {"schema", "plan_id", "created_at", "conditions", "labels",
+                         "replicates", "commitment"}
+    assert (plan["schema"], plan["replicates"]) == ("results-plan-v1", 2)
+    guide, baseline = plan["conditions"]
+    config = load_config(ROOT / "configs/smoke.yaml")
+    apply_pair(config, "PLASMA", "GOLD")
+    assert guide == {"name": "guide", "agent": "heuristic", "model": None,
+                     "config": "configs/smoke.yaml", "deck": "PLASMA", "stake": "GOLD",
+                     "harness_commit": COMMIT, "config_digest": digest(config.public()),
+                     "knowledge_condition": config.skills}
+    plain = load_config(ROOT / "configs/smoke.yaml")
+    assert (baseline["deck"], baseline["stake"]) == (plain.environment.deck,
+                                                     plain.environment.stake)
+    mapping, salt = private_files(settings, data, plan["plan_id"])
+    text = path.read_text()
+    for private in [entry["seed"] for entry in mapping] + [salt.hex()]:
+        assert private not in text and private.lower() not in text.lower()
+
+
+def test_a_condition_s_digest_is_the_one_its_runs_freeze(setup, tmp_path, capsys):
+    """An offline run of the condition, as the worker runs it, records the same digest."""
+    plan, _ = planned(setup)
+    store = tmp_path / "store"
+    assert bh(["--data-dir", store, "run", "--offline", "--agent", "heuristic", "--config",
+               ROOT / "configs/smoke.yaml", "--deck", "PLASMA", "--stake", "GOLD"]) == 0
+    (listed,) = Store(store).list_episodes()
+    manifest = Store(store).manifest(listed["episode_id"])
+    assert digest(manifest["config"]) == plan["conditions"][0]["config_digest"]
+
+
+@pytest.mark.parametrize("case", ["repeated-seed", "both-sources", "neither-source",
+                                  "no-replicates"])
+def test_a_plan_that_can_t_hold_is_refused_and_writes_nothing_public(setup, case):
+    data, settings, root, panel = setup
+    if case == "repeated-seed":
+        panel.write_text(json.dumps({"seeds": SEEDS[:2] + SEEDS[:1]}))
+    options = {"repeated-seed": {"panel": panel}, "both-sources": {"panel": panel, "count": 3},
+               "neither-source": {}, "no-replicates": {"panel": panel}}[case]
+    with pytest.raises(ValueError):
+        make_plan(data, settings, CONDITIONS, 0 if case == "no-replicates" else 2, **options)
+    assert not (data / "results").exists()
+
+
+def test_the_command_writes_the_plan_and_prints_its_id(setup, tmp_path, capsys):
+    data, settings, root, panel = setup
+    conditions = tmp_path / "conditions.yaml"
+    conditions.write_text(yaml.safe_dump(
+        {"conditions": [condition.model_dump() for condition in CONDITIONS]}))
+    cloud = tmp_path / "cloud.yaml"
+    cloud.write_text(yaml.safe_dump(json.loads(settings.model_dump_json())))
+    assert bh(["--data-dir", data, "results", "plan", "--conditions", conditions, "--panel",
+               panel, "--replicates", 2, "--cloud-config", cloud]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert (data / "results" / printed["plan_id"] / "plan.json").exists()
+    assert bh(["--data-dir", data, "results", "plan", "--conditions", conditions, "--count",
+               3, "--replicates", 0, "--cloud-config", cloud]) == 2
+    assert json.loads(capsys.readouterr().out) == {"error": "RESULTS_PLAN_INVALID"}

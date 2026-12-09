@@ -1,0 +1,134 @@
+"""A results plan, fixed before any launch: the conditions to compare, how many seeds and
+replicates, and a commitment to which private seed each public label stands for.
+
+Each seed gets a label, S01 to Snn, in an order drawn from the system's random source, so
+the labels say nothing of the seeds. The commitment is HMAC-SHA256 under a fresh 32-byte
+salt, over the canonical JSON of the label-to-seed list sorted by label. The list and the
+salt are written under the seeded private root, each created exclusively at 0600; only the
+plan, which holds neither, goes in the data directory.
+
+A condition's config digest is the digest of the public config a run freezes in its
+manifest: the condition's config with its deck and stake applied, as the worker applies
+them. A plan made at the conditions' harness commit computes the digest those runs record.
+"""
+
+import hashlib
+import hmac
+import json
+import re
+import secrets
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field
+
+from balatro_horizons.cli.batch import apply_pair
+from balatro_horizons.cloud.seeded import private_root
+from balatro_horizons.config import ROOT, load_config
+from balatro_horizons.evaluation.batches import _write_private, seed_panel
+from balatro_horizons.observations.projection import canonical_json
+from balatro_horizons.storage.journal import atomic_json, digest
+
+SCHEMA = "results-plan-v1"
+SALT_BYTES = 32
+
+
+class Condition(BaseModel):
+    """One arm of the comparison, as the operator writes it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,47}$")
+    agent: str = Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
+    # The model a run requests; none for a baseline that calls no model.
+    model: str | None = Field(default=None, min_length=1, max_length=200)
+    config: str = "configs/smoke.yaml"
+    deck: str | None = Field(default=None, pattern=r"^[A-Z_]{1,32}$")
+    stake: str | None = Field(default=None, pattern=r"^[A-Z_]{1,32}$")
+    harness_commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+
+
+def fixed(condition, root=ROOT):
+    """The condition as the plan fixes it: its deck and stake resolved against its config,
+    and the digest and knowledge condition of the public config its runs freeze."""
+    config = load_config(Path(root) / condition.config)
+    apply_pair(config, condition.deck, condition.stake)
+    return {
+        **condition.model_dump(),
+        "deck": config.environment.deck,
+        "stake": config.environment.stake,
+        "config_digest": digest(config.public()),
+        "knowledge_condition": config.skills,
+    }
+
+
+def labels(count):
+    width = max(2, len(str(count)))
+    return [f"S{index:0{width}d}" for index in range(1, count + 1)]
+
+
+def commitment(salt, mapping):
+    """HMAC-SHA256 under `salt` over the label-to-seed list, sorted by label."""
+    ordered = sorted(mapping, key=lambda entry: entry["label"])
+    return hmac.new(salt, canonical_json(ordered).encode(), hashlib.sha256).hexdigest()
+
+
+def read_conditions(path):
+    data = yaml.safe_load(Path(path).read_text())
+    conditions = [Condition.model_validate(item) for item in (data or {}).get("conditions", [])]
+    names = [condition.name for condition in conditions]
+    if not conditions or len(set(names)) != len(names):
+        raise ValueError("RESULTS_CONDITIONS_INVALID")
+    return conditions
+
+
+def make_plan(data_dir, settings, conditions, replicates, *, root=ROOT, panel=None, count=None,
+              clock=lambda: datetime.now(UTC)):
+    """Write the plan's private files, then its public plan.json; return the public plan."""
+    if not 1 <= replicates <= 10 or (panel is None) == (count is None):
+        raise ValueError("RESULTS_PLAN_INVALID")
+    fixed_conditions = [fixed(condition, root) for condition in conditions]
+    private = private_root(settings, Path(data_dir) / "cloud")
+    plan_id = uuid.uuid4().hex
+    folder = private / "results" / plan_id
+    if panel is None:
+        # The existing generator, writing its panel privately beside the map.
+        seed_panel(folder / "panel.json", count)
+        panel = folder / "panel.json"
+    seeds = json.loads(Path(panel).read_text())["seeds"]
+    if not seeds or len(set(seeds)) != len(seeds) or not all(
+            isinstance(seed, str) and re.fullmatch(r"[A-Za-z0-9]{1,64}", seed) for seed in seeds):
+        raise ValueError("INVALID_SEED_PANEL")
+    order = list(seeds)
+    secrets.SystemRandom().shuffle(order)
+    mapping = [{"label": label, "seed": seed}
+               for label, seed in zip(labels(len(order)), order, strict=True)]
+    salt = secrets.token_bytes(SALT_BYTES)
+    _write_private(folder / "map.json", {"plan_id": plan_id, "labels": mapping})
+    _write_private(folder / "salt.json", {"plan_id": plan_id, "salt": salt.hex()})
+    public = {
+        "schema": SCHEMA,
+        "plan_id": plan_id,
+        "created_at": clock().isoformat(),
+        "conditions": fixed_conditions,
+        "labels": labels(len(mapping)),
+        "replicates": replicates,
+        "commitment": {"algorithm": "HMAC-SHA256", "salt_bytes": SALT_BYTES,
+                       "value": commitment(salt, mapping)},
+    }
+    atomic_json(plan_path(data_dir, plan_id), public, immutable=True)
+    return public
+
+
+def plan_path(data_dir, plan_id):
+    return Path(data_dir) / "results" / plan_id / "plan.json"
+
+
+def private_files(settings, data_dir, plan_id):
+    """The plan's label-to-seed list and salt, read from the private root."""
+    folder = private_root(settings, Path(data_dir) / "cloud") / "results" / plan_id
+    mapping = json.loads((folder / "map.json").read_text())["labels"]
+    salt = bytes.fromhex(json.loads((folder / "salt.json").read_text())["salt"])
+    return mapping, salt
