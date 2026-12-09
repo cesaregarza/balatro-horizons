@@ -91,9 +91,13 @@ def test_a_seeded_import_writes_the_run_s_facts_beside_the_ledger(tmp_path):
     ("a-1", ("a-1-20261399",), "different"),
     ("a-1", ("a-1-2026-13-01",), "different"),
     ("a-1", ("a-1x",), "different"),
+    # Real dates in a form that isn't a snapshot suffix.
+    ("a-1", ("a-1x20260228",), "different"),
+    ("a-1", ("a-1-2026-0228",), "different"),
     (None, ("a-1",), "different"),
 ], ids=["no-response", "requested", "dashed-snapshot", "compact-snapshot", "two-trusted",
         "untrusted", "one-untrusted", "not-a-date", "no-such-month", "longer-name",
+        "other-separator", "half-dashed",
         "heuristic"])
 def test_the_facts_keep_a_served_id_only_in_a_trusted_form(tmp_path, requested, models,
                                                             served):
