@@ -6,6 +6,11 @@ never rewritten: the run's closing reason when it is a known code, the model the
 served, the digest of the public config the run froze, its knowledge condition and its
 protocol version. Nothing in them is private: codes, a model ID, a digest and two names.
 
+The served model is kept only in a form the controller's own record vouches for: the model
+the run requested, or that ID with a dated snapshot suffix (`-YYYY-MM-DD` or `-YYYYMMDD`, a
+real date). Any other ID a response names is written as `different`, never as itself, and a
+run that requested no model, as a heuristic run, has no ID to keep.
+
 A run imported before facts existed has no file, and a run whose facts couldn't be written
 keeps its import; the report reads either as unknown. What the worker's store names is not
 trusted: the bytes are screened for the run's seed and seed reference before they're written,
@@ -17,6 +22,7 @@ import logging
 import os
 import re
 import uuid
+from datetime import datetime
 from typing import get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -32,6 +38,8 @@ from .ledger import RUN_ID_PATTERN
 
 UNKNOWN = "unknown"
 UNWRITTEN = "RUN_FACTS_UNWRITTEN"
+DIFFERENT = "different"
+SNAPSHOT = re.compile(r"-(\d{4}-\d{2}-\d{2}|\d{8})")
 MODEL_ID = re.compile(r"[A-Za-z0-9._:/@-]{1,200}")
 VERSION = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}")
 # The knowledge conditions a config can name.
@@ -44,8 +52,9 @@ class RunFacts(BaseModel):
 
     run_id: str = Field(pattern=RUN_ID_PATTERN)
     reason: str = UNKNOWN
-    # The one model every provider response named; "none" with no response, as for a
-    # baseline, "mixed" when they differ, and unknown when any names none.
+    # The one trusted form every provider response named; "none" with no response, as for
+    # a baseline, "mixed" for more than one trusted form, "different" when any names an
+    # untrusted ID, and unknown when any names none.
     served_model: str = Field(default=UNKNOWN, pattern=rf"^{MODEL_ID.pattern}$")
     config_digest: str = Field(default=UNKNOWN, pattern=r"^(?:[0-9a-f]{64}|unknown)$")
     knowledge_condition: str = UNKNOWN
@@ -70,7 +79,26 @@ def facts_path(ledger_root, run_id):
     return ledger_root / "facts" / f"{run_id}.json"
 
 
-def served(events):
+def trusted(requested, model):
+    """`model` when it is the requested ID, or that ID with a dated snapshot suffix whose
+    date is real; else DIFFERENT. With no requested model, nothing is trusted."""
+    if requested is None or not isinstance(model, str):
+        return DIFFERENT
+    if model == requested:
+        return model
+    suffix = model.removeprefix(requested) if model.startswith(requested) else ""
+    if not SNAPSHOT.fullmatch(suffix):
+        return DIFFERENT
+    date = suffix[1:].replace("-", "")
+    try:
+        datetime.strptime(date, "%Y%m%d")
+    except ValueError:
+        return DIFFERENT
+    return model
+
+
+def served(events, requested):
+    """What the provider responses say was served, in trusted forms only."""
     models = set()
     for event in events:
         if event.get("type") != "provider_response":
@@ -80,14 +108,17 @@ def served(events):
         model = body.get("model") if isinstance(body, dict) else None
         if not (isinstance(model, str) and MODEL_ID.fullmatch(model)):
             return UNKNOWN
-        models.add(model)
+        models.add(trusted(requested, model))
+    if DIFFERENT in models:
+        return DIFFERENT
     if not models:
         return "none"
     return models.pop() if len(models) == 1 else "mixed"
 
 
-def read_facts(store_root, episode, run_id):
-    """The facts of the run's imported store, which only the controller's import opens."""
+def read_facts(store_root, episode, run_id, requested):
+    """The facts of the run's imported store, which only the controller's import opens;
+    `requested` is the model the controller's record says the run requested, or None."""
     store = Store(store_root, private=True)
     config = store.manifest(episode).get("config")
     protocol = store.episode_path(episode, True) / "agent-protocol.json"
@@ -100,7 +131,7 @@ def read_facts(store_root, episode, run_id):
     return RunFacts(
         run_id=run_id,
         reason=known_reason((store.summary(episode) or {}).get("reason")),
-        served_model=served(store.events(episode)),
+        served_model=served(store.events(episode), requested),
         config_digest=digest(config) if isinstance(config, dict) else UNKNOWN,
         knowledge_condition=skills if skills in KNOWLEDGE else UNKNOWN,
         protocol_version=(version if isinstance(version, str) and VERSION.fullmatch(version)
@@ -132,12 +163,12 @@ def write_facts(ledger_root, facts):
     sync_directory(path.parent)
 
 
-def record_facts(ledger_root, store_root, episode, run_id, secrets):
+def record_facts(ledger_root, store_root, episode, run_id, secrets, requested):
     """Write the run's facts unless their bytes hold one of `secrets`, the run's seed and
     seed reference, or `secrets` is None because those couldn't be read. A failure is logged
     by its code and the run ID alone, and never fails the import."""
     try:
-        facts = read_facts(store_root, episode, run_id)
+        facts = read_facts(store_root, episode, run_id, requested)
         if secrets is None or leaks({"facts": serialized(facts)}, secrets):
             raise ValueError(UNWRITTEN)
         write_facts(ledger_root, facts)
