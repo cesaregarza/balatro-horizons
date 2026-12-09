@@ -77,6 +77,37 @@ def test_the_served_model_is_the_one_every_response_named(tmp_path, models, serv
     assert facts.served_model == served
 
 
+def response(payload):
+    return {"type": "provider_response", "payload": payload}
+
+
+@pytest.mark.parametrize("events", [
+    [response({"body": {"model": "a-1"}}), response({"body": {}})],
+    [response({"body": {"model": "a-1"}}), response({"body": {"model": "not an id"}})],
+    [response({"body": {"model": "a-1"}}), response(["not", "a", "dict"])],
+    [response({"body": "not a dict"})],
+], ids=["one-without-id", "one-bad-id", "payload-not-dict", "body-not-dict"])
+def test_a_response_without_a_valid_model_id_makes_the_served_model_unknown(events):
+    assert run_facts.served([{"type": "observation", "payload": {}}, *events]) == "unknown"
+
+
+def test_the_facts_folder_is_synced_once_the_name_is_linked(tmp_path, monkeypatch):
+    synced = []
+    monkeypatch.setattr(run_facts, "sync_directory", lambda directory: synced.append(
+        (directory, sorted(os.listdir(directory)))))
+    write_facts(tmp_path, RunFacts(run_id="r1", reason="AGENT_ABORT"))
+    assert synced == [(tmp_path / "facts", ["r1.json"])]
+
+
+def test_the_knowledge_condition_is_one_a_config_can_name_or_unknown():
+    assert run_facts.KNOWLEDGE == {"balatro-guide-v1", "none"}
+    for condition in (*run_facts.KNOWLEDGE, "unknown"):
+        assert RunFacts(run_id="r1", knowledge_condition=condition).knowledge_condition == (
+            condition)
+    with pytest.raises(ValueError, match="RUN_FACTS_KNOWLEDGE_UNKNOWN"):
+        RunFacts(run_id="r1", knowledge_condition="some-other-guide")
+
+
 @pytest.mark.parametrize("reason", ["SOMETHING_NEW_ENTIRELY", "not a code"])
 def test_a_reason_outside_the_known_codes_is_stored_as_unknown_and_never_as_given(
         tmp_path, reason):

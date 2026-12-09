@@ -15,20 +15,24 @@ import logging
 import os
 import re
 import uuid
-from typing import Literal
+from typing import get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from balatro_horizons.config import Config
 from balatro_horizons.observations.projection import canonical_json
 from balatro_horizons.results.categories import KNOWN_REASONS, known_reason
 from balatro_horizons.storage.journal import Store, digest
 
+from .durable import sync_directory
 from .ledger import RUN_ID_PATTERN
 
 UNKNOWN = "unknown"
 UNWRITTEN = "RUN_FACTS_UNWRITTEN"
 MODEL_ID = re.compile(r"[A-Za-z0-9._:/@-]{1,200}")
 VERSION = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}")
+# The knowledge conditions a config can name.
+KNOWLEDGE = frozenset(get_args(Config.model_fields["skills"].annotation))
 logger = logging.getLogger(__name__)
 
 
@@ -38,10 +42,10 @@ class RunFacts(BaseModel):
     run_id: str = Field(pattern=RUN_ID_PATTERN)
     reason: str = UNKNOWN
     # The one model every provider response named; "none" with no response, as for a
-    # baseline, and "mixed" when they differ.
+    # baseline, "mixed" when they differ, and unknown when any names none.
     served_model: str = Field(default=UNKNOWN, pattern=rf"^{MODEL_ID.pattern}$")
     config_digest: str = Field(default=UNKNOWN, pattern=r"^(?:[0-9a-f]{64}|unknown)$")
-    knowledge_condition: Literal["balatro-guide-v1", "none", "unknown"] = UNKNOWN
+    knowledge_condition: str = UNKNOWN
     protocol_version: str = Field(default=UNKNOWN, pattern=rf"^{VERSION.pattern}$")
 
     @field_validator("reason")
@@ -51,20 +55,32 @@ class RunFacts(BaseModel):
             raise ValueError("RUN_FACTS_REASON_UNKNOWN")
         return value
 
+    @field_validator("knowledge_condition")
+    @classmethod
+    def condition(cls, value):
+        if value != UNKNOWN and value not in KNOWLEDGE:
+            raise ValueError("RUN_FACTS_KNOWLEDGE_UNKNOWN")
+        return value
+
 
 def facts_path(ledger_root, run_id):
     return ledger_root / "facts" / f"{run_id}.json"
 
 
 def served(events):
-    models = {event["payload"].get("body", {}).get("model") for event in events
-              if event["type"] == "provider_response"}
+    models = set()
+    for event in events:
+        if event.get("type") != "provider_response":
+            continue
+        payload = event.get("payload")
+        body = payload.get("body") if isinstance(payload, dict) else None
+        model = body.get("model") if isinstance(body, dict) else None
+        if not (isinstance(model, str) and MODEL_ID.fullmatch(model)):
+            return UNKNOWN
+        models.add(model)
     if not models:
         return "none"
-    if len(models) > 1:
-        return "mixed"
-    (model,) = models
-    return model if isinstance(model, str) and MODEL_ID.fullmatch(model) else UNKNOWN
+    return models.pop() if len(models) == 1 else "mixed"
 
 
 def read_facts(store_root, episode, run_id):
@@ -83,15 +99,15 @@ def read_facts(store_root, episode, run_id):
         reason=known_reason((store.summary(episode) or {}).get("reason")),
         served_model=served(store.events(episode)),
         config_digest=digest(config) if isinstance(config, dict) else UNKNOWN,
-        knowledge_condition=skills if skills in ("balatro-guide-v1", "none") else UNKNOWN,
+        knowledge_condition=skills if skills in KNOWLEDGE else UNKNOWN,
         protocol_version=(version if isinstance(version, str) and VERSION.fullmatch(version)
                           else UNKNOWN))
 
 
 def write_facts(ledger_root, facts):
     """Create the run's facts file whole or not at all: written beside it and synced, then
-    linked to its name, which fails when the name exists. A file already there, as after a
-    retried import, is left as it is."""
+    linked to its name, which fails when the name exists, and the folder synced so the name
+    lasts. A file already there, as after a retried import, is left as it is."""
     path = facts_path(ledger_root, facts.run_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
@@ -106,6 +122,7 @@ def write_facts(ledger_root, facts):
             pass
     finally:
         temporary.unlink(missing_ok=True)
+    sync_directory(path.parent)
 
 
 def record_facts(ledger_root, store_root, episode, run_id):
