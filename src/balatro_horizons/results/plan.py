@@ -9,7 +9,8 @@ plan, which holds neither, goes in the data directory.
 
 A condition's config digest is the digest of the public config a run freezes in its
 manifest: the condition's config with its deck and stake applied, and a model run's paid
-execution and caps, each as the worker's flags apply them. A plan is made only from a clean
+execution and caps, each as the worker's flags apply them. A condition the cloud would refuse
+to launch is refused here, by the cloud's own checks, since a plan can't change once made. A plan is made only from a clean
 checkout at the conditions' harness commit, so it computes the digest those runs record.
 """
 
@@ -28,6 +29,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from balatro_horizons.cli.batch import apply_budget_flags, apply_pair
 from balatro_horizons.cloud.harness import COMMIT, Checkout
+from balatro_horizons.cloud.model_run import (
+    DEFAULT_AGENT,
+    EpisodeChoice,
+    choice_refusal,
+    episode_model,
+)
 from balatro_horizons.cloud.seeded import private_root
 from balatro_horizons.config import ROOT, load_config
 from balatro_horizons.evaluation.batches import _write_private, seed_panel
@@ -57,20 +64,27 @@ class Condition(BaseModel):
 def fixed(condition, root=ROOT):
     """The condition as the plan fixes it: the model its agent names in its config, its
     deck and stake resolved against the config, and the digest and knowledge condition of
-    the public config its runs freeze. An agent with a model runs paid and needs both caps;
-    one without takes neither."""
+    the public config its runs freeze. It is first admitted as the cloud admits a launch of
+    one run, which makes every agent but the heuristic a paid model run with both caps, and
+    refused with the cloud's code."""
     config = load_config(Path(root) / condition.config)
-    entry = config.models.get(condition.agent)
-    caps = (condition.max_episode_cost_usd, condition.max_batch_cost_usd)
-    if (None in caps) if entry is not None else caps != (None, None):
-        raise ValueError("RESULTS_CONDITION_CAPS_INVALID")
+    choice = EpisodeChoice(agent=condition.agent, config=condition.config,
+                           allow_paid=condition.agent != DEFAULT_AGENT,
+                           max_episode_cost_usd=condition.max_episode_cost_usd,
+                           max_batch_cost_usd=condition.max_batch_cost_usd,
+                           deck=condition.deck, stake=condition.stake)
+    refusal = choice_refusal(choice, "play")
+    if refusal:
+        raise ValueError(refusal)
+    # The model and its limits, or none for the heuristic; a refusal is a ValueError.
+    model = episode_model(config, choice)
     apply_pair(config, condition.deck, condition.stake)
-    apply_budget_flags(config, Namespace(allow_paid=entry is not None,
-                                         max_episode_cost_usd=caps[0],
-                                         max_batch_cost_usd=caps[1]))
+    apply_budget_flags(config, Namespace(allow_paid=choice.allow_paid,
+                                         max_episode_cost_usd=choice.max_episode_cost_usd,
+                                         max_batch_cost_usd=choice.max_batch_cost_usd))
     return {
         **condition.model_dump(),
-        "model": None if entry is None else entry.model,
+        "model": None if model is None else model[0].model,
         "deck": config.environment.deck,
         "stake": config.environment.stake,
         "config_digest": digest(config.public()),

@@ -30,7 +30,7 @@ SEEDS = [f"ZZPLAN{index:02d}" for index in range(12)]
 COMMIT = "c0" * 20
 CONDITIONS = [
     Condition(name="guide", agent="heuristic", deck="PLASMA", stake="GOLD", harness_commit=COMMIT),
-    Condition(name="baseline", agent="random_legal", harness_commit=COMMIT),
+    Condition(name="baseline", agent="heuristic", harness_commit=COMMIT),
 ]
 
 
@@ -189,14 +189,14 @@ def test_a_condition_s_digest_is_the_one_its_runs_freeze(setup, tmp_path, capsys
 def test_a_paid_condition_s_digest_is_the_one_its_worker_s_flags_give(setup, tmp_path, capsys):
     """The worker's own `bh run` arguments for a model run, with its caps, give the config
     the plan fixed; a dry run prints that config without calling anything."""
-    paid = Condition(name="luna", agent="luna", config="configs/luna-smoke.yaml",
+    paid = Condition(name="luna", agent="luna6", config="configs/gpt6-luna-smoke.yaml",
                      deck="PLASMA", stake="GOLD", harness_commit=COMMIT,
-                     max_episode_cost_usd=0.25, max_batch_cost_usd=0.75)
+                     max_episode_cost_usd=1.5, max_batch_cost_usd=4.0)
     plan, _ = planned(setup, conditions=[paid])
     (condition,) = plan["conditions"]
-    assert condition["model"] == load_config(ROOT / paid.config).models["luna"].model
-    job = SimpleNamespace(config=paid.config, agent=paid.agent, max_episode_cost_usd=0.25,
-                          max_batch_cost_usd=0.75)
+    assert condition["model"] == load_config(ROOT / paid.config).models["luna6"].model
+    job = SimpleNamespace(config=paid.config, agent=paid.agent, max_episode_cost_usd=1.5,
+                          max_batch_cost_usd=4.0)
     stages = SimpleNamespace(setup=SimpleNamespace(harness=ROOT), store=tmp_path / "store",
                              worker=SimpleNamespace(job=job, seeded=False), model_run=True,
                              token="stand-in", socket=tmp_path / "model.sock",
@@ -210,14 +210,21 @@ def test_a_paid_condition_s_digest_is_the_one_its_worker_s_flags_give(setup, tmp
     assert digest(config) == condition["config_digest"]
 
 
-@pytest.mark.parametrize("case", ["model-without-caps", "baseline-with-caps"])
-def test_a_condition_s_caps_must_match_whether_its_agent_has_a_model(setup, case):
-    condition = {"model-without-caps": Condition(
-        name="luna", agent="luna", config="configs/luna-smoke.yaml", harness_commit=COMMIT,
-        max_episode_cost_usd=0.25), "baseline-with-caps": Condition(
-        name="heuristic", agent="heuristic", harness_commit=COMMIT, max_episode_cost_usd=0.25,
-        max_batch_cost_usd=0.75)}[case]
-    with pytest.raises(ValueError, match="RESULTS_CONDITION_CAPS_INVALID"):
+@pytest.mark.parametrize(("case", "code"), [
+    ("model-without-caps", "MODEL_RUN_NOT_PAID"), ("heuristic-with-caps", "MODEL_RUN_NOT_PAID"),
+    ("random-legal", "MODEL_AGENT_UNKNOWN"), ("unknown-deck", "UNKNOWN_DECK"),
+    ("cap-below-reservation", "EPISODE_CAP_BELOW_RESERVATION")])
+def test_a_condition_the_cloud_would_refuse_is_refused_with_its_code(setup, case, code):
+    paid = {"config": "configs/gpt6-luna-smoke.yaml", "max_episode_cost_usd": 1.5,
+            "max_batch_cost_usd": 4.0}
+    condition = Condition(name="arm", harness_commit=COMMIT, **{
+        "model-without-caps": paid | {"agent": "luna6", "max_batch_cost_usd": None},
+        "heuristic-with-caps": paid | {"agent": "heuristic", "config": "configs/smoke.yaml"},
+        "random-legal": paid | {"agent": "random_legal"},
+        "unknown-deck": {"agent": "heuristic", "deck": "NOT_A_DECK"},
+        "cap-below-reservation": paid | {"agent": "luna6", "max_episode_cost_usd": 0.25},
+    }[case])
+    with pytest.raises(ValueError, match=f"^{code}$"):
         planned(setup, conditions=[condition])
     assert not (setup[0] / "results").exists()
 
