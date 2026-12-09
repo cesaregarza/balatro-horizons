@@ -9,9 +9,10 @@ plan, which holds neither, goes in the data directory.
 
 A condition's config digest is the digest of the public config a run freezes in its
 manifest: the condition's config with its deck and stake applied, and a model run's paid
-execution and caps, each as the worker's flags apply them. A condition the cloud would refuse
-to launch is refused here, by the cloud's own checks, since a plan can't change once made. A plan is made only from a clean
-checkout at the conditions' harness commit, so it computes the digest those runs record.
+execution and caps, each as the worker's flags apply them. A condition the cloud would
+refuse to launch is refused here, by the cloud's own checks, since a plan can't change once
+made. A plan is made only from a clean checkout at the conditions' harness commit, so it
+computes the digest those runs record.
 """
 
 import hashlib
