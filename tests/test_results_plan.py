@@ -248,6 +248,13 @@ def files_under(path):
 def test_a_public_field_holding_a_seed_is_refused_before_any_file_is_left(
         setup, tmp_path, monkeypatch, source):
     data, settings, root, panel = setup
+    writes, write_private = [], results_plan._write_private
+
+    def recorded(path, value):
+        writes.append(path.name)
+        return write_private(path, value)
+
+    monkeypatch.setattr(results_plan, "_write_private", recorded)
     if source == "count":
         # The generator's panel, with seeds the test knows.
         monkeypatch.setattr(results_plan, "seed_panel", lambda path, count: results_plan
@@ -259,6 +266,8 @@ def test_a_public_field_holding_a_seed_is_refused_before_any_file_is_left(
     options = {"panel": panel} if source == "panel" else {"count": 3}
     with pytest.raises(ValueError, match="^RESULTS_PLAN_PRIVACY_SCAN_FAILED$"):
         make_plan(data, settings, [planted], 2, checkout=Clean(), **options)
+    # Only a generated panel is written before the screen, and the refusal removes it.
+    assert writes == ([] if source == "panel" else ["panel.json"])
     assert files_under(tmp_path) == before
     assert not (data / "results").exists()
 
