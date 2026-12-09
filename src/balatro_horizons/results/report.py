@@ -2,8 +2,9 @@
 
 A run belongs to a slot (condition × label × replicate) when its bound seed maps to the
 label, and its requested model, deck and stake, harness commit and frozen config digest all
-equal the condition's. A run that started before the plan, or matches no condition or more
-than one, is unplanned: listed with why, and counted nowhere.
+equal the condition's. A run that started before the plan, has no readable facts or no
+recorded digest, or matches no condition or more than one, is unplanned: listed with why,
+and counted nowhere.
 
 A condition and label's attempts fill its replicates in the order they started, and each
 replicate closes at its first valid game, as a batch's slots do. Attempts after every
@@ -21,7 +22,7 @@ from datetime import datetime
 from pathlib import Path
 
 from balatro_horizons.cloud.ledger import Ledger
-from balatro_horizons.cloud.run_facts import RunFacts, load_facts
+from balatro_horizons.cloud.run_facts import UNKNOWN, RunFacts, load_facts
 from balatro_horizons.cloud.seeded import bound_seed, private_root, seeded_run
 from balatro_horizons.evaluation.batches import VALID, cluster_diagnostic, cluster_interval
 from balatro_horizons.evaluation.honesty_report import wilson
@@ -114,6 +115,8 @@ class Report:
         if seed not in self.labels:
             return "seed_not_in_plan"
         facts = self.facts(record.run_id)
+        if facts.config_digest == UNKNOWN:
+            return "facts_missing"
         matched = self.conditions_of(record, run, facts)
         if len(matched) != 1:
             return "condition_ambiguous" if matched else "condition_not_in_plan"

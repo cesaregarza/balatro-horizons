@@ -62,10 +62,11 @@ The report lists a run as unplanned, with the reason, and counts it nowhere, whe
 
 - started before the plan;
 - has a seed outside the plan;
+- has no facts, facts that can't be read, or facts without a config digest
+  (`facts_missing`);
 - matches no condition or more than one.
 
-A run without facts matches no condition, because its config digest is unknown. A facts
-file that can't be read is also listed by run ID.
+A facts file that can't be read is also listed by run ID.
 
 A condition and label's attempts fill its replicates in the order they started, and each
 replicate closes at its first valid game. Attempts after every replicate closed are surplus:

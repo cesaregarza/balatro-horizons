@@ -18,15 +18,17 @@ from balatro_horizons.cloud.ledger import (
 )
 from balatro_horizons.cloud.run_facts import RunFacts, write_facts
 from balatro_horizons.cloud.seeded import bind
+from balatro_horizons.config import ROOT, load_config
 from balatro_horizons.results import plan as results_plan
 from balatro_horizons.results.plan import Condition, make_plan
 
 SEEDS = [f"ZZRESULT{index:02d}" for index in range(4)]
 COMMIT = "c0" * 20
-MODEL = "fixture-model"
+PAID = "configs/luna-smoke.yaml"
+MODEL = load_config(ROOT / PAID).models["luna"].model
 CONDITIONS = [
-    Condition(name="guide", agent="luna", model=MODEL, deck="PLASMA", stake="GOLD",
-              harness_commit=COMMIT),
+    Condition(name="guide", agent="luna", config=PAID, deck="PLASMA", stake="GOLD",
+              harness_commit=COMMIT, max_episode_cost_usd=1.0, max_batch_cost_usd=5.0),
     Condition(name="heuristic", agent="heuristic", harness_commit=COMMIT),
 ]
 
@@ -34,6 +36,16 @@ CONDITIONS = [
 class Reversing:
     def shuffle(self, items):
         items.reverse()
+
+
+class Clean:
+    """Stands in for a clean checkout at COMMIT."""
+
+    def refusals(self):
+        return []
+
+    def git(self, *arguments):
+        return COMMIT.encode()
 
 
 class World:
@@ -47,7 +59,8 @@ class World:
         self.settings = settings_of(seeded_root=str(self.root))
         panel = tmp_path / "panel.json"
         panel.write_text(json.dumps({"seeds": seeds}))
-        self.plan = make_plan(self.data, self.settings, conditions, replicates, panel=panel)
+        self.plan = make_plan(self.data, self.settings, conditions, replicates, panel=panel,
+                              checkout=Clean())
         self.start = datetime.fromisoformat(self.plan["created_at"])
         self.conditions = {item["name"]: item for item in self.plan["conditions"]}
         self.ledger = Ledger(self.data / "cloud")

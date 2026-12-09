@@ -92,14 +92,15 @@ def test_runs_before_the_plan_or_off_its_seeds_are_unplanned(tmp_path, monkeypat
     unread = world.run(SEEDS[1], facts=False)
     broken = world.run(SEEDS[2], facts=False)
     (world.ledger.root / "facts" / f"{broken}.json").write_text("{not json")
+    undigested = world.run(SEEDS[3], digest="unknown")
     found = results(world)
     assert by_name(found, "guide")["attempts"] == 0
     assert found["unplanned_runs"] == [
         {"run_id": early, "reason": "started_before_plan"},
         {"run_id": other, "reason": "seed_not_in_plan"},
-        # With no facts, the run's config digest is unknown, so it matches no condition.
-        {"run_id": unread, "reason": "condition_not_in_plan"},
-        {"run_id": broken, "reason": "condition_not_in_plan"}]
+        {"run_id": unread, "reason": "facts_missing"},
+        {"run_id": broken, "reason": "facts_missing"},
+        {"run_id": undigested, "reason": "facts_missing"}]
     assert found["unreadable_facts"] == [broken]
 
 
