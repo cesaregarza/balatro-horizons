@@ -115,6 +115,22 @@ def test_a_droplet_still_listed_by_the_owner_tag_is_refused(cloud, monkeypatch):
     assert_refused(cloud, droplet.id, "DROPLET_STILL_LISTED")
 
 
+def test_a_listing_with_a_row_lacking_the_owner_tag_is_refused_though_the_id_is_absent(
+    cloud, monkeypatch,
+):
+    droplet = watched_owner_only(cloud)
+    gone_by_hand(cloud, droplet)
+    # A row as a token without tag:read, or a Droplet mid-destroy, returns it.
+    hidden = replace(droplet, id=droplet.id + 1, tags=())
+    listing = cloud.provider.list_droplets
+    monkeypatch.setattr(cloud.provider, "list_droplets",
+                        lambda tag, **options: [*listing(tag, **options), hidden])
+    watch = Ledger(cloud.root).unmatched_dir / f"{droplet.id}.json"
+    before = watch.read_bytes()
+    assert_refused(cloud, droplet.id, "OWNERSHIP_UNVERIFIABLE")
+    assert watch.read_bytes() == before and not clearances_dir(cloud.root).exists()
+
+
 def failing_get(*arguments, **options):
     raise RuntimeError("HTTP_503")
 

@@ -3,7 +3,7 @@
 `bh cloud clear-unmatched` never deletes a Droplet. Under the ledger lock it checks, in
 order, and refuses at the first failure with the watch left in place: the ID is watched,
 the reason is not empty, the ID has a completed destroy, it then reads 404 by ID, and it
-is then missing from the owner-tag listing. A completed destroy is our acknowledged DELETE
+is then missing from an owner-tag listing whose every row carries the owner tag. A completed destroy is our acknowledged DELETE
 in a ledger run, or a completed destroy in the action log that started no earlier than the
 watch, less the clock-skew allowance.
 
@@ -20,7 +20,7 @@ from pathlib import Path
 
 from .creation import CLOCK_SKEW_SECONDS
 from .durable import sync_directory
-from .reconcile import RECONCILE_LOCK_WAIT_SECONDS
+from .reconcile import RECONCILE_LOCK_WAIT_SECONDS, unverifiable_ids
 from .settings import utc_now
 from .teardown import LOOKUP_SECONDS
 
@@ -105,6 +105,9 @@ def unlisted(provider, settings, droplet_id, clock):
         listed = provider.list_droplets(settings.owner_tag)
     except Exception:
         raise ClearRefused("OWNER_LISTING_FAILED") from None
+    if unverifiable_ids(listed, settings.owner_tag):
+        # The inventory refuses this listing too: it can't show the ID is not ours.
+        raise ClearRefused("OWNERSHIP_UNVERIFIABLE")
     if any(droplet.id == droplet_id for droplet in listed):
         raise ClearRefused("DROPLET_STILL_LISTED")
     return {"listed": False, "read_at": clock().isoformat()}

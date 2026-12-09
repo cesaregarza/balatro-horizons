@@ -1720,7 +1720,8 @@ place:
    and started no earlier than the watch's `found_at`, less the clock-skew
    allowance. The log read has the same time limit as teardown's lookup.
 4. The ID then reads 404 by ID.
-5. The ID is then missing from the owner-tag listing.
+5. The ID is then missing from the owner-tag listing, and every row that listing
+   returns carries the owner tag, the rule the reconciler's inventory read applies.
 
 A failed or timed-out read refuses. On success the command writes a clearance
 record to `cloud/cleared/`, created exclusively, holding the watch's `found_at`,
