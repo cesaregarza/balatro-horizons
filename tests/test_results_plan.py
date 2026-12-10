@@ -210,6 +210,35 @@ def test_a_paid_condition_s_digest_is_the_one_its_worker_s_flags_give(setup, tmp
     assert digest(config) == condition["config_digest"]
 
 
+STUDY = {"guide": "balatro-guide-v1", "rules-only": "none"}
+
+
+def study_file(name):
+    return yaml.safe_load((ROOT / "configs" / f"study1-{name}.yaml").read_text())
+
+
+def test_the_study_configs_differ_only_in_their_knowledge_condition():
+    guide, rules_only = (study_file(name) for name in STUDY)
+    assert (guide.pop("skills"), rules_only.pop("skills")) == tuple(STUDY.values())
+    assert guide == rules_only
+
+
+def test_the_study_model_entry_is_the_smoke_config_s_field_for_field():
+    smoke = yaml.safe_load((ROOT / "configs" / "gpt6-luna-smoke.yaml").read_text())
+    for name in STUDY:
+        assert study_file(name)["models"] == {"player": smoke["models"]["luna6"]}
+
+
+def test_both_study_conditions_admit_and_differ_only_in_knowledge_and_digest():
+    found = {name: results_plan.fixed(Condition(
+        name=name, agent="player", config=f"configs/study1-{name}.yaml", deck="RED",
+        stake="WHITE", harness_commit=COMMIT, max_episode_cost_usd=1.0,
+        max_batch_cost_usd=2.0)) for name in STUDY}
+    assert {name: row["knowledge_condition"] for name, row in found.items()} == STUDY
+    assert found["guide"]["model"] == found["rules-only"]["model"] == "gpt-6-luna"
+    assert found["guide"]["config_digest"] != found["rules-only"]["config_digest"]
+
+
 @pytest.mark.parametrize(("case", "code"), [
     ("model-without-caps", "MODEL_RUN_NOT_PAID"), ("heuristic-with-caps", "MODEL_RUN_NOT_PAID"),
     ("random-legal", "MODEL_AGENT_UNKNOWN"), ("unknown-deck", "UNKNOWN_DECK"),
