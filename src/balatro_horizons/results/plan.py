@@ -67,13 +67,12 @@ class Condition(BaseModel):
     max_batch_cost_usd: float | None = Field(default=None, gt=0)
 
 
-def fixed(condition, root=ROOT):
-    """The condition as the plan fixes it: the model its agent names in its config, its
-    deck and stake resolved against the config, and the digest and knowledge condition of
-    the public config its runs freeze. It is first admitted as the cloud admits a launch of
-    one run, which makes every agent but the heuristic a paid model run with both caps, and
-    refused with the cloud's code."""
-    config = load_config(Path(root) / condition.config)
+def frozen(config, condition):
+    """Apply to `config` what the condition's runs freeze, and return the agent's model and
+    limits, or None for the heuristic. The condition is first admitted as the cloud admits
+    a launch of one run, which makes every agent but the heuristic a paid model run with
+    both caps, and refused with the cloud's code; then its deck and stake, and a model run's
+    paid execution and caps, are applied as the worker's flags apply them."""
     choice = EpisodeChoice(agent=condition.agent, config=condition.config,
                            allow_paid=condition.agent != DEFAULT_AGENT,
                            max_episode_cost_usd=condition.max_episode_cost_usd,
@@ -88,6 +87,15 @@ def fixed(condition, root=ROOT):
     apply_budget_flags(config, Namespace(allow_paid=choice.allow_paid,
                                          max_episode_cost_usd=choice.max_episode_cost_usd,
                                          max_batch_cost_usd=choice.max_batch_cost_usd))
+    return model
+
+
+def fixed(condition, root=ROOT):
+    """The condition as the plan fixes it: the model its agent names in its config, its
+    deck and stake resolved against the config, and the digest and knowledge condition of
+    the public config its runs freeze."""
+    config = load_config(Path(root) / condition.config)
+    model = frozen(config, condition)
     return {
         **condition.model_dump(),
         "model": None if model is None else model[0].model,

@@ -8,12 +8,17 @@ import os
 import stat
 
 import pytest
-from results_support import CONDITIONS, SEEDS, World
+from results_support import COMMIT, CONDITIONS, SEEDS, World
 from test_launch_pair_run import bh
 
 from balatro_horizons.results import render
-from balatro_horizons.results.plan import verified_files
-from balatro_horizons.results.render import CONDITION_COLUMNS, PAIRED_COLUMNS, write_report
+from balatro_horizons.results.plan import Condition, verified_files
+from balatro_horizons.results.render import (
+    CONDITION_COLUMNS,
+    PAIRED_COLUMNS,
+    PROGRESS_COLUMNS,
+    write_report,
+)
 from balatro_horizons.results.report import Report, report
 
 FILES = ["SHA256SUMS", "conditions.csv", "index.html", "results.json", "seeds.csv"]
@@ -78,6 +83,41 @@ def test_the_page_and_the_csv_show_every_metric_the_results_hold(world, tmp_path
     # Every column has a value in this world, the cost statuses and coverage among them.
     for row in render.condition_rows(found):
         assert [column for column in CONDITION_COLUMNS if row[column] is None] == []
+
+
+def test_a_compared_pair_s_progress_shows_on_the_page_labelled_secondary(tmp_path, monkeypatch):
+    study = [Condition(name=name, agent="player", config=f"configs/study1-{name}.yaml",
+                       deck="RED", stake="WHITE", harness_commit=COMMIT,
+                       max_episode_cost_usd=1.0, max_batch_cost_usd=2.0)
+             for name in ("guide", "rules-only")]
+    world = World(tmp_path, monkeypatch, study)
+    for index, seed in enumerate(SEEDS):
+        world.run(seed, "guide", outcome="GAME_LOSS", ante=3, rounds=6 + index)
+        world.run(seed, "rules-only", outcome="GAME_LOSS", ante=2, rounds=6)
+    files = written(report(world.data, world.settings, world.plan["plan_id"], tmp_path / "out"))
+    page = files["index.html"].decode()
+    progress = page.split("<caption>Secondary progress differences</caption>")[1].split(
+        "</table>")[0]
+    assert [f"<th>{column}</th>" in progress for column in PROGRESS_COLUMNS] == [True] * len(
+        PROGRESS_COLUMNS)
+    (paired,) = json.loads(files["results.json"])["paired_differences"]
+    for name in ("rounds_reached", "ante_reached"):
+        measure = paired["secondary"][name]
+        assert measure["secondary"] is True
+        for value in (name, measure["matched_valid_pairs"], measure["mean_difference"],
+                      measure["seed_bootstrap_diagnostic"]["status"]):
+            assert f"<td>{value}</td>" in progress
+    assert "<td>isolated</td>" in page and "<h2>Secondary: how far each game got</h2>" in page
+
+
+def test_a_pair_not_compared_is_marked_and_has_no_progress_rows(world, tmp_path):
+    page = written(report(world.data, world.settings, world.plan["plan_id"],
+                          tmp_path / "out"))["index.html"].decode()
+    pairs = page.split("<caption>Seed-paired differences</caption>")[1].split("</table>")[0]
+    assert "<td>not compared</td>" in pairs
+    progress = page.split("<caption>Secondary progress differences</caption>")[1].split(
+        "</table>")[0]
+    assert "<td>" not in progress
 
 
 def test_the_page_is_static_and_fetches_nothing(world, tmp_path):

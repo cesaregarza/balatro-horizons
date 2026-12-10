@@ -8,10 +8,11 @@ import io
 import json
 
 import pytest
-from results_support import CONDITIONS, MODEL, SEEDS, World
+from results_support import COMMIT, CONDITIONS, MODEL, SEEDS, World
 
 from balatro_horizons.evaluation.batches import cluster_interval
 from balatro_horizons.results import render
+from balatro_horizons.results.compare import comparison
 from balatro_horizons.results.plan import Condition
 from balatro_horizons.results.report import Report
 
@@ -329,3 +330,136 @@ def test_the_report_refuses_private_files_its_commitment_wasn_t_made_over(
         return
     with pytest.raises(ValueError, match=f"^{code}$"):
         Report(world.data, world.settings, plan)
+
+
+GUIDE = "configs/study1-guide.yaml"
+STUDY = [Condition(name=name, agent="player", config=f"configs/study1-{name}.yaml", deck="RED",
+                   stake="WHITE", harness_commit=COMMIT, max_episode_cost_usd=1.0,
+                   max_batch_cost_usd=2.0) for name in ("guide", "rules-only")]
+
+
+def compared(found):
+    (paired,) = found["paired_differences"]
+    return paired["comparison"]
+
+
+def test_two_conditions_apart_only_in_knowledge_are_an_isolated_comparison(
+        tmp_path, monkeypatch):
+    world = World(tmp_path, monkeypatch, STUDY)
+    for seed in SEEDS:
+        world.run(seed, "guide")
+        world.run(seed, "rules-only")
+    assert compared(results(world)) == {"kind": "isolated", "axis": "knowledge_condition",
+                                        "differing_axes": ["knowledge_condition"],
+                                        "also_differs": []}
+
+
+@pytest.mark.parametrize(("change", "also"), [
+    ("unknown-served", ["model_snapshot"]),
+    ("mixed-served", ["model_snapshot"]),
+    ("other-commit", ["reasoning_effort", "harness_commit"]),
+    ("digest-not-its-config", ["reasoning_effort"]),
+    ("no-runs", ["model_snapshot", "protocol_version", "native_fingerprint"]),
+], ids=lambda value: value if isinstance(value, str) else None)
+def test_a_setting_that_can_t_be_shown_equal_confounds_the_comparison(
+        tmp_path, monkeypatch, change, also):
+    """A served receipt of unknown or mixed, a harness commit the checkout can't show the
+    config at, a recorded digest that isn't its config's, and no runs are each no evidence
+    that a setting matches."""
+    world = World(tmp_path, monkeypatch, STUDY)
+    rules = world.conditions["rules-only"]
+    other = "d1" * 20
+    if change == "other-commit":
+        rules["harness_commit"] = other
+    if change == "digest-not-its-config":
+        rules["config_digest"] = "e" * 64
+    for seed in SEEDS:
+        world.run(seed, "guide")
+        if change != "no-runs":
+            world.run(seed, "rules-only", commit=other if change == "other-commit" else COMMIT,
+                      served={"unknown-served": "unknown", "mixed-served": "mixed"}.get(change))
+    assert compared(results(world)) == {"kind": "confounded", "axis": "knowledge_condition",
+                                        "differing_axes": ["knowledge_condition"],
+                                        "also_differs": also}
+
+
+def test_with_the_model_as_the_axis_only_the_served_snapshot_drops_out():
+    """No second model passes paid admission here, so the settings are written as the
+    report resolves them."""
+    left = {"knowledge_condition": "none", "stake": "WHITE", "deck": "RED", "model": "a-1",
+            "model_snapshot": "a-1", "reasoning_effort": "medium",
+            "max_episode_cost_usd": 1.0, "max_batch_cost_usd": 2.0,
+            "protocol_version": "agent-protocol-v1", "harness_commit": COMMIT,
+            "native_fingerprint": "b" * 64}
+    right = left | {"model": "b-2", "model_snapshot": "b-2-2000-01-01"}
+    assert comparison(left, right) == {"kind": "isolated", "axis": "model",
+                                       "differing_axes": ["model"], "also_differs": []}
+    slower = right | {"reasoning_effort": "high"}
+    assert comparison(left, slower)["also_differs"] == ["reasoning_effort"]
+    # With the knowledge condition as the axis instead, the snapshot counts again.
+    assert comparison(left, left | {"knowledge_condition": "balatro-guide-v1",
+                                    "model_snapshot": "a-1-2000-01-01"})["also_differs"] == [
+        "model_snapshot"]
+
+
+def test_conditions_apart_in_two_axes_are_not_compared_and_keep_their_win_numbers(
+        tmp_path, monkeypatch):
+    world = World(tmp_path, monkeypatch)
+    world.run(SEEDS[0], "guide", outcome="WIN")
+    world.run(SEEDS[0], "heuristic", outcome="GAME_LOSS")
+    (paired,) = results(world)["paired_differences"]
+    assert paired["comparison"]["kind"] == "not_compared"
+    assert set(paired["comparison"]["differing_axes"]) == {"stake", "deck", "model"}
+    assert (paired["matched_pairs"], paired["left_only_wins"], paired["difference"]) == (1, 1, 1.0)
+    assert paired["secondary"] is None
+
+
+PROGRESS_SEEDS = [f"ZZPROGRESS{index:02d}" for index in range(6)]
+
+
+@pytest.mark.parametrize("seeds", [6, 5, 4], ids=lambda count: f"{count}-seeds")
+def test_the_progress_differences_count_every_pair_and_need_five_for_an_interval(
+        tmp_path, monkeypatch, seeds):
+    """Left minus right over pairs where both games are valid: the guide reaches one round
+    further on every seed but the first, and the last seed's guide game recorded no round."""
+    used = PROGRESS_SEEDS[:seeds]
+    world = World(tmp_path, monkeypatch, STUDY, seeds=used)
+    for index, seed in enumerate(used):
+        last = index == len(used) - 1
+        world.run(seed, "guide", outcome="GAME_LOSS", ante=2 + (index > 0),
+                  rounds=None if last else 5 + (index > 0))
+        world.run(seed, "rules-only", outcome="GAME_LOSS", ante=2, rounds=5)
+    world.run(SEEDS[0], "rules-only", outcome="GAME_LOSS", rounds=4)
+    found = results(world)
+    guide = by_name(found, "guide")["secondary"]
+    assert guide == {"rounds_reached": {"5": 1, "6": seeds - 2}, "rounds_left_out": 1,
+                     "ante_left_out": 0}
+    (paired,) = found["paired_differences"]
+    rounds, ante = paired["secondary"]["rounds_reached"], paired["secondary"]["ante_reached"]
+    assert (rounds["secondary"], ante["secondary"]) == (True, True)
+    assert {key: rounds[key] for key in ("matched_valid_pairs", "left_out", "missing_pairs",
+                                         "left_higher", "right_higher", "ties")} == {
+        "matched_valid_pairs": seeds - 1, "left_out": 1, "missing_pairs": 0,
+        "left_higher": seeds - 2, "right_higher": 0, "ties": 1}
+    assert rounds["mean_difference"] == round((seeds - 2) / (seeds - 1), 6)
+    assert (ante["matched_valid_pairs"], ante["left_out"]) == (seeds, 0)
+    assert ante["mean_difference"] == round((seeds - 1) / seeds, 6)
+    for measure in (rounds, ante):
+        pairs = measure["matched_valid_pairs"]
+        if pairs >= 5:
+            assert measure["seed_bootstrap_95"] is not None
+            assert measure["seed_bootstrap_diagnostic"]["status"] == "varying_seed_means"
+        else:
+            assert measure["seed_bootstrap_95"] is None
+            assert measure["seed_bootstrap_diagnostic"] == {
+                "status": "fewer_than_minimum_pairs", "minimum_pairs": 5, "pairs": pairs}
+
+
+def test_with_no_matched_valid_pair_a_progress_measure_has_no_difference(tmp_path, monkeypatch):
+    world = World(tmp_path, monkeypatch, STUDY)
+    world.run(SEEDS[0], "guide", outcome="GAME_LOSS")
+    world.run(SEEDS[1], "rules-only", outcome="GAME_LOSS")
+    (paired,) = results(world)["paired_differences"]
+    rounds = paired["secondary"]["rounds_reached"]
+    assert (rounds["matched_valid_pairs"], rounds["missing_pairs"]) == (0, len(SEEDS))
+    assert (rounds["mean_difference"], rounds["seed_bootstrap_95"]) == (None, None)
