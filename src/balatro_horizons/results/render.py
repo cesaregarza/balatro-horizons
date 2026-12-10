@@ -111,6 +111,22 @@ def html_table(caption, rows, columns):
     return f"<table><caption>{cell(caption)}</caption><tr>{head}</tr>{body}</table>"
 
 
+DECK_COLUMNS = ("condition", "deck", "planned", "attempts", "valid", "wins")
+
+
+def panel_sections(results):
+    """A v2 report's headline, screened deck mix and per-deck counts; none in v1."""
+    panel = results.get("panel")
+    if panel is None:
+        return []
+    mix = [{"deck": deck, **roles} for deck, roles in panel["screened_mix"].items()]
+    decks = [{"condition": row["name"], "deck": deck, **counts}
+             for row in results["conditions"] for deck, counts in row["decks"].items()]
+    return [f"<p><strong>{cell(panel['headline'])}</strong></p>",
+            html_table("Screened deck mix", mix, ["deck", "primary", "reserve"]),
+            html_table("Per-deck counts", decks, DECK_COLUMNS)]
+
+
 def page(results):
     """A static page: no scripts and nothing fetched."""
     plan = results["plan"]
@@ -131,6 +147,7 @@ def page(results):
         "every seed's mean was the same, so a collapsed interval shows no certainty. The "
         "missing-outcome bounds are the win rate if every missing slot had lost or won. "
         "No score combines these numbers.</p>",
+        *panel_sections(results),
         html_table("Conditions", condition_rows(results), CONDITION_COLUMNS),
         html_table("Endings by category", categories, ["name", *results["conditions"][0][
             "categories"]] if results["conditions"] else ["name"]),

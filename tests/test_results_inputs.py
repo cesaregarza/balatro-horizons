@@ -16,14 +16,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from results_support import COMMIT as COMMIT_AT
 from results_support import CONDITIONS as V1_CONDITIONS
 from results_support import Clean as CleanAtCommit
-from results_support import Reversing
+from results_support import Reversing, World
 from seeded_support import private_root, settings_of
 
+from balatro_horizons.results import compare
 from balatro_horizons.results import plan as results_plan
 from balatro_horizons.results import report as results_report
 from balatro_horizons.results.plan import Condition, fixed, make_plan, verified_files
+from balatro_horizons.results.render import write_report
 
 SEEDS = [f"ZZINPUT{index:02d}" for index in range(8)]
 COMMIT = "c0" * 20
@@ -252,3 +255,80 @@ def test_a_v1_plan_written_by_the_v1_code_reports_as_it_did(tmp_path, monkeypatc
     assert sorted(path.name for path in written.iterdir()) == names
     for name in names:
         assert (written / name).read_bytes() == (FIXTURE / "report" / name).read_bytes(), name
+
+
+STUDY_CONDITIONS = [
+    Condition(name=name, agent="player", config=f"configs/study1-{name}.yaml", stake="GOLD",
+              harness_commit=COMMIT_AT, max_episode_cost_usd=1.0, max_batch_cost_usd=2.0)
+    for name in ("guide", "rules-only")]
+
+
+def v2_world(tmp_path, monkeypatch):
+    return World(tmp_path, monkeypatch, conditions=STUDY_CONDITIONS, replicates=2,
+                 inputs=PANEL)
+
+
+def written_report(world, tmp_path):
+    found = results_report.Report(world.data, world.settings, world.plan)
+    out = write_report(tmp_path / "report", found.results(), found.outcomes(), found.secrets)
+    return found, {path.name: path.read_bytes() for path in out.iterdir()}
+
+
+def test_a_v2_report_counts_primaries_per_deck_and_names_its_panel(tmp_path, monkeypatch):
+    world = v2_world(tmp_path, monkeypatch)
+    world.run(SEEDS[0], "guide", outcome="WIN")
+    world.run(SEEDS[2], "guide", outcome="GAME_LOSS")
+    world.run(SEEDS[3], "rules-only", outcome="WIN")
+    reserve = world.run(SEEDS[1], "guide", outcome="WIN")
+    found, files = written_report(world, tmp_path)
+    results = found.results()
+    guide = results["conditions"][0]
+    assert guide["planned"] == 3 * 2 and (guide["valid"], guide["wins"]) == (2, 1)
+    assert guide["decks"] == {"GHOST": {"planned": 2, "attempts": 1, "valid": 1, "wins": 0},
+                              "RED": {"planned": 4, "attempts": 1, "valid": 1, "wins": 1}}
+    assert results["panel"] == {
+        "screened_mix": {"GHOST": {"primary": 1, "reserve": 1},
+                         "RED": {"primary": 2, "reserve": 2}},
+        "headline": "A result for this screened, deck-weighted panel, not random Gold."}
+    assert results["plan"]["inputs"] == world.plan["inputs"]
+    assert {"run_id": reserve, "reason": "reserve_not_substituted"} in results["unplanned_runs"]
+    # Slots are paired by input ID and replicate; a reserve has none.
+    assert {row["label"] for row in found.outcomes()} == {"S01", "S02", "S03"}
+    page = files["index.html"].decode()
+    assert "not random Gold" in page and "Per-deck counts" in page
+    private = [*SEEDS, *world.refs, SYNTHETIC_SALT.hex(), found.salt.hex(), str(world.root)]
+    for name, data in files.items():
+        text = data.decode().lower()
+        assert not [item for item in private if item.lower() in text], name
+
+
+@pytest.mark.parametrize(("pair", "deck", "matched"), [
+    (("RED", "GOLD"), "RED", True), (None, "RED", True),
+    (("GHOST", "GOLD"), "GHOST", False), (None, "GHOST", False),
+    (("GHOST", "GOLD"), "RED", False)],
+    ids=["right", "right-no-pair", "wrong", "wrong-no-pair", "wrong-pair-right-digest"])
+def test_a_run_on_another_deck_than_its_input_s_doesn_t_match(
+        tmp_path, monkeypatch, pair, deck, matched):
+    world = v2_world(tmp_path, monkeypatch)
+    digest = world.conditions["guide"]["config_digests"][deck]
+    run_id = world.run(SEEDS[0], "guide", pair=pair, digest=digest)
+    found = results_report.Report(world.data, world.settings, world.plan)
+    unplanned = {item["run_id"]: item["reason"] for item in found.unplanned}
+    assert (run_id not in unplanned) == matched
+    if not matched:
+        assert unplanned[run_id] == "condition_not_in_plan"
+
+
+def test_a_per_input_condition_s_effort_needs_every_deck_s_digest(tmp_path, monkeypatch):
+    world = v2_world(tmp_path, monkeypatch)
+    found = results_report.Report(world.data, world.settings, world.plan)
+    guide = world.conditions["guide"]
+    effort = compare.reasoning_effort(guide, CleanAtCommit())
+    assert effort not in (None, compare.UNKNOWN)
+    assert compare.reasoning_effort(
+        {**guide, "config_digests": {**guide["config_digests"], "GHOST": "0" * 64}},
+        CleanAtCommit()) == compare.UNKNOWN
+    settings = found.settings(guide)
+    assert settings["deck"] == {label: deck for label, _, deck, _ in EXPECTED}
+    kind = compare.comparison(settings, found.settings(world.conditions["rules-only"]))
+    assert (kind["kind"], kind["axis"]) == ("confounded", "knowledge_condition")

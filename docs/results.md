@@ -52,6 +52,41 @@ bh results plan --conditions conditions.yaml (--panel panel.json | --count N) --
   parallelism are bounded at launch, by the cloud's caps, the shared ceiling and the live
   worker limit, and each launch needs the owner's go.
 
+### A panel of inputs, each with its own deck (`results-plan-v2`)
+
+A panel can instead list inputs, each a seed with its own deck and a role:
+
+```
+{"inputs": [{"seed": "...", "deck": "RED", "role": "primary"},
+            {"seed": "...", "deck": "RED", "role": "reserve"}, ...]}
+```
+
+- **IDs.** IDs follow role and order, with no shuffle: S01 on for the primaries and R01 on
+  for the reserves, each in the order the panel lists them. That order is the study's, and
+  the commitment fixes it.
+- **Refusals.** Each has its own code: a malformed list (`RESULTS_INPUTS_INVALID`), an
+  unknown deck (`RESULTS_INPUT_DECK_UNKNOWN`), a seed that appears twice
+  (`RESULTS_INPUT_SEED_REPEATED`), and a reserve with no primary of its deck, or no primary
+  at all (`RESULTS_RESERVE_WITHOUT_PRIMARY`). Since IDs are derived, a repeated ID can only
+  come from a changed file, and verification refuses it with `RESULTS_MAP_LABELS_REPEATED`.
+  The study's limits, such as how many reserves a deck has, belong to the panel; no limit
+  is checked in code.
+- **Conditions.** A condition in a v2 plan names no deck: it takes each input's. Naming one
+  is refused with `RESULTS_CONDITION_DECK_SET_BY_INPUTS`. Each deck is admitted on its own,
+  from a freshly loaded config, and the condition records `config_digests`, one digest per
+  deck, in place of a single digest. Its `deck` is null.
+- **Commitment.** The private list holds each input's ID, seed, deck and role, and the
+  commitment covers all four. The public plan lists each input's ID, deck and role under
+  `inputs`. Verification checks that list against the committed private list, and refuses
+  any difference with `RESULTS_PLAN_INPUTS_NOT_THE_MAP`. A changed deck, role or seed, or
+  two inputs exchanged, fails the commitment; moved entries fail the labels check.
+- **Launching.** Launch one seeded batch per deck, with `--deck` set to that deck, from a
+  private seed file holding that deck's primaries in ID order. A run matches its input by
+  its bound seed. No path here launches a reserve: a reserve runs only when a substitution
+  makes it an input in its own right.
+- **Older plans.** A panel of seeds, or `--count`, still makes a `results-plan-v1` plan,
+  and a v1 plan loads, verifies and reports as before.
+
 ## Run facts
 
 When a seeded run's store is imported, the controller writes the run's facts to
@@ -96,7 +131,14 @@ The report lists a run as unplanned, with the reason, and counts it nowhere, whe
 - has a seed outside the plan;
 - has no facts, facts that can't be read, or facts without a config digest
   (`facts_missing`);
-- matches no condition or more than one.
+- matches no condition or more than one;
+- in a v2 plan, has a reserve's seed (`reserve_not_substituted`).
+
+In a v2 plan, a run matches a condition only on its input's own deck, taken from the
+verified private list. Its recorded deck, when there is one, must be that deck, and its
+config digest must be the condition's digest for that deck. A run on another deck matches
+nothing. Only primaries have slots, so a v2 condition plans primaries × replicates, paired
+by input ID and replicate.
 
 A facts file that can't be read is also listed by run ID. Make the report once every
 launched run is imported: a run still in flight has no facts yet, and reads
@@ -217,6 +259,13 @@ holds:
   includes each pair's comparison and its bootstrap interval and diagnostic, and a
   secondary section gives each compared pair's progress measures;
 - `SHA256SUMS`.
+
+A v2 report also gives each condition's planned slots, attempts, valid games and wins per
+deck, and the screened mix of primaries and reserves per deck. It carries the headline "A
+result for this screened, deck-weighted panel, not random <stake>", naming the conditions'
+stake. For the comparisons, a per-input condition's deck is the ID-to-deck map, and its
+reasoning effort is read unknown unless every deck's digest matches and all decks give one
+effort.
 
 Before anything is read from the runs, the report checks the plan's private files against
 its commitment: each field has its type (each file an object, the labels a list of objects
