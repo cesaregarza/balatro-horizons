@@ -126,7 +126,9 @@ def fixed_per_deck(condition, decks, root=ROOT):
         raise ValueError("RESULTS_CONDITION_DECK_SET_BY_INPUTS")
     found = {deck: fixed(condition.model_copy(update={"deck": deck}), root)
              for deck in sorted(decks)}
-    return {**found[min(found)], "deck": None,
+    # The model, stake and knowledge condition are the config's, the same on every deck.
+    shared = {key: value for key, value in found[min(found)].items() if key != "config_digest"}
+    return {**shared, "deck": None,
             "config_digests": {deck: item["config_digest"] for deck, item in found.items()}}
 
 
@@ -142,7 +144,8 @@ def read_inputs(items):
     if not (isinstance(items, list) and items and all(
             isinstance(item, dict) and set(item) == INPUT_KEYS
             and isinstance(item["seed"], str) and SEED.fullmatch(item["seed"])
-            and isinstance(item["deck"], str) and item["role"] in ROLES for item in items)):
+            and isinstance(item["deck"], str) and isinstance(item["role"], str)
+            and item["role"] in ROLES for item in items)):
         raise ValueError("RESULTS_INPUTS_INVALID")
     if any(item["deck"] not in OPTIONS["decks"] for item in items):
         raise ValueError("RESULTS_INPUT_DECK_UNKNOWN")
@@ -316,6 +319,10 @@ def verified_files(settings, data_dir, plan):
             and isinstance(entry.get("seed"), str) and SEED.fullmatch(entry["seed"])
             and (not inputs or typed_input(entry)) for entry in mapping)):
         raise ValueError("RESULTS_PLAN_FILES_MALFORMED")
+    # The schema isn't committed, but the entries are: a v1 plan's hold a label and a seed
+    # only, so a v2 plan relabelled v1 can't skip the checks of its inputs.
+    if not inputs and any(set(entry) != {"label", "seed"} for entry in mapping):
+        raise ValueError("RESULTS_PLAN_SCHEMA_NOT_THE_MAP")
     try:
         salt = bytes.fromhex(hexed)
     except ValueError:
@@ -352,4 +359,4 @@ def verified_files(settings, data_dir, plan):
 def typed_input(entry):
     """A v2 entry holds exactly its ID, seed, deck and role, each of its type."""
     return (set(entry) == {"label", *INPUT_KEYS} and isinstance(entry["deck"], str)
-            and entry["role"] in ROLES)
+            and isinstance(entry["role"], str) and entry["role"] in ROLES)

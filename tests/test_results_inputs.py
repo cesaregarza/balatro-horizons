@@ -97,6 +97,8 @@ def test_each_deck_is_admitted_and_digested_once_with_the_digest_fixed_gives(
     assert Counter(admitted) == {"RED": 1, "GHOST": 1}
     (condition,) = plan["conditions"]
     assert condition["deck"] is None and condition["stake"] == "GOLD"
+    # One digest per deck, in place of a single one.
+    assert "config_digest" not in condition
     assert condition["config_digests"] == {deck: fixed(CONDITIONS[0].model_copy(
         update={"deck": deck}))["config_digest"] for deck in ("GHOST", "RED")}
     assert condition["config_digests"]["RED"] != condition["config_digests"]["GHOST"]
@@ -113,11 +115,13 @@ def changed(panel, index, **fields):
     ([item | {"role": "reserve"} for item in PANEL], CONDITIONS,
      "RESULTS_RESERVE_WITHOUT_PRIMARY"),
     (changed(PANEL, 0, role="spare"), CONDITIONS, "RESULTS_INPUTS_INVALID"),
+    (changed(PANEL, 0, role=[]), CONDITIONS, "RESULTS_INPUTS_INVALID"),
     (changed(PANEL, 0, label="S09"), CONDITIONS, "RESULTS_INPUTS_INVALID"),
     ([], CONDITIONS, "RESULTS_INPUTS_INVALID"),
     (PANEL, [CONDITIONS[0].model_copy(update={"deck": "RED"})],
      "RESULTS_CONDITION_DECK_SET_BY_INPUTS"),
 ], ids=["unknown-deck", "seed-twice", "reserve-without-primary", "no-primary", "bad-role",
+        "role-not-text",
         "extra-key", "empty", "condition-deck"])
 def test_an_input_list_that_can_t_hold_is_refused_with_its_code_and_writes_nothing(
         setup, inputs, conditions, code):
@@ -153,6 +157,8 @@ PRIVATE_TAMPERS = {
                     "RESULTS_MAP_LABELS_REPEATED"),
     "deck-missing": (lambda mapping: mapping[0].pop("deck"), "RESULTS_PLAN_FILES_MALFORMED"),
     "deck-not-text": (lambda mapping: mapping[0].update(deck=7), "RESULTS_PLAN_FILES_MALFORMED"),
+    "role-not-text": (lambda mapping: mapping[0].update(role={}),
+                      "RESULTS_PLAN_FILES_MALFORMED"),
     "role-unknown": (lambda mapping: mapping[0].update(role="spare"),
                      "RESULTS_PLAN_FILES_MALFORMED"),
 }
@@ -167,6 +173,12 @@ def test_a_changed_private_list_fails_verification_with_its_code(setup, case):
     (folder / "map.json").write_text(json.dumps(kept))
     with pytest.raises(ValueError, match=f"^{code}$"):
         verified_files(setup[1], setup[0], plan)
+
+
+def test_a_v2_plan_relabelled_v1_is_refused(setup):
+    plan, _ = planned(setup)
+    with pytest.raises(ValueError, match="^RESULTS_PLAN_SCHEMA_NOT_THE_MAP$"):
+        verified_files(setup[1], setup[0], {**plan, "schema": "results-plan-v1"})
 
 
 PUBLIC_TAMPERS = {
@@ -210,7 +222,10 @@ class Fixed:
 
 
 def test_the_v1_writer_still_writes_the_fixture_s_plan_byte_for_byte(tmp_path, monkeypatch):
-    """The fixture's plan, made again by this code from the same seeds and pinned sources."""
+    """The fixture's plan, made again by this code from the same seeds and pinned sources.
+    Its conditions hold config digests, so a change to configs/smoke.yaml or
+    configs/gpt6-luna-smoke.yaml, or to the shape of the public config, breaks this test and
+    the report test below: the fixture is then made again from the code that wrote it."""
     monkeypatch.setattr(results_plan.secrets, "SystemRandom", Reversing)
     monkeypatch.setattr(results_plan, "datetime", Fixed)
     monkeypatch.setattr(results_plan.uuid, "uuid4", lambda: uuid.UUID(int=0x5EED))
@@ -319,16 +334,35 @@ def test_a_run_on_another_deck_than_its_input_s_doesn_t_match(
         assert unplanned[run_id] == "condition_not_in_plan"
 
 
-def test_a_per_input_condition_s_effort_needs_every_deck_s_digest(tmp_path, monkeypatch):
+@pytest.mark.parametrize("tampered", ["GHOST", "RED"])
+def test_a_per_input_condition_s_effort_needs_every_deck_s_digest(
+        tmp_path, monkeypatch, tampered):
     world = v2_world(tmp_path, monkeypatch)
     found = results_report.Report(world.data, world.settings, world.plan)
     guide = world.conditions["guide"]
     effort = compare.reasoning_effort(guide, CleanAtCommit())
     assert effort not in (None, compare.UNKNOWN)
     assert compare.reasoning_effort(
-        {**guide, "config_digests": {**guide["config_digests"], "GHOST": "0" * 64}},
+        {**guide, "config_digests": {**guide["config_digests"], tampered: "0" * 64}},
         CleanAtCommit()) == compare.UNKNOWN
     settings = found.settings(guide)
     assert settings["deck"] == {label: deck for label, _, deck, _ in EXPECTED}
     kind = compare.comparison(settings, found.settings(world.conditions["rules-only"]))
     assert (kind["kind"], kind["axis"]) == ("confounded", "knowledge_condition")
+
+
+def test_decks_that_give_different_efforts_read_unknown(tmp_path, monkeypatch):
+    world = v2_world(tmp_path, monkeypatch)
+    efforts = {"GHOST": "low", "RED": "high"}
+    monkeypatch.setattr(compare, "deck_effort",
+                        lambda data, condition, deck, expected: efforts[deck])
+    assert compare.reasoning_effort(world.conditions["guide"], CleanAtCommit()) == (
+        compare.UNKNOWN)
+    efforts["GHOST"] = "high"
+    assert compare.reasoning_effort(world.conditions["guide"], CleanAtCommit()) == "high"
+
+
+def test_a_v2_page_counts_primaries_and_reserves_apart(tmp_path, monkeypatch):
+    world = v2_world(tmp_path, monkeypatch)
+    _, files = written_report(world, tmp_path)
+    assert ": 3 primary seeds and 3 reserves, 2 replicates" in files["index.html"].decode()

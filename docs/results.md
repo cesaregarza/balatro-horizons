@@ -276,7 +276,10 @@ recomputes. Each failure refuses with its own code (`RESULTS_PLAN_FILES_UNREADAB
 `RESULTS_PLAN_FILES_MALFORMED`, `RESULTS_PLAN_FILES_OTHER_PLAN`,
 `RESULTS_SALT_LENGTH_INVALID`, `RESULTS_MAP_LABELS_REPEATED`, `RESULTS_MAP_SEEDS_REPEATED`,
 `RESULTS_MAP_LABELS_NOT_THE_PLAN_S`, `RESULTS_COMMITMENT_FORMAT_INVALID`,
-`RESULTS_COMMITMENT_VALUE_INVALID` or `RESULTS_COMMITMENT_MISMATCH`).
+`RESULTS_COMMITMENT_VALUE_INVALID` or `RESULTS_COMMITMENT_MISMATCH`). A v2 plan also refuses
+public inputs that differ from the private list (`RESULTS_PLAN_INPUTS_NOT_THE_MAP`). A plan
+whose schema isn't v2 but whose private entries hold more than a label and a seed is refused
+with `RESULTS_PLAN_SCHEMA_NOT_THE_MAP`, since the schema field itself isn't committed.
 
 The files are rendered in memory first. Every byte is searched for each seed, each seed
 reference and the salt, both as stored and in lower case. Any hit fails the command with

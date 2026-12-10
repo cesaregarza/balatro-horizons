@@ -116,8 +116,8 @@ class World:
             write_facts(self.ledger.root, RunFacts(
                 run_id=run_id, reason=reason or default_reason,
                 served_model=served or (model if model is not None else "none"),
-                config_digest=digest or fixed.get("config_digests", {}).get(
-                    deck, fixed.get("config_digest")),
+                config_digest=digest or (fixed["config_digests"][deck] if "config_digests"
+                                         in fixed else fixed["config_digest"]),
                 knowledge_condition=fixed["knowledge_condition"],
                 protocol_version="agent-protocol-v1"))
         return run_id

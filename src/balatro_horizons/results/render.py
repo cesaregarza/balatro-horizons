@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 from .screen import leaks
@@ -111,6 +112,15 @@ def html_table(caption, rows, columns):
     return f"<table><caption>{cell(caption)}</caption><tr>{head}</tr>{body}</table>"
 
 
+def seed_count(plan):
+    """How many seeds a plan holds: a v2 plan's primaries, which are planned, and reserves,
+    which are not, each counted."""
+    if "inputs" not in plan:
+        return f"{len(plan['labels'])} seeds"
+    roles = Counter(item["role"] for item in plan["inputs"])
+    return f"{roles['primary']} primary seeds and {roles['reserve']} reserves"
+
+
 DECK_COLUMNS = ("condition", "deck", "planned", "attempts", "valid", "wins")
 
 
@@ -139,7 +149,7 @@ def page(results):
     differs = [row["condition"] for row in results["pinning"] if row["served_model_differs"]]
     sections = [
         f"<h1>Results for plan {cell(plan['plan_id'])}</h1>",
-        f"<p>Plan made {cell(plan['created_at'])}: {len(plan['labels'])} seeds, "
+        f"<p>Plan made {cell(plan['created_at'])}: {seed_count(plan)}, "
         f"{cell(plan['replicates'])} replicates, commitment "
         f"{cell(plan['commitment']['algorithm'])} {cell(plan['commitment']['value'])}.</p>",
         "<p>Ante 8 wins over valid games, with a Wilson 95% interval and a seed-cluster "
