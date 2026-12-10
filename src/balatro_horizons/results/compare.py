@@ -44,22 +44,35 @@ def interval(found):
 
 def reasoning_effort(condition, checkout):
     """The reasoning effort in the agent's model entry, read from the condition's own config
-    at its pinned harness commit and frozen as its runs freeze it. It is trusted only when
-    that config's digest is the condition's recorded one: the public config holds the full
-    model entries, so the digest proves the effort, and every counted run matched the same
-    digest. Bytes that can't be read or a digest that differs read unknown."""
+    at its pinned harness commit and frozen as its runs freeze it, once for each deck it has
+    a digest for. It is trusted only when every deck's config digest is the condition's
+    recorded one: the public config holds the full model entries, so the digest proves the
+    effort, and every counted run matched its deck's digest. Bytes that can't be read, a
+    digest that differs, or decks that give different efforts read unknown."""
+    digests = condition.get("config_digests") or {
+        condition.get("deck"): condition.get("config_digest")}
     try:
         data = checkout.git("show", f"{condition['harness_commit']}:{condition['config']}")
+    except (OSError, ValueError, TypeError):
+        return UNKNOWN
+    return single(deck_effort(data, condition, deck, expected)
+                  for deck, expected in digests.items())
+
+
+def deck_effort(data, condition, deck, expected):
+    """The effort the config's bytes give with `deck` applied, or unknown unless their
+    digest is `expected`. Each deck loads the bytes afresh, since frozen() changes them."""
+    try:
         # load_config reads a path, so the committed bytes go through a private temp file.
         with tempfile.NamedTemporaryFile(suffix=".yaml") as stream:
             stream.write(data)
             stream.flush()
             config = load_config(stream.name)
         model = frozen(config, Condition.model_validate(
-            {key: condition.get(key) for key in Condition.model_fields}))
+            {key: condition.get(key) for key in Condition.model_fields} | {"deck": deck}))
     except (OSError, ValueError, TypeError, yaml.YAMLError):
         return UNKNOWN
-    if digest(config.public()) != condition.get("config_digest"):
+    if digest(config.public()) != expected:
         return UNKNOWN
     return None if model is None else model[0].settings.get("reasoning_effort")
 

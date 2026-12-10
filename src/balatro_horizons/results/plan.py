@@ -13,6 +13,13 @@ execution and caps, each as the worker's flags apply them. A condition the cloud
 refuse to launch is refused here, by the cloud's own checks, since a plan can't change once
 made. A plan is made only from a clean checkout at the conditions' harness commit, so it
 computes the digest those runs record.
+
+A panel of inputs, each a seed with its own deck and a role, makes a v2 plan. The order of
+the primaries, and of each deck's reserves, is the study's, so IDs follow it: S01 on for
+primaries and R01 on for reserves, with no shuffle. The commitment covers each input's ID,
+seed, deck and role, and the public plan lists each input's ID, deck and role. A condition
+in a v2 plan names no deck: it takes each input's, with one config digest per deck. A panel
+of seeds, or a count, still makes a v1 plan by the v1 path.
 """
 
 import hashlib
@@ -41,11 +48,16 @@ from balatro_horizons.cloud.seeded import private_root
 from balatro_horizons.config import ROOT, load_config
 from balatro_horizons.evaluation.batches import _write_private, seed_panel
 from balatro_horizons.observations.projection import canonical_json
+from balatro_horizons.run_configuration import OPTIONS
 from balatro_horizons.storage.journal import atomic_json, digest
 
 from .screen import leaks
 
 SCHEMA = "results-plan-v1"
+SCHEMA_INPUTS = "results-plan-v2"
+# Each role's ID prefix, primaries first.
+ROLES = {"primary": "S", "reserve": "R"}
+INPUT_KEYS = {"seed", "deck", "role"}
 # A seed as a panel holds it.
 SEED = re.compile(r"[A-Za-z0-9]{1,64}")
 SALT_BYTES = 32
@@ -106,9 +118,61 @@ def fixed(condition, root=ROOT):
     }
 
 
-def labels(count):
+def fixed_per_deck(condition, decks, root=ROOT):
+    """A condition of a v2 plan as the plan fixes it, once for each deck its inputs hold.
+    The config is loaded afresh for each deck, since frozen() changes the one it is given;
+    each deck is admitted as its launch is, and gets the digest its runs freeze."""
+    if condition.deck is not None:
+        raise ValueError("RESULTS_CONDITION_DECK_SET_BY_INPUTS")
+    found = {deck: fixed(condition.model_copy(update={"deck": deck}), root)
+             for deck in sorted(decks)}
+    # The model, stake and knowledge condition are the config's, the same on every deck.
+    shared = {key: value for key, value in found[min(found)].items() if key != "config_digest"}
+    return {**shared, "deck": None,
+            "config_digests": {deck: item["config_digest"] for deck, item in found.items()}}
+
+
+def labels(count, prefix="S"):
     width = max(2, len(str(count)))
-    return [f"S{index:0{width}d}" for index in range(1, count + 1)]
+    return [f"{prefix}{index:0{width}d}" for index in range(1, count + 1)]
+
+
+def read_inputs(items):
+    """A v2 panel's inputs, each given its ID by role and order: every primary, then every
+    reserve, as the panel lists them. Each refusal has its code; the study's limits, such as
+    how many reserves a deck has, are the panel's to hold, never checked here."""
+    if not (isinstance(items, list) and items and all(
+            isinstance(item, dict) and set(item) == INPUT_KEYS
+            and isinstance(item["seed"], str) and SEED.fullmatch(item["seed"])
+            and isinstance(item["deck"], str) and isinstance(item["role"], str)
+            and item["role"] in ROLES for item in items)):
+        raise ValueError("RESULTS_INPUTS_INVALID")
+    if any(item["deck"] not in OPTIONS["decks"] for item in items):
+        raise ValueError("RESULTS_INPUT_DECK_UNKNOWN")
+    seeds = [item["seed"] for item in items]
+    if len(set(seeds)) != len(seeds):
+        raise ValueError("RESULTS_INPUT_SEED_REPEATED")
+    by_role = {role: [item for item in items if item["role"] == role] for role in ROLES}
+    if not by_role["primary"] or {item["deck"] for item in by_role["reserve"]} - {
+            item["deck"] for item in by_role["primary"]}:
+        raise ValueError("RESULTS_RESERVE_WITHOUT_PRIMARY")
+    return [{"label": label, **item}
+            for role, prefix in ROLES.items()
+            for label, item in zip(labels(len(by_role[role]), prefix), by_role[role],
+                                   strict=True)]
+
+
+def public_inputs(mapping):
+    return [{"id": entry["label"], "deck": entry["deck"], "role": entry["role"]}
+            for entry in mapping]
+
+
+def primaries(plan):
+    """The labels whose slots a plan plans: every label in v1, the primaries in v2. A
+    reserve fills a slot only by a substitution, as its own input."""
+    if plan.get("schema") != SCHEMA_INPUTS:
+        return plan["labels"]
+    return [item["id"] for item in plan["inputs"] if item["role"] == "primary"]
 
 
 def commitment(salt, mapping):
@@ -147,17 +211,41 @@ def make_plan(data_dir, settings, conditions, replicates, *, root=ROOT, panel=No
     head = checked_out(checkout or Checkout(root))
     if any(condition.harness_commit != head for condition in conditions):
         raise ValueError("RESULTS_HARNESS_COMMIT_NOT_HEAD")
-    fixed_conditions = [fixed(condition, root) for condition in conditions]
+    inputs = panel_inputs(panel)
+    if inputs is None:
+        fixed_conditions = [fixed(condition, root) for condition in conditions]
+    else:
+        decks = {entry["deck"] for entry in inputs}
+        fixed_conditions = [fixed_per_deck(condition, decks, root) for condition in conditions]
     private = private_root(settings, Path(data_dir) / "cloud")
     plan_id = uuid.uuid4().hex
     folder = private / "results" / plan_id
     try:
+        if inputs is not None:
+            return published(data_dir, plan_id, folder, fixed_conditions, replicates, inputs,
+                             clock, SCHEMA_INPUTS)
         return planned(data_dir, plan_id, folder, fixed_conditions, replicates, panel, count,
                        clock)
     except BaseException:
         # The folder is this call's own: its ID is fresh.
         shutil.rmtree(folder, ignore_errors=True)
         raise
+
+
+def panel_inputs(panel):
+    """A v2 panel's checked inputs, or None for a count or a panel of seeds. A v2 panel is
+    read before any condition is fixed, since its decks fix them; a v1 plan keeps its order,
+    its conditions fixed before its panel's seeds are checked."""
+    if panel is None:
+        return None
+    try:
+        document = json.loads(Path(panel).read_text())
+    except (OSError, ValueError):
+        # Read again, and refused at the same point as before, by the v1 path.
+        return None
+    if not (isinstance(document, dict) and "inputs" in document):
+        return None
+    return read_inputs(document["inputs"])
 
 
 def planned(data_dir, plan_id, folder, fixed_conditions, replicates, panel, count, clock):
@@ -173,17 +261,28 @@ def planned(data_dir, plan_id, folder, fixed_conditions, replicates, panel, coun
     secrets.SystemRandom().shuffle(order)
     mapping = [{"label": label, "seed": seed}
                for label, seed in zip(labels(len(order)), order, strict=True)]
+    return published(data_dir, plan_id, folder, fixed_conditions, replicates, mapping, clock,
+                     SCHEMA)
+
+
+def published(data_dir, plan_id, folder, fixed_conditions, replicates, mapping, clock,
+              schema):
+    """Commit to `mapping` under a fresh salt, then write it, the salt and the public plan.
+    A v2 plan also lists each input's ID, deck and role, which hold no seed."""
+    seeds = [entry["seed"] for entry in mapping]
     salt = secrets.token_bytes(SALT_BYTES)
     public = {
-        "schema": SCHEMA,
+        "schema": schema,
         "plan_id": plan_id,
         "created_at": clock().isoformat(),
         "conditions": fixed_conditions,
-        "labels": labels(len(mapping)),
+        "labels": [entry["label"] for entry in mapping],
         "replicates": replicates,
         "commitment": {"algorithm": "HMAC-SHA256", "salt_bytes": SALT_BYTES,
                        "value": commitment(salt, mapping)},
     }
+    if schema == SCHEMA_INPUTS:
+        public["inputs"] = public_inputs(mapping)
     # The bytes atomic_json writes, screened before anything private or public is.
     if leaks({"plan.json": (canonical_json(public) + "\n").encode()}, [*seeds, salt.hex()]):
         raise ValueError("RESULTS_PLAN_PRIVACY_SCAN_FAILED")
@@ -214,10 +313,19 @@ def verified_files(settings, data_dir, plan):
         raise ValueError("RESULTS_PLAN_FILES_UNREADABLE") from None
     mapping = kept.get("labels") if isinstance(kept, dict) else None
     hexed = salted.get("salt") if isinstance(salted, dict) else None
+    inputs = plan.get("schema") == SCHEMA_INPUTS
     if not (isinstance(mapping, list) and isinstance(hexed, str) and all(
             isinstance(entry, dict) and isinstance(entry.get("label"), str)
             and isinstance(entry.get("seed"), str) and SEED.fullmatch(entry["seed"])
             for entry in mapping)):
+        raise ValueError("RESULTS_PLAN_FILES_MALFORMED")
+    # The schema isn't committed, but the entries are: a v1 plan's hold a label and a seed
+    # only, so a v2 plan relabelled v1 can't skip the checks of its inputs, nor a v1 list
+    # pass as a v2 plan's.
+    plain = [set(entry) == {"label", "seed"} for entry in mapping]
+    if all(plain) == inputs:
+        raise ValueError("RESULTS_PLAN_SCHEMA_NOT_THE_MAP")
+    if inputs and not all(typed_input(entry) for entry in mapping):
         raise ValueError("RESULTS_PLAN_FILES_MALFORMED")
     try:
         salt = bytes.fromhex(hexed)
@@ -245,4 +353,14 @@ def verified_files(settings, data_dir, plan):
         raise ValueError("RESULTS_COMMITMENT_VALUE_INVALID")
     if not hmac.compare_digest(commitment(salt, mapping), value):
         raise ValueError("RESULTS_COMMITMENT_MISMATCH")
+    # Only now is the private list the committed one, so the public decks and roles are
+    # checked against it; the report takes every input's deck from the private list.
+    if inputs and public_inputs(mapping) != plan.get("inputs"):
+        raise ValueError("RESULTS_PLAN_INPUTS_NOT_THE_MAP")
     return mapping, salt
+
+
+def typed_input(entry):
+    """A v2 entry holds exactly its ID, seed, deck and role, each of its type."""
+    return (set(entry) == {"label", *INPUT_KEYS} and isinstance(entry["deck"], str)
+            and isinstance(entry["role"], str) and entry["role"] in ROLES)

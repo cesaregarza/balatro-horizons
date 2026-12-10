@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 from .screen import leaks
@@ -111,6 +112,31 @@ def html_table(caption, rows, columns):
     return f"<table><caption>{cell(caption)}</caption><tr>{head}</tr>{body}</table>"
 
 
+def seed_count(plan):
+    """How many seeds a plan holds: a v2 plan's primaries, which are planned, and reserves,
+    which are not, each counted."""
+    if "inputs" not in plan:
+        return f"{len(plan['labels'])} seeds"
+    roles = Counter(item["role"] for item in plan["inputs"])
+    return f"{roles['primary']} primary seeds and {roles['reserve']} reserves"
+
+
+DECK_COLUMNS = ("condition", "deck", "planned", "attempts", "valid", "wins")
+
+
+def panel_sections(results):
+    """A v2 report's headline, screened deck mix and per-deck counts; none in v1."""
+    panel = results.get("panel")
+    if panel is None:
+        return []
+    mix = [{"deck": deck, **roles} for deck, roles in panel["screened_mix"].items()]
+    decks = [{"condition": row["name"], "deck": deck, **counts}
+             for row in results["conditions"] for deck, counts in row["decks"].items()]
+    return [f"<p><strong>{cell(panel['headline'])}</strong></p>",
+            html_table("Screened deck mix", mix, ["deck", "primary", "reserve"]),
+            html_table("Per-deck counts", decks, DECK_COLUMNS)]
+
+
 def page(results):
     """A static page: no scripts and nothing fetched."""
     plan = results["plan"]
@@ -123,7 +149,7 @@ def page(results):
     differs = [row["condition"] for row in results["pinning"] if row["served_model_differs"]]
     sections = [
         f"<h1>Results for plan {cell(plan['plan_id'])}</h1>",
-        f"<p>Plan made {cell(plan['created_at'])}: {len(plan['labels'])} seeds, "
+        f"<p>Plan made {cell(plan['created_at'])}: {seed_count(plan)}, "
         f"{cell(plan['replicates'])} replicates, commitment "
         f"{cell(plan['commitment']['algorithm'])} {cell(plan['commitment']['value'])}.</p>",
         "<p>Ante 8 wins over valid games, with a Wilson 95% interval and a seed-cluster "
@@ -131,6 +157,7 @@ def page(results):
         "every seed's mean was the same, so a collapsed interval shows no certainty. The "
         "missing-outcome bounds are the win rate if every missing slot had lost or won. "
         "No score combines these numbers.</p>",
+        *panel_sections(results),
         html_table("Conditions", condition_rows(results), CONDITION_COLUMNS),
         html_table("Endings by category", categories, ["name", *results["conditions"][0][
             "categories"]] if results["conditions"] else ["name"]),

@@ -1,0 +1,279 @@
+{
+  "conditions": [
+    {
+      "ante_reached": {
+        "3": 1,
+        "5": 1,
+        "8": 1
+      },
+      "attempt_cost_coverage": 1.0,
+      "attempt_cost_status": {
+        "measured": 4,
+        "model_spend_missing": 0,
+        "model_spend_partial": 0,
+        "unsettled": 0
+      },
+      "attempts": 4,
+      "categories": {
+        "agent_abort": 0,
+        "agent_protocol": 0,
+        "budget": 0,
+        "context_limit": 1,
+        "game_loss": 2,
+        "harness": 0,
+        "interrupted": 0,
+        "invalid_evaluation": 0,
+        "native": 0,
+        "operator": 0,
+        "provider": 0,
+        "setup": 0,
+        "token_limit": 0,
+        "unknown": 0,
+        "win": 1
+      },
+      "cost_per_valid_game_usd": {
+        "games": 3,
+        "max": 0.15,
+        "mean": 0.15,
+        "median": 0.15
+      },
+      "coverage": 0.375,
+      "measured_attempt_cost_usd": 0.6,
+      "missing_outcome_bounds": [
+        0.125,
+        0.75
+      ],
+      "name": "guide",
+      "planned": 8,
+      "secondary": {
+        "ante_left_out": 0,
+        "rounds_left_out": 0,
+        "rounds_reached": {
+          "3": 3
+        }
+      },
+      "seed_bootstrap_95": [
+        0.0,
+        0.5
+      ],
+      "seed_bootstrap_diagnostic": {
+        "seed_clusters": 2,
+        "status": "varying_seed_means"
+      },
+      "surplus_attempts": 0,
+      "valid": 3,
+      "valid_game_cost_coverage": 1.0,
+      "valid_game_cost_status": {
+        "measured": 3,
+        "model_spend_missing": 0,
+        "model_spend_partial": 0,
+        "unsettled": 0
+      },
+      "wilson_95": [
+        0.06149,
+        0.792345
+      ],
+      "win_rate": 0.333333,
+      "wins": 1
+    },
+    {
+      "ante_reached": {
+        "2": 1,
+        "8": 1
+      },
+      "attempt_cost_coverage": 1.0,
+      "attempt_cost_status": {
+        "measured": 2,
+        "model_spend_missing": 0,
+        "model_spend_partial": 0,
+        "unsettled": 0
+      },
+      "attempts": 2,
+      "categories": {
+        "agent_abort": 0,
+        "agent_protocol": 0,
+        "budget": 0,
+        "context_limit": 0,
+        "game_loss": 1,
+        "harness": 0,
+        "interrupted": 0,
+        "invalid_evaluation": 0,
+        "native": 0,
+        "operator": 0,
+        "provider": 0,
+        "setup": 0,
+        "token_limit": 0,
+        "unknown": 0,
+        "win": 1
+      },
+      "cost_per_valid_game_usd": {
+        "games": 2,
+        "max": 0.1,
+        "mean": 0.1,
+        "median": 0.1
+      },
+      "coverage": 0.25,
+      "measured_attempt_cost_usd": 0.2,
+      "missing_outcome_bounds": [
+        0.125,
+        0.875
+      ],
+      "name": "heuristic",
+      "planned": 8,
+      "secondary": {
+        "ante_left_out": 0,
+        "rounds_left_out": 0,
+        "rounds_reached": {
+          "3": 2
+        }
+      },
+      "seed_bootstrap_95": [
+        0.0,
+        1.0
+      ],
+      "seed_bootstrap_diagnostic": {
+        "seed_clusters": 2,
+        "status": "varying_seed_means"
+      },
+      "surplus_attempts": 0,
+      "valid": 2,
+      "valid_game_cost_coverage": 1.0,
+      "valid_game_cost_status": {
+        "measured": 2,
+        "model_spend_missing": 0,
+        "model_spend_partial": 0,
+        "unsettled": 0
+      },
+      "wilson_95": [
+        0.094529,
+        0.905471
+      ],
+      "win_rate": 0.5,
+      "wins": 1
+    }
+  ],
+  "paired_differences": [
+    {
+      "comparison": {
+        "also_differs": [],
+        "axis": null,
+        "differing_axes": [
+          "stake",
+          "deck",
+          "model"
+        ],
+        "kind": "not_compared"
+      },
+      "difference": 0.0,
+      "left": "guide",
+      "left_only_wins": 0,
+      "matched_pairs": 2,
+      "right": "heuristic",
+      "right_only_wins": 0,
+      "secondary": null,
+      "seed_bootstrap_95": [
+        0.0,
+        0.0
+      ],
+      "seed_bootstrap_diagnostic": {
+        "caution": "No observed variation between seed means; a collapsed bootstrap interval does not establish certainty.",
+        "seed_clusters": 2,
+        "status": "degenerate"
+      }
+    }
+  ],
+  "pinning": [
+    {
+      "certificate_generations": [
+        "first"
+      ],
+      "condition": "guide",
+      "harness_commits": [
+        "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+      ],
+      "native_fingerprints": [
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ],
+      "protocol_versions": {
+        "agent-protocol-v1": 4
+      },
+      "requested_model": "gpt-6-luna",
+      "served_model_differs": false,
+      "served_models": {
+        "gpt-6-luna": 4
+      }
+    },
+    {
+      "certificate_generations": [
+        "first"
+      ],
+      "condition": "heuristic",
+      "harness_commits": [
+        "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+      ],
+      "native_fingerprints": [
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ],
+      "protocol_versions": {
+        "agent-protocol-v1": 2
+      },
+      "requested_model": null,
+      "served_model_differs": false,
+      "served_models": {
+        "none": 2
+      }
+    }
+  ],
+  "plan": {
+    "commitment": {
+      "algorithm": "HMAC-SHA256",
+      "salt_bytes": 32,
+      "value": "49dee33d29786981e80ed67259f65280509152c4a275216cb8794f6e6608f19a"
+    },
+    "conditions": [
+      {
+        "agent": "luna6",
+        "config": "configs/gpt6-luna-smoke.yaml",
+        "config_digest": "7d7e05084d135c593d2d2c5272eee36afd6c68898d389f251634d297263beeaf",
+        "deck": "PLASMA",
+        "harness_commit": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+        "knowledge_condition": "balatro-guide-v1",
+        "max_batch_cost_usd": 5.0,
+        "max_episode_cost_usd": 1.0,
+        "model": "gpt-6-luna",
+        "name": "guide",
+        "stake": "GOLD"
+      },
+      {
+        "agent": "heuristic",
+        "config": "configs/smoke.yaml",
+        "config_digest": "349ac7d26996ff0161d32fd9f19ebe56811d1e87e9944c8dd794c7b42308f75e",
+        "deck": "RED",
+        "harness_commit": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+        "knowledge_condition": "balatro-guide-v1",
+        "max_batch_cost_usd": null,
+        "max_episode_cost_usd": null,
+        "model": null,
+        "name": "heuristic",
+        "stake": "WHITE"
+      }
+    ],
+    "created_at": "2000-01-01T00:00:00+00:00",
+    "labels": [
+      "S01",
+      "S02",
+      "S03",
+      "S04"
+    ],
+    "plan_id": "00000000000000000000000000005eed",
+    "replicates": 2
+  },
+  "schema": "public-results-v1",
+  "unplanned_runs": [
+    {
+      "reason": "started_before_plan",
+      "run_id": "r007"
+    }
+  ],
+  "unreadable_facts": []
+}

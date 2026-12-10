@@ -59,14 +59,16 @@ class World:
     """A plan over SEEDS, labelled in reverse (S01 is the last seed), and its runs."""
 
     def __init__(self, tmp_path, monkeypatch, conditions=CONDITIONS, replicates=1,
-                 seeds=SEEDS):
+                 seeds=SEEDS, inputs=None):
         monkeypatch.setattr(results_plan.secrets, "SystemRandom", Reversing)
         monkeypatch.setattr(results_report, "Checkout", Clean)
         self.root = private_root(tmp_path)
         self.data = tmp_path / "data"
         self.settings = settings_of(seeded_root=str(self.root))
         panel = tmp_path / "panel.json"
-        panel.write_text(json.dumps({"seeds": seeds}))
+        panel.write_text(json.dumps({"seeds": seeds} if inputs is None else {"inputs": inputs}))
+        # A v2 plan's input decks, by seed.
+        self.decks = {item["seed"]: item["deck"] for item in inputs or []}
         self.plan = make_plan(self.data, self.settings, conditions, replicates, panel=panel,
                               checkout=Clean())
         self.start = datetime.fromisoformat(self.plan["created_at"])
@@ -88,7 +90,8 @@ class World:
         fixed = self.conditions[condition]
         at = self.start + timedelta(minutes=self.count if minutes is None else minutes)
         model = fixed["model"] if model is ... else model
-        pair = (fixed["deck"], fixed["stake"]) if pair is ... else pair
+        deck = self.decks.get(seed, fixed["deck"])
+        pair = (deck, fixed["stake"]) if pair is ... else pair
         self.refs.append(bind(self.root, run_id, 0, seed,
                               None if pair is None else LaunchPair(deck=pair[0], stake=pair[1])))
         record = RunRecord(
@@ -113,7 +116,8 @@ class World:
             write_facts(self.ledger.root, RunFacts(
                 run_id=run_id, reason=reason or default_reason,
                 served_model=served or (model if model is not None else "none"),
-                config_digest=digest or fixed["config_digest"],
+                config_digest=digest or (fixed["config_digests"][deck] if "config_digests"
+                                         in fixed else fixed["config_digest"]),
                 knowledge_condition=fixed["knowledge_condition"],
                 protocol_version="agent-protocol-v1"))
         return run_id

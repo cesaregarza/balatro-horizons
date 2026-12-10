@@ -6,6 +6,13 @@ equal the condition's. A run that started before the plan, has no readable facts
 recorded digest, or matches no condition or more than one, is unplanned: listed with why,
 and counted nowhere.
 
+In a v2 plan, each input has its own deck, taken from the verified private list: a run
+matches a condition only when its recorded deck, if any, is its input's and its digest is
+the condition's digest for that deck. Only primaries are planned. A run on a reserve's
+seed is unplanned until a substitution makes the reserve an input in its own right; it
+never stands in for its primary. The counts are also given per deck, and the headline
+names the result for what it is: this screened, deck-weighted panel's.
+
 A condition and label's attempts fill its replicates in the order they started, and each
 replicate closes at its first valid game, as a batch's slots do. Attempts after every
 replicate closed are surplus: listed with a count, counted nowhere but in the measured
@@ -31,7 +38,7 @@ from balatro_horizons.evaluation.intervals import wilson
 
 from .categories import Category, category
 from .compare import comparison, interval, number, progress, reasoning_effort, resolved
-from .plan import plan_path, verified_files
+from .plan import plan_path, primaries, verified_files
 from .render import write_report
 
 SCHEMA = "public-results-v1"
@@ -109,6 +116,10 @@ class Report:
         self.root = private_root(settings, self.ledger.root)
         mapping, self.salt = verified_files(settings, data_dir, plan)
         self.labels = {entry["seed"]: entry["label"] for entry in mapping}
+        # A v2 plan's decks and roles, from the verified private list; empty in v1.
+        self.decks = {entry["label"]: entry["deck"] for entry in mapping if "deck" in entry}
+        self.roles = {entry["label"]: entry["role"] for entry in mapping if "role" in entry}
+        self.planned_labels = primaries(plan)
         self.created = datetime.fromisoformat(plan["created_at"])
         # Everything private the outputs must never hold.
         self.secrets = set(self.labels) | {self.salt.hex()}
@@ -124,17 +135,28 @@ class Report:
             found = None
         return found or RunFacts(run_id=run_id)
 
-    def conditions_of(self, record, run, facts):
+    def expected(self, condition, label):
+        """The deck and config digest a run of `condition` on `label` must have: the input's
+        own deck and that deck's digest for a per-input condition, else the condition's."""
+        if "config_digests" not in condition:
+            return condition["deck"], condition["config_digest"]
+        deck = self.decks[label]
+        return deck, condition["config_digests"].get(deck)
+
+    def conditions_of(self, record, run, facts, label):
         requested = record.model_run.model if record.model_run is not None else None
         commit = record.harness.commit if record.harness is not None else None
         pair = (run.configuration.deck, run.configuration.stake) if (
             run.configuration is not None) else None
-        return [condition for condition in self.plan["conditions"]
-                if condition["model"] == requested
-                and condition["harness_commit"] == commit
-                and condition["config_digest"] == facts.config_digest
-                # Without a recorded pair the config digest, which holds it, decides.
-                and pair in (None, (condition["deck"], condition["stake"]))]
+        found = []
+        for condition in self.plan["conditions"]:
+            deck, config_digest = self.expected(condition, label)
+            if (condition["model"] == requested and condition["harness_commit"] == commit
+                    and config_digest == facts.config_digest
+                    # Without a recorded pair the config digest, which holds it, decides.
+                    and pair in (None, (deck, condition["stake"]))):
+                found.append(condition)
+        return found
 
     def match(self, record):
         """The run's condition and label, or why it is unplanned."""
@@ -150,13 +172,16 @@ class Report:
             return "started_before_plan"
         if seed not in self.labels:
             return "seed_not_in_plan"
+        label = self.labels[seed]
+        if self.roles.get(label) == "reserve":
+            return "reserve_not_substituted"
         facts = self.facts(record.run_id)
         if facts.config_digest == UNKNOWN:
             return "facts_missing"
-        matched = self.conditions_of(record, run, facts)
+        matched = self.conditions_of(record, run, facts, label)
         if len(matched) != 1:
             return "condition_ambiguous" if matched else "condition_not_in_plan"
-        return Attempt(record, facts, matched[0]["name"], self.labels[seed])
+        return Attempt(record, facts, matched[0]["name"], label)
 
     def match_runs(self):
         attempts = defaultdict(list)
@@ -190,7 +215,7 @@ class Report:
         attempts = [item for (owner, _, _), found in self.slots.items() if owner == name
                     for item in found]
         chosen = self.chosen(name)
-        planned = len(self.plan["labels"]) * self.plan["replicates"]
+        planned = len(self.planned_labels) * self.plan["replicates"]
         valid, wins = len(chosen), sum(item.win for item in chosen.values())
         clusters = defaultdict(list)
         for (label, _), item in sorted(chosen.items()):
@@ -200,7 +225,7 @@ class Report:
         spent, attempt_status, attempt_coverage = costs(every)
         lower, upper = wilson(wins, valid)
         counted = Counter(item.category for item in attempts)
-        return {
+        found = {
             "name": name,
             "planned": planned,
             "attempts": len(attempts),
@@ -234,6 +259,20 @@ class Report:
                 "ante_left_out": sum(item.ante is None for item in chosen.values()),
             },
         }
+        if self.decks:
+            found["decks"] = self.per_deck(attempts, chosen)
+        return found
+
+    def per_deck(self, attempts, chosen):
+        """A v2 condition's planned slots, attempts, valid games and wins on each deck."""
+        rows = {}
+        for deck in sorted(set(self.decks.values())):
+            labels = {label for label in self.planned_labels if self.decks[label] == deck}
+            games = [item for key, item in chosen.items() if key[0] in labels]
+            rows[deck] = {"planned": len(labels) * self.plan["replicates"],
+                          "attempts": sum(item.label in labels for item in attempts),
+                          "valid": len(games), "wins": sum(item.win for item in games)}
+        return rows
 
     def counted(self, name):
         """Every attempt matched to the condition, its surplus included."""
@@ -241,15 +280,19 @@ class Report:
                 for item in found] + self.surplus[name]
 
     def settings(self, condition):
-        return resolved(condition, self.counted(condition["name"]),
-                        reasoning_effort(condition, self.checkout))
+        found = resolved(condition, self.counted(condition["name"]),
+                         reasoning_effort(condition, self.checkout))
+        if "config_digests" in condition:
+            # A per-input condition's deck is each input's: the axis is the ID-to-deck map.
+            found["deck"] = dict(self.decks)
+        return found
 
     def paired(self, left, right, kind):
         """The seed-paired win difference, and for a pair the report compares, the secondary
         progress measures."""
         a, b = self.chosen(left), self.chosen(right)
         pairs = sorted(set(a) & set(b))
-        planned = len(self.plan["labels"]) * self.plan["replicates"]
+        planned = len(self.planned_labels) * self.plan["replicates"]
         differences = defaultdict(list)
         for key in pairs:
             differences[key[0]].append(int(a[key].win) - int(b[key].win))
@@ -290,7 +333,7 @@ class Report:
         conditions = self.plan["conditions"]
         names = [condition["name"] for condition in conditions]
         settings = {condition["name"]: self.settings(condition) for condition in conditions}
-        return {
+        found = {
             "schema": SCHEMA,
             "plan": {key: self.plan[key] for key in (
                 "plan_id", "created_at", "commitment", "labels", "replicates", "conditions")},
@@ -302,6 +345,21 @@ class Report:
             "unplanned_runs": sorted(self.unplanned, key=lambda item: item["run_id"]),
             "unreadable_facts": sorted(self.unreadable),
         }
+        if self.decks:
+            found["plan"]["inputs"] = self.plan["inputs"]
+            found["panel"] = self.panel()
+        return found
+
+    def panel(self):
+        """A v2 panel's screened deck mix and the headline its results carry."""
+        mix = {deck: {role: sum(self.decks[label] == deck for label, found in self.roles.items()
+                                if found == role) for role in ("primary", "reserve")}
+               for deck in sorted(set(self.decks.values()))}
+        stakes = ", ".join(sorted({str(item["stake"]).title()
+                                   for item in self.plan["conditions"]}))
+        return {"screened_mix": mix,
+                "headline": f"A result for this screened, deck-weighted panel, not random "
+                            f"{stakes}."}
 
     def outcomes(self):
         """Each slot's outcome code: its first valid game's category, else its last
@@ -309,7 +367,7 @@ class Report:
         rows = []
         for condition in self.plan["conditions"]:
             chosen = self.chosen(condition["name"])
-            for label in self.plan["labels"]:
+            for label in self.planned_labels:
                 for replicate in range(1, self.plan["replicates"] + 1):
                     found = self.slots.get((condition["name"], label, replicate), [])
                     item = chosen.get((label, replicate)) or (found[-1] if found else None)
