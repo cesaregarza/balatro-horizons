@@ -11,6 +11,7 @@ reference, its archive's descriptor or its episode."""
 import json
 import os
 import shutil
+from concurrent.futures import wait
 
 import pytest
 from cloud_support import (
@@ -41,14 +42,14 @@ ROOT_MARKER = ".bh-private-root"
 STORE_MARKER = ".bh-private-store"
 
 
-def seeded_running(tmp_path, seeds=SEEDS[:1]):
+def seeded_running(tmp_path, seeds=SEEDS[:1], **overrides):
     """One seeded run, launched and moved to running; the cloud, its root and controller."""
-    cloud, root = seeded_cloud(tmp_path, 1)
+    cloud, root = seeded_cloud(tmp_path, 1, **overrides)
     # The worker's status is read over the SSH channel, as the play tests read it.
     controller = cloud.controller(channel=None)
     choice = EpisodeChoice(seed_file=seed_file(tmp_path, seeds))
     assert controller.launch("r1", choice=choice)["outcome"] == "launched"
-    controller.tick()
+    settled_tick(controller)
     record = cloud.ledger.get("r1")
     assert record.state == "provisioning" and record.worker_started_at is not None
     record.grace_from = cloud.clock()
@@ -63,7 +64,16 @@ def finish(cloud, controller, archive=EPISODE_ARCHIVE):
     cloud.transport.statuses = [worker_status("finished", "episode", beats=9,
                                               evidence=archive)]
     cloud.clock.advance(10)
+    settled_tick(controller)
+
+
+def settled_tick(controller):
+    """One tick, with every step it started ended and collected before the run is read: a
+    tick waits for its steps only up to a poll of real time, which a slow machine can
+    outlast."""
     controller.tick()
+    wait(list(controller.steps.values()))
+    controller.collect()
 
 
 def text_under(directory):
@@ -106,6 +116,16 @@ def test_a_seeded_run_is_copied_and_imported_only_under_the_private_root(tmp_pat
     shared = text_under(tmp_path / "data")
     assert SEEDS[0] not in shared and EPISODE_ID not in shared
     assert private_record(root, "r1").seed_ref not in shared
+
+
+def test_the_run_is_read_only_once_each_tick_s_steps_ended_however_short_the_poll(tmp_path):
+    # A poll no step can finish within stands in for a slow machine.
+    cloud, root, controller = seeded_running(tmp_path, poll_seconds=1e-6)
+    assert cloud.ledger.get("r1").worker_started_at is not None
+    finish(cloud, controller)
+    assert not controller.steps
+    controller.supervise()
+    assert cloud.ledger.get("r1").store_import == "imported"
 
 
 def unsafe_roots(tmp_path):
