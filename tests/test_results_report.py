@@ -383,6 +383,16 @@ def test_a_setting_that_can_t_be_shown_equal_confounds_the_comparison(
                                         "also_differs": also}
 
 
+@pytest.mark.parametrize("served", ["unknown", "mixed"])
+def test_two_receipts_alike_in_showing_nothing_don_t_show_the_snapshots_match(
+        tmp_path, monkeypatch, served):
+    world = World(tmp_path, monkeypatch, STUDY)
+    for seed in SEEDS:
+        world.run(seed, "guide", served=served)
+        world.run(seed, "rules-only", served=served)
+    assert compared(results(world))["also_differs"] == ["model_snapshot"]
+
+
 def test_with_the_model_as_the_axis_only_the_served_snapshot_drops_out():
     """No second model passes paid admission here, so the settings are written as the
     report resolves them."""
