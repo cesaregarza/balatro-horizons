@@ -6,6 +6,7 @@ A sample holds two booleans, never the tags themselves, and nothing reads it to 
 
 import json
 import stat
+import sys
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -321,3 +322,50 @@ def launched_past_an_orphan(cloud, monkeypatch):
 def test_each_controller_path_writes_its_samples_after_the_ledger_lock(cloud, monkeypatch,
                                                                        path):
     assert_written_after_the_lock(path(cloud, monkeypatch))
+
+
+class BrokenStream:
+    """A stderr whose writes and flushes fail."""
+
+    def write(self, text):
+        raise OSError("stderr unwritable")
+
+    def flush(self):
+        raise OSError("stderr unwritable")
+
+
+def broken_writes(monkeypatch):
+    """Both the sample append and the log line that reports it fail."""
+    def raising(*arguments):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(tag_samples, "append_sample", raising)
+    monkeypatch.setattr(sys, "stderr", BrokenStream())
+
+
+def test_a_pass_whose_append_and_log_both_fail_ends_as_with_sampling_off(tmp_path, job_kind,
+                                                                         monkeypatch):
+    expected, _ = reconcile_pass(Cloud(tmp_path / "off", kind=job_kind), monkeypatch)
+    broken_writes(monkeypatch)
+    observed, seen = reconcile_pass(Cloud(tmp_path / "broken", kind=job_kind), monkeypatch,
+                                    lambda: None)
+    assert observed == expected
+    assert_written_after_the_lock(seen)
+
+
+def test_a_pass_that_raises_keeps_its_own_error_when_the_append_and_log_both_fail(
+    cloud, monkeypatch,
+):
+    cloud.provider.seed(cloud.settings.owner_tag, run_tag("lost"))
+    cloud.provider.destroy_reads = 1
+
+    def failing(*arguments):
+        raise OSError("inventory unsaved")
+
+    monkeypatch.setattr(cloud.ledger, "save_inventory", failing)
+    seen = lock_checked(cloud, monkeypatch)
+    broken_writes(monkeypatch)
+    with pytest.raises(OSError) as raised:
+        cloud.reconcile()
+    assert str(raised.value) == "inventory unsaved"
+    assert seen == [(True, 1)]

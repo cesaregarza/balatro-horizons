@@ -31,17 +31,26 @@ def tag_flags(run_id, droplet, at, owner_tag):
 
 def write_samples(ledger_root, samples):
     """Append each sample to its Droplet's file. A failed write is logged and changes
-    nothing else."""
+    nothing else. The log line is best effort too: this runs in a `finally`, where an
+    error from a broken stderr would replace the teardown's own result or error."""
     for sample in samples:
         try:
             append_sample(samples_dir(ledger_root), sample["droplet_id"], sample)
         except OSError:
-            print(json.dumps({"code": "TAG_SAMPLE_UNWRITTEN", "run_id": sample["run_id"]}),
-                  file=sys.stderr, flush=True)
+            try:
+                print(json.dumps({"code": "TAG_SAMPLE_UNWRITTEN",
+                                  "run_id": sample["run_id"]}), file=sys.stderr, flush=True)
+            except (OSError, ValueError):
+                pass
 
 
 def append_sample(directory, droplet_id, sample):
-    """Append `sample` to the Droplet's file, unless it already holds SAMPLES_KEPT."""
+    """Append `sample` to the Droplet's file, unless it already holds SAMPLES_KEPT.
+
+    The count and the append take no lock, so two writers appending to one Droplet's file
+    at once can each add a sample past the cap. It bounds a diagnostics file's size; it is
+    not an exact limit.
+    """
     if not directory.is_dir():
         os.mkdir(directory, 0o700)
         sync_directory(directory.parent)
