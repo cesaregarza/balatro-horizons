@@ -3,9 +3,9 @@
 `bh cloud clear-unmatched` never deletes a Droplet. Under the ledger lock it checks, in
 order, and refuses at the first failure with the watch left in place: the ID is watched,
 the reason is not empty, the ID has a completed destroy, it then reads 404 by ID, and it
-is then missing from an owner-tag listing whose every row carries the owner tag. A completed destroy is our acknowledged DELETE
-in a ledger run, or a completed destroy in the action log that started no earlier than the
-watch, less the clock-skew allowance.
+is then missing from an owner-tag listing whose every row carries the owner tag. A
+completed destroy is our acknowledged DELETE in a ledger run, or a completed destroy in
+the action log that started no earlier than the watch, less the clock-skew allowance.
 
 On success it writes a clearance record, then removes the watch. A crash between the two
 leaves the hold, and a rerun finishes the job. A cleared ID that is listed again without a
