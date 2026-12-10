@@ -3,12 +3,15 @@ one valid game per slot, Wilson and seed-bootstrap intervals, failure categories
 seed-paired differences and the pinning block. Unplanned and surplus runs are listed and
 counted nowhere else."""
 
+import csv
+import io
 import json
 
 import pytest
 from results_support import CONDITIONS, MODEL, SEEDS, World
 
 from balatro_horizons.evaluation.batches import cluster_interval
+from balatro_horizons.results import render
 from balatro_horizons.results.plan import Condition
 from balatro_horizons.results.report import Report
 
@@ -70,7 +73,7 @@ def test_a_retry_fills_its_slot_once_and_an_attempt_after_the_last_replicate_is_
     # A game's cost is its Droplet's settled cost and its measured model spend.
     assert row["cost_per_valid_game_usd"] == {"mean": 0.15, "median": 0.15, "max": 0.15,
                                               "games": 2}
-    assert row["all_attempt_cost_usd"] == 0.9
+    assert row["measured_attempt_cost_usd"] == 0.9
     assert row["ante_reached"] == {"8": 2}
 
 
@@ -144,29 +147,53 @@ def test_the_pinning_reads_the_served_model_by_the_facts_own_rule(
     assert (pinned["served_models"], pinned["served_model_differs"]) == ({served: 1}, differs)
 
 
-@pytest.mark.parametrize(("missing", "per_game", "total"), [
-    (True, {"mean": 0.35, "median": 0.35, "max": 0.5, "games": 2}, 0.7),
-    (False, {"mean": 0.4, "median": 0.5, "max": 0.5, "games": 3}, 1.2)],
-    ids=["spend-missing", "all-measured"])
-def test_a_model_run_with_no_spend_record_has_no_cost(tmp_path, monkeypatch, missing,
-                                                      per_game, total):
-    """Zero spend counts only for a run that requested no model. Beside the missing run: a
-    model run whose spend is zero, one with measured spend, and a heuristic run."""
+MEASURED = {"mean": 0.4, "median": 0.5, "max": 0.5, "games": 3}
+UNMEASURED = {"mean": 0.35, "median": 0.35, "max": 0.5, "games": 2}
+
+
+@pytest.mark.parametrize(("spend", "record", "status", "per_game", "total"), [
+    (None, None, "model_spend_missing", UNMEASURED, 0.7),
+    (0.1, {"exposure_usd": 0.2}, "model_spend_partial", UNMEASURED, 0.7),
+    (0.1, {"open_usd": 0.2}, "model_spend_partial", UNMEASURED, 0.7),
+    (0.1, {"final": False}, "model_spend_partial", UNMEASURED, 0.7),
+    (0.1, None, "measured", MEASURED, 1.2)],
+    ids=["spend-missing", "exposure", "open-reservation", "not-final", "all-measured"])
+def test_a_model_run_without_a_final_clean_spend_record_has_no_cost(
+        tmp_path, monkeypatch, spend, record, status, per_game, total):
+    """Zero spend counts only for a run that requested no model, and a spend record that
+    isn't final or holds exposure or an open reservation is only a floor. Beside the run
+    under test: a model run whose final spend is zero, one with measured spend, and a
+    heuristic run."""
     world = World(tmp_path, monkeypatch)
     world.run(SEEDS[0], settled=0.2, spend=0.0)
     world.run(SEEDS[1], settled=0.2, spend=0.3)
-    world.run(SEEDS[2], settled=0.4, spend=None if missing else 0.1)
+    world.run(SEEDS[2], settled=0.4, spend=spend, spend_record=record)
     world.run(SEEDS[0], "heuristic", settled=0.1)
     guide, heuristic = results(world)["conditions"]
     assert guide["cost_per_valid_game_usd"] == per_game
-    assert guide["all_attempt_cost_usd"] == total
-    status = {"measured": per_game["games"], "model_spend_missing": int(missing),
-              "unsettled": 0}
+    assert guide["measured_attempt_cost_usd"] == total
+    missing = status != "measured"
+    status = {"measured": per_game["games"], "model_spend_missing": 0,
+              "model_spend_partial": 0, "unsettled": 0} | (
+        {status: 1} if missing else {})
     assert guide["valid_game_cost_status"] == guide["attempt_cost_status"] == status
     assert guide["valid_game_cost_coverage"] == guide["attempt_cost_coverage"] == (
         round(2 / 3, 6) if missing else 1.0)
     assert heuristic["cost_per_valid_game_usd"]["mean"] == 0.1
     assert heuristic["valid_game_cost_status"]["measured"] == 1
+
+
+def test_a_condition_with_no_measured_attempt_has_a_blank_subtotal(tmp_path, monkeypatch):
+    world = World(tmp_path, monkeypatch)
+    world.run(SEEDS[0], settled=0.2, spend=None)
+    world.run(SEEDS[1], settled=0.2, spend=0.1, spend_record={"final": False})
+    row = by_name(results(world), "guide")
+    assert row["measured_attempt_cost_usd"] is None
+    assert row["attempt_cost_coverage"] == 0.0
+    text = render.table(render.condition_rows(results(world)), render.CONDITION_COLUMNS)
+    (written,) = [found for found in csv.DictReader(io.StringIO(text))
+                  if found["name"] == "guide"]
+    assert written["measured_attempt_cost_usd"] == ""
 
 
 def test_seed_paired_differences_count_the_discordant_pairs(tmp_path, monkeypatch):

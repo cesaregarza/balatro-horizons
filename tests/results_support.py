@@ -72,8 +72,9 @@ class World:
 
     def run(self, seed, condition="guide", outcome="WIN", *, minutes=None, reason=None,
             served=None, ante=8, settled=0.1, spend=0.05, model=..., commit=COMMIT,
-            digest=None, pair=..., facts=True, state="torn_down"):
-        """One seeded run of `condition` on `seed`, started `minutes` after the plan."""
+            digest=None, pair=..., facts=True, state="torn_down", spend_record=None):
+        """One seeded run of `condition` on `seed`, started `minutes` after the plan. A model
+        run's spend record is final and clean, with `spend_record`'s fields over it."""
         self.count += 1
         run_id = f"r{self.count:03d}"
         fixed = self.conditions[condition]
@@ -93,8 +94,9 @@ class World:
                 agent="luna6", model=model, max_episode_cost_usd=1.0, max_batch_cost_usd=5.0),
             seeded_summary=SeededSummary(outcome=outcome, ante=ante, rounds=3, actions=40))
         if spend is not None and model is not None:
-            record.model_spend = ModelSpend(cap_usd=1.0, measured_usd=spend, exposure_usd=spend,
-                                            open_usd=0.0, paid_calls=1, count_calls=0)
+            record.model_spend = ModelSpend(**{
+                "cap_usd": 1.0, "measured_usd": spend, "exposure_usd": 0.0, "open_usd": 0.0,
+                "paid_calls": 1, "count_calls": 0, "final": True} | (spend_record or {}))
         record.move(state, at, "succeeded" if state == "torn_down" else None)
         self.ledger.save(record)
         if facts:

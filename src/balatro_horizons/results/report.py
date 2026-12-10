@@ -8,8 +8,8 @@ and counted nowhere.
 
 A condition and label's attempts fill its replicates in the order they started, and each
 replicate closes at its first valid game, as a batch's slots do. Attempts after every
-replicate closed are surplus: listed with a count, counted nowhere but in the all-attempt
-cost.
+replicate closed are surplus: listed with a count, counted nowhere but in the measured
+attempt subtotal.
 
 Every value here comes from the ledger, each run's private record and bound seed, read
 through cloud/seeded.py, and its facts file. No store is opened.
@@ -41,7 +41,7 @@ def number(value):
 
 
 # Each attempt's cost is one of these. Only a measured cost is priced.
-COST_STATUSES = ("measured", "model_spend_missing", "unsettled")
+COST_STATUSES = ("measured", "model_spend_missing", "model_spend_partial", "unsettled")
 
 
 def differs(requested, served):
@@ -53,6 +53,23 @@ def differs(requested, served):
     if served == "none":
         return requested is not None
     return trusted(requested, served) == DIFFERENT
+
+
+def cost_status(record):
+    """`measured` only for a settled run that requested no model, or whose spend record is
+    final with no exposure and no open reservation; zero model spend is only a run's that
+    requested no model. Else the first of unsettled, a model run's missing spend record, and
+    a partial one, whose measured spend is a floor."""
+    spend = record.model_spend
+    if record.settled_usd is None:
+        return "unsettled"
+    if record.model_run is None:
+        return "measured"
+    if spend is None:
+        return "model_spend_missing"
+    if not spend.final or spend.exposure_usd > 0 or spend.open_usd > 0:
+        return "model_spend_partial"
+    return "measured"
 
 
 def costs(attempts):
@@ -82,15 +99,12 @@ class Attempt:
         self.category = category(self.outcome, facts.reason)
         self.facts = facts
         self.record = record
-        # Zero model spend is only a run's that requested no model: a model run without its
-        # spend record has no complete cost.
-        if record.settled_usd is None:
-            self.cost_status, self.cost = "unsettled", None
-        elif record.model_run is not None and record.model_spend is None:
-            self.cost_status, self.cost = "model_spend_missing", None
+        self.cost_status = cost_status(record)
+        if self.cost_status == "measured":
+            spend = record.model_spend
+            self.cost = record.settled_usd + (spend.measured_usd if spend is not None else 0.0)
         else:
-            spend = record.model_spend.measured_usd if record.model_spend is not None else 0.0
-            self.cost_status, self.cost = "measured", record.settled_usd + spend
+            self.cost = None
 
 
 class Report:
@@ -214,7 +228,7 @@ class Report:
                 "games": len(priced)},
             "valid_game_cost_status": valid_status,
             "valid_game_cost_coverage": valid_coverage,
-            "all_attempt_cost_usd": number(sum(spent)),
+            "measured_attempt_cost_usd": number(sum(spent)) if spent else None,
             "attempt_cost_status": attempt_status,
             "attempt_cost_coverage": attempt_coverage,
             "surplus_attempts": len(self.surplus[name]),

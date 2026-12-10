@@ -26,9 +26,11 @@ CONDITION_COLUMNS = ("name", "planned", "attempts", "valid", "wins", "win_rate",
                      "seed_bootstrap_95_high", "seed_bootstrap_diagnostic", "coverage",
                      "missing_outcome_low", "missing_outcome_high", "cost_mean_usd",
                      "cost_median_usd", "cost_max_usd", "valid_game_cost_coverage",
-                     "valid_game_model_spend_missing", "valid_game_unsettled", "ante_reached",
-                     "surplus_attempts", "all_attempt_cost_usd", "attempt_cost_coverage",
-                     "attempt_model_spend_missing", "attempt_unsettled")
+                     "valid_game_model_spend_missing", "valid_game_model_spend_partial",
+                     "valid_game_unsettled", "ante_reached", "surplus_attempts",
+                     "measured_attempt_cost_usd", "attempt_cost_coverage",
+                     "attempt_model_spend_missing", "attempt_model_spend_partial",
+                     "attempt_unsettled")
 PAIRED_COLUMNS = ("left", "right", "matched_pairs", "left_only_wins", "right_only_wins",
                   "difference", "seed_bootstrap_95_low", "seed_bootstrap_95_high",
                   "seed_bootstrap_diagnostic")
@@ -62,7 +64,7 @@ def condition_rows(results):
                 for key in ("mean", "median", "max")},
              **{f"{scope}_{status}": row[f"{scope}_cost_status"][status]
                 for scope in ("valid_game", "attempt")
-                for status in ("model_spend_missing", "unsettled")},
+                for status in ("model_spend_missing", "model_spend_partial", "unsettled")},
              "ante_reached": "; ".join(f"{ante}: {count}"
                                        for ante, count in row["ante_reached"].items())}
             for row in results["conditions"]]

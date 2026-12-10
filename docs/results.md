@@ -62,11 +62,15 @@ holds:
 - the model the provider served, kept only in a form the controller's record vouches for:
   the run's requested model, or that ID with a dated snapshot suffix (`-YYYY-MM-DD` or
   `-YYYYMMDD`, a real date). Any other ID is written as `different`, never as itself, and a
-  run that requested no model has no trusted ID. `none` means no provider response,
-  `mixed` more than one trusted form, and `unknown` a response with no valid ID;
+  run that requested no model has no trusted ID. Across a run's responses, `different`
+  comes first: any untrusted ID makes it, even beside a response with no ID. Else `unknown`
+  means a response with no valid ID, `none` no provider response, and `mixed` more than one
+  trusted form;
 - the config digest;
 - the knowledge condition;
-- the protocol version.
+- the protocol version, kept only when it is one the harness writes (`agent-protocol-v1`
+  today); any other is written as `different`, never as itself, and an absent or
+  unreadable one as `unknown`.
 
 What the worker's store names isn't trusted. Before the facts are written, their exact bytes
 are searched for the run's seed, read from the binding the controller made, and its seed
@@ -100,7 +104,7 @@ launched run is imported: a run still in flight has no facts yet, and reads
 
 A condition and label's attempts fill its replicates in the order they started, and each
 replicate closes at its first valid game. Attempts after every replicate closed are surplus:
-listed with a count, and counted only in the all-attempt cost.
+listed with a count, and counted only in the measured attempt subtotal.
 
 ## Metrics
 
@@ -122,13 +126,18 @@ Per condition:
   operator, invalid_evaluation and unknown. Context-limit and token-limit endings have their
   own categories and are not valid games.
 - **Ante reached.** A histogram over valid games, as a secondary result.
-- **Cost.** Each attempt's cost is `measured` (its Droplet's settled cost, plus the
-  measured spend of a model run), `model_spend_missing` (a model run whose Droplet settled
-  but which has no spend record) or `unsettled`. Zero model spend counts only for a run
-  that requested no model. The mean, median and max over valid games and the all-attempt
-  total, surplus included, use measured costs only. Beside them, the report counts each
-  other status and gives the coverage: measured games over valid games, and measured
-  attempts over all attempts. A missing receipt can never lower a condition's cost.
+- **Cost.** An attempt's cost is `measured` (its Droplet's settled cost, plus the measured
+  spend of a model run) only when its Droplet settled and it either requested no model or
+  has a spend record that is final, with no exposure and no open reservation. Every other
+  attempt is the first of `unsettled` (no settled Droplet cost), `model_spend_missing` (a
+  model run with no spend record) and `model_spend_partial` (a spend record that isn't
+  final, or holds exposure or an open reservation, so its measured spend is only a floor).
+  Zero model spend counts only for a run that requested no model. The per-game mean, median
+  and max use measured valid games only, and `measured_attempt_cost_usd` is the subtotal of
+  measured attempts, surplus included, blank when none is measured. Beside them, the report
+  counts each other status and gives the coverage: measured games over valid games, and
+  measured attempts over all attempts. An unmeasured attempt is left out of the figures, not
+  priced, so read them with their coverage.
 
 Between each pair of conditions, the report gives the seed-paired win difference, with the
 counts of pairs each side won alone and a seed-cluster bootstrap interval.
@@ -137,10 +146,12 @@ The pinning block gives, per condition:
 
 - the requested model and every served model as the facts record it. By the facts' own
   rule, `different` is flagged, and so is no response on a run that requested a model; the
-  requested ID, its dated snapshots, `mixed` trusted forms and `unknown` are not;
+  requested ID, its dated snapshots, `mixed` trusted forms and `unknown` are not, though
+  `unknown` stays visible in the served-model counts;
 - the harness commits and native fingerprints;
 - the certificate generations;
-- the protocol versions, as the facts record them, or `unknown`.
+- the protocol versions, as the facts record them: a known version, `different` or
+  `unknown`.
 
 The report has no composite score, no 0–100 number and no cost per win.
 
