@@ -1,10 +1,11 @@
-"""bh results: a precommitted results plan for seeded cloud runs."""
+"""bh results: a precommitted results plan for seeded cloud runs, and its public report."""
 
 import json
 import re
 from pathlib import Path
 
 from balatro_horizons.cloud.settings import DEFAULT_PATH, load_settings
+from balatro_horizons.config import ROOT
 
 
 def configure_parser(parser):
@@ -19,6 +20,19 @@ def configure_parser(parser):
     plan.add_argument("--replicates", type=int, required=True)
     plan.add_argument("--cloud-config", type=Path, default=DEFAULT_PATH)
     plan.set_defaults(operation_handler=run_plan)
+    report = operations.add_parser("report", help="Write a plan's public results")
+    report.add_argument("plan_id")
+    report.add_argument("--output", type=Path,
+                        help="default: reports/generated/results/<plan_id>/")
+    report.add_argument("--cloud-config", type=Path, default=DEFAULT_PATH)
+    report.set_defaults(operation_handler=run_report)
+
+
+def refusal(error, fallback):
+    """A code names the refusal; any other message stays private."""
+    code = str(error) if re.fullmatch(r"[A-Z][A-Z0-9_]{0,79}", str(error)) else fallback
+    print(json.dumps({"error": code}))
+    return 2
 
 
 def run_plan(args):
@@ -29,11 +43,21 @@ def run_plan(args):
                          read_conditions(args.conditions), args.replicates,
                          panel=args.panel, count=args.count)
     except (OSError, ValueError) as error:
-        # A code names the refusal; any other message stays private.
-        code = str(error) if re.fullmatch(r"[A-Z][A-Z0-9_]{0,79}", str(error)) else (
-            "RESULTS_PLAN_FAILED")
-        print(json.dumps({"error": code}))
-        return 2
+        return refusal(error, "RESULTS_PLAN_FAILED")
     print(json.dumps({"plan_id": plan["plan_id"],
                       "plan": str(plan_path(args.data_dir, plan["plan_id"]))}))
+    return 0
+
+
+def run_report(args):
+    from balatro_horizons.results.report import report
+    from balatro_horizons.storage.journal import identifier
+
+    try:
+        plan_id = identifier(args.plan_id)
+        output = args.output or ROOT / "reports/generated/results" / plan_id
+        written = report(args.data_dir, load_settings(args.cloud_config), plan_id, output)
+    except (OSError, ValueError) as error:
+        return refusal(error, "RESULTS_REPORT_FAILED")
+    print(json.dumps({"plan_id": plan_id, "output": str(written)}))
     return 0

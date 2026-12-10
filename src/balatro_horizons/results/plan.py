@@ -46,6 +46,8 @@ from balatro_horizons.storage.journal import atomic_json, digest
 from .screen import leaks
 
 SCHEMA = "results-plan-v1"
+# A seed as a panel holds it.
+SEED = re.compile(r"[A-Za-z0-9]{1,64}")
 SALT_BYTES = 32
 
 
@@ -157,7 +159,7 @@ def planned(data_dir, plan_id, folder, fixed_conditions, replicates, panel, coun
         panel = folder / "panel.json"
     seeds = json.loads(Path(panel).read_text())["seeds"]
     if not seeds or len(set(seeds)) != len(seeds) or not all(
-            isinstance(seed, str) and re.fullmatch(r"[A-Za-z0-9]{1,64}", seed) for seed in seeds):
+            isinstance(seed, str) and SEED.fullmatch(seed) for seed in seeds):
         raise ValueError("INVALID_SEED_PANEL")
     order = list(seeds)
     secrets.SystemRandom().shuffle(order)
@@ -187,9 +189,52 @@ def plan_path(data_dir, plan_id):
     return Path(data_dir) / "results" / plan_id / "plan.json"
 
 
-def private_files(settings, data_dir, plan_id):
-    """The plan's label-to-seed list and salt, read from the private root."""
+def private_documents(settings, data_dir, plan_id):
     folder = private_root(settings, Path(data_dir) / "cloud") / "results" / plan_id
-    mapping = json.loads((folder / "map.json").read_text())["labels"]
-    salt = bytes.fromhex(json.loads((folder / "salt.json").read_text())["salt"])
+    return (json.loads((folder / "map.json").read_text()),
+            json.loads((folder / "salt.json").read_text()))
+
+
+def verified_files(settings, data_dir, plan):
+    """The plan's label-to-seed list and salt, once they are shown to be the ones its
+    commitment was made over: each field has its type, both name the plan, the salt has its
+    length, the labels and seeds are each unique, the labels are the plan's, and the
+    commitment recomputes. Each failure is refused with its code."""
+    try:
+        kept, salted = private_documents(settings, data_dir, plan["plan_id"])
+    except (OSError, ValueError):
+        raise ValueError("RESULTS_PLAN_FILES_UNREADABLE") from None
+    mapping = kept.get("labels") if isinstance(kept, dict) else None
+    hexed = salted.get("salt") if isinstance(salted, dict) else None
+    if not (isinstance(mapping, list) and isinstance(hexed, str) and all(
+            isinstance(entry, dict) and isinstance(entry.get("label"), str)
+            and isinstance(entry.get("seed"), str) and SEED.fullmatch(entry["seed"])
+            for entry in mapping)):
+        raise ValueError("RESULTS_PLAN_FILES_MALFORMED")
+    try:
+        salt = bytes.fromhex(hexed)
+    except ValueError:
+        raise ValueError("RESULTS_PLAN_FILES_MALFORMED") from None
+    names = [entry["label"] for entry in mapping]
+    seeds = [entry["seed"] for entry in mapping]
+    if kept.get("plan_id") != plan["plan_id"] or salted.get("plan_id") != plan["plan_id"]:
+        raise ValueError("RESULTS_PLAN_FILES_OTHER_PLAN")
+    if len(salt) != SALT_BYTES:
+        raise ValueError("RESULTS_SALT_LENGTH_INVALID")
+    if len(set(names)) != len(names):
+        raise ValueError("RESULTS_MAP_LABELS_REPEATED")
+    if len(set(seeds)) != len(seeds):
+        raise ValueError("RESULTS_MAP_SEEDS_REPEATED")
+    if names != plan["labels"]:
+        raise ValueError("RESULTS_MAP_LABELS_NOT_THE_PLAN_S")
+    claimed = plan.get("commitment")
+    if not isinstance(claimed, dict) or (claimed.get("algorithm"), claimed.get(
+            "salt_bytes")) != ("HMAC-SHA256", SALT_BYTES):
+        raise ValueError("RESULTS_COMMITMENT_FORMAT_INVALID")
+    value = claimed.get("value")
+    # compare_digest takes only ASCII text, so the value's shape is checked first.
+    if not (isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)):
+        raise ValueError("RESULTS_COMMITMENT_VALUE_INVALID")
+    if not hmac.compare_digest(commitment(salt, mapping), value):
+        raise ValueError("RESULTS_COMMITMENT_MISMATCH")
     return mapping, salt
