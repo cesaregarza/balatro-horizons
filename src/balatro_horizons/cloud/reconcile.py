@@ -26,7 +26,8 @@ def reconcile(ledger, provider, settings, *, clock=utc_now, sleep=time.sleep,
               wait_seconds=RECONCILE_LOCK_WAIT_SECONDS):
     teardown = Teardown(ledger, provider, settings, clock, sleep)
     resolver = CreateResolver(ledger, provider, settings, teardown, clock)
-    with ledger.lock(wait_seconds):
+    # The lock is taken inside, so the teardowns' tag samples are written once it is let go.
+    with teardown.held_samples(), ledger.lock(wait_seconds):
         torn = []
         for run_id in [record.run_id for record in ledger.runs() if record.live]:
             with ExitStack() as held:
