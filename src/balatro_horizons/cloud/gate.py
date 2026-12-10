@@ -30,7 +30,9 @@ def blockers(records, settings, now):
     """The durable records that refuse launches; status shows exactly these as alerts.
 
     Each is read from the record that commits it, so no second write can be lost.
-    Each may be billing unnoticed, and there is no override. A run left live in a state with
+    Each may be billing unnoticed, and none is cleared without evidence. An unmatched watch
+    clears only through `bh cloud clear-unmatched`: a completed destroy of the ID, then a
+    404 by ID, then its absence from the owner-tag listing. A run left live in a state with
     no alert of its own is overdue once `now` is more than `overdue_after_minutes` past its
     deadline.
     """

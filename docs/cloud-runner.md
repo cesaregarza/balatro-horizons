@@ -1703,10 +1703,35 @@ tags:
   reconciler.
 
 Each is recorded in the unmatched watch, `status` shows an `UNMATCHED_DROPLET`
-alert for it, and new launches are refused. With no DELETE of ours behind them, no
-read clears them: not a 404, not absence from a listing, and not a destroy action
-in the log. A run that holds such an ID never settles, so it keeps its reservation
-and its slot. Delete the Droplet by hand after checking what it is.
+alert for it, and new launches are refused. No sweep clears a watch on its own: not
+a 404, not absence from a listing, and not a destroy action in the log. A run that
+holds such an ID never settles, so it keeps its reservation and its slot.
+
+`bh cloud clear-unmatched DROPLET_ID --reason TEXT --allow-provider-calls` clears
+one watch, on the same evidence teardown trusts for its own deletes. It never
+deletes a Droplet. Under the ledger lock, with the reconciler's wait, it checks in
+order and refuses at the first failure, with a named code, leaving the watch in
+place:
+
+1. The ID is watched.
+2. The reason isn't empty.
+3. The ID has a completed destroy: a run in the ledger holds the ID with our
+   acknowledged DELETE, or the action log shows a completed destroy that names it
+   and started no earlier than the watch's `found_at`, less the clock-skew
+   allowance. The log read has the same time limit as teardown's lookup.
+4. The ID then reads 404 by ID.
+5. The ID is then missing from the owner-tag listing, and every row that listing
+   returns carries the owner tag, the rule the reconciler's inventory read applies.
+
+A failed or timed-out read refuses. On success the command writes a clearance
+record to `cloud/cleared/`, created exclusively, holding the watch's `found_at`,
+the time cleared, the evidence of steps 3 to 5 with their times, and the reason. It
+then removes the watch and prints the clearance. A crash between the two writes
+leaves the hold, and a rerun finishes the job. A cleared ID that is listed again
+without a usable run tag is watched again, and it holds launches again.
+
+If the Droplet is still there, delete it by hand after checking what it is, then
+clear the watch once the destroy has completed.
 
 ### Cases that hold
 
@@ -1719,13 +1744,14 @@ and the listing check that follow:
 - A Droplet deleted outside the controller, which reads 404 with no
   acknowledgment.
 
-These still hold launches, and the run's reservation where there is one, until an
-operator path is designed. Each needs an evidence-backed recovery
-path, with no force-clear:
+An unmatched Droplet clears through `bh cloud clear-unmatched`, described above.
+These still hold launches, and the run's reservation where there is one, and each
+still needs an evidence-backed recovery path, with no force-clear:
 
 - A create the provider never shows.
-- An unmatched Droplet.
-- An ID the controller may not delete.
+- An ID a run released: one that read without both tags before our DELETE. The
+  command can clear its watch, and then names the run in its output, but the run's
+  own hold stays.
 
 ### Alerts
 
