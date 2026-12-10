@@ -1,0 +1,17 @@
+label,condition,replicate,outcome
+S01,guide,1,missing
+S01,guide,2,missing
+S02,guide,1,context_limit
+S02,guide,2,missing
+S03,guide,1,game_loss
+S03,guide,2,missing
+S04,guide,1,win
+S04,guide,2,game_loss
+S01,heuristic,1,missing
+S01,heuristic,2,missing
+S02,heuristic,1,missing
+S02,heuristic,2,missing
+S03,heuristic,1,game_loss
+S03,heuristic,2,missing
+S04,heuristic,1,win
+S04,heuristic,2,missing
