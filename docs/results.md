@@ -126,6 +126,9 @@ Per condition:
   operator, invalid_evaluation and unknown. Context-limit and token-limit endings have their
   own categories and are not valid games.
 - **Ante reached.** A histogram over valid games, as a secondary result.
+- **Rounds reached.** Under `secondary`: a histogram of the rounds valid games reached,
+  with the count of valid games that recorded no round, and of those that recorded no ante,
+  each left out of its measure.
 - **Cost.** An attempt's cost is `measured` (its Droplet's settled cost, plus the measured
   spend of a model run) only when its Droplet settled and it either requested no model or
   has a spend record that is final, with no exposure and no open reservation. Every other
@@ -140,7 +143,49 @@ Per condition:
   priced, so read them with their coverage.
 
 Between each pair of conditions, the report gives the seed-paired win difference, with the
-counts of pairs each side won alone and a seed-cluster bootstrap interval.
+counts of pairs each side won alone and a seed-cluster bootstrap interval. Pairs are matched
+by label and replicate.
+
+Each pair also gets a `comparison` block, read from the conditions' resolved settings:
+
+- **Isolated:** the two differ in exactly one of knowledge condition, stake, deck and
+  model (the `axis`), and every other setting is shown equal: the served model snapshot,
+  the reasoning effort, both caps, the protocol version, the harness commit and the native
+  fingerprint.
+- **Confounded:** one of the four differs, and `also_differs` names the other settings
+  that differ or can't be shown equal. A harness commit difference confounds like any
+  other; no equivalence of two commits is applied silently.
+- **Not compared:** they differ in none of the four, or in two or more
+  (`differing_axes`). The win difference is still given, but the page marks the pair
+  "not compared" and it gets no progress measures.
+
+Shown equal means equal on evidence. The served snapshot is the one dated snapshot every
+counted run's facts name: a name ending in a `-YYYY-MM-DD` or `-YYYYMMDD` suffix with a real
+date, by the facts' own rule, whether the provider resolved a requested alias to it or a
+requested dated snapshot was echoed back. An undated alias echoed back is not evidence,
+since the provider may serve any snapshot under it, and neither is a requested name or a
+receipt of `mixed`, `unknown`, `different` or no response. Two heuristic conditions, which
+request no model, match. The pinning block still lists every receipt as served.
+With the model as the axis, the snapshot is left out. The protocol version and the native
+fingerprint must each be one value across the condition's counted runs, and a condition
+with no runs shows none of them. The reasoning effort is read from the agent's model
+entry in the condition's own config at its pinned harness commit, with the deck, stake and
+caps applied as the plan applied them; it counts only when that config's digest is the
+condition's recorded one, which every counted run matched. Otherwise it reads `unknown`.
+
+For a compared pair, `secondary` holds two progress measures, `rounds_reached` and
+`ante_reached`, below the Ante 8 win measures and labelled secondary. Over the pairs where
+both games are valid and both recorded the value, each gives:
+
+- the mean of left minus right;
+- how many pairs it used, how many valid pairs it left out for a missing value, and how
+  many planned pairs lacked two valid games;
+- how many pairs each side was higher in, and the ties;
+- a seed-cluster bootstrap interval and its diagnostic.
+
+By a predeclared reporting convention, the interval is given only from five matched pairs
+up. Below five, the difference and every count are given and the diagnostic says
+`fewer_than_minimum_pairs`; with no pairs, there is no difference either.
 
 The pinning block gives, per condition:
 
@@ -168,8 +213,9 @@ holds:
 - `conditions.csv`;
 - `seeds.csv`: label × condition × replicate → outcome category, or `missing`;
 - a static `index.html`, with no scripts and nothing fetched. It shows every metric above:
-  the conditions table has the same columns as `conditions.csv`, and the paired table
-  includes its bootstrap interval and diagnostic;
+  the conditions table has the same columns as `conditions.csv`, the paired table
+  includes each pair's comparison and its bootstrap interval and diagnostic, and a
+  secondary section gives each compared pair's progress measures;
 - `SHA256SUMS`.
 
 Before anything is read from the runs, the report checks the plan's private files against

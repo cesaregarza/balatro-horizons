@@ -12,7 +12,8 @@ replicate closed are surplus: listed with a count, counted nowhere but in the me
 attempt subtotal.
 
 Every value here comes from the ledger, each run's private record and bound seed, read
-through cloud/seeded.py, and its facts file. No store is opened.
+through cloud/seeded.py, and its facts file, except each condition's reasoning effort, read
+from its config at its harness commit (see compare.py). No store is opened.
 """
 
 import json
@@ -21,6 +22,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 
+from balatro_horizons.cloud.harness import Checkout
 from balatro_horizons.cloud.ledger import Ledger
 from balatro_horizons.cloud.run_facts import DIFFERENT, UNKNOWN, RunFacts, load_facts, trusted
 from balatro_horizons.cloud.seeded import bound_seed, private_root, seeded_run
@@ -28,16 +30,11 @@ from balatro_horizons.evaluation.batches import VALID, cluster_diagnostic, clust
 from balatro_horizons.evaluation.intervals import wilson
 
 from .categories import Category, category
+from .compare import comparison, interval, number, progress, reasoning_effort, resolved
 from .plan import plan_path, verified_files
 from .render import write_report
 
 SCHEMA = "public-results-v1"
-
-
-def number(value):
-    """Floats to six places, so a rerun writes the same bytes."""
-    # Adding zero turns a rounded -0.0 into 0.0.
-    return None if value is None else round(float(value), 6) + 0.0
 
 
 # Each attempt's cost is one of these. Only a measured cost is priced.
@@ -80,10 +77,6 @@ def costs(attempts):
             number(counted["measured"] / len(attempts)) if attempts else None)
 
 
-def interval(found):
-    return None if found is None else [number(value) for value in found]
-
-
 class Attempt:
     """One matched run, as the report counts it."""
 
@@ -94,6 +87,7 @@ class Attempt:
         summary = record.seeded_summary
         self.outcome = summary.outcome if summary is not None else None
         self.ante = summary.ante if summary is not None else None
+        self.rounds = summary.rounds if summary is not None else None
         self.valid = self.outcome in VALID
         self.win = self.outcome == "WIN"
         self.category = category(self.outcome, facts.reason)
@@ -110,6 +104,7 @@ class Attempt:
 class Report:
     def __init__(self, data_dir, settings, plan):
         self.plan = plan
+        self.checkout = Checkout()
         self.ledger = Ledger(Path(data_dir) / "cloud")
         self.root = private_root(settings, self.ledger.root)
         mapping, self.salt = verified_files(settings, data_dir, plan)
@@ -232,11 +227,29 @@ class Report:
             "attempt_cost_status": attempt_status,
             "attempt_cost_coverage": attempt_coverage,
             "surplus_attempts": len(self.surplus[name]),
+            "secondary": {
+                "rounds_reached": {str(rounds): count for rounds, count in sorted(Counter(
+                    item.rounds for item in chosen.values() if item.rounds is not None).items())},
+                "rounds_left_out": sum(item.rounds is None for item in chosen.values()),
+                "ante_left_out": sum(item.ante is None for item in chosen.values()),
+            },
         }
 
-    def paired(self, left, right):
+    def counted(self, name):
+        """Every attempt matched to the condition, its surplus included."""
+        return [item for (owner, _, _), found in self.slots.items() if owner == name
+                for item in found] + self.surplus[name]
+
+    def settings(self, condition):
+        return resolved(condition, self.counted(condition["name"]),
+                        reasoning_effort(condition, self.checkout))
+
+    def paired(self, left, right, kind):
+        """The seed-paired win difference, and for a pair the report compares, the secondary
+        progress measures."""
         a, b = self.chosen(left), self.chosen(right)
         pairs = sorted(set(a) & set(b))
+        planned = len(self.plan["labels"]) * self.plan["replicates"]
         differences = defaultdict(list)
         for key in pairs:
             differences[key[0]].append(int(a[key].win) - int(b[key].win))
@@ -248,12 +261,14 @@ class Report:
                                  / len(pairs)) if pairs else None,
             "seed_bootstrap_95": interval(cluster_interval(differences)),
             "seed_bootstrap_diagnostic": cluster_diagnostic(differences),
+            "comparison": kind,
+            "secondary": None if kind["kind"] == "not_compared" else {
+                "rounds_reached": progress(a, b, planned, "rounds"),
+                "ante_reached": progress(a, b, planned, "ante")},
         }
 
     def pinning(self, condition):
-        attempts = [item for (owner, _, _), found in self.slots.items()
-                    if owner == condition["name"] for item in found]
-        attempts += self.surplus[condition["name"]]
+        attempts = self.counted(condition["name"])
         requested = condition["model"]
         served = Counter(item.facts.served_model for item in attempts)
         protocols = Counter(item.facts.protocol_version for item in attempts)
@@ -274,13 +289,15 @@ class Report:
     def results(self):
         conditions = self.plan["conditions"]
         names = [condition["name"] for condition in conditions]
+        settings = {condition["name"]: self.settings(condition) for condition in conditions}
         return {
             "schema": SCHEMA,
             "plan": {key: self.plan[key] for key in (
                 "plan_id", "created_at", "commitment", "labels", "replicates", "conditions")},
             "conditions": [self.condition(condition) for condition in conditions],
-            "paired_differences": [self.paired(left, right) for index, left in enumerate(names)
-                                   for right in names[index + 1:]],
+            "paired_differences": [
+                self.paired(left, right, comparison(settings[left], settings[right]))
+                for index, left in enumerate(names) for right in names[index + 1:]],
             "pinning": [self.pinning(condition) for condition in conditions],
             "unplanned_runs": sorted(self.unplanned, key=lambda item: item["run_id"]),
             "unreadable_facts": sorted(self.unreadable),

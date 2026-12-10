@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 
 from seeded_support import private_root, settings_of
 
+from balatro_horizons.cloud.harness import HarnessRefused
 from balatro_horizons.cloud.ledger import (
     CertificateUsed,
     Harness,
@@ -20,6 +21,7 @@ from balatro_horizons.cloud.run_facts import RunFacts, write_facts
 from balatro_horizons.cloud.seeded import bind
 from balatro_horizons.config import ROOT, load_config
 from balatro_horizons.results import plan as results_plan
+from balatro_horizons.results import report as results_report
 from balatro_horizons.results.plan import Condition, make_plan
 
 SEEDS = [f"ZZRESULT{index:02d}" for index in range(4)]
@@ -39,13 +41,18 @@ class Reversing:
 
 
 class Clean:
-    """Stands in for a clean checkout at COMMIT."""
+    """Stands in for a clean checkout at COMMIT, whose files are this checkout's."""
 
     def refusals(self):
         return []
 
     def git(self, *arguments):
-        return COMMIT.encode()
+        if arguments[0] != "show":
+            return COMMIT.encode()
+        commit, path = arguments[1].split(":", 1)
+        if commit != COMMIT:
+            raise HarnessRefused("HARNESS_UNAVAILABLE")
+        return (ROOT / path).read_bytes()
 
 
 class World:
@@ -54,6 +61,7 @@ class World:
     def __init__(self, tmp_path, monkeypatch, conditions=CONDITIONS, replicates=1,
                  seeds=SEEDS):
         monkeypatch.setattr(results_plan.secrets, "SystemRandom", Reversing)
+        monkeypatch.setattr(results_report, "Checkout", Clean)
         self.root = private_root(tmp_path)
         self.data = tmp_path / "data"
         self.settings = settings_of(seeded_root=str(self.root))
@@ -71,7 +79,7 @@ class World:
         return self.plan["labels"][len(SEEDS) - 1 - SEEDS.index(seed)]
 
     def run(self, seed, condition="guide", outcome="WIN", *, minutes=None, reason=None,
-            served=None, ante=8, settled=0.1, spend=0.05, model=..., commit=COMMIT,
+            served=None, ante=8, rounds=3, settled=0.1, spend=0.05, model=..., commit=COMMIT,
             digest=None, pair=..., facts=True, state="torn_down", spend_record=None):
         """One seeded run of `condition` on `seed`, started `minutes` after the plan. A model
         run's spend record is final and clean, with `spend_record`'s fields over it."""
@@ -92,7 +100,7 @@ class World:
             certificate_used=CertificateUsed(bytes=1, sha256="d" * 64, generation="first"),
             model_run=None if model is None else ModelRun(
                 agent="luna6", model=model, max_episode_cost_usd=1.0, max_batch_cost_usd=5.0),
-            seeded_summary=SeededSummary(outcome=outcome, ante=ante, rounds=3, actions=40))
+            seeded_summary=SeededSummary(outcome=outcome, ante=ante, rounds=rounds, actions=40))
         if spend is not None and model is not None:
             record.model_spend = ModelSpend(**{
                 "cap_usd": 1.0, "measured_usd": spend, "exposure_usd": 0.0, "open_usd": 0.0,

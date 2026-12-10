@@ -30,10 +30,15 @@ CONDITION_COLUMNS = ("name", "planned", "attempts", "valid", "wins", "win_rate",
                      "valid_game_unsettled", "ante_reached", "surplus_attempts",
                      "measured_attempt_cost_usd", "attempt_cost_coverage",
                      "attempt_model_spend_missing", "attempt_model_spend_partial",
-                     "attempt_unsettled")
-PAIRED_COLUMNS = ("left", "right", "matched_pairs", "left_only_wins", "right_only_wins",
-                  "difference", "seed_bootstrap_95_low", "seed_bootstrap_95_high",
-                  "seed_bootstrap_diagnostic")
+                     "attempt_unsettled", "secondary_rounds_reached",
+                     "secondary_rounds_left_out", "secondary_ante_left_out")
+PAIRED_COLUMNS = ("left", "right", "comparison", "axis", "also_differs", "matched_pairs",
+                  "left_only_wins", "right_only_wins", "difference", "seed_bootstrap_95_low",
+                  "seed_bootstrap_95_high", "seed_bootstrap_diagnostic")
+PROGRESS_COLUMNS = ("left", "right", "comparison", "measure", "matched_valid_pairs",
+                    "left_out", "missing_pairs", "left_higher", "right_higher", "ties",
+                    "mean_difference", "seed_bootstrap_95_low", "seed_bootstrap_95_high",
+                    "seed_bootstrap_diagnostic")
 
 
 def table(rows, columns):
@@ -57,6 +62,10 @@ def flat(row, columns):
             "seed_bootstrap_diagnostic": row["seed_bootstrap_diagnostic"]["status"]}
 
 
+def tally(counts):
+    return "; ".join(f"{key}: {count}" for key, count in counts.items())
+
+
 def condition_rows(results):
     return [{**flat(row, CONDITION_COLUMNS), **ends("wilson_95", row["wilson_95"]),
              **ends("missing_outcome", row["missing_outcome_bounds"]),
@@ -65,9 +74,30 @@ def condition_rows(results):
              **{f"{scope}_{status}": row[f"{scope}_cost_status"][status]
                 for scope in ("valid_game", "attempt")
                 for status in ("model_spend_missing", "model_spend_partial", "unsettled")},
-             "ante_reached": "; ".join(f"{ante}: {count}"
-                                       for ante, count in row["ante_reached"].items())}
+             "ante_reached": tally(row["ante_reached"]),
+             **{f"secondary_{key}": tally(value) if isinstance(value, dict) else value
+                for key, value in row["secondary"].items()}}
             for row in results["conditions"]]
+
+
+def compared(row):
+    """The pair's comparison as the page names it: isolated, confounded or not compared."""
+    found = row["comparison"]
+    return {"left": row["left"], "right": row["right"],
+            "comparison": found["kind"].replace("_", " "), "axis": found["axis"],
+            "also_differs": ", ".join(found["also_differs"])}
+
+
+def paired_rows(results):
+    return [{**flat(row, PAIRED_COLUMNS), **compared(row)}
+            for row in results["paired_differences"]]
+
+
+def progress_rows(results):
+    """Each compared pair's secondary progress measures; a pair not compared has none."""
+    return [{**flat(measure, PROGRESS_COLUMNS), **compared(row), "measure": name}
+            for row in results["paired_differences"] if row["secondary"]
+            for name, measure in row["secondary"].items()]
 
 
 def cell(value):
@@ -104,9 +134,20 @@ def page(results):
         html_table("Conditions", condition_rows(results), CONDITION_COLUMNS),
         html_table("Endings by category", categories, ["name", *results["conditions"][0][
             "categories"]] if results["conditions"] else ["name"]),
-        html_table("Seed-paired differences",
-                   [flat(row, PAIRED_COLUMNS) for row in results["paired_differences"]],
-                   PAIRED_COLUMNS),
+        html_table("Seed-paired differences", paired_rows(results), PAIRED_COLUMNS),
+        "<p>Isolated: the two conditions differ in exactly one of knowledge condition, "
+        "stake, deck and model, and every other setting is shown equal. Confounded: one of "
+        "those differs, and so do the settings named, or they can't be shown equal. Not "
+        "compared: they differ in none or in two or more; their win difference is shown but "
+        "is no comparison.</p>",
+        "<h2>Secondary: how far each game got</h2>",
+        "<p>Secondary measures, below the Ante 8 win measures above. Over pairs where both "
+        "games are valid, the mean of left minus right in rounds and in ante reached. A "
+        "valid game that recorded no round, or no ante, is left out of that measure and "
+        "counted. By a predeclared "
+        "convention, an interval is given only from five matched valid pairs up.</p>",
+        html_table("Secondary progress differences", progress_rows(results),
+                   PROGRESS_COLUMNS),
         html_table("Pinning", pinning, ["condition", "requested_model", "served_models",
                                         "served_model_differs", "harness_commits",
                                         "certificate_generations", "protocol_versions"]),
