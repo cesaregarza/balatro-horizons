@@ -1,4 +1,4 @@
-"""A study game's stop when The Soul is offered, and its coverage marker.
+"""A study game's stop when The Soul is offered, or when its observation can't be read.
 
 The check reads the engine's own observation, `raw["raw_engine"]`, never the public view,
 which turns a missing label into the card's set and a missing area into an empty list. The
@@ -15,15 +15,12 @@ never "no Soul". An empty pack in a pack phase can't be read either: a settled p
 cards until it closes, so an empty one is the window before it fills or a bad read. Both
 stops end the game with their own outcome, never retried, before any decision is made on
 the observation or the game is scored.
-
-A game the check saw from its first observation to its last, every one clean, carries a
-coverage marker naming the check's version and the study's policy. Only such a game can
-count for a study that declares the policy.
 """
 
 from balatro_horizons.game.state.legal import PACK_PHASES
 
 CHECK = "soul-check-v1"
+# The policy `bh run --soul-check` enforces.
 POLICY = "no-soul-v1"
 SOUL_LABEL = "The Soul"
 SOUL_KEY = "c_soul"
@@ -123,11 +120,9 @@ class SoulGame:
     """The game, with every private observation checked for The Soul before the runner
     sees it. Everything else passes through."""
 
-    def __init__(self, game, policy):
+    def __init__(self, game):
         self._game = game
-        self._policy = policy
         self._observations = 0
-        self._stopped = False
 
     def __getattr__(self, name):
         return getattr(self._game, name)
@@ -137,13 +132,6 @@ class SoulGame:
         found = soul_check(raw)
         if found is not None:
             code, detail = found
-            self._stopped = True
             raise SoulStop(code, {"check": CHECK, "observation": self._observations, **detail})
         self._observations += 1
         return raw
-
-    def coverage(self):
-        """The marker for a game every observation of which the check read clean."""
-        if self._stopped or not self._observations:
-            return None
-        return {"check": CHECK, "policy": self._policy, "observations": self._observations}

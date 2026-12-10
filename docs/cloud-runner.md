@@ -1428,7 +1428,8 @@ directory.
 
 **The seed reaches the game, and only the game.** The install pushes the bound seed on
 stdin on every attempt, as for a check, and starts the worker with `--seeded`. The episode
-runs `bh run --seed-file <seed> --slot 0 --boundary-file <file>`. Before the agent sees the
+runs `bh run --seed-file <seed> --slot 0 --boundary-file <file> --soul-check no-soul-v1`.
+Before the agent sees the
 game, `bh run` checks that the engine started exactly that seed; a mismatch exits 80 and
 ends the run as `seed_not_applied`, before any model request or decision. The seed never
 reaches a model request: the projection drops the engine's random state. A seeded run's
@@ -1447,6 +1448,24 @@ nothing is played or forwarded: `bh run` exits 81, or the proxy closes admission
 and the run ends as `boundary_unwritable`, ahead of the provider error its worker then
 reports. Inside a game nothing changes: the episode may still re-send a rate-limited
 request.
+
+**The Soul stop.** Every seeded play run stops when The Soul is offered, whatever its plan.
+`--soul-check` reads each private observation's `raw_engine`, after the seed check and
+before the observation is stored, any decision is made on it, or a terminal one is scored.
+The state decides what is read: in `SHOP` the shop, vouchers, packs and consumables; in a
+pack phase the pack and the consumables; in `BLIND_SELECT`, `SELECTING_HAND`,
+`ROUND_EVAL`, `NEW_ROUND` and `GAME_OVER` the consumables. A card is The Soul when its
+label is `The Soul` or its key is `c_soul`. The game ends as `SOUL_STOP` (reason
+`SOUL_OFFERED`) when one is found anywhere, and otherwise as `SOUL_CHECK_UNREADABLE` when
+any required area is missing or not an object with a `cards` array, a card has neither a
+label nor a key, a pack phase shows an empty pack, or the state is any other, such as
+`HAND_PLAYED`, `DRAW_TO_HAND` or `PLAY_TAROT`. Both exit 0 and neither is a game result:
+the import ends the run `episode_incomplete` with the stop as its outcome, nothing
+retries or resumes it, and its seed counts as played once its boundary was crossed. The
+stop writes `soul-trigger.json` to the episode's private folder, beside its final name and
+renamed into place: the observation's index, its state, and the area, card index and
+matched field, or the problem. It travels only in the private archive; a receipt that
+can't be written leaves the stop as it is.
 
 Once the run's Droplet is verified gone, the private record judges this attempt.
 **Unplayed** only on firm evidence: the start was never sent, or the worker's final status
