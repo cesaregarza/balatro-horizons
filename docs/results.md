@@ -159,9 +159,13 @@ Each pair also gets a `comparison` block, read from the conditions' resolved set
   (`differing_axes`). The win difference is still given, but the page marks the pair
   "not compared" and it gets no progress measures.
 
-Shown equal means equal on evidence. The served snapshot is the one model every counted
-run's facts name, and a requested name, or a receipt of `mixed`, `unknown`, `different` or
-no response, is not evidence; two heuristic conditions, which request no model, match.
+Shown equal means equal on evidence. The served snapshot is the one dated snapshot every
+counted run's facts name: a name ending in a `-YYYY-MM-DD` or `-YYYYMMDD` suffix with a real
+date, by the facts' own rule, whether the provider resolved a requested alias to it or a
+requested dated snapshot was echoed back. An undated alias echoed back is not evidence,
+since the provider may serve any snapshot under it, and neither is a requested name or a
+receipt of `mixed`, `unknown`, `different` or no response. Two heuristic conditions, which
+request no model, match. The pinning block still lists every receipt as served.
 With the model as the axis, the snapshot is left out. The protocol version and the native
 fingerprint must each be one value across the condition's counted runs, and a condition
 with no runs shows none of them. The reasoning effort is read from the agent's model

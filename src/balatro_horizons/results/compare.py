@@ -17,7 +17,7 @@ from collections import defaultdict
 
 import yaml
 
-from balatro_horizons.cloud.run_facts import DIFFERENT, UNKNOWN
+from balatro_horizons.cloud.run_facts import DIFFERENT, UNKNOWN, trusted
 from balatro_horizons.config import load_config
 from balatro_horizons.evaluation.batches import cluster_diagnostic, cluster_interval
 from balatro_horizons.storage.journal import digest
@@ -70,14 +70,24 @@ def single(values):
     return found.pop() if len(found) == 1 else UNKNOWN
 
 
+def dated(name):
+    """Whether `name` ends in a dated snapshot suffix whose date is real, by the facts' own
+    rule: the name is the trusted dated form of itself without that suffix."""
+    return any(len(name) > width and trusted(name[:-width], name) == name
+               for width in (len("-YYYY-MM-DD"), len("-YYYYMMDD")))
+
+
 def served_snapshot(requested, served):
-    """The one model every counted run's receipt names. A receipt of mixed, unknown,
-    different or no response is no evidence, except no response from a run that requested
-    no model, which is the heuristic's."""
+    """The one dated snapshot every counted run's receipt names. An undated alias echoed
+    back names no weights, since the provider may serve any snapshot under it; nor does a
+    receipt of mixed, unknown, different or no response, except no response from a run
+    that requested no model, which is the heuristic's."""
     snapshot = single(served)
     if snapshot == "none" and requested is None:
         return snapshot
-    return UNKNOWN if snapshot in ("none", "mixed", DIFFERENT) else snapshot
+    if snapshot in ("none", "mixed", DIFFERENT) or not dated(snapshot):
+        return UNKNOWN
+    return snapshot
 
 
 def resolved(condition, attempts, effort):

@@ -8,7 +8,7 @@ import os
 import stat
 
 import pytest
-from results_support import COMMIT, CONDITIONS, SEEDS, World
+from results_support import COMMIT, CONDITIONS, MODEL, SEEDS, World
 from test_launch_pair_run import bh
 
 from balatro_horizons.results import render
@@ -92,8 +92,10 @@ def test_a_compared_pair_s_progress_shows_on_the_page_labelled_secondary(tmp_pat
              for name in ("guide", "rules-only")]
     world = World(tmp_path, monkeypatch, study)
     for index, seed in enumerate(SEEDS):
-        world.run(seed, "guide", outcome="GAME_LOSS", ante=3, rounds=6 + index)
-        world.run(seed, "rules-only", outcome="GAME_LOSS", ante=2, rounds=6)
+        world.run(seed, "guide", outcome="GAME_LOSS", ante=3, rounds=6 + index,
+                  served=f"{MODEL}-2000-01-01")
+        world.run(seed, "rules-only", outcome="GAME_LOSS", ante=2, rounds=6,
+                  served=f"{MODEL}-2000-01-01")
     files = written(report(world.data, world.settings, world.plan["plan_id"], tmp_path / "out"))
     page = files["index.html"].decode()
     progress = page.split("<caption>Secondary progress differences</caption>")[1].split(

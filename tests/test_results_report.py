@@ -12,7 +12,7 @@ from results_support import COMMIT, CONDITIONS, MODEL, SEEDS, World
 
 from balatro_horizons.evaluation.batches import cluster_interval
 from balatro_horizons.results import render
-from balatro_horizons.results.compare import comparison
+from balatro_horizons.results.compare import comparison, served_snapshot
 from balatro_horizons.results.plan import Condition
 from balatro_horizons.results.report import Report
 
@@ -333,6 +333,8 @@ def test_the_report_refuses_private_files_its_commitment_wasn_t_made_over(
 
 
 GUIDE = "configs/study1-guide.yaml"
+# A dated snapshot the provider resolved the requested alias to: evidence of the weights.
+DATED = f"{MODEL}-2000-01-01"
 STUDY = [Condition(name=name, agent="player", config=f"configs/study1-{name}.yaml", deck="RED",
                    stake="WHITE", harness_commit=COMMIT, max_episode_cost_usd=1.0,
                    max_batch_cost_usd=2.0) for name in ("guide", "rules-only")]
@@ -347,8 +349,8 @@ def test_two_conditions_apart_only_in_knowledge_are_an_isolated_comparison(
         tmp_path, monkeypatch):
     world = World(tmp_path, monkeypatch, STUDY)
     for seed in SEEDS:
-        world.run(seed, "guide")
-        world.run(seed, "rules-only")
+        world.run(seed, "guide", served=DATED)
+        world.run(seed, "rules-only", served=DATED)
     assert compared(results(world)) == {"kind": "isolated", "axis": "knowledge_condition",
                                         "differing_axes": ["knowledge_condition"],
                                         "also_differs": []}
@@ -374,16 +376,17 @@ def test_a_setting_that_can_t_be_shown_equal_confounds_the_comparison(
     if change == "digest-not-its-config":
         rules["config_digest"] = "e" * 64
     for seed in SEEDS:
-        world.run(seed, "guide")
+        world.run(seed, "guide", served=DATED)
         if change != "no-runs":
             world.run(seed, "rules-only", commit=other if change == "other-commit" else COMMIT,
-                      served={"unknown-served": "unknown", "mixed-served": "mixed"}.get(change))
+                      served={"unknown-served": "unknown", "mixed-served": "mixed"}.get(
+                          change, DATED))
     assert compared(results(world)) == {"kind": "confounded", "axis": "knowledge_condition",
                                         "differing_axes": ["knowledge_condition"],
                                         "also_differs": also}
 
 
-@pytest.mark.parametrize("served", ["unknown", "mixed"])
+@pytest.mark.parametrize("served", ["unknown", "mixed", MODEL])
 def test_two_receipts_alike_in_showing_nothing_don_t_show_the_snapshots_match(
         tmp_path, monkeypatch, served):
     world = World(tmp_path, monkeypatch, STUDY)
@@ -391,6 +394,21 @@ def test_two_receipts_alike_in_showing_nothing_don_t_show_the_snapshots_match(
         world.run(seed, "guide", served=served)
         world.run(seed, "rules-only", served=served)
     assert compared(results(world))["also_differs"] == ["model_snapshot"]
+
+
+@pytest.mark.parametrize(("requested", "served", "snapshot"), [
+    ("a-1", ["a-1-2000-01-01"], "a-1-2000-01-01"),
+    ("a-1", ["a-1-20000101"], "a-1-20000101"),
+    # A requested dated snapshot, echoed, names its weights too.
+    ("a-1-2000-01-01", ["a-1-2000-01-01"], "a-1-2000-01-01"),
+    # An undated alias echoed back doesn't, nor a suffix that isn't a real date.
+    ("a-1", ["a-1"], "unknown"),
+    ("a-1", ["a-1-2000-13-01"], "unknown"),
+    (None, ["none"], "none"),
+], ids=["dashed", "compact", "requested-dated", "alias-echo", "not-a-date", "no-model"])
+def test_a_served_name_is_a_snapshot_only_with_a_real_dated_suffix(requested, served,
+                                                                     snapshot):
+    assert served_snapshot(requested, served) == snapshot
 
 
 def test_with_the_model_as_the_axis_only_the_served_snapshot_drops_out():
