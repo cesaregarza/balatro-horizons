@@ -26,6 +26,20 @@ class ReviewError(ValueError):
     pass
 
 
+def _read_rows(path):
+    """Read a JSON-lines store, ending rows at "\\n" only.
+
+    Rows are written with ``ensure_ascii=False``, so free text may hold U+2028, U+2029 or U+0085
+    raw, and ``splitlines()`` would split a row on them. The piece after the final "\\n" is empty.
+    """
+    if not path.exists():
+        return []
+    pieces = path.read_text().split("\n")
+    if pieces[-1] == "":
+        pieces.pop()
+    return [json.loads(piece) for piece in pieces]
+
+
 class ReviewService:
     def __init__(self, store):
         self.store = store
@@ -46,9 +60,7 @@ class ReviewService:
 
     def exposure(self, eid):
         path = self.root / (identifier(eid) + "-exposure.jsonl")
-        records = (
-            [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-        )
+        records = _read_rows(path)
         return {
             "max_event_seen": max((row.get("max_event_seen", -1) for row in records), default=-1),
             **{
@@ -248,7 +260,7 @@ class ReviewService:
 
     def annotations(self, eid):
         path = self.root / (identifier(eid) + "-annotations.jsonl")
-        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return _read_rows(path)
 
     def annotations_for_view(self, view):
         """Return only annotations whose end is already visible in a view."""

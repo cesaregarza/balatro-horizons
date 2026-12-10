@@ -144,7 +144,7 @@ def test_owner_tag_without_a_run_tag_is_never_deleted_and_is_alerted(cloud, tmp_
     assert code == 1
     assert [(a["code"], a["droplet_id"]) for a in report["alerts"]] == [
         ("UNMATCHED_DROPLET", unmatched.id)]
-    assert "no read clears it" in report["alerts"][0]["message"]
+    assert f"bh cloud clear-unmatched {unmatched.id}" in report["alerts"][0]["message"]
     cloud.reconcile()
     assert len(cloud.active_alerts()) == 1
     cloud.assert_unrelated_survive()
