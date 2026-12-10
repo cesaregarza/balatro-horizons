@@ -14,7 +14,7 @@ import httpx
 import pytest
 from cloud_support import worker_status
 from model_support import FAKE_KEY, LUNA, Droplet, Provider, allow_unix_sockets
-from seeded_support import SEEDS, private_record, seed_file, seeded_cloud
+from seeded_support import SEEDS, engine_part, private_record, seed_file, seeded_cloud
 
 from balatro_horizons.cloud.access import AccessSettings
 from balatro_horizons.cloud.model_run import EpisodeChoice, ModelLinks
@@ -55,12 +55,12 @@ def seeded(tmp_path, upstream):
 
 def engine_reports(monkeypatch, seed=None):
     """The fake game's engine reports the seed it started, as the native engine does: its
-    own, or `seed`."""
+    own, or `seed`, with no Soul in any area the check reads."""
     observe = FakeGame.observe_private
 
     def observing(game):
         raw = observe(game)
-        return raw | {"raw_engine": {"bh": {"rng": {"seed": seed or game.private_seed}}}}
+        return raw | {"raw_engine": engine_part(game.phase, seed or game.private_seed)}
 
     monkeypatch.setattr(FakeGame, "observe_private", observing)
 

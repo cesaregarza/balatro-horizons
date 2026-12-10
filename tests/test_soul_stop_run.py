@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 from cloud_support import FakeClock, described, packed, store_members
+from seeded_support import engine_part
 
 from balatro_horizons.cli import main
 from balatro_horizons.cloud import stores
@@ -50,11 +51,7 @@ class Engine:
 
     def part(self, game):
         index, self.seen = self.seen, self.seen + 1
-        state = self.state_at.get(index, game.phase)
-        areas = ("shop", "vouchers", "packs", "consumables") if state == "SHOP" else (
-            "consumables",)
-        part = {"state": state, "bh": {"rng": {"seed": SENTINEL}},
-                **{name: {"cards": []} for name in areas}}
+        part = engine_part(self.state_at.get(index, game.phase), SENTINEL)
         if index in self.soul_at or ("terminal" in self.soul_at and game._terminal):
             part["consumables"] = {"cards": [SOUL]}
         return part
