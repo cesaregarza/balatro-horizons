@@ -15,8 +15,11 @@ from seeded_support import SEEDS, private_record
 from test_cloud_seeded_privacy import finish, seeded_running
 
 from balatro_horizons.cloud import run_facts
+from balatro_horizons.config import Config
 from balatro_horizons.cloud.ledger import ModelRun
 from balatro_horizons.cloud.run_facts import RunFacts, load_facts, trusted, write_facts
+from balatro_horizons.harness.baselines import Baseline
+from balatro_horizons.harness.context.freeze import freeze_protocol
 from balatro_horizons.storage.journal import Store, digest
 
 EPISODE = "e7" * 16
@@ -94,10 +97,13 @@ def test_a_seeded_import_writes_the_run_s_facts_beside_the_ledger(tmp_path):
     # Real dates in a form that isn't a snapshot suffix.
     ("a-1", ("a-1x20000101",), "different"),
     ("a-1", ("a-1-2000-0101",), "different"),
+    # An untrusted ID outweighs a response that names none, in either order.
+    ("a-1", ("b-2", "not an id!"), "different"),
+    ("a-1", ("not an id!", "b-2"), "different"),
     (None, ("a-1",), "different"),
 ], ids=["no-response", "requested", "dashed-snapshot", "compact-snapshot", "two-trusted",
         "untrusted", "one-untrusted", "not-a-date", "no-such-month", "longer-name",
-        "other-separator", "half-dashed",
+        "other-separator", "half-dashed", "untrusted-then-nameless", "nameless-then-untrusted",
         "heuristic"])
 def test_the_facts_keep_a_served_id_only_in_a_trusted_form(tmp_path, requested, models,
                                                             served):
@@ -108,6 +114,26 @@ def test_the_facts_keep_a_served_id_only_in_a_trusted_form(tmp_path, requested, 
     for model in models:
         if trusted(requested, model) == "different":
             assert model not in text
+
+
+@pytest.mark.parametrize(("version", "kept"), [
+    ("agent-protocol-v1", "agent-protocol-v1"),
+    ("agent-protocol-v9", "different"),
+    ("Not A Version!", "different"),
+    (7, "unknown"),
+    (None, "unknown"),
+], ids=["known", "foreign", "not-version-shaped", "not-a-string", "absent"])
+def test_the_facts_keep_only_a_protocol_version_the_harness_writes(tmp_path, version, kept):
+    cloud, _, _ = imported(tmp_path, archive(version=version))
+    text = (cloud.root / "facts" / "r1.json").read_text()
+    assert json.loads(text)["protocol_version"] == kept
+    if kept == "different":
+        assert version not in text
+
+
+def test_the_known_protocol_versions_are_the_one_the_harness_freezes():
+    frozen = freeze_protocol(Config(), Baseline("heuristic"), {})
+    assert run_facts.PROTOCOL_VERSIONS == {frozen["version"]}
 
 
 def response(payload):

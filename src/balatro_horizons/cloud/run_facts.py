@@ -9,7 +9,10 @@ protocol version. Nothing in them is private: codes, a model ID, a digest and tw
 The served model is kept only in a form the controller's own record vouches for: the model
 the run requested, or that ID with a dated snapshot suffix (`-YYYY-MM-DD` or `-YYYYMMDD`, a
 real date). Any other ID a response names is written as `different`, never as itself, and a
-run that requested no model, as a heuristic run, has no ID to keep.
+run that requested no model, as a heuristic run, has no ID to keep. An untrusted ID in any
+response outweighs a response that names none, so evidence of another model is never lost.
+The protocol version is kept only when it is one the harness writes; any other is written as
+`different`.
 
 A run imported before facts existed has no file, and a run whose facts couldn't be written
 keeps its import; the report reads either as unknown. What the worker's store names is not
@@ -42,6 +45,8 @@ DIFFERENT = "different"
 SNAPSHOT = re.compile(r"-(\d{4}-\d{2}-\d{2}|\d{8})")
 MODEL_ID = re.compile(r"[A-Za-z0-9._:/@-]{1,200}")
 VERSION = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}")
+# The protocol versions the harness writes to a run's agent-protocol.json.
+PROTOCOL_VERSIONS = frozenset({"agent-protocol-v1"})
 # The knowledge conditions a config can name.
 KNOWLEDGE = frozenset(get_args(Config.model_fields["skills"].annotation))
 logger = logging.getLogger(__name__)
@@ -98,8 +103,9 @@ def trusted(requested, model):
 
 
 def served(events, requested):
-    """What the provider responses say was served, in trusted forms only."""
-    models = set()
+    """What the provider responses say was served, in trusted forms only: DIFFERENT when
+    any names an untrusted ID, else unknown when any names none."""
+    models, nameless = set(), False
     for event in events:
         if event.get("type") != "provider_response":
             continue
@@ -107,10 +113,13 @@ def served(events, requested):
         body = payload.get("body") if isinstance(payload, dict) else None
         model = body.get("model") if isinstance(body, dict) else None
         if not (isinstance(model, str) and MODEL_ID.fullmatch(model)):
-            return UNKNOWN
+            nameless = True
+            continue
         models.add(trusted(requested, model))
     if DIFFERENT in models:
         return DIFFERENT
+    if nameless:
+        return UNKNOWN
     if not models:
         return "none"
     return models.pop() if len(models) == 1 else "mixed"
@@ -134,8 +143,14 @@ def read_facts(store_root, episode, run_id, requested):
         served_model=served(store.events(episode), requested),
         config_digest=digest(config) if isinstance(config, dict) else UNKNOWN,
         knowledge_condition=skills if skills in KNOWLEDGE else UNKNOWN,
-        protocol_version=(version if isinstance(version, str) and VERSION.fullmatch(version)
-                          else UNKNOWN))
+        protocol_version=known_version(version))
+
+
+def known_version(version):
+    """A protocol version the harness writes, DIFFERENT for any other string, else unknown."""
+    if not isinstance(version, str):
+        return UNKNOWN
+    return version if version in PROTOCOL_VERSIONS else DIFFERENT
 
 
 def serialized(facts):
