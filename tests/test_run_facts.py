@@ -15,9 +15,9 @@ from seeded_support import SEEDS, private_record
 from test_cloud_seeded_privacy import finish, seeded_running
 
 from balatro_horizons.cloud import run_facts
-from balatro_horizons.config import Config
 from balatro_horizons.cloud.ledger import ModelRun
 from balatro_horizons.cloud.run_facts import RunFacts, load_facts, trusted, write_facts
+from balatro_horizons.config import Config
 from balatro_horizons.harness.baselines import Baseline
 from balatro_horizons.harness.context.freeze import freeze_protocol
 from balatro_horizons.storage.journal import Store, digest
