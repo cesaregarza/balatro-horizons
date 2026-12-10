@@ -167,7 +167,9 @@ class Controller:
             return results
         results = []
         try:
-            with self.ledger.lock(LOCK_WAIT_SECONDS):
+            # A failed create's teardown, and an orphan's in the admission sweep, run under
+            # the ledger lock; their tag samples are written once it is let go.
+            with self.teardown.held_samples(), self.ledger.lock(LOCK_WAIT_SECONDS):
                 for result in self.batch_results(run_ids, kind, choice, seeds):
                     results.append(result)
                     if report is not None:
@@ -639,7 +641,8 @@ class Controller:
         if self.ledger.get(run_id) is None:
             # Before the run lock, so a run that doesn't exist gets no lock file.
             raise ValueError("UNKNOWN_RUN")
-        with (self.ledger.run_lock(run_id, LOCK_WAIT_SECONDS),
+        # The tag samples of a teardown here are written once both locks are let go.
+        with (self.teardown.held_samples(), self.ledger.run_lock(run_id, LOCK_WAIT_SECONDS),
               self.ledger.lock(LOCK_WAIT_SECONDS)):
             record = self.ledger.get(run_id)
             if record.live and not record.cancel_requested:
@@ -652,7 +655,8 @@ class Controller:
     def recover(self):
         """Re-evaluate every live run after a controller restart, seal the spend of every
         model run that left supervision, then import what is pending."""
-        with self.ledger.lock(LOCK_WAIT_SECONDS):
+        # The tag samples of its teardowns are written once the ledger lock is let go.
+        with self.teardown.held_samples(), self.ledger.lock(LOCK_WAIT_SECONDS):
             for record in self.ledger.runs():
                 if not record.live:
                     continue

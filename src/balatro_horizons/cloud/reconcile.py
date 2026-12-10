@@ -26,7 +26,8 @@ def reconcile(ledger, provider, settings, *, clock=utc_now, sleep=time.sleep,
               wait_seconds=RECONCILE_LOCK_WAIT_SECONDS):
     teardown = Teardown(ledger, provider, settings, clock, sleep)
     resolver = CreateResolver(ledger, provider, settings, teardown, clock)
-    with ledger.lock(wait_seconds):
+    # The lock is taken inside, so the teardowns' tag samples are written once it is let go.
+    with teardown.held_samples(), ledger.lock(wait_seconds):
         torn = []
         for run_id in [record.run_id for record in ledger.runs() if record.live]:
             with ExitStack() as held:
@@ -55,7 +56,7 @@ def reconcile_inventory(ledger, provider, settings, teardown, clock):
         # A failed listing proves nothing, so it deletes nothing and closes the gate.
         ledger.save_inventory(False, clock())
         return {"orphans": [], "unmatched": [], "orphan_scan": "LIST_FAILED"}
-    unverifiable = sorted(d.id for d in listed if settings.owner_tag not in d.tags)
+    unverifiable = unverifiable_ids(listed, settings.owner_tag)
     if unverifiable:
         # Listed by the owner tag yet read without it, as a token without tag:read or a
         # Droplet mid-destroy shows it: no row can be told ours or another's, and the sweep
@@ -74,6 +75,12 @@ def reconcile_inventory(ledger, provider, settings, teardown, clock):
     unmatched = watch_unmatched(ledger, listed, clock())
     ledger.save_inventory(True, clock())
     return {"orphans": orphans, "unmatched": unmatched, "orphan_scan": "COMPLETE"}
+
+
+def unverifiable_ids(listed, owner_tag):
+    """IDs of Droplets an owner-tag listing returned without the owner tag, sorted. Any one
+    of them means the listing can't tell this controller's Droplets from another's."""
+    return sorted(d.id for d in listed if owner_tag not in d.tags)
 
 
 def usable_run_id(droplet):

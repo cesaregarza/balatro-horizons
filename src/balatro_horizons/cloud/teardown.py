@@ -8,12 +8,15 @@ provider documents no read-after-write guarantee, so a 404 or an empty listing o
 own proves nothing. Powering a Droplet off never counts: it still bills.
 """
 
+import threading
+from contextlib import contextmanager
 from datetime import timedelta
 
 from .creation import CLOCK_SKEW_SECONDS
 from .ledger import DestroyEvidence
 from .played import judge_attempt
 from .settings import run_tag
+from .tag_samples import tag_flags, write_samples
 
 # The lookup only adds evidence to a run already settled, so a slow log may not hold the loop.
 LOOKUP_SECONDS = 60
@@ -35,9 +38,37 @@ class Teardown:
         # Called first on every path in, before anything is deleted: the launch's process
         # stops a model run's proxy, then its tunnel, here.
         self.before = lambda record: None
+        # Per thread: the tag flags verification read, not yet written. None when no
+        # teardown or held block is under way on the thread.
+        self.pending = threading.local()
 
     def run(self, record, reason):
-        """Tear a run down; repeated delivery after verification is a no-op."""
+        """Tear a run down; repeated delivery after verification is a no-op.
+
+        The tag samples are written only after the run's state is decided and saved, so a
+        slow or failing disk takes no time from the cleanup window. Inside `held_samples`
+        they wait for the end of that block instead.
+        """
+        with self.held_samples():
+            return self.decide(record, reason)
+
+    @contextmanager
+    def held_samples(self):
+        """Keep the tag samples of every teardown in this block, on this thread, and write
+        them as the block exits, raising or not. A caller that tears down under the ledger
+        lock takes the lock inside this block, so the writes start once it is let go and
+        hold up no other writer. A nested block leaves the writing to the outer one."""
+        if getattr(self.pending, "samples", None) is not None:
+            yield
+            return
+        self.pending.samples = []
+        try:
+            yield
+        finally:
+            samples, self.pending.samples = self.pending.samples, None
+            write_samples(self.ledger.root, samples)
+
+    def decide(self, record, reason):
         if record.state == "torn_down":
             return record
         self.before(record)
@@ -195,10 +226,8 @@ class Teardown:
         if not all(self.deleted(record, resource) for resource in record.resources):
             return False
         try:
-            gone_by_id = all(
-                self.provider.get_droplet(droplet_id) is None
-                for droplet_id in record.resource_ids()
-            )
+            gone_by_id = all(self.reads_gone(record, droplet_id)
+                             for droplet_id in record.resource_ids())
         except Exception:
             return False
         droplets = self.listing(record.run_id)
@@ -207,6 +236,17 @@ class Teardown:
         tags = {self.settings.owner_tag, run_tag(record.run_id)}
         listed = {d.id for d in droplets if d.id in record.resource_ids() or tags <= set(d.tags)}
         return gone_by_id and not listed
+
+    def reads_gone(self, record, droplet_id):
+        """Whether the ID reads 404 by ID. A Droplet still present after our acknowledged
+        DELETE leaves a sample of its tag flags, from this same read, kept in memory."""
+        current = self.provider.get_droplet(droplet_id)
+        if current is None:
+            return True
+        if record.resource(droplet_id).acknowledged_at is not None:
+            self.pending.samples.append(tag_flags(record.run_id, current, self.clock(),
+                                          self.settings.owner_tag))
+        return False
 
     def deleted(self, record, resource):
         """Our DELETE was acknowledged, or the action log shows this ID's completed destroy.
