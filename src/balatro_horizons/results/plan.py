@@ -317,12 +317,16 @@ def verified_files(settings, data_dir, plan):
     if not (isinstance(mapping, list) and isinstance(hexed, str) and all(
             isinstance(entry, dict) and isinstance(entry.get("label"), str)
             and isinstance(entry.get("seed"), str) and SEED.fullmatch(entry["seed"])
-            and (not inputs or typed_input(entry)) for entry in mapping)):
+            for entry in mapping)):
         raise ValueError("RESULTS_PLAN_FILES_MALFORMED")
     # The schema isn't committed, but the entries are: a v1 plan's hold a label and a seed
-    # only, so a v2 plan relabelled v1 can't skip the checks of its inputs.
-    if not inputs and any(set(entry) != {"label", "seed"} for entry in mapping):
+    # only, so a v2 plan relabelled v1 can't skip the checks of its inputs, nor a v1 list
+    # pass as a v2 plan's.
+    plain = [set(entry) == {"label", "seed"} for entry in mapping]
+    if all(plain) == inputs:
         raise ValueError("RESULTS_PLAN_SCHEMA_NOT_THE_MAP")
+    if inputs and not all(typed_input(entry) for entry in mapping):
+        raise ValueError("RESULTS_PLAN_FILES_MALFORMED")
     try:
         salt = bytes.fromhex(hexed)
     except ValueError:

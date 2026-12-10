@@ -181,6 +181,17 @@ def test_a_v2_plan_relabelled_v1_is_refused(setup):
         verified_files(setup[1], setup[0], {**plan, "schema": "results-plan-v1"})
 
 
+def test_a_v2_plan_over_a_v1_list_is_refused(setup):
+    """Entries holding only a label and a seed, under a plan that claims v2."""
+    plan, folder = planned(setup)
+    kept = json.loads((folder / "map.json").read_text())
+    for entry in kept["labels"]:
+        del entry["deck"], entry["role"]
+    (folder / "map.json").write_text(json.dumps(kept))
+    with pytest.raises(ValueError, match="^RESULTS_PLAN_SCHEMA_NOT_THE_MAP$"):
+        verified_files(setup[1], setup[0], plan)
+
+
 PUBLIC_TAMPERS = {
     "deck-changed": lambda inputs: inputs[1].update(deck="RED"),
     "role-changed": lambda inputs: inputs[3].update(role="primary"),
