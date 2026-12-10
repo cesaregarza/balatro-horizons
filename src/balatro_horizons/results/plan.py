@@ -1,0 +1,195 @@
+"""A results plan, fixed before any launch: the conditions to compare, how many seeds and
+replicates, and a commitment to which private seed each public label stands for.
+
+Each seed gets a label, S01 to Snn, in an order drawn from the system's random source, so
+the labels say nothing of the seeds. The commitment is HMAC-SHA256 under a fresh 32-byte
+salt, over the canonical JSON of the label-to-seed list sorted by label. The list and the
+salt are written under the seeded private root, each created exclusively at 0600; only the
+plan, which holds neither, goes in the data directory.
+
+A condition's config digest is the digest of the public config a run freezes in its
+manifest: the condition's config with its deck and stake applied, and a model run's paid
+execution and caps, each as the worker's flags apply them. A condition the cloud would
+refuse to launch is refused here, by the cloud's own checks, since a plan can't change once
+made. A plan is made only from a clean checkout at the conditions' harness commit, so it
+computes the digest those runs record.
+"""
+
+import hashlib
+import hmac
+import json
+import re
+import secrets
+import shutil
+import uuid
+from argparse import Namespace
+from datetime import UTC, datetime
+from pathlib import Path
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field
+
+from balatro_horizons.cli.batch import apply_budget_flags, apply_pair
+from balatro_horizons.cloud.harness import COMMIT, Checkout
+from balatro_horizons.cloud.model_run import (
+    DEFAULT_AGENT,
+    EpisodeChoice,
+    choice_refusal,
+    episode_model,
+)
+from balatro_horizons.cloud.seeded import private_root
+from balatro_horizons.config import ROOT, load_config
+from balatro_horizons.evaluation.batches import _write_private, seed_panel
+from balatro_horizons.observations.projection import canonical_json
+from balatro_horizons.storage.journal import atomic_json, digest
+
+from .screen import leaks
+
+SCHEMA = "results-plan-v1"
+SALT_BYTES = 32
+
+
+class Condition(BaseModel):
+    """One arm of the comparison, as the operator writes it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,47}$")
+    agent: str = Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
+    config: str = "configs/smoke.yaml"
+    deck: str | None = Field(default=None, pattern=r"^[A-Z_]{1,32}$")
+    stake: str | None = Field(default=None, pattern=r"^[A-Z_]{1,32}$")
+    harness_commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+    # A model run's caps, as its launch passes them; a condition without a model has none.
+    max_episode_cost_usd: float | None = Field(default=None, gt=0)
+    max_batch_cost_usd: float | None = Field(default=None, gt=0)
+
+
+def fixed(condition, root=ROOT):
+    """The condition as the plan fixes it: the model its agent names in its config, its
+    deck and stake resolved against the config, and the digest and knowledge condition of
+    the public config its runs freeze. It is first admitted as the cloud admits a launch of
+    one run, which makes every agent but the heuristic a paid model run with both caps, and
+    refused with the cloud's code."""
+    config = load_config(Path(root) / condition.config)
+    choice = EpisodeChoice(agent=condition.agent, config=condition.config,
+                           allow_paid=condition.agent != DEFAULT_AGENT,
+                           max_episode_cost_usd=condition.max_episode_cost_usd,
+                           max_batch_cost_usd=condition.max_batch_cost_usd,
+                           deck=condition.deck, stake=condition.stake)
+    refusal = choice_refusal(choice, "play")
+    if refusal:
+        raise ValueError(refusal)
+    # The model and its limits, or none for the heuristic; a refusal is a ValueError.
+    model = episode_model(config, choice)
+    apply_pair(config, condition.deck, condition.stake)
+    apply_budget_flags(config, Namespace(allow_paid=choice.allow_paid,
+                                         max_episode_cost_usd=choice.max_episode_cost_usd,
+                                         max_batch_cost_usd=choice.max_batch_cost_usd))
+    return {
+        **condition.model_dump(),
+        "model": None if model is None else model[0].model,
+        "deck": config.environment.deck,
+        "stake": config.environment.stake,
+        "config_digest": digest(config.public()),
+        "knowledge_condition": config.skills,
+    }
+
+
+def labels(count):
+    width = max(2, len(str(count)))
+    return [f"S{index:0{width}d}" for index in range(1, count + 1)]
+
+
+def commitment(salt, mapping):
+    """HMAC-SHA256 under `salt` over the label-to-seed list, sorted by label."""
+    ordered = sorted(mapping, key=lambda entry: entry["label"])
+    return hmac.new(salt, canonical_json(ordered).encode(), hashlib.sha256).hexdigest()
+
+
+def read_conditions(path):
+    data = yaml.safe_load(Path(path).read_text())
+    conditions = [Condition.model_validate(item) for item in (data or {}).get("conditions", [])]
+    names = [condition.name for condition in conditions]
+    if not conditions or len(set(names)) != len(names):
+        raise ValueError("RESULTS_CONDITIONS_INVALID")
+    return conditions
+
+
+def checked_out(checkout):
+    """The checkout's HEAD commit, refused unless its tree is clean."""
+    refusals = checkout.refusals()
+    if refusals:
+        raise ValueError(refusals[0])
+    commit = checkout.git("rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+    if not COMMIT.fullmatch(commit):
+        raise ValueError("HARNESS_UNAVAILABLE")
+    return commit
+
+
+def make_plan(data_dir, settings, conditions, replicates, *, root=ROOT, panel=None, count=None,
+              clock=lambda: datetime.now(UTC), checkout=None):
+    """Write the plan's private files, then its public plan.json; return the public plan.
+    The public bytes are screened for every seed and the salt before any file but a
+    generated panel is written; a refusal removes the plan's private folder."""
+    if replicates < 1 or (panel is None) == (count is None):
+        raise ValueError("RESULTS_PLAN_INVALID")
+    head = checked_out(checkout or Checkout(root))
+    if any(condition.harness_commit != head for condition in conditions):
+        raise ValueError("RESULTS_HARNESS_COMMIT_NOT_HEAD")
+    fixed_conditions = [fixed(condition, root) for condition in conditions]
+    private = private_root(settings, Path(data_dir) / "cloud")
+    plan_id = uuid.uuid4().hex
+    folder = private / "results" / plan_id
+    try:
+        return planned(data_dir, plan_id, folder, fixed_conditions, replicates, panel, count,
+                       clock)
+    except BaseException:
+        # The folder is this call's own: its ID is fresh.
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+
+
+def planned(data_dir, plan_id, folder, fixed_conditions, replicates, panel, count, clock):
+    if panel is None:
+        # The existing generator, writing its panel privately beside the map.
+        seed_panel(folder / "panel.json", count)
+        panel = folder / "panel.json"
+    seeds = json.loads(Path(panel).read_text())["seeds"]
+    if not seeds or len(set(seeds)) != len(seeds) or not all(
+            isinstance(seed, str) and re.fullmatch(r"[A-Za-z0-9]{1,64}", seed) for seed in seeds):
+        raise ValueError("INVALID_SEED_PANEL")
+    order = list(seeds)
+    secrets.SystemRandom().shuffle(order)
+    mapping = [{"label": label, "seed": seed}
+               for label, seed in zip(labels(len(order)), order, strict=True)]
+    salt = secrets.token_bytes(SALT_BYTES)
+    public = {
+        "schema": SCHEMA,
+        "plan_id": plan_id,
+        "created_at": clock().isoformat(),
+        "conditions": fixed_conditions,
+        "labels": labels(len(mapping)),
+        "replicates": replicates,
+        "commitment": {"algorithm": "HMAC-SHA256", "salt_bytes": SALT_BYTES,
+                       "value": commitment(salt, mapping)},
+    }
+    # The bytes atomic_json writes, screened before anything private or public is.
+    if leaks({"plan.json": (canonical_json(public) + "\n").encode()}, [*seeds, salt.hex()]):
+        raise ValueError("RESULTS_PLAN_PRIVACY_SCAN_FAILED")
+    _write_private(folder / "map.json", {"plan_id": plan_id, "labels": mapping})
+    _write_private(folder / "salt.json", {"plan_id": plan_id, "salt": salt.hex()})
+    atomic_json(plan_path(data_dir, plan_id), public, immutable=True)
+    return public
+
+
+def plan_path(data_dir, plan_id):
+    return Path(data_dir) / "results" / plan_id / "plan.json"
+
+
+def private_files(settings, data_dir, plan_id):
+    """The plan's label-to-seed list and salt, read from the private root."""
+    folder = private_root(settings, Path(data_dir) / "cloud") / "results" / plan_id
+    mapping = json.loads((folder / "map.json").read_text())["labels"]
+    salt = bytes.fromhex(json.loads((folder / "salt.json").read_text())["salt"])
+    return mapping, salt
