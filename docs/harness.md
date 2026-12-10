@@ -252,6 +252,7 @@ request. OpenAI states no default effort for GPT-6.2; its guide says to start wi
 Opt-in [gpt6-sol-smoke.yaml](../configs/gpt6-sol-smoke.yaml) and [gpt6-luna-smoke.yaml](../configs/gpt6-luna-smoke.yaml)
 leave existing models and smoke defaults unchanged. Select the matching alias, for example
 `bh smoke --config configs/gpt6-luna-smoke.yaml --agent luna6 --campaign gpt6-luna-smoke --dry-run`.
+[study1-guide.yaml](../configs/study1-guide.yaml) and [study1-rules-only.yaml](../configs/study1-rules-only.yaml) are Study 1's conditions: GPT-6 Luna as agent `player`, with the guide or rules only.
 This preflight neither authorizes paid execution nor certifies native runtime. Both models use standard-tier,
 stateless, explicit-cache Responses; efforts are `none`, `low`, `medium` (default), `high`, `xhigh`, `max`.
 `minimal` is refused; `temperature` requires explicit `none`. Standard short-context USD/million, verified 2026-09-22:
