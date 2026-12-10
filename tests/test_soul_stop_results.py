@@ -8,7 +8,7 @@ from results_support import SEEDS, World
 
 from balatro_horizons.cloud.ledger import Ledger
 from balatro_horizons.cloud.run_facts import RunFacts, facts_path
-from balatro_horizons.results.categories import Category, category
+from balatro_horizons.results.categories import KNOWN_REASONS, category
 from balatro_horizons.results.render import write_report
 from balatro_horizons.results.report import Report
 
@@ -24,14 +24,16 @@ def reported(world, tmp_path):
 
 @pytest.mark.parametrize(("outcome", "reason", "name"), STOPS)
 def test_each_stop_is_its_own_category(outcome, reason, name):
-    assert category(outcome, reason) is Category(name)
+    assert category(outcome, reason).value == name
     # The outcome decides even when the reason was lost.
-    assert category(outcome, "unknown") is Category(name)
+    assert category(outcome, "unknown").value == name
 
 
 @pytest.mark.parametrize(("outcome", "reason", "name"), STOPS)
 def test_a_stopped_run_is_kept_by_the_ledger_and_its_facts_and_never_a_valid_game(
         tmp_path, monkeypatch, outcome, reason, name):
+    # The run facts keep only a known reason; any other is stored as unknown.
+    assert reason in KNOWN_REASONS
     world = World(tmp_path, monkeypatch)
     stopped = world.run(SEEDS[0], outcome=outcome, reason=reason)
     world.run(SEEDS[1], outcome="WIN")
@@ -63,6 +65,7 @@ def test_a_report_without_a_stop_shows_no_stop_column(tmp_path, monkeypatch):
 
 
 def test_a_slot_whose_only_attempt_stopped_reads_as_its_stop(tmp_path, monkeypatch):
+    assert "SOUL_OFFERED" in KNOWN_REASONS
     world = World(tmp_path, monkeypatch)
     world.run(SEEDS[0], outcome="SOUL_STOP", reason="SOUL_OFFERED")
     found = Report(world.data, world.settings, world.plan)

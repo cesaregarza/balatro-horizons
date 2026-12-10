@@ -8,6 +8,7 @@ SOUL_CHECK_UNREADABLE, never as a failure a batch would retry, with a private re
 import importlib
 import importlib.util
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -19,7 +20,6 @@ from balatro_horizons.cloud.homecoming import finished_reason, typed_summary
 from balatro_horizons.cloud.ledger import EpisodeSummary, SeededSummary
 from balatro_horizons.config import ROOT
 from balatro_horizons.game.fake import FakeGame
-from balatro_horizons.harness import runtime_diagnostics
 from balatro_horizons.harness.runtime import Runner
 from balatro_horizons.storage.journal import Store
 
@@ -148,10 +148,14 @@ def test_an_unreadable_observation_mid_game_stops_as_unreadable(tmp_path, engine
 
 def test_a_receipt_that_can_t_be_written_leaves_the_stop_as_it_is_and_no_partial_file(
         tmp_path, engine, monkeypatch):
-    def failing(source, target):
-        raise OSError("disk full")
+    original = os.replace
 
-    monkeypatch.setattr(runtime_diagnostics.os, "replace", failing)
+    def failing(source, target):
+        if os.path.basename(target) == "soul-trigger.json":
+            raise OSError("disk full")
+        return original(source, target)
+
+    monkeypatch.setattr(os, "replace", failing)
     engine.soul_at.add(0)
     assert run(tmp_path) == 0
     summary, private = ended(tmp_path)
@@ -179,8 +183,9 @@ def test_the_worker_s_policy_is_the_one_the_check_and_the_command_take():
     from balatro_horizons.cli.parser import build_parser
     from balatro_horizons.cloud.worker import episode
 
-    parsed = build_parser().parse_args(["run", "--soul-check", episode.SOUL_POLICY])
-    assert parsed.soul_check == episode.SOUL_POLICY == soul().POLICY
+    policy = soul().POLICY
+    assert getattr(episode, "SOUL_POLICY", None) == policy
+    assert build_parser().parse_args(["run", "--soul-check", policy]).soul_check == policy
 
 
 @pytest.mark.parametrize(("place", "outcome"), [
