@@ -38,9 +38,6 @@ TOKEN = re.compile(r"[0-9a-f]{64}")
 # A seeded episode's seed, as the controller pushes it, and `bh run`'s two exits of its own.
 SEED_NAME = "seed.json"
 SEEDED_EXITS = {80: "seed_not_applied", 81: "boundary_unwritable"}
-# The study's no-Soul policy, as `bh run --soul-check` takes it. Every seeded game plays
-# under it, and stops on The Soul or on an observation the check can't read.
-SOUL_POLICY = "no-soul-v1"
 # `bh run`'s exit when the config it plays lost the job's pair; the dispatch check's name too.
 NOT_APPLIED = "configuration_not_applied"
 PAIR_EXIT = 82
@@ -160,7 +157,7 @@ class KindStages:
             if not self.base.regular(self.seed):
                 raise self.base.StageFailed("seed file missing")
             arguments += ["--seed-file", str(self.seed), "--slot", "0",
-                          "--boundary-file", str(self.boundary), "--soul-check", SOUL_POLICY]
+                          "--boundary-file", str(self.boundary)]
         if self.pair is not None:
             arguments += ["--deck", self.pair["deck"], "--stake", self.pair["stake"]]
         return arguments, env

@@ -1,7 +1,5 @@
 """Private diagnostics and exit classification for the episode runtime."""
 
-import json
-import os
 import traceback
 import uuid
 
@@ -14,8 +12,8 @@ from balatro_horizons.harness.failures import HarnessFailure
 from balatro_horizons.harness.launch_pair import ConfigurationStop
 from balatro_horizons.harness.money import BudgetExhausted
 from balatro_horizons.harness.provider import OperatorAbort
-from balatro_horizons.harness.seeded import SeededStop
-from balatro_horizons.harness.soul import SoulStop
+from balatro_horizons.harness.seeded import SeededStop, sync_directory
+from balatro_horizons.harness.soul import SOUL_RECEIPT_UNWRITTEN, SoulStop
 from balatro_horizons.harness.terminals import UNEXPECTED_ERROR_REASON
 from balatro_horizons.harness.transport import ProviderFailure
 
@@ -47,22 +45,19 @@ class RuntimeDiagnosticsMixin:
     def _record_failure(self, error):
         record_failure(self.store, self.eid, error)
 
-    def _record_soul_trigger(self, receipt):
-        """The stop's private receipt, written beside its final name, synced, then renamed
-        into place, since the stopped observation's own raw copy is never written. Only
-        `bh run` installs the check, and it never resumes, so every stop is raised in the
-        play loop and reaches here. The stop is the terminal record's: a receipt that can't
-        be written never turns it into a failure, which a batch would retry."""
-        path = self.store.episode_path(self.eid, True) / "soul-trigger.json"
-        temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    def _soul_reason(self, stop):
+        """The stop's reason once its private receipt is durable, since the stopped
+        observation's own raw copy is never written: the store's exclusive, synced write,
+        then the folder synced. Any error at all gives SOUL_RECEIPT_UNWRITTEN and keeps the
+        typed stop, never a failure a batch would retry; a file a failed write left is then
+        no evidence. Only `bh run` installs the check, and it never resumes, so every stop
+        is raised in the play loop and reaches here."""
         try:
-            with temporary.open("x", encoding="utf8") as stream:
-                stream.write(json.dumps(receipt, sort_keys=True) + "\n")
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, path)
-        except OSError:
-            temporary.unlink(missing_ok=True)
+            self.store.private_json(self.eid, "soul-trigger.json", stop.receipt)
+            sync_directory(self.store.episode_path(self.eid, True))
+        except Exception:
+            return SOUL_RECEIPT_UNWRITTEN
+        return stop.code
 
     @staticmethod
     def _native_code(error, fallback):
@@ -103,8 +98,7 @@ class RuntimeDiagnosticsMixin:
             self.log("action_status_unknown", {"code": reason})
             return "INFRASTRUCTURE_FAILURE", reason, None
         if isinstance(error, SoulStop):
-            self._record_soul_trigger(error.receipt)
-            return error.outcome, error.code, None
+            return error.outcome, self._soul_reason(error), None
         if isinstance(error, (SeededStop, ConfigurationStop)):
             return "INFRASTRUCTURE_FAILURE", error.code, None
         if isinstance(error, HarnessFailure):

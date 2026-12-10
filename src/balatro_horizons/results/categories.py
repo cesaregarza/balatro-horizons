@@ -17,7 +17,11 @@ from balatro_horizons.harness.failures import HarnessFailure
 from balatro_horizons.harness.launch_pair import CONFIGURATION_NOT_APPLIED
 from balatro_horizons.harness.money import REFUSAL_OUTCOMES
 from balatro_horizons.harness.seeded import BOUNDARY_UNWRITABLE, SEED_NOT_APPLIED
-from balatro_horizons.harness.soul import SOUL_CHECK_UNREADABLE, SOUL_OFFERED
+from balatro_horizons.harness.soul import (
+    SOUL_CHECK_UNREADABLE,
+    SOUL_OFFERED,
+    SOUL_RECEIPT_UNWRITTEN,
+)
 from balatro_horizons.harness.terminals import (
     INCOMPLETE_TERMINAL_REASON,
     RECOVERY_REASONS,
@@ -111,7 +115,9 @@ REASONS = grouped([
     ((SOUL_OFFERED,), Category.SOUL_STOP),
     ((SOUL_CHECK_UNREADABLE,), Category.SOUL_CHECK_UNREADABLE),
 ])
-KNOWN_REASONS = frozenset(REASONS) | {ENGINE_TERMINAL}
+# A lost Soul receipt goes with either stop, so it has no category of its own: its
+# outcome names it.
+KNOWN_REASONS = frozenset(REASONS) | {ENGINE_TERMINAL, SOUL_RECEIPT_UNWRITTEN}
 OUTCOMES = {"WIN": Category.WIN, "GAME_LOSS": Category.GAME_LOSS,
             "INVALID_EVALUATION": Category.INVALID_EVALUATION,
             "SOUL_STOP": Category.SOUL_STOP,

@@ -12,8 +12,11 @@ from balatro_horizons.results.categories import KNOWN_REASONS, category
 from balatro_horizons.results.render import write_report
 from balatro_horizons.results.report import Report
 
+# Each stop, with its own reason and with the reason a receipt that isn't durable gives.
 STOPS = [("SOUL_STOP", "SOUL_OFFERED", "soul_stop"),
-         ("SOUL_CHECK_UNREADABLE", "SOUL_CHECK_UNREADABLE", "soul_check_unreadable")]
+         ("SOUL_CHECK_UNREADABLE", "SOUL_CHECK_UNREADABLE", "soul_check_unreadable"),
+         ("SOUL_STOP", "SOUL_RECEIPT_UNWRITTEN", "soul_stop"),
+         ("SOUL_CHECK_UNREADABLE", "SOUL_RECEIPT_UNWRITTEN", "soul_check_unreadable")]
 
 
 def reported(world, tmp_path):

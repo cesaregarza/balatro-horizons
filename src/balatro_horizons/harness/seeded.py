@@ -32,6 +32,15 @@ def engine_seed(raw):
     return rng.get("seed") if isinstance(rng, dict) else None
 
 
+def sync_directory(path):
+    """Sync a directory, so a file just created in it keeps its name after a power loss."""
+    directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def write_boundary(path):
     """The mark, synced, then its directory synced, so it survives a power loss."""
     path = Path(path)
@@ -41,11 +50,7 @@ def write_boundary(path):
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
-    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(directory)
-    finally:
-        os.close(directory)
+    sync_directory(path.parent)
 
 
 class SeededGame:

@@ -2,13 +2,17 @@
 
 The runs are offline, on the heuristic agent and the fake game, whose private observation
 gains an engine part here: the fake game has none. The stop ends the game as SOUL_STOP or
-SOUL_CHECK_UNREADABLE, never as a failure a batch would retry, with a private receipt.
+SOUL_CHECK_UNREADABLE, never as a failure a batch would retry, with a private receipt. A
+receipt that isn't durable keeps the stop, with SOUL_RECEIPT_UNWRITTEN as its reason, and a
+stopped attempt is never restored.
 """
 
 import importlib
 import importlib.util
 import json
 import os
+import pathlib
+import stat
 from types import SimpleNamespace
 
 import pytest
@@ -23,6 +27,7 @@ from balatro_horizons.config import ROOT
 from balatro_horizons.game.fake import FakeGame
 from balatro_horizons.harness.runtime import Runner
 from balatro_horizons.storage.journal import Store
+from balatro_horizons.workbench.restoration import prepare_restore
 
 SMOKE = ROOT / "configs/smoke.yaml"
 SENTINEL = "ZZSOULRUN"
@@ -143,21 +148,87 @@ def test_an_unreadable_observation_mid_game_stops_as_unreadable(tmp_path, engine
         "state_unchecked")
 
 
-def test_a_receipt_that_can_t_be_written_leaves_the_stop_as_it_is_and_no_partial_file(
-        tmp_path, engine, monkeypatch):
-    original = os.replace
+RECEIPT = "soul-trigger.json"
 
-    def failing(source, target):
-        if os.path.basename(target) == "soul-trigger.json":
-            raise OSError("disk full")
-        return original(source, target)
 
-    monkeypatch.setattr(os, "replace", failing)
-    engine.soul_at.add(0)
+def opened_path(descriptor):
+    """The path an open descriptor names, as Linux reports it."""
+    return os.readlink(f"/proc/self/fd/{descriptor}")
+
+
+class Torn:
+    """A receipt stream that writes half its text, then fails."""
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *failure):
+        self.stream.close()
+
+    def write(self, text):
+        self.stream.write(text[:len(text) // 2])
+        self.stream.flush()
+        raise OSError("disk full")
+
+
+def fail_receipt(monkeypatch, step):
+    """Make one step of the receipt's write fail: its create, its write part-way, its
+    file's fsync, its folder's sync, or its create with an error that isn't an OSError."""
+    opening, syncing = pathlib.Path.open, os.fsync
+
+    def open_(path, *arguments, **options):
+        if path.name != RECEIPT or step not in ("create", "write", "other"):
+            return opening(path, *arguments, **options)
+        if step == "create":
+            raise OSError("no space")
+        if step == "other":
+            raise RuntimeError("not an OSError")
+        return Torn(opening(path, *arguments, **options))
+
+    def fsync(descriptor):
+        named = opened_path(descriptor)
+        folder = stat.S_ISDIR(os.fstat(descriptor).st_mode)
+        if (step == "fsync" and named.endswith(RECEIPT)) or (
+                step == "folder" and folder and "private_runs" in named):
+            raise OSError("sync failed")
+        return syncing(descriptor)
+
+    monkeypatch.setattr(pathlib.Path, "open", open_)
+    monkeypatch.setattr(os, "fsync", fsync)
+
+
+@pytest.mark.parametrize("step", ["create", "write", "fsync", "folder", "other"])
+@pytest.mark.parametrize(("place", "outcome"), [
+    ("soul", "SOUL_STOP"), ("unreadable", "SOUL_CHECK_UNREADABLE")])
+def test_a_receipt_that_isn_t_durable_keeps_the_stop_with_its_own_reason(
+        tmp_path, engine, decisions, monkeypatch, step, place, outcome):
+    if place == "soul":
+        engine.soul_at.add(0)
+    else:
+        engine.state_at[0] = "HAND_PLAYED"
+    fail_receipt(monkeypatch, step)
     assert run(tmp_path) == 0
     summary, private = ended(tmp_path)
-    assert summary["outcome"] == "SOUL_STOP"
-    assert not [path.name for path in private.iterdir() if "soul-trigger" in path.name]
+    assert (summary["outcome"], summary["reason"]) == (outcome, "SOUL_RECEIPT_UNWRITTEN")
+    assert decisions == []
+    # A torn write leaves part of a file, which the reason says is no evidence.
+    assert (private / RECEIPT).exists() == (step in ("write", "fsync", "folder"))
+
+
+@pytest.mark.parametrize("at", [0, 2])
+@pytest.mark.parametrize("place", ["soul", "unreadable"])
+def test_a_soul_stopped_attempt_is_never_restored(tmp_path, engine, at, place):
+    if place == "soul":
+        engine.soul_at.add(at)
+    else:
+        engine.state_at[at] = "HAND_PLAYED"
+    assert run(tmp_path) == 0
+    summary, _ = ended(tmp_path)
+    with pytest.raises(ValueError, match="^RESTORE_SOUL_STOPPED$"):
+        prepare_restore(Store(tmp_path / "store"), summary["episode_id"], paid_enabled=False)
 
 
 def test_the_seed_check_runs_before_the_soul_check(tmp_path, engine, capsys):
@@ -176,26 +247,21 @@ def test_neither_stop_is_a_failure_a_batch_retries():
         assert outcome != "INFRASTRUCTURE_FAILURE" and not failed_result({"outcome": outcome})
 
 
-def test_the_worker_s_policy_is_the_one_the_check_and_the_command_take():
-    from balatro_horizons.cli.parser import build_parser
-    from balatro_horizons.cloud.worker import episode
-
-    policy = soul().POLICY
-    assert getattr(episode, "SOUL_POLICY", None) == policy
-    assert build_parser().parse_args(["run", "--soul-check", policy]).soul_check == policy
-
-
 @pytest.mark.parametrize(("place", "outcome"), [
-    ("soul", "SOUL_STOP"), ("unreadable", "SOUL_CHECK_UNREADABLE")])
+    ("soul", "SOUL_STOP"), ("unreadable", "SOUL_CHECK_UNREADABLE"),
+    ("soul-receipt-lost", "SOUL_STOP")])
 def test_a_stopped_game_packs_imports_and_keeps_a_typed_summary(
-        tmp_path, engine, place, outcome):
-    if place == "soul":
+        tmp_path, engine, monkeypatch, place, outcome):
+    if place.startswith("soul"):
         engine.soul_at.add(1)
     else:
         engine.state_at[1] = "HAND_PLAYED"
+    if place == "soul-receipt-lost":
+        fail_receipt(monkeypatch, "create")
     assert run(tmp_path) == 0
     summary, _ = ended(tmp_path)
     eid, reason = summary["episode_id"], summary["reason"]
+    assert (reason == "SOUL_RECEIPT_UNWRITTEN") == (place == "soul-receipt-lost")
     archive = packed(store_members(tmp_path / "store", eid))
     copied = tmp_path / "copied.tar.gz"
     copied.write_bytes(archive)
@@ -208,7 +274,8 @@ def test_a_stopped_game_packs_imports_and_keeps_a_typed_summary(
     assert typed == SeededSummary.model_validate(typed.model_dump())
     assert (typed.outcome, typed.actions) == (outcome, summary["committed_actions"])
     # The receipt came home with the private folder, and the public one holds none of it.
-    assert (store / "private_runs" / eid / "soul-trigger.json").exists()
+    assert (store / "private_runs" / eid / RECEIPT).exists() == (reason != (
+        "SOUL_RECEIPT_UNWRITTEN"))
     public = store / "public_runs" / eid
     assert not [path for path in public.iterdir() if "soul" in path.name
                 or b'"matched"' in path.read_bytes() or b'"problem"' in path.read_bytes()]

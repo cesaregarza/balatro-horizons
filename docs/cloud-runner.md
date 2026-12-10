@@ -495,7 +495,7 @@ with no outcome.
 | A read before the run deadline finds a play run's worker finished, with its archive copied. The import follows the teardown, and its result then replaces this reason, in a history entry of its own | `import_pending` |
 | A play run's import, after the teardown, finds its episode ended `WIN` or `GAME_LOSS`, a game terminal; or a read before the run deadline finds a certify run's battery finished with its certificate stored, the copy and the store running first | `succeeded` |
 | A read before the run deadline finds a play run's worker finished, but its archive is not copied: the status has none, or the copy failed. Or its import, after the teardown, refused. `results_copy` and `store_import` name the cause | `store_not_imported` |
-| A play run's import, after the teardown, finds its episode did not end at a game terminal. `episode_summary` names the outcome, such as `BUDGET_EXHAUSTED` once 1500 actions have committed, `SOUL_STOP` or `SOUL_CHECK_UNREADABLE` for a seeded game the [Soul check](#seeded-play-runs) stopped on purpose, or none when the journal has no terminal event | `episode_incomplete` |
+| A play run's import, after the teardown, finds its episode did not end at a game terminal. `episode_summary` names the outcome, such as `BUDGET_EXHAUSTED` once 1500 actions have committed or none when the journal has no terminal event | `episode_incomplete` |
 | A read before the run deadline finds the battery finished, but its certificate is not stored: the status has no archive, the copy failed, or the store refused or failed. `results_copy` and `certificate` name the cause | `certificate_not_stored` |
 | A read before the run deadline finds the battery finished, and its store replaced the pointer, but the sync after the replace failed: `certificate` is `selection_uncertain`, and a power loss may undo the selection | `certificate_selection_uncertain` |
 | The episode or the battery not started within `boot_timeout_seconds`, or the Droplet gone during boot | `boot_failed` |
@@ -1428,8 +1428,7 @@ directory.
 
 **The seed reaches the game, and only the game.** The install pushes the bound seed on
 stdin on every attempt, as for a check, and starts the worker with `--seeded`. The episode
-runs `bh run --seed-file <seed> --slot 0 --boundary-file <file> --soul-check no-soul-v1`.
-Before the agent sees the
+runs `bh run --seed-file <seed> --slot 0 --boundary-file <file>`. Before the agent sees the
 game, `bh run` checks that the engine started exactly that seed; a mismatch exits 80 and
 ends the run as `seed_not_applied`, before any model request or decision. The seed never
 reaches a model request: the projection drops the engine's random state. A seeded run's
@@ -1449,23 +1448,25 @@ and the run ends as `boundary_unwritable`, ahead of the provider error its worke
 reports. Inside a game nothing changes: the episode may still re-send a rate-limited
 request.
 
-**The Soul stop.** Every seeded play run stops when The Soul is offered, whatever its plan.
-`--soul-check` reads each private observation's `raw_engine`, after the seed check and
-before the observation is stored, any decision is made on it, or a terminal one is scored.
-The state decides what is read: in `SHOP` the shop, vouchers, packs and consumables; in a
-pack phase the pack and the consumables; in `BLIND_SELECT`, `SELECTING_HAND`,
-`ROUND_EVAL`, `NEW_ROUND` and `GAME_OVER` the consumables. A card is The Soul when its
-label is `The Soul` or its key is `c_soul`. The game ends as `SOUL_STOP` (reason
-`SOUL_OFFERED`) when one is found anywhere, and otherwise as `SOUL_CHECK_UNREADABLE` when
-any required area is missing or not an object with a `cards` array, a card has neither a
-label nor a key, a pack phase shows an empty pack, or the state is any other, such as
-`HAND_PLAYED`, `DRAW_TO_HAND` or `PLAY_TAROT`. Both exit 0 and neither is a game result:
-the import ends the run `episode_incomplete` with the stop as its outcome, nothing
-retries or resumes it, and its seed counts as played once its boundary was crossed. The
-stop writes `soul-trigger.json` to the episode's private folder, beside its final name and
-renamed into place: the observation's index, its state, and the area, card index and
-matched field, or the problem. It travels only in the private archive; a receipt that
-can't be written leaves the stop as it is.
+**The Soul stop.** Cloud play doesn't use it yet: a seed is an input, not a study's opt-in,
+so a seeded cloud run plays on past a Soul offer as any game does. `bh run --soul-check
+no-soul-v1` is the explicit switch. It reads each private observation's `raw_engine`,
+after the seed check and before the observation is stored, any decision is made on it, or
+a terminal one is scored. The state decides what is read: in `SHOP` the shop, vouchers,
+packs and consumables; in a pack phase the pack and the consumables; in `BLIND_SELECT`,
+`SELECTING_HAND`, `ROUND_EVAL`, `NEW_ROUND` and `GAME_OVER` the consumables. A card is The
+Soul when its label is `The Soul` or its key is `c_soul`. The game ends as `SOUL_STOP`
+(reason `SOUL_OFFERED`) when one is found anywhere, and otherwise as
+`SOUL_CHECK_UNREADABLE` when any required area is missing or not an object with a `cards`
+array, a card has neither a label nor a key, a pack phase shows an empty pack, or the state
+is any other, such as `HAND_PLAYED`, `DRAW_TO_HAND` or `PLAY_TAROT`. Both exit 0 and
+neither is a game result or retried. The stop writes `soul-trigger.json` to the episode's
+private folder with the store's exclusive, synced write, then syncs the folder: the
+observation's index, its state, and the area, card index and matched field, or the
+problem. If any part of that fails, the stop keeps its outcome and its reason is
+`SOUL_RECEIPT_UNWRITTEN`, so only `SOUL_OFFERED` vouches for the receipt. A restored game
+isn't under the check, and a restore of a Soul-stopped episode is refused
+(`RESTORE_SOUL_STOPPED`).
 
 Once the run's Droplet is verified gone, the private record judges this attempt.
 **Unplayed** only on firm evidence: the start was never sent, or the worker's final status

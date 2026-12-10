@@ -26,6 +26,9 @@ SOUL_LABEL = "The Soul"
 SOUL_KEY = "c_soul"
 SOUL_OFFERED = "SOUL_OFFERED"
 SOUL_CHECK_UNREADABLE = "SOUL_CHECK_UNREADABLE"
+# Either stop's reason when its receipt isn't durable: a failed write leaves no evidence a
+# replacement could trust, so only SOUL_OFFERED vouches for the receipt.
+SOUL_RECEIPT_UNWRITTEN = "SOUL_RECEIPT_UNWRITTEN"
 # Each stop's outcome; neither is a game result, and neither is an infrastructure failure,
 # which a batch retries.
 OUTCOMES = {SOUL_OFFERED: "SOUL_STOP", SOUL_CHECK_UNREADABLE: "SOUL_CHECK_UNREADABLE"}

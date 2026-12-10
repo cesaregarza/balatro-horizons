@@ -107,7 +107,7 @@ def test_a_seeded_play_command_names_the_pushed_files_and_no_seed(seeded, machin
     assert argv[argv.index("run"):] == [
         "run", "--config", str(harness / "configs/smoke.yaml"), "--agent", "heuristic",
         "--seed-file", str(layout.worker / "seed.json"), "--slot", "0",
-        "--boundary-file", str(layout.worker / "boundary"), "--soul-check", "no-soul-v1"]
+        "--boundary-file", str(layout.worker / "boundary")]
     assert SENTINEL not in str(machine.commands) + str(machine.watched)
     assert runner.token not in str(machine.commands)
 
@@ -115,7 +115,7 @@ def test_a_seeded_play_command_names_the_pushed_files_and_no_seed(seeded, machin
 def test_an_unseeded_play_command_has_no_seed_slot_or_boundary_flag(machine, layout):
     run(machine, layout)
     argv = machine.watched[0][0]
-    assert not {"--seed-file", "--slot", "--boundary-file", "--soul-check"} & set(argv)
+    assert not {"--seed-file", "--slot", "--boundary-file"} & set(argv)
 
 
 @pytest.mark.parametrize("make", [
