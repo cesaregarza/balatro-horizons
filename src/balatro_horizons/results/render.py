@@ -143,7 +143,8 @@ def page(results):
         "<h2>Secondary: how far each game got</h2>",
         "<p>Secondary measures, below the Ante 8 win measures above. Over pairs where both "
         "games are valid, the mean of left minus right in rounds and in ante reached. A "
-        "valid game that recorded neither is left out and counted. By a predeclared "
+        "valid game that recorded no round, or no ante, is left out of that measure and "
+        "counted. By a predeclared "
         "convention, an interval is given only from five matched valid pairs up.</p>",
         html_table("Secondary progress differences", progress_rows(results),
                    PROGRESS_COLUMNS),
