@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-11 — The Linux bundle's isolation file in the repository
+
+- `native/linux/isolation.lua` is byte-identical to the one retained in the
+  certified Linux bundle, where it replaces `HorizonsIsolation/isolation.lua`. The
+  Windows bootstrap and its instrumentation check still read only
+  `native/isolation`. [The cloud runner](docs/cloud-runner.md#the-bundles-mod-tree)
+  gives the steps that stage the bundle's mod tree from public inputs and write
+  its file map and digest.
+
 ## 2026-12-04 — Runs recorded before the Linux bridge restore only with their own release
 
 - The operator accepted the recommendation that runs recorded before the Linux

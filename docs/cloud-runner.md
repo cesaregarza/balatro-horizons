@@ -232,6 +232,86 @@ packages and steamrt4 are not pinned: the kernel, a digest of the installed pack
 list, the steamrt4 build, cloud-init's final status and the renderer. Each is capped
 in size.
 
+### The bundle's mod tree
+
+The bundle's mod directory is the Windows bootstrap's mod tree with one file
+replaced. `native/linux/isolation.lua` takes the place of `HorizonsIsolation/isolation.lua`,
+and it is byte-identical to the one retained in the certified Linux bundle. The Windows
+bootstrap and its instrumentation check read only `native/isolation`.
+
+The steps below stage that tree from public inputs only: the two pinned upstream archives
+and this checkout. They follow `scripts/bootstrap_native.py`'s mod-tree steps. They write
+into a new folder and never touch a live bundle or install. Run them from the checkout's
+root with `OUT` set to a folder that does not exist yet. The commits must equal the
+bootstrap's `BOT` and `SMODS`, and the overlay hash must equal the file's SHA256. A test
+checks both.
+
+```bash
+set -euo pipefail
+BOT=e7c6db8a9ad88318f6e4128eefd6e61aafc94885
+SMODS=39182f0cc7b1af86d3d3d6afc5422661a07b4312
+OVERLAY=2dad2e35ee5b18709fffea49e780ef716f0f2beea39e0cbd1901086f785384ff
+OUT=/path/to/a/new/folder
+test ! -e "$OUT"
+mkdir -p "$OUT/vendor"
+echo "$OVERLAY  native/linux/isolation.lua" | sha256sum -c -
+curl -fsSL -o "$OUT/vendor/smods.tar.gz" "https://codeload.github.com/Steamodded/smods/tar.gz/$SMODS"
+curl -fsSL -o "$OUT/vendor/balatrobot.tar.gz" "https://codeload.github.com/coder/balatrobot/tar.gz/$BOT"
+python3 -I - "$PWD" "$OUT" "$SMODS" "$BOT" "$OVERLAY" <<'EOF'
+import hashlib, json, shutil, sys, tarfile
+from pathlib import Path
+
+repo, out = Path(sys.argv[1]), Path(sys.argv[2])
+smods, bot, overlay = sys.argv[3:]
+sys.path.insert(0, str(repo / "src"))
+from balatro_horizons.game.patches import patch_rearrange
+
+mods = out / "Mods"
+ignore = shutil.ignore_patterns(".git", "docs", "tests", ".github", ".claude", ".mux", "__pycache__")
+for name, upstream, commit in [("smods", "smods", smods), ("balatrobot", "balatrobot", bot)]:
+    with tarfile.open(out / "vendor" / (name + ".tar.gz")) as archive:
+        archive.extractall(out / "vendor", filter="data")
+    shutil.copytree(out / "vendor" / (upstream + "-" + commit), mods / name, ignore=ignore)
+bot_dir = mods / "balatrobot"
+start = bot_dir / "src/lua/endpoints/start.lua"
+start.write_text(start.read_text().replace(
+    "G.GAME.viewed_back:change_to(deck_data)",
+    "if G.GAME.viewed_back then G.GAME.viewed_back:change_to(deck_data) end"))
+rearrange = bot_dir / "src/lua/endpoints/rearrange.lua"
+rearrange.write_text(patch_rearrange(rearrange.read_text()))
+for leftover in (".claude", ".mux"):
+    if (bot_dir / leftover).is_dir():
+        shutil.rmtree(bot_dir / leftover)
+shutil.copytree(repo / "native/isolation", mods / "HorizonsIsolation")
+for extra in (repo / "native/patches").glob("*.lua"):
+    shutil.copy2(extra, bot_dir / extra.name)
+with (bot_dir / "balatrobot.lua").open("a") as stream:
+    stream.write('\nassert(SMODS.load_file("horizons.lua"))()\n')
+# The one Linux difference, written only once its bytes match the pinned hash.
+data = (repo / "native/linux/isolation.lua").read_bytes()
+if hashlib.sha256(data).hexdigest() != overlay:
+    sys.exit("overlay hash mismatch")
+(mods / "HorizonsIsolation/isolation.lua").write_bytes(data)
+
+# The receipt, hashed as instrument_hash() does: every file outside a "lovely" or
+# ".git" path part. The loader files it leaves out are listed on their own.
+kept, loader = {}, {}
+for path in sorted(mods.rglob("*")):
+    if path.is_file() and ".git" not in path.parts:
+        rel = path.relative_to(mods)
+        (loader if "lovely" in rel.parts else kept)[str(rel)] = hashlib.sha256(path.read_bytes()).hexdigest()
+for name, files in [("mods-files.txt", kept), ("lovely-files.txt", loader)]:
+    (out / name).write_text("".join(f"{sha}  {rel}\n" for rel, sha in files.items()))
+digest = hashlib.sha256(json.dumps(kept, sort_keys=True).encode()).hexdigest()
+(out / "mods-digest.txt").write_text(digest + "\n")
+print(json.dumps({"files": len(kept), "lovely_files": len(loader), "mods_sha256": digest}))
+EOF
+```
+
+`mods-files.txt` holds one `sha256  path` line per file the digest covers, relative to
+`Mods`. `lovely-files.txt` lists the loader files it leaves out, and `mods-digest.txt`
+holds the digest.
+
 ### The episode
 
 A play run's own stages come from `cloud/worker/episode.py`:
