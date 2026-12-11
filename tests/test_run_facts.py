@@ -29,9 +29,10 @@ CONFIG = {"benchmark": {"objective": "native_run_win", "target_ante": 8},
 
 def archive(reason="LOCAL_CONTEXT_LIMIT", outcome="INFRASTRUCTURE_FAILURE",
             models=("fixture-model-1",), config=CONFIG, version="agent-protocol-v1",
-            attested=False):
+            attested=None):
     """One episode's files as the worker packs them, with a frozen config, a protocol and
-    one provider response per model, and when `attested`, the check's attestation for r1."""
+    one provider response per model, and with an `attested` count, the check's attestation
+    for r1 with that count."""
     with tempfile.TemporaryDirectory() as directory:
         store = Store(directory)
         manifest = {"evidence_kind": "SYNTHETIC_TEST"} | ({} if config is None else
@@ -40,10 +41,11 @@ def archive(reason="LOCAL_CONTEXT_LIMIT", outcome="INFRASTRUCTURE_FAILURE",
         if version is not None:
             store.private_json(EPISODE, "agent-protocol.json", {"version": version})
         store.append(EPISODE, "observation", {"observation_id": 1})
-        if attested:
+        if attested is not None:
             store.private_json(EPISODE, "soul-coverage.json", {
                 "schema": "soul-coverage-v1", "check": "soul-check-v1", "policy": "no-soul-v1",
-                "run_id": "r1", "episode_id": EPISODE, "observations": 1})
+                "run_id": "r1", "episode_id": EPISODE,
+                "observations": attested})
         for model in models:
             store.append(EPISODE, "provider_response", {"body": {"model": model}},
                          actor="agent")
@@ -289,14 +291,20 @@ def launched_under(cloud, policy):
     cloud.ledger.save(record)
 
 
-@pytest.mark.parametrize("policy", ["no-soul-v1", None])
+@pytest.mark.parametrize(("policy", "outcome", "count", "marked"), [
+    ("no-soul-v1", "WIN", 1, True),
+    pytest.param(None, "WIN", 1, False, id="no policy launched"),
+    # One observation, so a count of True would equal the journal's 1.
+    pytest.param("no-soul-v1", "WIN", True, False, id="count as bool"),
+    # An attestation beside a stop, as one copied in would be, marks nothing.
+    pytest.param("no-soul-v1", "SOUL_STOP", 1, False, id="stopped")])
 def test_homecoming_marks_an_attested_game_only_when_its_record_carries_the_policy(
-        tmp_path, policy):
+        tmp_path, policy, outcome, count, marked):
     cloud, root, controller = seeded_running(tmp_path)
     launched_under(cloud, policy)
-    finish(cloud, controller, archive(reason="VERIFIED_ENGINE_TERMINAL", outcome="WIN",
-                                      attested=True))
+    finish(cloud, controller, archive(reason="VERIFIED_ENGINE_TERMINAL", outcome=outcome,
+                                      attested=count))
     controller.supervise()
     found = json.loads((cloud.root / "facts" / "r1.json").read_text())
     expected = {"check": "soul-check-v1", "policy": "no-soul-v1", "observations": 1}
-    assert found.get("soul_check") == (expected if policy else None)
+    assert found.get("soul_check") == (expected if marked else None)
