@@ -300,4 +300,3 @@ def test_homecoming_marks_an_attested_game_only_when_its_record_carries_the_poli
     found = json.loads((cloud.root / "facts" / "r1.json").read_text())
     expected = {"check": "soul-check-v1", "policy": "no-soul-v1", "observations": 1}
     assert found.get("soul_check") == (expected if policy else None)
-

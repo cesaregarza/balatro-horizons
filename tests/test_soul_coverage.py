@@ -287,4 +287,3 @@ def test_the_check_s_game_attests_nothing_once_it_stopped():
     with pytest.raises(soul.SoulStop):
         game.observe_private()
     assert game.attestation("e1") is None
-
