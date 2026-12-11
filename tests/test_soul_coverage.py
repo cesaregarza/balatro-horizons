@@ -20,15 +20,16 @@ from cloud_support import FakeClock, described, packed, store_members
 from test_soul_stop_run import SENTINEL, Engine, opened_path, run
 
 from balatro_horizons.cloud import stores
-from balatro_horizons.cloud.run_facts import SoulCheck, load_facts, read_facts, record_facts
+from balatro_horizons.cloud.run_facts import load_facts, read_facts, record_facts
 from balatro_horizons.game.fake import FakeGame
 from balatro_horizons.harness.runtime import Runner
-from balatro_horizons.harness.soul import ATTESTATION, STUDY_RECORD
 from balatro_horizons.storage.journal import Store
 from balatro_horizons.workbench.restoration import prepare_restore
 
 POLICY = "no-soul-v1"
 RUN = "r1"
+# The two private records, by the names the harness gives them.
+STUDY_RECORD, ATTESTATION = "soul-policy.json", "soul-coverage.json"
 
 
 @pytest.fixture
@@ -169,26 +170,40 @@ def imported(tmp_path, eid, run_id=RUN):
     return ledger, ledger / "stores" / run_id
 
 
+def facts(store, eid, run_id, policy=None):
+    """The run's facts, read for a record that carries `policy`."""
+    try:
+        return read_facts(store, eid, run_id, None, policy)
+    except TypeError:
+        raise AssertionError("the facts take no study policy") from None
+
+
 def marker(tmp_path, eid, run_id=RUN, policy=POLICY):
+    """The public marker the facts of `eid`, imported as `run_id`, carry, as a dict."""
     _, store = imported(tmp_path, eid, run_id)
-    return read_facts(store, eid, run_id, None, policy).soul_check
+    found = getattr(facts(store, eid, run_id, policy), "soul_check", None)
+    return None if found is None else found.model_dump()
 
 
 def test_homecoming_marks_a_game_whose_attestation_names_the_launch(tmp_path, engine):
     eid, _, _ = studied(tmp_path)
-    assert marker(tmp_path, eid) == SoulCheck(
-        check="soul-check-v1", policy=POLICY, observations=observations(tmp_path / "store", eid))
+    assert marker(tmp_path, eid) == {
+        "check": "soul-check-v1", "policy": POLICY,
+        "observations": observations(tmp_path / "store", eid)}
 
 
 def test_the_marker_holds_no_seed_or_private_path_and_is_absent_without_a_policy(
         tmp_path, engine):
     eid, _, _ = studied(tmp_path)
     ledger, store = imported(tmp_path, eid)
-    record_facts(ledger, store, eid, RUN, (SENTINEL, "0" * 32), None, POLICY)
+    try:
+        record_facts(ledger, store, eid, RUN, (SENTINEL, "0" * 32), None, POLICY)
+    except TypeError:
+        raise AssertionError("the facts take no study policy") from None
     written = (ledger / "facts" / f"{RUN}.json").read_bytes()
-    assert load_facts(ledger, RUN).soul_check is not None
+    assert getattr(load_facts(ledger, RUN), "soul_check", None) is not None
     assert SENTINEL.encode() not in written and b"private" not in written
-    assert b"soul_check" not in read_facts(store, eid, RUN, None).model_dump_json().encode()
+    assert b"soul_check" not in facts(store, eid, RUN).model_dump_json().encode()
 
 
 def test_the_policy_requested_but_the_wrapper_left_off_gives_no_marker(tmp_path, engine):
