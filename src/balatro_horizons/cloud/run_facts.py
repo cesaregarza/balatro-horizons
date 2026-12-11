@@ -206,6 +206,10 @@ def coverage(store, episode, summary, events, run_id, policy):
     if not isinstance(found, dict) or type(found.get("observations")) is not int or (
             found != launched):
         return None
+    # The runner's completion: only a write whose file and folder syncs both returned puts
+    # the attestation's digest in the summary. A matching file without it is no coverage.
+    if summary.get("soul_coverage") != digest(found):
+        return None
     try:
         return SoulCheck(check=CHECK, policy=policy, observations=launched["observations"])
     except ValidationError:

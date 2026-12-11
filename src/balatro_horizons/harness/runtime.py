@@ -36,7 +36,13 @@ from balatro_horizons.harness.money import BudgetExhausted, Spending, validate_p
 from balatro_horizons.harness.provider import OperatorAbort
 from balatro_horizons.harness.runtime_diagnostics import RuntimeDiagnosticsMixin
 from balatro_horizons.harness.skills import prepare_rules, restore_knowledge
-from balatro_horizons.harness.soul import ATTESTATION, STUDY_RECORD, SoulGame
+from balatro_horizons.harness.soul import (
+    ATTESTATION,
+    SOUL_POLICY_UNWRITTEN,
+    STUDY_RECORD,
+    SoulGame,
+    StudyStop,
+)
 from balatro_horizons.harness.terminals import VALID_GAME_OUTCOMES
 from balatro_horizons.observations.deltas import last_action
 from balatro_horizons.observations.projection import HandleIssuer, project_public
@@ -215,22 +221,30 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
         )
 
     def _record_study(self):
-        """Before a fresh checked game's first action, record its policy, so a restore can
-        refuse the game. A write that fails leaves the game checked, but it never attests."""
-        self._study_recorded = (isinstance(self.game, SoulGame) and not self.resume
-                                and self._durable_private(STUDY_RECORD, self.game.study_record()))
+        """Before a fresh checked game's first observation, record its policy, so a restore
+        can refuse the game. A write that fails ends the game here, before any checkpoint,
+        decision, provider call or action: a checkpoint without the record could be
+        restored without the check."""
+        if not isinstance(self.game, SoulGame) or self.resume:
+            return
+        if not self._durable_private(STUDY_RECORD, self.game.study_record()):
+            raise StudyStop(SOUL_POLICY_UNWRITTEN)
+        self._study_recorded = True
 
     def _attest(self, outcome):
         """Write the check's attestation for a fresh checked game that ended in a valid
         result, the results' VALID, with every observation it made read clean: each is read
         through the check before anything acts on it or a terminal is asked. Only the check's
-        game gives one, so an unwrapped game has none; a write that fails leaves the game its
-        outcome and no attestation, and so no coverage."""
+        game gives one, so an unwrapped game has none. The summary's fields for it: once the
+        write and both syncs return, `soul_coverage` holds the attestation's digest, the
+        completion homecoming requires; a write that fails at any step leaves the game its
+        outcome and no field, so a file it left behind is no coverage."""
         if not (self._study_recorded and outcome in VALID_GAME_OUTCOMES):
-            return
+            return {}
         found = self.game.attestation(self.eid)
-        if found is not None:
-            self._durable_private(ATTESTATION, found)
+        if found is None or not self._durable_private(ATTESTATION, found):
+            return {}
+        return {"soul_coverage": digest(found)}
 
     def _check_play_stop(self):
         if self.stop.is_set():
@@ -374,7 +388,7 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
 
     def finish(self, outcome, reason, cost_context=None):
         """Write the terminal journal record and always close the game session."""
-        self._attest(outcome)
+        coverage = self._attest(outcome)
         self.store.finish(
             self.eid,
             {
@@ -388,6 +402,7 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
                 "agent_protocol": deepcopy(self.protocol_reference),
                 "cost_usd": self.cost,
                 **({"cost_context": cost_context} if cost_context is not None else {}),
+                **coverage,
                 "last_verified_observation_id": (
                     self.observation.observation_id if self.observation else None
                 ),

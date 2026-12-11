@@ -13,7 +13,7 @@ from balatro_horizons.harness.launch_pair import ConfigurationStop
 from balatro_horizons.harness.money import BudgetExhausted
 from balatro_horizons.harness.provider import OperatorAbort
 from balatro_horizons.harness.seeded import SeededStop, sync_directory
-from balatro_horizons.harness.soul import SOUL_RECEIPT_UNWRITTEN, SoulStop
+from balatro_horizons.harness.soul import SOUL_RECEIPT_UNWRITTEN, SoulStop, StudyStop
 from balatro_horizons.harness.terminals import UNEXPECTED_ERROR_REASON
 from balatro_horizons.harness.transport import ProviderFailure
 
@@ -107,7 +107,7 @@ class RuntimeDiagnosticsMixin:
             return "INFRASTRUCTURE_FAILURE", reason, None
         if isinstance(error, SoulStop):
             return error.outcome, self._soul_reason(error), None
-        if isinstance(error, (SeededStop, ConfigurationStop)):
+        if isinstance(error, (SeededStop, ConfigurationStop, StudyStop)):
             return "INFRASTRUCTURE_FAILURE", error.code, None
         if isinstance(error, HarnessFailure):
             self.log("harness_failure", error.public())

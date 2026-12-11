@@ -20,6 +20,7 @@ from balatro_horizons.harness.seeded import BOUNDARY_UNWRITABLE, SEED_NOT_APPLIE
 from balatro_horizons.harness.soul import (
     SOUL_CHECK_UNREADABLE,
     SOUL_OFFERED,
+    SOUL_POLICY_UNWRITTEN,
     SOUL_RECEIPT_UNWRITTEN,
 )
 from balatro_horizons.harness.terminals import (
@@ -103,7 +104,9 @@ REASONS = grouped([
     (("TOKEN_COUNT_UNAVAILABLE",), Category.PROVIDER),
     (("UNEXPECTED_RUNNER_FAILURE", UNEXPECTED_ERROR_REASON, INCOMPLETE_TERMINAL_REASON),
      Category.HARNESS),
-    ((SEED_NOT_APPLIED, BOUNDARY_UNWRITABLE, CONFIGURATION_NOT_APPLIED), Category.SETUP),
+    # Each ends the game before its first action, so its slot stays unplayed.
+    ((SEED_NOT_APPLIED, BOUNDARY_UNWRITABLE, CONFIGURATION_NOT_APPLIED, SOUL_POLICY_UNWRITTEN),
+     Category.SETUP),
     (("GAME_ACTION_LIMIT", "PROVIDER_CALL_LIMIT", "MODEL_RUN_CAP"), Category.BUDGET),
     (REFUSAL_OUTCOMES, Category.BUDGET),
     (HarnessFailure.CODES - {"LOCAL_CONTEXT_LIMIT", "INPUT_TOKEN_LIMIT",
