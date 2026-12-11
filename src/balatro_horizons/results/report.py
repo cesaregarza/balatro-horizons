@@ -306,7 +306,13 @@ class Report:
         launched = self.launched_as(record)
         if not launched:
             return "condition_not_in_plan"
-        run = seeded_run(self.root, record.run_id)
+        try:
+            run = seeded_run(self.root, record.run_id)
+        except (OSError, ValueError):
+            # A record that can't be read or validated hides its seed as a lost one does.
+            # pydantic's ValidationError is a ValueError; its detail is never reported.
+            return Unplaced(record, "private_record_unreadable",
+                            self.candidates(launched, None, None))
         if run is None:
             return Unplaced(record, "private_record_missing", self.candidates(launched, None, None))
         self.secrets.add(run.seed_ref)

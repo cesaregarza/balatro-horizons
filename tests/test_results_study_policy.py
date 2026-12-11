@@ -223,6 +223,28 @@ def test_a_run_that_can_t_be_placed_protects_every_slot_it_could_have_closed(
         {"run_id": lost, "reason": why}]
 
 
+def test_an_unreadable_private_record_protects_its_slot_from_a_later_covered_win(
+        tmp_path, monkeypatch):
+    world = planned(tmp_path, monkeypatch, STUDY, panel=PANEL[:1])
+    damaged = world.run(SEEDS[0], "guide", outcome="WIN", marker=True)
+    (world.root / "runs" / f"{damaged}.json").write_text('{"seed_ref": ')
+    world.run(SEEDS[0], "guide", outcome="WIN", marker=True)
+    world.run(SEEDS[0], "rules-only", outcome="WIN", marker=True)
+    found = reported(world)
+    results = found.results()
+    row = arm(world)
+    assert (only_slot(row), row["covered"], row["wins"]) == ("unresolved", 0, 0)
+    assert listed(row) == {(label(SEEDS[0]), 1): ("unresolved", damaged, "unassignable")}
+    assert row["unresolved_slots"][0]["reason"] == "private_record_unreadable"
+    assert results["unassignable_attempts"] == [
+        {"run_id": damaged, "reason": "private_record_unreadable"}]
+    (paired,) = results["paired_differences"]
+    assert paired["matched_pairs"] == 0
+    page = (write_report(tmp_path / "report", results, found.outcomes(), found.secrets)
+            / "index.html").read_text()
+    assert "Fixed-panel win counts" in page and "private_record_unreadable" in page
+
+
 def test_a_run_fitting_two_conditions_protects_its_own_slot_in_each(tmp_path, monkeypatch):
     twins = [*ARM, Condition(name="white", agent="heuristic", stake="WHITE",
                              harness_commit=COMMIT)]

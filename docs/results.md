@@ -179,9 +179,10 @@ original primaries are planned: nothing here retries, resumes, redraws or substi
   fit no condition, whose seed isn't the plan's, or that is a reserve's, is listed under
   `unplanned_runs` with why. The ledger's proof is asked first, so a run whose private
   record is lost but that the ledger shows is another launch stays unplanned.
-- **Runs that can't be placed.** One with no private record, an unreadable seed, or launch
-  facts that fit more than one condition, is listed under `unassignable_attempts` with
-  why. It could have been the first attempt at replicate 1 of any slot it fits (its own
+- **Runs that can't be placed.** One with no private record (`private_record_missing`), a
+  record that can't be read or validated (`private_record_unreadable`), an unreadable seed
+  (`seed_unavailable`), or launch facts that fit more than one condition
+  (`condition_ambiguous`), is listed under `unassignable_attempts` with why. It could have been the first attempt at replicate 1 of any slot it fits (its own
   label when its seed reads, else every primary). Each such slot still open, or closed by
   an attempt that started after it, is `unresolved`: never covered, paired or counted in
   the covered rate, whatever order the runs arrived in. A slot that closed before it is
