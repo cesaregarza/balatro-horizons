@@ -57,7 +57,9 @@ def run_episode(args, store, config):
     if args.soul_check is not None:
         # Installed last, so outermost: the seed and pair checks run first, and a game they
         # stop never ends as a stop that is never retried.
-        guard_soul(service)
+        guard_soul(service, args.soul_check, args.soul_run_id)
+    elif args.soul_run_id is not None:
+        raise ValueError("SOUL_RUN_ID_NEEDS_CHECK")
     return service.execute(config, args.agent, seed, offline=args.offline, calibration=args.calibration)
 
 
@@ -88,13 +90,14 @@ def guard_game(service, seed, boundary):
         create_game(*arguments, **options), seed, boundary)
 
 
-def guard_soul(service):
-    """Every game the service builds stops on The Soul, or on an observation it can't read."""
+def guard_soul(service, policy, run_id=None):
+    """Every game the service builds stops on The Soul, or on an observation it can't read,
+    under `policy`; with the controller's `run_id`, a game read clean to its end is attested."""
     from balatro_horizons.harness.soul import SoulGame
 
     create_game = service.create_game
     service.create_game = lambda *arguments, **options: SoulGame(
-        create_game(*arguments, **options))
+        create_game(*arguments, **options), policy, run_id)
 
 
 def run_batch(args, store, config):

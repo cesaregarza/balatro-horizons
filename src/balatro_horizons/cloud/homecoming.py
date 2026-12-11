@@ -222,5 +222,5 @@ class Homecoming:
             secrets = None
         requested = record.model_run.model if record.model_run is not None else None
         record_facts(self.ledger.root, stores_path(root) / record.run_id, episode.episode_id,
-                     record.run_id, secrets, requested)
+                     record.run_id, secrets, requested, record.soul_check)
         return {"store_import": store_import, "seeded_summary": summary}

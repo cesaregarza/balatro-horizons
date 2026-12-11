@@ -15,6 +15,17 @@ never "no Soul". An empty pack in a pack phase can't be read either: a settled p
 cards until it closes, so an empty one is the window before it fills or a bad read. Both
 stops end the game with their own outcome, never retried, before any decision is made on
 the observation or the game is scored.
+
+A study game, one `bh run` checks under a run ID the controller launched, leaves two
+private records. Its policy is written before its first observation, so a restore can tell
+it from an unchecked game; a game whose policy record isn't durable ends there, unplayed.
+Its coverage attestation is written only once the check has read
+every observation clean and the game ended in a valid result (WIN, GAME_LOSS or an agent's
+failure, abort or budget): each observation is read through the check before the runner acts
+on it or asks for the terminal, and the summary holds its digest once the write completed.
+Homecoming alone turns an attestation into the public marker, after comparing it with the
+launched record and finding that digest. Without a run ID the game is
+still checked and stopped, but never attested, so it can never count as covered.
 """
 
 from balatro_horizons.game.state.legal import PACK_PHASES
@@ -29,9 +40,16 @@ SOUL_CHECK_UNREADABLE = "SOUL_CHECK_UNREADABLE"
 # Either stop's reason when its receipt isn't durable: a failed write leaves no evidence a
 # replacement could trust, so only SOUL_OFFERED vouches for the receipt.
 SOUL_RECEIPT_UNWRITTEN = "SOUL_RECEIPT_UNWRITTEN"
+# A fresh checked game whose policy record isn't durable ends before its first observation,
+# as an infrastructure failure: a restore could otherwise resume it unchecked.
+SOUL_POLICY_UNWRITTEN = "SOUL_POLICY_UNWRITTEN"
 # Each stop's outcome; neither is a game result, and neither is an infrastructure failure,
 # which a batch retries.
 OUTCOMES = {SOUL_OFFERED: "SOUL_STOP", SOUL_CHECK_UNREADABLE: "SOUL_CHECK_UNREADABLE"}
+# A checked fresh game's private records: its policy, and its attestation.
+STUDY_RECORD = "soul-policy.json"
+ATTESTATION = "soul-coverage.json"
+ATTESTATION_SCHEMA = "soul-coverage-v1"
 SHOP_AREAS = ("shop", "vouchers", "packs", "consumables")
 PACK_AREAS = ("pack", "consumables")
 # The settled states with no offer on screen. HAND_PLAYED, DRAW_TO_HAND and PLAY_TAROT are
@@ -49,6 +67,14 @@ class SoulStop(Exception):
         self.code = code
         self.outcome = OUTCOMES[code]
         self.receipt = receipt
+
+
+class StudyStop(Exception):
+    """A study game ends before it plays, since its policy record isn't durable."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
 
 
 def required_areas(state):
@@ -123,9 +149,11 @@ class SoulGame:
     """The game, with every private observation checked for The Soul before the runner
     sees it. Everything else passes through."""
 
-    def __init__(self, game):
+    def __init__(self, game, policy=POLICY, run_id=None):
         self._game = game
+        self.policy, self.run_id = policy, run_id
         self._observations = 0
+        self._stopped = False
 
     def __getattr__(self, name):
         return getattr(self._game, name)
@@ -135,6 +163,21 @@ class SoulGame:
         found = soul_check(raw)
         if found is not None:
             code, detail = found
+            self._stopped = True
             raise SoulStop(code, {"check": CHECK, "observation": self._observations, **detail})
         self._observations += 1
         return raw
+
+    def study_record(self):
+        """The policy record a fresh checked game writes before its first action."""
+        return {"check": CHECK, "policy": self.policy}
+
+    def attestation(self, episode_id):
+        """The attestation that the check read every observation of `episode_id` clean, or
+        None: without a run ID, once it stopped, or before it read anything. The runner
+        writes it only for a valid result."""
+        if self.run_id is None or self._stopped or not self._observations:
+            return None
+        return {"schema": ATTESTATION_SCHEMA, "check": CHECK, "policy": self.policy,
+                "run_id": self.run_id, "episode_id": episode_id,
+                "observations": self._observations}

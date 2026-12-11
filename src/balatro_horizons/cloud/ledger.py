@@ -16,6 +16,7 @@ from pydantic import (
     model_serializer,
 )
 
+from balatro_horizons.harness.soul import POLICY as NO_SOUL
 from balatro_horizons.harness.terminals import TERMINAL_CODE
 
 from .durable import durable_json, ensure_directory
@@ -301,7 +302,7 @@ class RunRecord(LaterFields):
     LATER = ("kind", "harness", "beats_seen", "certificate", "certificate_used",
              "store_import", "episode_summary", "config", "model_run", "model_link",
              "model_spend", "batch_id", "seed_ref", "receipt", "classification",
-             "seeded_summary", "configuration")
+             "seeded_summary", "configuration", "soul_check")
 
     run_id: str
     # The batch launched with the run, named by its first run, for a batch of two or more.
@@ -324,6 +325,9 @@ class RunRecord(LaterFields):
     # An ordinary play run's chosen deck and stake; unset without --deck or --stake, and on
     # a seeded run, whose private record keeps it.
     configuration: LaunchPair | None = None
+    # A seeded play run's study policy, the only one the launch takes; unset, play is
+    # unchecked. A code, never anything of the seed.
+    soul_check: Literal[NO_SOUL] | None = None
     # A model run's agent, model and caps; unset for the heuristic.
     model_run: ModelRun | None = None
     # Set once a tick finds the run's tunnel to its proxy gone.

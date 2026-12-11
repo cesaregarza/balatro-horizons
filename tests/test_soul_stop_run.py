@@ -191,8 +191,11 @@ def fail_receipt(monkeypatch, step):
     def fsync(descriptor):
         named = opened_path(descriptor)
         folder = stat.S_ISDIR(os.fstat(descriptor).st_mode)
+        # The folder fails only once it holds the receipt: a checked game's policy record,
+        # synced before it, must be durable for the game to reach the stop at all.
         if (step == "fsync" and named.endswith(RECEIPT)) or (
-                step == "folder" and folder and "private_runs" in named):
+                step == "folder" and folder and "private_runs" in named
+                and (pathlib.Path(named) / RECEIPT).exists()):
             raise OSError("sync failed")
         return syncing(descriptor)
 

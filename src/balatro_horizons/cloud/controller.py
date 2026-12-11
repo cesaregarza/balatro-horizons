@@ -331,7 +331,7 @@ class Controller:
         # A seeded run's pair is kept privately, beside its seed's binding.
         record = self.persist_new(run_id, kind, harness, certificate, config_path, model_run,
                                   batch_id, seed_ref, seed is not None,
-                                  None if seed is not None else pair)
+                                  None if seed is not None else pair, choice.soul_check)
         if earlier and self.too_near(earlier, REQUEST_SECONDS):
             return self.close_unsent(record, "DEADLINE_TOO_NEAR")
         try:
@@ -400,17 +400,17 @@ class Controller:
 
     def persist_new(self, run_id, kind="play", harness=None, certificate=None, config=None,
                     model_run=None, batch_id=None, seed_ref=None, seeded=False,
-                    configuration=None):
+                    configuration=None, soul_check=None):
         """Write the run, its kind, batch, classification and absolute deadline, its
         harness, a play or check run's certificate and config, a check run's seed reference,
-        a model run's agent, model and caps, and an ordinary play run's pair, before the
-        create."""
+        a model run's agent, model and caps, an ordinary play run's pair, and a seeded run's
+        study policy, before the create."""
         now = self.clock()
         record = RunRecord(
             run_id=run_id, kind=kind, batch_id=batch_id, harness=harness,
             certificate_used=certificate, config=config, model_run=model_run,
             seed_ref=seed_ref, classification="seeded" if seeded else "ordinary",
-            configuration=configuration,
+            configuration=configuration, soul_check=soul_check,
             state="provisioning", created_at=now,
             deadline=now + timedelta(hours=self.settings.max_run_hours),
             reserved_usd=self.settings.worst_case_usd, create_attempted_at=now,

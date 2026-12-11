@@ -28,9 +28,12 @@ CONFIG = {"benchmark": {"objective": "native_run_win", "target_ante": 8},
 
 
 def archive(reason="LOCAL_CONTEXT_LIMIT", outcome="INFRASTRUCTURE_FAILURE",
-            models=("fixture-model-1",), config=CONFIG, version="agent-protocol-v1"):
+            models=("fixture-model-1",), config=CONFIG, version="agent-protocol-v1",
+            attested=None, completed=True):
     """One episode's files as the worker packs them, with a frozen config, a protocol and
-    one provider response per model."""
+    one provider response per model, and with an `attested` count, the check's attestation
+    for r1 with that count and, when `completed`, its digest in the summary, or that string
+    in its place."""
     with tempfile.TemporaryDirectory() as directory:
         store = Store(directory)
         manifest = {"evidence_kind": "SYNTHETIC_TEST"} | ({} if config is None else
@@ -39,10 +42,20 @@ def archive(reason="LOCAL_CONTEXT_LIMIT", outcome="INFRASTRUCTURE_FAILURE",
         if version is not None:
             store.private_json(EPISODE, "agent-protocol.json", {"version": version})
         store.append(EPISODE, "observation", {"observation_id": 1})
+        completion = {}
+        if attested is not None:
+            attestation = {
+                "schema": "soul-coverage-v1", "check": "soul-check-v1", "policy": "no-soul-v1",
+                "run_id": "r1", "episode_id": EPISODE, "observations": attested}
+            store.private_json(EPISODE, "soul-coverage.json", attestation)
+            if completed:
+                completion = {"soul_coverage": digest(attestation) if completed is True
+                              else completed}
         for model in models:
             store.append(EPISODE, "provider_response", {"body": {"model": model}},
                          actor="agent")
-        store.finish(EPISODE, {"episode_id": EPISODE, "outcome": outcome, "reason": reason})
+        store.finish(EPISODE, {"episode_id": EPISODE, "outcome": outcome, "reason": reason,
+                               **completion})
         return packed(store_members(directory, EPISODE))
 
 
@@ -272,3 +285,48 @@ def test_an_ordinary_import_writes_no_facts(tmp_path):
     controller.supervise()
     assert cloud.ledger.get("r1").store_import == "imported"
     assert not (cloud.root / "facts").exists()
+
+
+def launched_under(cloud, policy):
+    """Give r1's record the study policy, as its launch would have."""
+    record = cloud.ledger.get("r1")
+    try:
+        record.soul_check = policy
+    except ValueError:
+        raise AssertionError("a run's record takes no study policy") from None
+    cloud.ledger.save(record)
+
+
+@pytest.mark.parametrize(("policy", "outcome", "count", "marked"), [
+    ("no-soul-v1", "WIN", 1, True),
+    # An agent's failure is a valid game, so the loss it is can be covered.
+    ("no-soul-v1", "AGENT_PROTOCOL_FAILURE", 1, True),
+    pytest.param(None, "WIN", 1, False, id="no policy launched"),
+    # One observation, so a count of True would equal the journal's 1.
+    pytest.param("no-soul-v1", "WIN", True, False, id="count as bool"),
+    # An attestation beside a stop, as one copied in would be, marks nothing.
+    pytest.param("no-soul-v1", "SOUL_STOP", 1, False, id="stopped")])
+def test_homecoming_marks_an_attested_game_only_when_its_record_carries_the_policy(
+        tmp_path, policy, outcome, count, marked):
+    cloud, root, controller = seeded_running(tmp_path)
+    launched_under(cloud, policy)
+    finish(cloud, controller, archive(reason="VERIFIED_ENGINE_TERMINAL", outcome=outcome,
+                                      attested=count))
+    controller.supervise()
+    found = json.loads((cloud.root / "facts" / "r1.json").read_text())
+    expected = {"check": "soul-check-v1", "policy": "no-soul-v1", "observations": 1}
+    assert found.get("soul_check") == (expected if marked else None)
+
+
+@pytest.mark.parametrize("completed", [False, digest({"observations": 1})],
+                         ids=["no completion", "another attestation's completion"])
+def test_homecoming_marks_nothing_without_the_attestation_s_own_completion(
+        tmp_path, completed):
+    # The attestation matches the launch; only the runner's completion is missing or wrong.
+    cloud, root, controller = seeded_running(tmp_path)
+    launched_under(cloud, "no-soul-v1")
+    finish(cloud, controller, archive(reason="VERIFIED_ENGINE_TERMINAL", outcome="WIN",
+                                      attested=1, completed=completed))
+    controller.supervise()
+    found = json.loads((cloud.root / "facts" / "r1.json").read_text())
+    assert found.get("soul_check") is None and found["reason"] == "VERIFIED_ENGINE_TERMINAL"

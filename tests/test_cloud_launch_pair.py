@@ -8,11 +8,14 @@ record and status row are unchanged. With neither flag, nothing changes. The fak
 transport and git stand in, so nothing connects.
 """
 
+import hashlib
 import json
 import shlex
+from datetime import timedelta
+from pathlib import Path
 
 import pytest
-from cloud_support import Cloud, worker_status
+from cloud_support import Cloud, FakeTransport, worker_status
 from seeded_support import (
     SEEDS,
     Watched,
@@ -21,9 +24,14 @@ from seeded_support import (
     seed_file,
     seeded_cloud,
 )
+from worker_support import BUNDLE, CERTIFICATE, HARNESS, START
 
+from balatro_horizons.cli import cloud as cloud_cli
+from balatro_horizons.cli import main
 from balatro_horizons.cloud import controller as controller_module
-from balatro_horizons.cloud.ledger import Ledger
+from balatro_horizons.cloud import install
+from balatro_horizons.cloud.access import Bundle
+from balatro_horizons.cloud.ledger import CertificateUsed, Harness, Ledger
 from balatro_horizons.cloud.model_run import EpisodeChoice
 from balatro_horizons.cloud.status import status_report
 from balatro_horizons.cloud.worker import worker
@@ -205,3 +213,133 @@ def test_only_a_play_worker_naming_it_ends_the_run_under_that_name(kind, stage, 
     status = WorkerStatus.model_validate(
         worker_status("failed", stage, "configuration_not_applied", beats=2))
     assert worker_failure(record, status) == named
+
+
+POLICY = "no-soul-v1"
+
+
+def missing_seed_file(tmp_path):
+    """A seed file that isn't there: a launch that reads it is refused for that instead."""
+    return tmp_path / "operator" / "never-written.json"
+
+
+def soul_refusal(tmp_path, kind, **options):
+    cloud = Cloud(tmp_path / "cloud")
+    controller = cloud.controller()
+    watched = Watched(cloud.ledger)
+    calls = len(cloud.provider.calls)
+    results = controller.launch_batch(["r1"], kind, choice(**options))
+    assert_nothing_touched(cloud, watched, calls)
+    assert cloud.ledger.runs() == []
+    (result,) = results
+    assert result["outcome"] == "refused"
+    return result["reasons"]
+
+
+@pytest.mark.parametrize(("kind", "options"), [
+    ("play", {"soul_check": POLICY}),
+    ("check", {"soul_check": POLICY, "seed_file": "missing"}),
+    ("certify", {"soul_check": POLICY}),
+    ("play", {"soul_check": "no-soul-v2"}),
+], ids=["unseeded-play", "check-with-a-seed-file", "certify", "unseeded-play-unknown-policy"])
+def test_a_policy_off_a_seeded_play_batch_is_refused_before_anything_is_read_or_recorded(
+        tmp_path, kind, options):
+    if options.get("seed_file") == "missing":
+        options = options | {"seed_file": missing_seed_file(tmp_path)}
+    assert soul_refusal(tmp_path, kind, **options) == ["SOUL_CHECK_NEEDS_SEEDED_PLAY"]
+
+
+def test_an_unknown_policy_on_a_seeded_play_batch_is_refused_before_its_seed_file_is_read(
+        tmp_path):
+    reasons = soul_refusal(tmp_path, "play", soul_check="no-soul-v2",
+                           seed_file=missing_seed_file(tmp_path))
+    assert reasons == ["SOUL_CHECK_UNKNOWN"]
+
+
+def test_the_launch_command_passes_its_soul_check_policy_to_the_choice(tmp_path, monkeypatch):
+    cloud = Cloud(tmp_path / "cloud")
+    launched = []
+
+    def launch_batch(self, run_ids, kind="play", choice=None, report=None):
+        launched.append(choice)
+        return [{"outcome": "refused", "run_id": run_id, "reasons": ["STAND_IN"]}
+                for run_id in run_ids]
+
+    monkeypatch.setattr(controller_module.Controller, "launch_batch", launch_batch)
+    monkeypatch.setattr(cloud_cli, "client_from_environment", lambda: cloud.provider)
+    monkeypatch.setattr(cloud_cli, "OpenSsh", FakeTransport, raising=False)
+    access, config = tmp_path / "cloud-access.yaml", tmp_path / "cloud.yaml"
+    access.write_text(json.dumps(cloud.access_file()))
+    config.write_text(json.dumps(cloud.settings.model_dump()))
+    flags = ["--data-dir", str(tmp_path), "--cloud-config", str(config),
+             "--access-config", str(access), "--allow-provider-calls"]
+    launch_refused_soul_check(
+        ["cloud", "launch", "r1", "--seed-file", "seeds.json", "--soul-check", POLICY, *flags])
+    main(["cloud", "launch", "r2", *flags])
+    assert [getattr(picked, "soul_check", "absent") for picked in launched] == [POLICY, None]
+
+
+def test_a_seeded_launch_under_the_policy_records_it_and_starts_with_it(tmp_path):
+    cloud, root, controller, _ = seeded_batch(tmp_path, count=1, soul_check=POLICY)
+    controller.tick()
+    assert cloud.ledger.get("r1").soul_check == POLICY
+    assert raw_record(cloud, "r1")["soul_check"] == POLICY
+    (arguments,) = started_with(cloud)
+    job = worker.parse_job(arguments)
+    assert (job.soul_check, job.run_id) == (POLICY, "r1")
+
+
+def test_a_seeded_launch_without_the_policy_writes_a_record_with_no_soul_check_key(tmp_path):
+    cloud, root, controller, _ = seeded_batch(tmp_path, count=1)
+    controller.tick()
+    assert "soul_check" not in raw_record(cloud, "r1")
+    (arguments,) = started_with(cloud)
+    assert "--soul-check" not in arguments and "--run-id" not in arguments
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def start_command(*arguments, **study):
+    """install.start_command; a tree that doesn't take the study policy fails the assertion."""
+    try:
+        return install.start_command(*arguments, **study)
+    except TypeError as error:
+        raise AssertionError(f"start_command takes no study policy: {error}") from None
+
+
+def launch_refused_soul_check(arguments):
+    """`bh cloud launch`; a parser that doesn't know the flag fails the assertion."""
+    try:
+        main(arguments)
+    except SystemExit:
+        raise AssertionError("bh cloud launch refused --soul-check") from None
+
+
+def start_arguments():
+    deadline = START + timedelta(hours=2)
+    bundle = Bundle(path=Path("/stand-in") / "bundle.tar", name="bundle.tar",
+                    bytes=len(BUNDLE), sha256=sha256(BUNDLE))
+    harness = Harness(commit="5eed" * 10, bytes=len(HARNESS), sha256=sha256(HARNESS),
+                      native_fingerprint="0" * 64)
+    certificate = CertificateUsed(generation="r0.stored00", bytes=len(CERTIFICATE),
+                                  sha256=sha256(CERTIFICATE))
+    return (bundle, deadline, "play", harness, certificate)
+
+
+def test_the_start_command_names_the_policy_and_run_id_when_the_record_carries_them():
+    arguments = start_arguments()
+    command = shlex.split(start_command(*arguments, seeded=True,
+                                        soul_check=POLICY, run_id="r1"))
+    index = command.index("--soul-check")
+    assert command[index:index + 4] == ["--soul-check", POLICY, "--run-id", "r1"]
+
+
+@pytest.mark.parametrize("seeded", [False, True], ids=["ordinary", "seeded"])
+def test_the_start_command_without_a_policy_is_byte_identical_to_the_earlier_one(seeded):
+    arguments = start_arguments()
+    earlier = install.start_command(*arguments, seeded=seeded)
+    assert start_command(*arguments, seeded=seeded, soul_check=None,
+                         run_id="r1") == earlier
+    assert "--soul-check" not in earlier and "--run-id" not in earlier

@@ -42,6 +42,8 @@ def add_runtime_commands(sub):
     sub.choices["run"].add_argument("--boundary-file", type=Path)
     # A seeded cloud worker's too: stop the game on The Soul, under the study's policy.
     sub.choices["run"].add_argument("--soul-check", choices=("no-soul-v1",))
+    # The controller's run ID, which a game the check reads clean is attested under.
+    sub.choices["run"].add_argument("--soul-run-id")
     # Each replaces one half of the config's pair, on this run's copy of the config only.
     sub.choices["run"].add_argument("--deck")
     sub.choices["run"].add_argument("--stake")

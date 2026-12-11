@@ -54,6 +54,9 @@ def configure_parser(parser):
                         help="A play batch's deck, from the catalog, in place of the config's")
     launch.add_argument("--stake",
                         help="A play batch's stake, from the catalog, in place of the config's")
+    # No `choices`, so an unknown policy is refused by its own code with the batch's others.
+    launch.add_argument("--soul-check", metavar="POLICY",
+                        help="A seeded play batch's study policy: stop each game on The Soul")
     launch.add_argument("--allow-paid", action="store_true",
                         help="Required for a model run, with both caps")
     launch.add_argument("--max-episode-cost-usd", type=float,
@@ -184,7 +187,7 @@ def launch_command(args, ledger, settings, provider):
     controller = launch_controller(ledger, provider, settings, load_access(args.access_config))
     choice = EpisodeChoice(args.agent, args.config, args.allow_paid,
                            args.max_episode_cost_usd, args.max_batch_cost_usd,
-                           args.seed_file, args.slot, args.deck, args.stake)
+                           args.seed_file, args.slot, args.deck, args.stake, args.soul_check)
     with ledger.controller_lock():
         controller.recover()
         # Each run's line is printed once its outcome is known, before supervision begins.

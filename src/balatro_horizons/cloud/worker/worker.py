@@ -48,6 +48,12 @@ SMOKE_CONFIG = "configs/smoke.yaml"
 AGENT = re.compile(r"[A-Za-z0-9_-]{1,80}")
 # A deck or stake name, in the catalog's shape; the play job checks the catalog itself.
 CHOICE_NAME = re.compile(r"[A-Z_]{1,32}")
+# A seeded play job's study policies, as the harness's `bh run --soul-check` takes them; the
+# worker imports nothing of the harness, so a test pins these to its own.
+SOUL_POLICIES = ("no-soul-v1",)
+# The controller's run ID, in the ledger's shape: the one thing a policy's attestation names
+# of the run.
+RUN_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 # A path inside the harness: no part is empty, starts with a dot, or leaves it.
 CONFIG_PATH = re.compile(r"(?:[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}/){0,8}"
                          r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}")
@@ -615,6 +621,8 @@ def parse_job(argv):
     parser.add_argument("--seeded", action="store_true")
     parser.add_argument("--deck")
     parser.add_argument("--stake")
+    parser.add_argument("--soul-check")
+    parser.add_argument("--run-id")
     job = parser.parse_args(argv)
     certified = job.kind in ("play", "check")
     model = job.agent != HEURISTIC
@@ -631,6 +639,10 @@ def parse_job(argv):
             or job.deck is not None and job.kind != "play"
             or any(name is not None and not CHOICE_NAME.fullmatch(name)
                    for name in (job.deck, job.stake))
+            # A policy only on a seeded play job, known, and always with a run ID to attest.
+            or (job.soul_check is None) != (job.run_id is None)
+            or job.soul_check is not None and not (
+                job.seeded and job.soul_check in SOUL_POLICIES and RUN_ID.fullmatch(job.run_id))
             or any(model != (cap is not None) for cap in caps)
             or model and not all(0 < cap < float("inf") for cap in caps)):
         raise StageFailed("bad arguments")
