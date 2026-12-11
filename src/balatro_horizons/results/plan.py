@@ -44,6 +44,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from balatro_horizons.cli.batch import apply_budget_flags, apply_pair
 from balatro_horizons.cloud.harness import COMMIT, Checkout
 from balatro_horizons.cloud.model_run import (
+    CONFIG_PATH,
     DEFAULT_AGENT,
     EpisodeChoice,
     choice_refusal,
@@ -198,6 +199,13 @@ def study_policy(value):
     return value
 
 
+def canonical_configs(configs):
+    """Under a policy, a run's condition is matched on the config path its launch recorded,
+    so each condition must name its config in the one form a launch accepts and records."""
+    if not all(isinstance(config, str) and CONFIG_PATH.fullmatch(config) for config in configs):
+        raise ValueError("RESULTS_CONFIG_PATH_NOT_CANONICAL")
+
+
 def read_conditions(path):
     data = yaml.safe_load(Path(path).read_text())
     conditions = [Condition.model_validate(item) for item in (data or {}).get("conditions", [])]
@@ -229,6 +237,8 @@ def make_plan(data_dir, settings, conditions, replicates, *, root=ROOT, panel=No
     if any(condition.harness_commit != head for condition in conditions):
         raise ValueError("RESULTS_HARNESS_COMMIT_NOT_HEAD")
     inputs, policy = panel_inputs(panel)
+    if policy is not None:
+        canonical_configs([condition.config for condition in conditions])
     if inputs is None:
         fixed_conditions = [fixed(condition, root) for condition in conditions]
     else:
@@ -380,6 +390,8 @@ def verified_files(settings, data_dir, plan):
     if "study_policy" in plan and not inputs:
         raise ValueError("RESULTS_STUDY_POLICY_NEEDS_INPUTS")
     policy = study_policy(plan["study_policy"]) if "study_policy" in plan else None
+    if policy is not None:
+        canonical_configs([condition.get("config") for condition in plan["conditions"]])
     if not hmac.compare_digest(commitment(salt, mapping, policy), value):
         raise ValueError("RESULTS_COMMITMENT_MISMATCH")
     # Only now is the private list the committed one, so the public decks and roles are

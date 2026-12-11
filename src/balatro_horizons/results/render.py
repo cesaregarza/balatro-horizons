@@ -19,6 +19,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
+from .categories import SLOT_STATES
 from .screen import leaks
 
 # The page shows the same columns the CSV holds.
@@ -35,15 +36,13 @@ CONDITION_COLUMNS = ("name", "planned", "attempts", "valid", "wins", "win_rate",
                      "secondary_rounds_left_out", "secondary_ante_left_out")
 # Under a study policy, the counts by slot state and the win-count range replace the valid
 # games, their rate and the missing-outcome bounds; the covered games' rate keeps its name.
-SLOT_STATES = ("covered", "uncovered", "stopped", "incomplete", "open")
 POLICY_CONDITION_COLUMNS = (
     "name", "planned", *SLOT_STATES, "attempts", "wins", "win_count_low", "win_count_high",
     "win_count_low_rate", "win_count_high_rate", "covered_games_win_rate",
     "covered_games_wilson_95_low", "covered_games_wilson_95_high", "seed_bootstrap_95_low",
     "seed_bootstrap_95_high", "seed_bootstrap_diagnostic", "coverage",
     *CONDITION_COLUMNS[CONDITION_COLUMNS.index("cost_mean_usd"):])
-RANGE_COLUMNS = ("name", "planned", "covered", "win_count_low", "win_count_high", "uncovered",
-                 "stopped", "incomplete", "open")
+RANGE_COLUMNS = ("name", "planned", "win_count_low", "win_count_high", *SLOT_STATES)
 UNRESOLVED_COLUMNS = ("condition", "label", "replicate", "state", "run_id", "reason",
                       "evidence", "cost_usd", "cost_status")
 PAIRED_COLUMNS = ("left", "right", "comparison", "axis", "also_differs", "matched_pairs",
@@ -185,7 +184,8 @@ def panel_sections(results):
 
 def policy_sections(results):
     """Under a study policy, the headline: each condition's win-count range over the fixed
-    panel, then every stopped or uncovered slot by its attempt. None without one."""
+    panel, then every slot that is neither covered nor open, by the attempt that makes it so,
+    and every attempt that can't be placed. None without one."""
     if not under_policy(results):
         return []
     ranges = [{**flat(row, RANGE_COLUMNS), **row["slots"],
@@ -199,10 +199,13 @@ def policy_sections(results):
         "the Soul check read clean to a valid result, is an observed win or loss. The fixed "
         "panel's wins lie between the low count, every other slot a loss, and the high "
         "count, every slot not covered a win; neither end is a pass rate, and the covered "
-        "games' own rate below is secondary. A stopped slot is never refilled, and a "
+        "games' own rate below is secondary. A stopped slot is never refilled; a slot an "
+        "attempt that can't be placed could have closed is unresolved, never covered; and a "
         "published report is never rewritten.</p>",
         html_table("Fixed-panel win counts", ranges, RANGE_COLUMNS),
-        html_table("Stopped and uncovered slots", unresolved, UNRESOLVED_COLUMNS)]
+        html_table("Slots not covered", unresolved, UNRESOLVED_COLUMNS),
+        html_table("Attempts that can't be placed", results["unassignable_attempts"],
+                   ["run_id", "reason"])]
 
 
 def intro(results):
