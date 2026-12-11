@@ -110,7 +110,7 @@ holds:
   the policy and how many observations it read, written only when the game's attestation
   names this run, its record's policy and the imported fresh episode that ended in a valid
   game's outcome (`WIN`, `GAME_LOSS`, `AGENT_PROTOCOL_FAILURE`, `AGENT_ABORT` or
-  `BUDGET_EXHAUSTED`), as
+  `BUDGET_EXHAUSTED`), and whose summary holds that attestation's completed digest, as
   [the cloud runner](cloud-runner.md) describes. Every other run's facts have no such key,
   so their bytes are as before. No plan counts the marker yet.
 
