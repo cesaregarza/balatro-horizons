@@ -83,6 +83,19 @@ def test_a_pre_play_failure_leaves_the_slot_open_for_a_later_marked_attempt(
     assert (only_slot(row), row["wins"], row["surplus_attempts"]) == ("covered", 1, 0)
 
 
+def test_a_game_stopped_for_its_unwritten_policy_record_leaves_the_slot_open(
+        tmp_path, monkeypatch):
+    # The runner ends it before its first observation, so nothing marks its boundary and
+    # the attempt is judged unplayed; its reason is an infrastructure failure's, no stop.
+    world = one_slot(tmp_path, monkeypatch)
+    world.run(SEEDS[0], outcome="INFRASTRUCTURE_FAILURE", reason="SOUL_POLICY_UNWRITTEN",
+              attempt="unplayed")
+    assert only_slot(arm(world)) == "open"
+    world.run(SEEDS[0], outcome="WIN", marker=True)
+    row = arm(world)
+    assert (only_slot(row), row["wins"], row["surplus_attempts"]) == ("covered", 1, 0)
+
+
 def test_an_attempt_that_may_have_played_keeps_its_slot_whatever_follows(
         tmp_path, monkeypatch):
     found = {}
