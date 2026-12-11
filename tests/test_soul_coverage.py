@@ -1,0 +1,244 @@
+"""The study policy's coverage: a fresh checked game's attestation, and the public marker
+homecoming writes from it only when it names what the controller launched.
+
+The runs are offline, on the heuristic agent and the fake game with an engine part, as in
+test_soul_stop_run. A checked game records its policy before its first action; with the
+controller's run ID, one the check read clean to WIN or LOSS is attested. A game that
+stopped, ran unwrapped or without a run ID, or whose records failed to write, is never
+attested, and a checked game cut short is never restored.
+"""
+
+import json
+import os
+import pathlib
+import shutil
+import stat
+from types import SimpleNamespace
+
+import pytest
+from cloud_support import FakeClock, described, packed, store_members
+from test_soul_stop_run import SENTINEL, Engine, opened_path, run
+
+from balatro_horizons.cloud import stores
+from balatro_horizons.cloud.run_facts import SoulCheck, load_facts, read_facts, record_facts
+from balatro_horizons.game.fake import FakeGame
+from balatro_horizons.harness.runtime import Runner
+from balatro_horizons.harness.soul import ATTESTATION, STUDY_RECORD
+from balatro_horizons.storage.journal import Store
+from balatro_horizons.workbench.restoration import prepare_restore
+
+POLICY = "no-soul-v1"
+RUN = "r1"
+
+
+@pytest.fixture
+def engine(monkeypatch):
+    """test_soul_stop_run's engine part, on every private observation of the fake game."""
+    found, original = Engine(), FakeGame.observe_private
+    monkeypatch.setattr(FakeGame, "observe_private",
+                        lambda game: {**original(game), "raw_engine": found.part(game)})
+    return found
+
+
+def studied(tmp_path, *extra, run_id=RUN, check=True, code=0):
+    """Run one game into tmp_path/store, checked under `run_id` unless it is None or the
+    game is unchecked; its episode ID and both its folders."""
+    named = ["--soul-run-id", run_id] if run_id is not None and check else []
+    assert run(tmp_path, *extra, *named, check=check) == code
+    store = tmp_path / "store"
+    (listed,) = Store(store).list_episodes()
+    eid = listed["episode_id"]
+    return eid, store / "public_runs" / eid, store / "private_runs" / eid
+
+
+def observations(store, eid):
+    return sum(event["type"] == "observation" for event in Store(store).events(eid))
+
+
+def fail_write(monkeypatch, name, step):
+    """Make the private `name` fail at its create, with an error that is or isn't an
+    OSError, or at its folder's sync, which every later private write then meets too."""
+    opening, syncing = pathlib.Path.open, os.fsync
+
+    def open_(path, *arguments, **options):
+        if path.name == name and step == "create":
+            raise OSError("no space")
+        if path.name == name and step == "other":
+            raise RuntimeError("not an OSError")
+        return opening(path, *arguments, **options)
+
+    def fsync(descriptor):
+        named = opened_path(descriptor)
+        if step == "folder" and stat.S_ISDIR(os.fstat(descriptor).st_mode) and (
+                "private_runs" in named):
+            raise OSError("sync failed")
+        return syncing(descriptor)
+
+    monkeypatch.setattr(pathlib.Path, "open", open_)
+    monkeypatch.setattr(os, "fsync", fsync)
+
+
+def test_a_clean_checked_game_records_its_policy_and_is_attested(tmp_path, engine):
+    eid, _, private = studied(tmp_path)
+    assert json.loads((private / STUDY_RECORD).read_text()) == {
+        "check": "soul-check-v1", "policy": POLICY}
+    assert json.loads((private / ATTESTATION).read_text()) == {
+        "schema": "soul-coverage-v1", "check": "soul-check-v1", "policy": POLICY,
+        "run_id": RUN, "episode_id": eid,
+        "observations": observations(tmp_path / "store", eid)}
+
+
+def test_without_a_run_id_the_game_is_checked_but_never_attested(tmp_path, engine):
+    _, _, private = studied(tmp_path, run_id=None)
+    assert (private / STUDY_RECORD).exists() and not (private / ATTESTATION).exists()
+
+
+def test_an_unwrapped_game_leaves_neither_record(tmp_path, engine):
+    _, _, private = studied(tmp_path, check=False)
+    assert not (private / STUDY_RECORD).exists() and not (private / ATTESTATION).exists()
+
+
+@pytest.mark.parametrize("at", [0, 2, "terminal"])
+def test_a_stopped_game_is_never_attested(tmp_path, engine, at):
+    engine.soul_at.add(at)
+    eid, _, private = studied(tmp_path)
+    assert Store(tmp_path / "store").summary(eid)["outcome"] == "SOUL_STOP"
+    assert not (private / ATTESTATION).exists()
+
+
+def test_a_run_id_without_the_check_is_refused(tmp_path, engine, capsys):
+    assert run(tmp_path, "--soul-run-id", RUN, check=False) == 1
+    assert json.loads(capsys.readouterr().err) == {"error": "SOUL_RUN_ID_NEEDS_CHECK"}
+
+
+@pytest.mark.parametrize("step", ["create", "other"])
+def test_an_attestation_that_can_t_be_written_leaves_the_result_and_no_coverage(
+        tmp_path, engine, monkeypatch, step):
+    fail_write(monkeypatch, ATTESTATION, step)
+    eid, _, private = studied(tmp_path)
+    # Never a failure a batch retries: a retry would be a later attempt.
+    assert Store(tmp_path / "store").summary(eid)["outcome"] == "WIN"
+    assert not (private / ATTESTATION).exists()
+
+
+@pytest.mark.parametrize("step", ["create", "other", "folder"])
+def test_a_policy_record_that_can_t_be_written_plays_on_and_never_attests(
+        tmp_path, engine, monkeypatch, step):
+    fail_write(monkeypatch, STUDY_RECORD, step)
+    eid, _, private = studied(tmp_path)
+    assert Store(tmp_path / "store").summary(eid)["outcome"] == "WIN"
+    assert not (private / ATTESTATION).exists()
+
+
+def interrupted(monkeypatch, at):
+    """End the game at observation `at` with an error, as a failed worker would."""
+    original = Runner._decision
+
+    def deciding(self, observation):
+        if observation.observation_id == at:
+            raise RuntimeError("worker lost")
+        return original(self, observation)
+
+    monkeypatch.setattr(Runner, "_decision", deciding)
+
+
+@pytest.mark.parametrize("check", [True, False])
+def test_a_checked_game_cut_short_is_never_restored(tmp_path, engine, monkeypatch, check):
+    interrupted(monkeypatch, 2)
+    # A failed game exits 1, as any infrastructure failure does.
+    eid, _, _ = studied(tmp_path, check=check, code=1)
+    store = Store(tmp_path / "store")
+    assert store.summary(eid)["outcome"] == "INFRASTRUCTURE_FAILURE"
+    if check:
+        with pytest.raises(ValueError, match="^RESTORE_STUDY_UNSUPPORTED$"):
+            prepare_restore(store, eid, paid_enabled=False)
+    else:
+        # An unchecked game restores as before.
+        prepare_restore(store, eid, paid_enabled=False)
+
+
+def imported(tmp_path, eid, run_id=RUN):
+    """Pack the episode as the worker does and import it as `run_id`'s private store."""
+    archive = packed(store_members(tmp_path / "store", eid))
+    copied = tmp_path / f"{run_id}.tar.gz"
+    copied.write_bytes(archive)
+    ledger = tmp_path / "ledger"
+    outcome = stores.import_store(copied, ledger, run_id, SimpleNamespace(**described(archive)),
+                                  FakeClock(), private=True)
+    assert outcome[0] == "imported"
+    return ledger, ledger / "stores" / run_id
+
+
+def marker(tmp_path, eid, run_id=RUN, policy=POLICY):
+    _, store = imported(tmp_path, eid, run_id)
+    return read_facts(store, eid, run_id, None, policy).soul_check
+
+
+def test_homecoming_marks_a_game_whose_attestation_names_the_launch(tmp_path, engine):
+    eid, _, _ = studied(tmp_path)
+    assert marker(tmp_path, eid) == SoulCheck(
+        check="soul-check-v1", policy=POLICY, observations=observations(tmp_path / "store", eid))
+
+
+def test_the_marker_holds_no_seed_or_private_path_and_is_absent_without_a_policy(
+        tmp_path, engine):
+    eid, _, _ = studied(tmp_path)
+    ledger, store = imported(tmp_path, eid)
+    record_facts(ledger, store, eid, RUN, (SENTINEL, "0" * 32), None, POLICY)
+    written = (ledger / "facts" / f"{RUN}.json").read_bytes()
+    assert load_facts(ledger, RUN).soul_check is not None
+    assert SENTINEL.encode() not in written and b"private" not in written
+    assert b"soul_check" not in read_facts(store, eid, RUN, None).model_dump_json().encode()
+
+
+def test_the_policy_requested_but_the_wrapper_left_off_gives_no_marker(tmp_path, engine):
+    # The ledger asked for the policy; the worker ran the game unwrapped to a terminal.
+    eid, _, _ = studied(tmp_path, check=False)
+    assert marker(tmp_path, eid) is None
+
+
+@pytest.mark.parametrize("case", ["no policy launched", "another run of the batch",
+                                  "no run id", "stopped"])
+def test_an_attestation_that_doesn_t_fit_the_launch_gives_no_marker(tmp_path, engine, case):
+    if case == "stopped":
+        engine.soul_at.add("terminal")
+    eid, _, _ = studied(tmp_path, run_id=None if case == "no run id" else RUN)
+    if case == "no policy launched":
+        assert marker(tmp_path, eid, policy=None) is None
+    elif case == "another run of the batch":
+        # The store comes home as r2, a later attempt; its attestation names r1.
+        assert marker(tmp_path, eid, run_id="r2") is None
+    else:
+        assert marker(tmp_path, eid) is None
+
+
+def rewrite(path, change):
+    """Rewrite a written store file, as a store tampered with on the worker would be."""
+    path.chmod(0o600)
+    path.write_text(json.dumps(change(json.loads(path.read_text()))))
+
+
+@pytest.mark.parametrize("change", [
+    lambda found: {**found, "schema": "soul-coverage-v2"},
+    lambda found: {**found, "observations": found["observations"] - 1},
+    lambda found: {**found, "observations": True},
+    lambda found: {**found, "extra": 1},
+], ids=["schema", "count", "count as bool", "extra key"])
+def test_an_altered_attestation_gives_no_marker(tmp_path, engine, change):
+    eid, _, private = studied(tmp_path)
+    rewrite(private / ATTESTATION, change)
+    assert marker(tmp_path, eid) is None
+
+
+def test_an_attestation_copied_from_another_episode_gives_no_marker(tmp_path, engine):
+    source, _, _ = studied(tmp_path)
+    shutil.move(tmp_path / "store", tmp_path / "first")
+    eid, _, private = studied(tmp_path, check=False)
+    shutil.copy(tmp_path / "first" / "private_runs" / source / ATTESTATION, private)
+    assert marker(tmp_path, eid) is None and source != eid
+
+
+def test_a_restored_episode_never_carries_the_marker(tmp_path, engine):
+    eid, public, _ = studied(tmp_path)
+    rewrite(public / "manifest.json", lambda found: {**found, "parent_episode_id": "0" * 32})
+    assert marker(tmp_path, eid) is None
