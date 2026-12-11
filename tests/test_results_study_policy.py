@@ -237,6 +237,41 @@ def test_the_ledger_s_proof_of_another_launch_outranks_a_lost_record(tmp_path, m
     assert only_slot(arm(world)) == "open"
 
 
+@pytest.mark.parametrize("order", [("GAME_LOSS", "WIN"), ("WIN", "GAME_LOSS")])
+def test_a_later_attempt_is_never_a_later_replicate_whichever_comes_first(
+        tmp_path, monkeypatch, order):
+    # A second replicate and a relaunch of the first look the same: neither is replicate 2.
+    twins = [*ARM, Condition(name="white", agent="heuristic", stake="WHITE",
+                             harness_commit=COMMIT)]
+    world = planned(tmp_path, monkeypatch, conditions=twins, panel=PANEL[:1], replicates=2)
+    first = world.run(SEEDS[0], outcome=order[0], marker=True)
+    later = world.run(SEEDS[0], outcome=order[1], marker=True)
+    for name in ("guide", "white"):
+        for outcome in order:
+            world.run(SEEDS[0], name, outcome=outcome, marker=True)
+    row, results = arm(world), reported(world).results()
+    assert row["slots"] == slots(covered=1, unresolved=1)
+    assert (row["wins"], row["surplus_attempts"]) == (int(order[0] == "WIN"), 3)
+    assert listed(row) == {(label(SEEDS[0]), 2): ("unresolved", later, "unbound_replicate")}
+    (paired,) = results["paired_differences"]
+    assert paired["matched_pairs"] == 1 and first != later
+
+
+def test_a_known_first_replicate_beside_unbound_later_attempts(tmp_path, monkeypatch):
+    world = planned(tmp_path, monkeypatch, replicates=2)
+    world.run(SEEDS[0], outcome="WIN", marker=True)
+    later = world.run(SEEDS[0], outcome="WIN", marker=True)
+    world.run(SEEDS[1], outcome="GAME_LOSS", marker=True)
+    row = arm(world)
+    assert row["slots"] == slots(covered=2, unresolved=1, open=5)
+    assert (row["covered"], row["wins"], row["surplus_attempts"]) == (2, 1, 1)
+    assert row["win_count_range"] == {"low": 1, "high": 7, "planned": 8, "rates": [0.125, 0.875]}
+    assert listed(row) == {(label(SEEDS[0]), 2): ("unresolved", later, "unbound_replicate")}
+    codes = {(item["label"], item["replicate"]): item["outcome"]
+             for item in reported(world).outcomes()}
+    assert (codes[label(SEEDS[0]), 2], codes[label(SEEDS[1]), 2]) == ("unresolved", "missing")
+
+
 def test_an_attempt_that_may_have_played_keeps_its_slot_whatever_follows(
         tmp_path, monkeypatch):
     found = {}
