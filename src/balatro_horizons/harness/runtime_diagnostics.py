@@ -52,12 +52,20 @@ class RuntimeDiagnosticsMixin:
         typed stop, never a failure a batch would retry; a file a failed write left is then
         no evidence. Only `bh run` installs the check, and it never resumes, so every stop
         is raised in the play loop and reaches here."""
+        if self._durable_private("soul-trigger.json", stop.receipt):
+            return stop.code
+        return SOUL_RECEIPT_UNWRITTEN
+
+    def _durable_private(self, name, data):
+        """Write the episode's private `name` with the store's exclusive, synced write, then
+        sync its folder so the name survives a power loss. True once both return; any error
+        at all gives False and escapes nowhere, so no Soul record ever fails a game."""
         try:
-            self.store.private_json(self.eid, "soul-trigger.json", stop.receipt)
+            self.store.private_json(self.eid, name, data)
             sync_directory(self.store.episode_path(self.eid, True))
         except Exception:
-            return SOUL_RECEIPT_UNWRITTEN
-        return stop.code
+            return False
+        return True
 
     @staticmethod
     def _native_code(error, fallback):

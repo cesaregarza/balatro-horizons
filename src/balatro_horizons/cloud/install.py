@@ -269,7 +269,7 @@ class Install:
                    self.models.token(record.run_id).encode(), CALL_SECONDS)
         command = start_command(bundle, record.deadline, record.kind, record.harness,
                                 certificate, record.config, record.model_run, seeded,
-                                configuration)
+                                configuration, record.soul_check, record.run_id)
         yield "start", command, None, CALL_SECONDS
 
     def check_worker(self, record):
@@ -333,11 +333,13 @@ def push_command(name):
 
 
 def start_command(bundle, deadline, kind, harness, certificate=None, config=None,
-                  model_run=None, seeded=False, configuration=None):
+                  model_run=None, seeded=False, configuration=None, soul_check=None,
+                  run_id=None):
     """The worker's start, with the job's kind, the harness archive's descriptor and, for a
     play job, the certificate's, then a config other than the smoke config, a model run's
-    agent and caps, whether a play job is seeded, and its chosen deck and stake. The seed
-    itself is never here."""
+    agent and caps, whether a play job is seeded, its chosen deck and stake, and a seeded
+    run's study policy with the run's ID, which its attestation names. The seed itself is
+    never here."""
     log = f"{WORKER_DIR}/worker.log"
     described = ["--harness-bytes", str(harness.bytes), "--harness-sha256", harness.sha256]
     if certificate is not None:
@@ -353,6 +355,8 @@ def start_command(bundle, deadline, kind, harness, certificate=None, config=None
         described.append("--seeded")
     if configuration is not None:
         described += ["--deck", configuration.deck, "--stake", configuration.stake]
+    if soul_check is not None:
+        described += ["--soul-check", soul_check, "--run-id", run_id]
     return shlex.join([
         "systemd-run", "--unit=bh-worker", "--collect", "--property=UMask=0077",
         f"--property=StandardOutput=append:{log}", f"--property=StandardError=append:{log}",

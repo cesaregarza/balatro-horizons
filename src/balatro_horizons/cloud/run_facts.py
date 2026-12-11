@@ -6,6 +6,14 @@ never rewritten: the run's closing reason when it is a known code, the model the
 served, the digest of the public config the run froze, its knowledge condition and its
 protocol version. Nothing in them is private: codes, a model ID, a digest and two names.
 
+A run launched under a study policy adds `soul_check`, the public coverage marker: the
+check, the policy and how many observations it read, typed so no other text fits. It is
+written only when the harness's private attestation names exactly what the controller
+launched: this run's ID and the policy its record carries, the imported episode, a fresh
+episode (no parent) that ended WIN or LOSS, and as many observations as its journal holds.
+An attestation for a run whose record carries no policy is ignored. Otherwise the field is
+left out, as it is from every earlier file, whose bytes stay the same.
+
 The served model is kept only in a form the controller's own record vouches for: the model
 the run requested, or that ID with a dated snapshot suffix (`-YYYY-MM-DD` or `-YYYYMMDD`, a
 real date). Any other ID a response names is written as `different`, never as itself, and a
@@ -26,11 +34,21 @@ import os
 import re
 import uuid
 from datetime import datetime
-from typing import get_args
+from typing import Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    ValidationError,
+    field_validator,
+    model_serializer,
+)
 
 from balatro_horizons.config import Config
+from balatro_horizons.harness.soul import ATTESTATION, ATTESTATION_SCHEMA, CHECK, POLICY
+from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES
 from balatro_horizons.observations.projection import canonical_json
 from balatro_horizons.results.categories import KNOWN_REASONS, known_reason
 from balatro_horizons.results.screen import leaks
@@ -52,6 +70,16 @@ KNOWLEDGE = frozenset(get_args(Config.model_fields["skills"].annotation))
 logger = logging.getLogger(__name__)
 
 
+class SoulCheck(BaseModel):
+    """The public coverage marker: two codes and a count, nothing of the seed or a path."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    check: Literal[CHECK]
+    policy: Literal[POLICY]
+    observations: StrictInt = Field(ge=1)
+
+
 class RunFacts(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -64,6 +92,15 @@ class RunFacts(BaseModel):
     config_digest: str = Field(default=UNKNOWN, pattern=r"^(?:[0-9a-f]{64}|unknown)$")
     knowledge_condition: str = UNKNOWN
     protocol_version: str = Field(default=UNKNOWN, pattern=rf"^{VERSION.pattern}$")
+    soul_check: SoulCheck | None = None
+
+    @model_serializer(mode="wrap")
+    def without_absent_marker(self, handler):
+        """No marker, no field: every earlier file and dump keeps its keys and bytes."""
+        found = handler(self)
+        if found.get("soul_check") is None:
+            found.pop("soul_check", None)
+        return found
 
     @field_validator("reason")
     @classmethod
@@ -125,10 +162,12 @@ def served(events, requested):
     return models.pop() if len(models) == 1 else "mixed"
 
 
-def read_facts(store_root, episode, run_id, requested):
+def read_facts(store_root, episode, run_id, requested, policy=None):
     """The facts of the run's imported store, which only the controller's import opens;
-    `requested` is the model the controller's record says the run requested, or None."""
+    `requested` is the model the controller's record says the run requested, or None, and
+    `policy` the study policy it carries, or None."""
     store = Store(store_root, private=True)
+    summary, events = store.summary(episode) or {}, store.events(episode)
     config = store.manifest(episode).get("config")
     protocol = store.episode_path(episode, True) / "agent-protocol.json"
     try:
@@ -139,11 +178,38 @@ def read_facts(store_root, episode, run_id, requested):
     # Each value the run recorded is kept only in its expected shape, else read unknown.
     return RunFacts(
         run_id=run_id,
-        reason=known_reason((store.summary(episode) or {}).get("reason")),
-        served_model=served(store.events(episode), requested),
+        reason=known_reason(summary.get("reason")),
+        served_model=served(events, requested),
         config_digest=digest(config) if isinstance(config, dict) else UNKNOWN,
         knowledge_condition=skills if skills in KNOWLEDGE else UNKNOWN,
-        protocol_version=known_version(version))
+        protocol_version=known_version(version),
+        soul_check=coverage(store, episode, summary, events, run_id, policy))
+
+
+def coverage(store, episode, summary, events, run_id, policy):
+    """The coverage marker when the episode's attestation names what was launched, else
+    None. It is compared with the launched record, never with what the episode says of
+    itself: a copied, restored, stopped or unwrapped episode, or one from another run, has
+    none that fits."""
+    if policy is None or summary.get("outcome") not in GAME_TERMINAL_OUTCOMES:
+        return None
+    if store.manifest(episode).get("parent_episode_id") is not None:
+        return None
+    try:
+        found = json.loads((store.episode_path(episode, True) / ATTESTATION).read_text())
+    except (OSError, ValueError):
+        return None
+    launched = {"schema": ATTESTATION_SCHEMA, "check": CHECK, "policy": policy,
+                "run_id": run_id, "episode_id": episode,
+                "observations": sum(event["type"] == "observation" for event in events)}
+    # Equal dicts would take True for 1, so the count's type is checked first.
+    if not isinstance(found, dict) or type(found.get("observations")) is not int or (
+            found != launched):
+        return None
+    try:
+        return SoulCheck(check=CHECK, policy=policy, observations=launched["observations"])
+    except ValidationError:
+        return None
 
 
 def known_version(version):
@@ -178,12 +244,12 @@ def write_facts(ledger_root, facts):
     sync_directory(path.parent)
 
 
-def record_facts(ledger_root, store_root, episode, run_id, secrets, requested):
+def record_facts(ledger_root, store_root, episode, run_id, secrets, requested, policy=None):
     """Write the run's facts unless their bytes hold one of `secrets`, the run's seed and
     seed reference, or `secrets` is None because those couldn't be read. A failure is logged
     by its code and the run ID alone, and never fails the import."""
     try:
-        facts = read_facts(store_root, episode, run_id, requested)
+        facts = read_facts(store_root, episode, run_id, requested, policy)
         if secrets is None or leaks({"facts": serialized(facts)}, secrets):
             raise ValueError(UNWRITTEN)
         write_facts(ledger_root, facts)

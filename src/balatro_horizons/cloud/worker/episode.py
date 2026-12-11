@@ -119,6 +119,13 @@ class KindStages:
         deck = getattr(job, "deck", None)
         return None if deck is None else {"deck": deck, "stake": job.stake}
 
+    @property
+    def study(self):
+        """A seeded job's policy and run ID, or None: an unchecked game."""
+        job = self.worker.job
+        policy = getattr(job, "soul_check", None)
+        return None if policy is None else {"soul-check": policy, "soul-run-id": job.run_id}
+
     def episode(self):
         """One episode into a fresh root-only store beside the worker, run as the harness's
         long commands are, with a heartbeat while it runs. A job's pair is checked against
@@ -160,6 +167,9 @@ class KindStages:
                           "--boundary-file", str(self.boundary)]
         if self.pair is not None:
             arguments += ["--deck", self.pair["deck"], "--stake", self.pair["stake"]]
+        if self.worker.seeded and self.study is not None:
+            for flag, value in self.study.items():
+                arguments += [f"--{flag}", value]
         return arguments, env
 
     def dispatch(self, arguments, env):
@@ -167,6 +177,9 @@ class KindStages:
         without one: a pair lost on the way plays nothing. `bh run` checks it again against
         the config it plays, and exits with its own status if that lost it."""
         if passed_pair(arguments) != self.pair:
+            raise self.base.StageFailed(NOT_APPLIED)
+        # Likewise the study's policy and run ID: a game that lost them would play unchecked.
+        if passed_flags(arguments, ("soul-check", "soul-run-id")) != self.study:
             raise self.base.StageFailed(NOT_APPLIED)
         code = self.setup.run_bh(*arguments, env=env)
         if code != 0:
@@ -228,13 +241,19 @@ class KindStages:
 def passed_pair(arguments):
     """The deck and stake `arguments` pass, each once; None when they pass neither, and a
     mark that matches no pair when a flag repeats or comes alone."""
+    return passed_flags(arguments, ("deck", "stake"))
+
+
+def passed_flags(arguments, names):
+    """The value each of `names` passes in `arguments`, each once; None when they pass
+    none, and a mark that matches no job when a flag repeats or comes alone."""
     found = {name: [arguments[index + 1] for index, argument in enumerate(arguments[:-1])
-                    if argument == f"--{name}"] for name in ("deck", "stake")}
-    if not found["deck"] and not found["stake"]:
+                    if argument == f"--{name}"] for name in names}
+    if not any(found.values()):
         return None
-    if len(found["deck"]) != 1 or len(found["stake"]) != 1:
+    if any(len(values) != 1 for values in found.values()):
         return {"malformed": True}
-    return {"deck": found["deck"][0], "stake": found["stake"][0]}
+    return {name: values[0] for name, values in found.items()}
 
 
 def listing(folder):

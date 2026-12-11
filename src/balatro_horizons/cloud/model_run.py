@@ -25,6 +25,7 @@ from pydantic import ValidationError
 from balatro_horizons.config import Config
 from balatro_horizons.cost_limits import require_capped_defaults
 from balatro_horizons.harness.money import validate_caps, validate_paid_configuration
+from balatro_horizons.harness.soul import POLICY as NO_SOUL
 from balatro_horizons.run_configuration import OPTIONS
 
 from .hostkey import known_hosts_path
@@ -69,6 +70,9 @@ class EpisodeChoice:
     # A play launch's deck and stake, each replacing one half of the config's pair.
     deck: str | None = None
     stake: str | None = None
+    # A seeded play batch's study policy: each run's game stops on The Soul, and one the
+    # check reads clean to its end is attested for that policy. Unset, play is unchecked.
+    soul_check: str | None = None
 
     @property
     def model(self):
@@ -78,6 +82,12 @@ class EpisodeChoice:
 def choice_refusal(choice, kind, size=1):
     """The checks of the choice itself, for a batch of `size` runs that each take it, before
     anything is read or recorded."""
+    if choice.soul_check is not None:
+        # First, so a check run's seed is never read for a policy it can't take.
+        if kind != "play" or choice.seed_file is None:
+            return "SOUL_CHECK_NEEDS_SEEDED_PLAY"
+        if choice.soul_check != NO_SOUL:
+            return "SOUL_CHECK_UNKNOWN"
     if (choice.deck, choice.stake) != (None, None):
         if kind != "play":
             return "EPISODE_OPTIONS_NEED_PLAY"
