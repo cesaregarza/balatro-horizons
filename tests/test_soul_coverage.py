@@ -314,6 +314,7 @@ def test_a_valid_result_the_check_read_to_is_attested(tmp_path, engine, monkeypa
     # Observations 0 to 2, the one the game ended at included, each read by the check.
     journal = observations(tmp_path / "store", eid)
     assert journal == engine.seen == 3
+    assert (private / ATTESTATION).exists()
     assert json.loads((private / ATTESTATION).read_text())["observations"] == journal
 
 
