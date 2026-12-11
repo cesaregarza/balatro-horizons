@@ -34,7 +34,10 @@ uncovered when it ended in a valid result otherwise; stopped after a Soul stop, 
 refilled; and incomplete after any other ending, an unknown one included. A covered game's
 win or loss is the only observed result. The headline is the fixed panel's win-count range: from the covered wins, every
 other slot a loss, to the covered wins plus every slot not covered. The covered games' own
-rate is secondary, and only covered slots pair. Without a policy, nothing here changes.
+rate is secondary, and only covered slots pair. Nothing binds an attempt to a replicate,
+so under a policy only the first replicate is filled: a later attempt is surplus, and makes
+the label's later replicates unresolved, never scored or paired. Without a policy, nothing
+here changes.
 
 Every value here comes from the ledger, each run's private record and bound seed, read
 through cloud/seeded.py, and its facts file, except each condition's reasoning effort, read
@@ -151,6 +154,17 @@ class Unplaced:
         self.cost_status, self.cost = priced(record)
 
 
+class Unbound:
+    """Under a policy, a later attempt at a label whose first replicate it can't be shown to
+    belong to: it makes every later replicate unresolved, and is surplus."""
+
+    evidence = "unbound_replicate"
+
+    def __init__(self, attempt):
+        self.run_id, self.reason = attempt.run_id, attempt.reason
+        self.cost, self.cost_status = attempt.cost, attempt.cost_status
+
+
 class Attempt:
     """One matched run, as the report counts it. Under a study `policy`, it is valid only
     when covered, and `closes` says whether it holds its slot. `found` says the facts were
@@ -198,8 +212,9 @@ class Report:
         self.secrets = set(self.labels) | {self.salt.hex()}
         self.unplanned, self.unreadable, self.unplaced = [], [], []
         self.slots, self.surplus = {}, defaultdict(list)
-        # Under a policy, each first-replicate slot an unplaced run protects, and that run.
-        self.affected = {}
+        # Under a policy, each first-replicate slot an unplaced run protects, and that run;
+        # and each (condition, label)'s first attempt after its first replicate closed.
+        self.affected, self.later = {}, {}
         self.match_runs()
 
     def facts(self, run_id):
@@ -338,12 +353,15 @@ class Report:
                 self.unplaced.append(found)
             else:
                 attempts[found.condition, found.label].append(found)
-        replicates = self.plan["replicates"]
+        # Under a policy nothing binds an attempt to a replicate, and a relaunch of the first
+        # looks like the second, so only the first is ever filled.
+        replicates = self.plan["replicates"] if self.policy is None else 1
         for key, found in attempts.items():
             replicate = 1
             for attempt in sorted(found, key=lambda item: (item.started, item.run_id)):
                 if replicate > replicates:
                     self.surplus[key[0]].append(attempt)
+                    self.later.setdefault(key, attempt)
                     continue
                 self.slots.setdefault((*key, replicate), []).append(attempt)
                 if attempt.closes if self.policy is not None else attempt.valid:
@@ -364,6 +382,9 @@ class Report:
         open."""
         if (name, label, replicate) in self.affected:
             return "unresolved", self.affected[name, label, replicate]
+        if replicate > 1:
+            later = self.later.get((name, label))
+            return ("unresolved", Unbound(later)) if later is not None else ("open", None)
         found = self.slots.get((name, label, replicate), [])
         closer = next((item for item in found if item.closes), None)
         if closer is None:
