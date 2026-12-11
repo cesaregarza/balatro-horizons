@@ -10,7 +10,7 @@ A run launched under a study policy adds `soul_check`, the public coverage marke
 check, the policy and how many observations it read, typed so no other text fits. It is
 written only when the harness's private attestation names exactly what the controller
 launched: this run's ID and the policy its record carries, the imported episode, a fresh
-episode (no parent) that ended WIN or LOSS, and as many observations as its journal holds.
+episode (no parent) that ended in a valid result, and as many observations as its journal holds.
 An attestation for a run whose record carries no policy is ignored. Otherwise the field is
 left out, as it is from every earlier file, whose bytes stay the same.
 
@@ -48,7 +48,7 @@ from pydantic import (
 
 from balatro_horizons.config import Config
 from balatro_horizons.harness.soul import ATTESTATION, ATTESTATION_SCHEMA, CHECK, POLICY
-from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES
+from balatro_horizons.harness.terminals import VALID_GAME_OUTCOMES
 from balatro_horizons.observations.projection import canonical_json
 from balatro_horizons.results.categories import KNOWN_REASONS, known_reason
 from balatro_horizons.results.screen import leaks
@@ -191,7 +191,7 @@ def coverage(store, episode, summary, events, run_id, policy):
     None. It is compared with the launched record, never with what the episode says of
     itself: a copied, restored, stopped or unwrapped episode, or one from another run, has
     none that fits."""
-    if policy is None or summary.get("outcome") not in GAME_TERMINAL_OUTCOMES:
+    if policy is None or summary.get("outcome") not in VALID_GAME_OUTCOMES:
         return None
     if store.manifest(episode).get("parent_episode_id") is not None:
         return None

@@ -23,6 +23,7 @@ from test_soul_stop_run import SENTINEL, SOUL, Engine, opened_path, run
 from balatro_horizons.cloud import stores
 from balatro_horizons.cloud.run_facts import load_facts, read_facts, record_facts
 from balatro_horizons.game.fake import FakeGame
+from balatro_horizons.harness.money import BudgetExhausted
 from balatro_horizons.harness.runtime import Runner
 from balatro_horizons.storage.journal import Store
 from balatro_horizons.workbench.restoration import prepare_restore
@@ -287,3 +288,49 @@ def test_the_check_s_game_attests_nothing_once_it_stopped():
     with pytest.raises(soul.SoulStop):
         game.observe_private()
     assert game.attestation("e1") is None
+
+
+def ending(monkeypatch, outcome, at=2):
+    """End the game at observation `at`, once the check has read it, as the agent's failure
+    or abort, or the action budget, would."""
+    original = Runner._decision
+
+    def deciding(self, observation):
+        if observation.observation_id != at:
+            return original(self, observation)
+        if outcome == "BUDGET_EXHAUSTED":
+            raise BudgetExhausted("GAME_ACTION_LIMIT")
+        return None, outcome
+
+    monkeypatch.setattr(Runner, "_decision", deciding)
+
+
+@pytest.mark.parametrize("outcome", ["AGENT_PROTOCOL_FAILURE", "AGENT_ABORT",
+                                     "BUDGET_EXHAUSTED"])
+def test_a_valid_result_the_check_read_to_is_attested(tmp_path, engine, monkeypatch, outcome):
+    ending(monkeypatch, outcome)
+    eid, _, private = studied(tmp_path)
+    assert Store(tmp_path / "store").summary(eid)["outcome"] == outcome
+    # Observations 0 to 2, the one the game ended at included, each read by the check.
+    journal = observations(tmp_path / "store", eid)
+    assert journal == engine.seen == 3
+    assert json.loads((private / ATTESTATION).read_text())["observations"] == journal
+
+
+def test_a_budget_spent_before_any_observation_is_never_attested(tmp_path, engine, monkeypatch):
+    def spent(self, decision):
+        raise BudgetExhausted("GAME_ACTION_LIMIT")
+
+    monkeypatch.setattr(Runner, "_observe_decision", spent)
+    eid, _, private = studied(tmp_path)
+    assert Store(tmp_path / "store").summary(eid)["outcome"] == "BUDGET_EXHAUSTED"
+    assert observations(tmp_path / "store", eid) == engine.seen == 0
+    assert (private / STUDY_RECORD).exists() and not (private / ATTESTATION).exists()
+
+
+def test_the_attested_results_are_the_results_valid_games():
+    from balatro_horizons.evaluation.batches import VALID
+    from balatro_horizons.harness import terminals
+
+    assert getattr(terminals, "VALID_GAME_OUTCOMES", None) == VALID
+

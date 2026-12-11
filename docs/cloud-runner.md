@@ -1476,14 +1476,16 @@ isn't under the check, and a restore of a Soul-stopped episode is refused
 **Coverage.** A fresh checked game writes `soul-policy.json`, its check and policy, to its
 private folder before its first action, so a restore of a checked game cut short is refused
 (`RESTORE_STUDY_UNSUPPORTED`): only fresh attempts are supported. With a run ID, a game the
-check read clean to `WIN` or `GAME_LOSS`, its terminal observation included, also writes
-`soul-coverage.json`: its schema `soul-coverage-v1`, the check, the policy, the run ID, the
-episode ID and how many observations it read. Both use the receipt's write. Neither write
+check read clean to a valid result, its last observation included, also writes
+`soul-coverage.json`. A valid result is one the results count as a valid game: `WIN`,
+`GAME_LOSS`, `AGENT_PROTOCOL_FAILURE`, `AGENT_ABORT` or `BUDGET_EXHAUSTED`. The attestation
+holds its schema `soul-coverage-v1`, the check, the policy, the run ID, the episode ID and
+how many observations it read. Both use the receipt's write. Neither write
 can fail a game: one that fails leaves the game its outcome and no attestation, never a
 failure to retry. Without a run ID the game is checked but never attested. At homecoming,
 the run's facts gain the public marker, `soul_check` with the check, the policy and the
 count, only when the attestation equals what was launched: this run's ID and its record's
-policy, the imported episode, a game with no parent that ended `WIN` or `GAME_LOSS`, and the
+policy, the imported episode, a game with no parent that ended in a valid result, and the
 journal's observation count. A record without the policy gets no marker, whatever the store
 holds, and a launch whose worker left the check off gets none either. Nothing retries a
 seeded run on its own; relaunching an unplayed seed, and a reserve, are the operator's.

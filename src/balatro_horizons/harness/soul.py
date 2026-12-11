@@ -19,8 +19,9 @@ the observation or the game is scored.
 A study game, one `bh run` checks under a run ID the controller launched, leaves two
 private records. Its policy is written before its first action, so a restore can tell it
 from an unchecked game. Its coverage attestation is written only once the check has read
-every observation clean and the game ended WIN or LOSS: the terminal observation is read
-through the check before the terminal is. Homecoming alone turns an attestation into the
+every observation clean and the game ended in a valid result (WIN, GAME_LOSS or an agent's
+failure, abort or budget): each observation is read through the check before the runner acts
+on it or asks for the terminal. Homecoming alone turns an attestation into the
 public marker, after comparing it with the launched record. Without a run ID the game is
 still checked and stopped, but never attested, so it can never count as covered.
 """
@@ -161,7 +162,7 @@ class SoulGame:
     def attestation(self, episode_id):
         """The attestation that the check read every observation of `episode_id` clean, or
         None: without a run ID, once it stopped, or before it read anything. The runner
-        writes it only for a WIN or a LOSS."""
+        writes it only for a valid result."""
         if self.run_id is None or self._stopped or not self._observations:
             return None
         return {"schema": ATTESTATION_SCHEMA, "check": CHECK, "policy": self.policy,

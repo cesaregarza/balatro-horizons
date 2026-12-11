@@ -37,7 +37,7 @@ from balatro_horizons.harness.provider import OperatorAbort
 from balatro_horizons.harness.runtime_diagnostics import RuntimeDiagnosticsMixin
 from balatro_horizons.harness.skills import prepare_rules, restore_knowledge
 from balatro_horizons.harness.soul import ATTESTATION, STUDY_RECORD, SoulGame
-from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES
+from balatro_horizons.harness.terminals import VALID_GAME_OUTCOMES
 from balatro_horizons.observations.deltas import last_action
 from balatro_horizons.observations.projection import HandleIssuer, project_public
 from balatro_horizons.storage.journal import digest
@@ -221,11 +221,12 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
                                 and self._durable_private(STUDY_RECORD, self.game.study_record()))
 
     def _attest(self, outcome):
-        """Write the check's attestation for a fresh checked game that ended WIN or LOSS
-        with every observation read clean, its terminal one included. Only the check's game
-        gives one, so an unwrapped game has none; a write that fails leaves the game its
+        """Write the check's attestation for a fresh checked game that ended in a valid
+        result, the results' VALID, with every observation it made read clean: each is read
+        through the check before anything acts on it or a terminal is asked. Only the check's
+        game gives one, so an unwrapped game has none; a write that fails leaves the game its
         outcome and no attestation, and so no coverage."""
-        if not (self._study_recorded and outcome in GAME_TERMINAL_OUTCOMES):
+        if not (self._study_recorded and outcome in VALID_GAME_OUTCOMES):
             return
         found = self.game.attestation(self.eid)
         if found is not None:

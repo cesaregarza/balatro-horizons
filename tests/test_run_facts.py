@@ -293,6 +293,8 @@ def launched_under(cloud, policy):
 
 @pytest.mark.parametrize(("policy", "outcome", "count", "marked"), [
     ("no-soul-v1", "WIN", 1, True),
+    # An agent's failure is a valid game, so the loss it is can be covered.
+    ("no-soul-v1", "AGENT_PROTOCOL_FAILURE", 1, True),
     pytest.param(None, "WIN", 1, False, id="no policy launched"),
     # One observation, so a count of True would equal the journal's 1.
     pytest.param("no-soul-v1", "WIN", True, False, id="count as bool"),
