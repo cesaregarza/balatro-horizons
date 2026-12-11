@@ -45,6 +45,14 @@ def parsed(arguments):
         raise AssertionError(f"the worker refuses the job: {refused}") from None
 
 
+def ran(machine, layout, **options):
+    """worker.run via the support's run; a worker that refuses the job fails the assertion."""
+    try:
+        return run(machine, layout, **options)
+    except worker.StageFailed as failed:
+        raise AssertionError(f"the worker refuses the job: {failed}") from None
+
+
 def refused(arguments):
     try:
         worker.parse_job(arguments)
@@ -167,12 +175,12 @@ def flag_value(argv, name):
 
 def test_a_seeded_play_job_takes_its_policy_and_run_id_together():
     job = parsed(job_arguments(episode=STUDY))
-    assert (job.soul_check, job.run_id) == (POLICY, RUN_ID)
+    assert (getattr(job, "soul_check", "absent"), getattr(job, "run_id", "absent")) == (POLICY, RUN_ID)
 
 
 def test_a_job_without_the_policy_carries_neither_it_nor_a_run_id():
     job = parsed(job_arguments(episode=("--seeded",)))
-    assert (job.soul_check, job.run_id) == (None, None)
+    assert (getattr(job, "soul_check", "absent"), getattr(job, "run_id", "absent")) == (None, None)
 
 
 @pytest.mark.parametrize(("kind", "flags"), [
@@ -199,7 +207,7 @@ def test_a_run_id_of_the_ledgers_longest_length_is_taken():
 
 def test_a_seeded_job_with_the_policy_passes_both_flags_to_bh_run(machine, layout):
     push_seed(layout)
-    run(machine, layout, episode=STUDY)
+    ran(machine, layout, episode=STUDY)
     (argv, _, _) = machine.watched[0]
     assert flag_value(argv, "--soul-check") == POLICY
     assert flag_value(argv, "--soul-run-id") == RUN_ID
@@ -207,7 +215,7 @@ def test_a_seeded_job_with_the_policy_passes_both_flags_to_bh_run(machine, layou
 
 def test_a_seeded_job_without_the_policy_passes_neither_flag(machine, layout):
     push_seed(layout)
-    run(machine, layout, episode=("--seeded",))
+    ran(machine, layout, episode=("--seeded",))
     (argv, _, _) = machine.watched[0]
     assert not {"--soul-check", "--soul-run-id"} & set(argv)
 
@@ -246,7 +254,7 @@ def test_arguments_that_stray_from_the_jobs_policy_start_no_bh_run(
         machine, layout, monkeypatch, seeded_job, alter):
     push_seed(layout)
     patched_episode(monkeypatch, "arguments", alter(episode.KindStages.arguments))
-    code, status, _ = run(machine, layout, episode=seeded_job)
+    code, status, _ = ran(machine, layout, episode=seeded_job)
     assert (code, status["stage"], status["reason"]) == (
         1, "episode", "configuration_not_applied")
     assert machine.watched == []
@@ -256,7 +264,7 @@ def test_the_workers_policies_and_run_id_shape_are_the_harnesss_and_the_ledgers(
     from balatro_horizons.cloud.ledger import RUN_ID_PATTERN
     from balatro_horizons.harness.soul import POLICY as HARNESS_POLICY
 
-    assert worker.SOUL_POLICIES == (HARNESS_POLICY,)
+    assert getattr(worker, "SOUL_POLICIES", None) == (HARNESS_POLICY,)
     assert worker.RUN_ID.pattern == RUN_ID_PATTERN.removeprefix("^").removesuffix("$")
     for sample in ("a", "0-9", "study-run-1", "a" * 63, "a" * 64, "", "-x", "Bad_ID", "a_b"):
         assert bool(worker.RUN_ID.fullmatch(sample)) == bool(

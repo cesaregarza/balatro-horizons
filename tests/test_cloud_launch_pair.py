@@ -273,9 +273,10 @@ def test_the_launch_command_passes_its_soul_check_policy_to_the_choice(tmp_path,
     config.write_text(json.dumps(cloud.settings.model_dump()))
     flags = ["--data-dir", str(tmp_path), "--cloud-config", str(config),
              "--access-config", str(access), "--allow-provider-calls"]
-    main(["cloud", "launch", "r1", "--seed-file", "seeds.json", "--soul-check", POLICY, *flags])
+    launch_refused_soul_check(
+        ["cloud", "launch", "r1", "--seed-file", "seeds.json", "--soul-check", POLICY, *flags])
     main(["cloud", "launch", "r2", *flags])
-    assert [picked.soul_check for picked in launched] == [POLICY, None]
+    assert [getattr(picked, "soul_check", "absent") for picked in launched] == [POLICY, None]
 
 
 def test_a_seeded_launch_under_the_policy_records_it_and_starts_with_it(tmp_path):
@@ -300,6 +301,22 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def start_command(*arguments, **study):
+    """install.start_command; a tree that doesn't take the study policy fails the assertion."""
+    try:
+        return install.start_command(*arguments, **study)
+    except TypeError as error:
+        raise AssertionError(f"start_command takes no study policy: {error}") from None
+
+
+def launch_refused_soul_check(arguments):
+    """`bh cloud launch`; a parser that doesn't know the flag fails the assertion."""
+    try:
+        main(arguments)
+    except SystemExit:
+        raise AssertionError("bh cloud launch refused --soul-check") from None
+
+
 def start_arguments():
     deadline = START + timedelta(hours=2)
     bundle = Bundle(path=Path("/stand-in") / "bundle.tar", name="bundle.tar",
@@ -313,8 +330,8 @@ def start_arguments():
 
 def test_the_start_command_names_the_policy_and_run_id_when_the_record_carries_them():
     arguments = start_arguments()
-    command = shlex.split(install.start_command(*arguments, seeded=True,
-                                                soul_check=POLICY, run_id="r1"))
+    command = shlex.split(start_command(*arguments, seeded=True,
+                                        soul_check=POLICY, run_id="r1"))
     index = command.index("--soul-check")
     assert command[index:index + 4] == ["--soul-check", POLICY, "--run-id", "r1"]
 
@@ -323,6 +340,6 @@ def test_the_start_command_names_the_policy_and_run_id_when_the_record_carries_t
 def test_the_start_command_without_a_policy_is_byte_identical_to_the_earlier_one(seeded):
     arguments = start_arguments()
     earlier = install.start_command(*arguments, seeded=seeded)
-    assert install.start_command(*arguments, seeded=seeded, soul_check=None,
-                                 run_id="r1") == earlier
+    assert start_command(*arguments, seeded=seeded, soul_check=None,
+                         run_id="r1") == earlier
     assert "--soul-check" not in earlier and "--run-id" not in earlier
