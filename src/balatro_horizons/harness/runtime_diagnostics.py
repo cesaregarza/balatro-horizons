@@ -12,7 +12,8 @@ from balatro_horizons.harness.failures import HarnessFailure
 from balatro_horizons.harness.launch_pair import ConfigurationStop
 from balatro_horizons.harness.money import BudgetExhausted
 from balatro_horizons.harness.provider import OperatorAbort
-from balatro_horizons.harness.seeded import SeededStop
+from balatro_horizons.harness.seeded import SeededStop, sync_directory
+from balatro_horizons.harness.soul import SOUL_RECEIPT_UNWRITTEN, SoulStop
 from balatro_horizons.harness.terminals import UNEXPECTED_ERROR_REASON
 from balatro_horizons.harness.transport import ProviderFailure
 
@@ -43,6 +44,20 @@ class RuntimeDiagnosticsMixin:
 
     def _record_failure(self, error):
         record_failure(self.store, self.eid, error)
+
+    def _soul_reason(self, stop):
+        """The stop's reason once its private receipt is durable, since the stopped
+        observation's own raw copy is never written: the store's exclusive, synced write,
+        then the folder synced. Any error at all gives SOUL_RECEIPT_UNWRITTEN and keeps the
+        typed stop, never a failure a batch would retry; a file a failed write left is then
+        no evidence. Only `bh run` installs the check, and it never resumes, so every stop
+        is raised in the play loop and reaches here."""
+        try:
+            self.store.private_json(self.eid, "soul-trigger.json", stop.receipt)
+            sync_directory(self.store.episode_path(self.eid, True))
+        except Exception:
+            return SOUL_RECEIPT_UNWRITTEN
+        return stop.code
 
     @staticmethod
     def _native_code(error, fallback):
@@ -82,6 +97,8 @@ class RuntimeDiagnosticsMixin:
             reason = str(error)
             self.log("action_status_unknown", {"code": reason})
             return "INFRASTRUCTURE_FAILURE", reason, None
+        if isinstance(error, SoulStop):
+            return error.outcome, self._soul_reason(error), None
         if isinstance(error, (SeededStop, ConfigurationStop)):
             return "INFRASTRUCTURE_FAILURE", error.code, None
         if isinstance(error, HarnessFailure):

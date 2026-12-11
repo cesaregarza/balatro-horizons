@@ -12,6 +12,7 @@ from balatro_horizons.harness.context.freeze import read_protocol, validate_cont
 from balatro_horizons.harness.context.memory import restore_notebook, restore_working_memory
 from balatro_horizons.harness.money import can_afford, validate_paid_configuration
 from balatro_horizons.harness.skills import restore_knowledge
+from balatro_horizons.harness.soul import OUTCOMES as SOUL_STOPS
 from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES
 from balatro_horizons.storage.journal import digest
 from balatro_horizons.workbench.branches import inherited_events
@@ -25,6 +26,9 @@ def _latest_boundary(store, eid):
     terminal = events[-1]["payload"] if events and events[-1]["type"] == "terminal" else {}
     if terminal.get("outcome") in GAME_TERMINAL_OUTCOMES:
         raise ValueError("RESTORE_RUN_FINISHED")
+    # A Soul-stopped attempt is never played on: a restore isn't under the check.
+    if terminal.get("outcome") in SOUL_STOPS.values():
+        raise ValueError("RESTORE_SOUL_STOPPED")
     boundary = next((event for event in reversed(events) if event["type"] == "observation"), None)
     if boundary is None:
         raise ValueError("RESTORE_CHECKPOINT_MISSING")

@@ -15,7 +15,7 @@ import httpx
 import pytest
 from cloud_support import worker_status
 from model_support import FAKE_KEY, LUNA, Droplet, Provider, allow_unix_sockets
-from seeded_support import SEEDS, private_record, seed_file, seeded_cloud
+from seeded_support import SEEDS, engine_part, private_record, seed_file, seeded_cloud
 
 from balatro_horizons.cli import batch
 from balatro_horizons.cloud.access import AccessSettings
@@ -34,10 +34,11 @@ def unix_sockets(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def engine_reports(monkeypatch):
-    """The fake game's engine reports the seed it started, as the native engine does."""
+    """The fake game's engine reports the seed it started, as the native engine does, with
+    no Soul in any area the check reads."""
     observe = FakeGame.observe_private
     monkeypatch.setattr(FakeGame, "observe_private", lambda game: observe(game) | {
-        "raw_engine": {"bh": {"rng": {"seed": game.private_seed}}}})
+        "raw_engine": engine_part(game.phase, game.private_seed)})
 
 
 @pytest.fixture

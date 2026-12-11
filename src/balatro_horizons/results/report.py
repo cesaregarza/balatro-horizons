@@ -36,7 +36,7 @@ from balatro_horizons.cloud.seeded import bound_seed, private_root, seeded_run
 from balatro_horizons.evaluation.batches import VALID, cluster_diagnostic, cluster_interval
 from balatro_horizons.evaluation.intervals import wilson
 
-from .categories import Category, category
+from .categories import SOUL_CATEGORIES, Category, category
 from .compare import comparison, interval, number, progress, reasoning_effort, resolved
 from .plan import plan_path, primaries, verified_files
 from .render import write_report
@@ -210,6 +210,14 @@ class Report:
                 for (condition, label, replicate), found in self.slots.items()
                 if condition == name and any(item.valid for item in found)}
 
+    def shown_categories(self):
+        """Every category, with both Soul stops only when a matched run has either: a zero
+        beside the other is then a count. It is the whole report's, so every condition, and
+        the page's table, has the same columns."""
+        stopped = any(item.category in SOUL_CATEGORIES
+                      for found in self.slots.values() for item in found)
+        return [member for member in Category if stopped or member not in SOUL_CATEGORIES]
+
     def condition(self, condition):
         name = condition["name"]
         attempts = [item for (owner, _, _), found in self.slots.items() if owner == name
@@ -238,7 +246,7 @@ class Report:
             "coverage": number(valid / planned) if planned else None,
             "missing_outcome_bounds": [number(wins / planned),
                                        number((wins + planned - valid) / planned)],
-            "categories": {member.value: counted[member] for member in Category},
+            "categories": {member.value: counted[member] for member in self.shown_categories()},
             "ante_reached": {str(ante): count for ante, count in sorted(
                 Counter(item.ante for item in chosen.values() if item.ante is not None).items())},
             "cost_per_valid_game_usd": {

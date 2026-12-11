@@ -54,6 +54,10 @@ def run_episode(args, store, config):
         if not args.seed_file:
             raise ValueError("BOUNDARY_NEEDS_SEED_FILE")
         guard_game(service, seed, args.boundary_file)
+    if args.soul_check is not None:
+        # Installed last, so outermost: the seed and pair checks run first, and a game they
+        # stop never ends as a stop that is never retried.
+        guard_soul(service)
     return service.execute(config, args.agent, seed, offline=args.offline, calibration=args.calibration)
 
 
@@ -82,6 +86,15 @@ def guard_game(service, seed, boundary):
     create_game = service.create_game
     service.create_game = lambda *arguments, **options: SeededGame(
         create_game(*arguments, **options), seed, boundary)
+
+
+def guard_soul(service):
+    """Every game the service builds stops on The Soul, or on an observation it can't read."""
+    from balatro_horizons.harness.soul import SoulGame
+
+    create_game = service.create_game
+    service.create_game = lambda *arguments, **options: SoulGame(
+        create_game(*arguments, **options))
 
 
 def run_batch(args, store, config):

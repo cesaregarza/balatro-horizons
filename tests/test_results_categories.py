@@ -134,7 +134,7 @@ def test_the_categories_are_one_closed_set():
     assert [member.value for member in Category] == [
         "win", "game_loss", "agent_protocol", "agent_abort", "budget", "context_limit",
         "token_limit", "provider", "native", "harness", "setup", "interrupted", "operator",
-        "invalid_evaluation", "unknown"]
+        "invalid_evaluation", "unknown", "soul_stop", "soul_check_unreadable"]
 
 
 def test_a_code_two_sources_put_in_different_categories_is_refused():

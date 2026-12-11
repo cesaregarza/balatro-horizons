@@ -166,7 +166,9 @@ Per condition:
 - **Endings by category.** One closed set: win, game_loss, agent_protocol, agent_abort,
   budget, context_limit, token_limit, provider, native, harness, setup, interrupted,
   operator, invalid_evaluation and unknown. Context-limit and token-limit endings have their
-  own categories and are not valid games.
+  own categories and are not valid games. A Soul stop is soul_stop or
+  soul_check_unreadable by its outcome, and never a valid game; the two columns appear,
+  together, only in a report with at least one, so a report without one reads as before.
 - **Ante reached.** A histogram over valid games, as a secondary result.
 - **Rounds reached.** Under `secondary`: a histogram of the rounds valid games reached,
   with the count of valid games that recorded no round, and of those that recorded no ante,

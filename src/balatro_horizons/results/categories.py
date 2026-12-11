@@ -1,13 +1,13 @@
 """Every terminal reason a run can end with, each in one closed category.
 
 A run's category comes from its outcome first: a win or a game loss is that, and an invalid
-evaluation is its own. Any other ending is named by its reason. A reason outside REASONS
+evaluation and each Soul stop are their own. Any other ending is named by its reason. A reason outside REASONS
 reads `unknown`, which the report shows like any other category; the run facts never store
 such a reason, only `unknown`.
 
 Which endings count as valid games is not decided here: that stays the batch accounting's
 rule. Context-limit and token-limit endings are not valid, and get their own categories so
-they stay visible.
+they stay visible. A Soul stop is not valid either.
 """
 
 from enum import StrEnum
@@ -17,6 +17,11 @@ from balatro_horizons.harness.failures import HarnessFailure
 from balatro_horizons.harness.launch_pair import CONFIGURATION_NOT_APPLIED
 from balatro_horizons.harness.money import REFUSAL_OUTCOMES
 from balatro_horizons.harness.seeded import BOUNDARY_UNWRITABLE, SEED_NOT_APPLIED
+from balatro_horizons.harness.soul import (
+    SOUL_CHECK_UNREADABLE,
+    SOUL_OFFERED,
+    SOUL_RECEIPT_UNWRITTEN,
+)
 from balatro_horizons.harness.terminals import (
     INCOMPLETE_TERMINAL_REASON,
     RECOVERY_REASONS,
@@ -40,6 +45,14 @@ class Category(StrEnum):
     OPERATOR = "operator"
     INVALID_EVALUATION = "invalid_evaluation"
     UNKNOWN = "unknown"
+    # Last, and shown only in a report that holds one (SOUL_CATEGORIES).
+    SOUL_STOP = "soul_stop"
+    SOUL_CHECK_UNREADABLE = "soul_check_unreadable"
+
+
+# The categories that came after reports whose bytes are fixed: a report shows them only
+# when one of its runs has either, so a report without a Soul stop reads as it did.
+SOUL_CATEGORIES = frozenset({Category.SOUL_STOP, Category.SOUL_CHECK_UNREADABLE})
 
 
 # The reason a game that reached the engine's own end carries; its outcome names it.
@@ -99,10 +112,16 @@ REASONS = grouped([
     (ERROR_NAMES, Category.NATIVE),
     (PUBLIC_NATIVE_FALLBACKS, Category.NATIVE),
     (PROVIDER_CODES | PROXY_CODES | HTTP_CODES, Category.PROVIDER),
+    ((SOUL_OFFERED,), Category.SOUL_STOP),
+    ((SOUL_CHECK_UNREADABLE,), Category.SOUL_CHECK_UNREADABLE),
 ])
-KNOWN_REASONS = frozenset(REASONS) | {ENGINE_TERMINAL}
+# A lost Soul receipt goes with either stop, so it has no category of its own: its
+# outcome names it.
+KNOWN_REASONS = frozenset(REASONS) | {ENGINE_TERMINAL, SOUL_RECEIPT_UNWRITTEN}
 OUTCOMES = {"WIN": Category.WIN, "GAME_LOSS": Category.GAME_LOSS,
-            "INVALID_EVALUATION": Category.INVALID_EVALUATION}
+            "INVALID_EVALUATION": Category.INVALID_EVALUATION,
+            "SOUL_STOP": Category.SOUL_STOP,
+            "SOUL_CHECK_UNREADABLE": Category.SOUL_CHECK_UNREADABLE}
 
 
 def known_reason(code):

@@ -14,7 +14,7 @@ import httpx
 import pytest
 from cloud_support import worker_status
 from model_support import FAKE_KEY, LUNA, Droplet, Provider, allow_unix_sockets
-from seeded_support import SEEDS, private_record, seed_file, seeded_cloud
+from seeded_support import SEEDS, engine_part, private_record, seed_file, seeded_cloud
 
 from balatro_horizons.cloud.access import AccessSettings
 from balatro_horizons.cloud.model_run import EpisodeChoice, ModelLinks
@@ -53,14 +53,21 @@ def seeded(tmp_path, upstream):
         links.close_all()
 
 
-def engine_reports(monkeypatch, seed=None):
+# The Soul, as the engine names it, offered among the consumables.
+SOUL = {"label": "The Soul", "key": "c_soul"}
+
+
+def engine_reports(monkeypatch, seed=None, soul=False):
     """The fake game's engine reports the seed it started, as the native engine does: its
-    own, or `seed`."""
+    own, or `seed`, with no Soul in any area the check reads, or with `soul` The Soul among
+    the consumables on every observation."""
     observe = FakeGame.observe_private
 
     def observing(game):
-        raw = observe(game)
-        return raw | {"raw_engine": {"bh": {"rng": {"seed": seed or game.private_seed}}}}
+        part = engine_part(game.phase, seed or game.private_seed)
+        if soul:
+            part["consumables"] = {"cards": [SOUL]}
+        return observe(game) | {"raw_engine": part}
 
     monkeypatch.setattr(FakeGame, "observe_private", observing)
 
@@ -194,3 +201,40 @@ def test_a_first_upstream_call_that_times_out_leaves_the_run_played(
     # Its delivery is uncertain, so the proxy's mark alone makes it played.
     assert run.attempt == "played"
     assert read_spend(spend_path(cloud.root, "r1")).boundary
+
+
+def test_a_seeded_cloud_run_plays_on_past_a_soul_offer(
+        seeded, tmp_path, monkeypatch, capsys, upstream):
+    # A seed is an input, not a study's opt-in: the worker doesn't pass the Soul check.
+    cloud, root, links = seeded()
+    engine_reports(monkeypatch, soul=True)
+    controller = started(cloud, root, links, tmp_path, upstream)
+    droplet = Droplet(tmp_path / "droplet", cloud, monkeypatch)
+    failure, archive = droplet.run()
+    capsys.readouterr()
+    # The model was asked to decide with The Soul on offer, and the game went on to the
+    # ending the same run reaches without one.
+    assert upstream.paid()
+    record = ends(cloud, controller, droplet, failure, archive)
+    assert record.seeded_summary.outcome == "AGENT_PROTOCOL_FAILURE"
+    assert private_record(root, "r1").attempt == "played"
+
+
+def test_bh_run_with_the_check_stops_the_same_seed_and_offer_before_any_decision(
+        tmp_path, monkeypatch, capsys):
+    from balatro_horizons.cli import main
+    from balatro_horizons.config import ROOT
+    from balatro_horizons.storage.journal import Store
+
+    engine_reports(monkeypatch, soul=True)
+    store, boundary = tmp_path / "store", tmp_path / "boundary"
+    assert main(["--data-dir", str(store), "run", "--offline", "--agent", "heuristic",
+                 "--config", str(ROOT / "configs/smoke.yaml"),
+                 "--seed-file", str(seed_file(tmp_path, SEEDS[:1])), "--slot", "0",
+                 "--boundary-file", str(boundary), "--soul-check", "no-soul-v1"]) == 0
+    capsys.readouterr()
+    (listed,) = Store(store).list_episodes()
+    summary = listed["summary"]
+    assert (summary["outcome"], summary["reason"]) == ("SOUL_STOP", "SOUL_OFFERED")
+    # No action was taken, so the boundary was never crossed.
+    assert summary["committed_actions"] == 0 and not boundary.exists()

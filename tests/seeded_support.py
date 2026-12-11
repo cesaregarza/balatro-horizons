@@ -9,6 +9,17 @@ from pydantic import ValidationError
 
 # Made-up seeds, never real ones.
 SEEDS = [f"ZZSENTINEL{index:02d}" for index in range(8)]
+# The engine areas a shop shows; the fake game's other phases show only the consumables.
+SHOP_AREAS = ("shop", "vouchers", "packs", "consumables")
+
+
+def engine_part(phase, seed):
+    """The fake game's engine part, which it has none of, as the native engine reports one
+    in `phase`: the seed it started and, empty, each area the Soul check reads there, so a
+    seeded game plays to its end with no Soul and nothing it can't read."""
+    areas = SHOP_AREAS if phase == "SHOP" else ("consumables",)
+    return {"state": phase, "bh": {"rng": {"seed": seed}},
+            **{name: {"cards": []} for name in areas}}
 
 
 def settings_of(**overrides):
