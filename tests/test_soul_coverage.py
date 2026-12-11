@@ -17,7 +17,8 @@ from types import SimpleNamespace
 
 import pytest
 from cloud_support import FakeClock, described, packed, store_members
-from test_soul_stop_run import SENTINEL, Engine, opened_path, run
+from seeded_support import engine_part
+from test_soul_stop_run import SENTINEL, SOUL, Engine, opened_path, run
 
 from balatro_horizons.cloud import stores
 from balatro_horizons.cloud.run_facts import load_facts, read_facts, record_facts
@@ -147,9 +148,10 @@ def interrupted(monkeypatch, at):
 def test_a_checked_game_cut_short_is_never_restored(tmp_path, engine, monkeypatch, check):
     interrupted(monkeypatch, 2)
     # A failed game exits 1, as any infrastructure failure does.
-    eid, _, _ = studied(tmp_path, check=check, code=1)
+    eid, _, private = studied(tmp_path, check=check, code=1)
     store = Store(tmp_path / "store")
     assert store.summary(eid)["outcome"] == "INFRASTRUCTURE_FAILURE"
+    assert not (private / ATTESTATION).exists()
     if check:
         with pytest.raises(ValueError, match="^RESTORE_STUDY_UNSUPPORTED$"):
             prepare_restore(store, eid, paid_enabled=False)
@@ -257,3 +259,32 @@ def test_a_restored_episode_never_carries_the_marker(tmp_path, engine):
     eid, public, _ = studied(tmp_path)
     rewrite(public / "manifest.json", lambda found: {**found, "parent_episode_id": "0" * 32})
     assert marker(tmp_path, eid) is None
+
+
+class Offering:
+    """A game whose first observation reads clean and whose second offers The Soul."""
+
+    def __init__(self):
+        self.seen = 0
+
+    def observe_private(self):
+        self.seen += 1
+        part = engine_part("SHOP", SENTINEL)
+        if self.seen == 2:
+            part["consumables"] = {"cards": [SOUL]}
+        return {"raw_engine": part}
+
+
+def test_the_check_s_game_attests_nothing_once_it_stopped():
+    from balatro_horizons.harness import soul
+
+    try:
+        game = soul.SoulGame(Offering(), POLICY, RUN)
+    except TypeError:
+        raise AssertionError("the check's game takes no policy or run ID") from None
+    game.observe_private()
+    assert game.attestation("e1")["observations"] == 1
+    with pytest.raises(soul.SoulStop):
+        game.observe_private()
+    assert game.attestation("e1") is None
+
