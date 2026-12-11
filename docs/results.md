@@ -80,6 +80,15 @@ A panel can instead list inputs, each a seed with its own deck and a role:
   `inputs`. Verification checks that list against the committed private list, and refuses
   any difference with `RESULTS_PLAN_INPUTS_NOT_THE_MAP`. A changed deck, role or seed, or
   two inputs exchanged, fails the commitment; moved entries fail the labels check.
+- **Study policy.** A v2 panel may add `"study_policy": "no-soul-v1"`. The plan then names
+  it, and the commitment covers the canonical JSON of `{"inputs": the sorted list,
+  "study_policy": the policy}`, so a stripped or changed policy fails with
+  `RESULTS_COMMITMENT_MISMATCH`. An unknown policy is refused when the plan is made and
+  when it is read (`RESULTS_STUDY_POLICY_UNKNOWN`), and a policy on a panel of seeds or a
+  v1 plan with `RESULTS_STUDY_POLICY_NEEDS_INPUTS`. A v2 plan without one commits to its
+  list alone, as before. The plan's policy only counts; the check runs on a batch launched
+  with `--soul-check`, as [the cloud runner](cloud-runner.md) describes. How a plan with a
+  policy counts is under [Study policy counting](#study-policy-counting).
 - **Launching.** Launch one seeded batch per deck, with `--deck` set to that deck, from a
   private seed file holding that deck's primaries in ID order. A run matches its input by
   its bound seed. No path here launches a reserve: a reserve runs only when a substitution
@@ -112,7 +121,7 @@ holds:
   game's outcome (`WIN`, `GAME_LOSS`, `AGENT_PROTOCOL_FAILURE`, `AGENT_ABORT` or
   `BUDGET_EXHAUSTED`), and whose summary holds that attestation's completed digest, as
   [the cloud runner](cloud-runner.md) describes. Every other run's facts have no such key,
-  so their bytes are as before. No plan counts the marker yet.
+  so their bytes are as before. Only a plan with a study policy counts it.
 
 What the worker's store names isn't trusted. Before the facts are written, their exact bytes
 are searched for the run's seed, read from the binding the controller made, and its seed
@@ -154,6 +163,37 @@ launched run is imported: a run still in flight has no facts yet, and reads
 A condition and label's attempts fill its replicates in the order they started, and each
 replicate closes at its first valid game. Attempts after every replicate closed are surplus:
 listed with a count, and counted only in the measured attempt subtotal.
+
+### Study policy counting
+
+A plan with a study policy counts so that no later attempt can rescue a slot. Only the
+original primaries are planned: nothing here retries, resumes, redraws or substitutes.
+
+- **When a slot closes.** At its first attempt that played, or may have, or that ended in
+  either Soul stop. Played is the private record's judgment of the attempt; one not yet
+  judged reads as played, so an uncertain delivery keeps the slot. Only an attempt judged
+  unplayed that didn't stop, a definite failure before play, leaves the slot open. Later
+  attempts at a closed slot are surplus.
+- **Its state.** By the closing attempt: `covered` when it ended in a valid result and its
+  facts carry the policy's marker, `uncovered` for a valid result without it, `stopped`
+  after a Soul stop, which is never refilled, and `incomplete` after any other ending. A
+  slot with no closing attempt is `open`. Missing or unreadable evidence never leads to a
+  substitution.
+- **What is observed.** Only a covered game is an observed win or loss. Each condition
+  gives `planned`, `covered` and the count of each state, and `win_count_range`: from the
+  covered wins (`low`), every other slot a loss, to the covered wins plus every slot not
+  covered (`high`), as counts out of `planned` with their rates beside. The range is the
+  headline. `covered_games_win_rate`, with its Wilson interval, is the covered games' own
+  rate, secondary and never the panel's; `valid`, `win_rate`, `wilson_95` and
+  `missing_outcome_bounds` are left out.
+- **Stopped and uncovered slots.** Each is listed by its attempt's run ID, with its reason,
+  its evidence (`durable` for a stop whose receipt was written, `receipt_unwritten`, or
+  `no_marker` for a valid result without the marker) and its cost and cost status.
+- **Pairs.** Only a slot covered under both conditions pairs; each side's other slots are
+  counted by state under `unpaired`. Each deck's row gives the same counts.
+
+A published report is never rewritten. A later reserve for a stopped slot would be a
+separate, audited revision under its own go.
 
 ## Metrics
 
@@ -275,6 +315,12 @@ result for this screened, deck-weighted panel, not random <stake>", naming the c
 stake. For the comparisons, a per-input condition's deck is the ID-to-deck map, and its
 reasoning effort is read unknown unless every deck's digest matches and all decks give one
 effort.
+
+Under a study policy, `conditions.csv` and the conditions table take the slot states, the
+win-count range and the covered games' rate in place of the valid games, their rate and the
+missing-outcome bounds. The page opens with each condition's fixed-panel win counts and a
+table of every stopped or uncovered slot, `seeds.csv` names an uncovered slot `uncovered`,
+and the paired table counts each side's unpaired slots.
 
 Before anything is read from the runs, the report checks the plan's private files against
 its commitment: each field has its type (each file an object, the labels a list of objects
