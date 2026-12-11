@@ -201,12 +201,12 @@ def test_a_run_that_can_t_be_placed_protects_every_slot_it_could_have_closed(
     world.run(SEEDS[0], outcome="WIN", marker=True)
     lost = world.run(SEEDS[1], outcome="WIN", marker=True)
     lose(world, lost, part)
-    world.run(SEEDS[2], outcome="WIN", marker=True)
+    world.run(SEEDS[2], outcome="GAME_LOSS", marker=True)
     row = arm(world)
-    # S01's slot closed before the lost run, so it stays covered; every other could have
-    # been the lost run's, the one closed after it included.
+    # S01's slot closed before the lost run, so its WIN stays covered; every other could
+    # have been the lost run's, S03's loss, closed after it, included.
     assert row["slots"] == slots(covered=1, unresolved=3)
-    assert (row["covered"], row["wins"]) == (1, 1)
+    assert (row["covered"], row["wins"]) == (1, 1) and (label(SEEDS[0]), 1) not in listed(row)
     assert row["win_count_range"] == {"low": 1, "high": 4, "planned": 4, "rates": [0.25, 1.0]}
     assert set(listed(row).values()) == {("unresolved", lost, "unassignable")}
     assert reported(world).results().get("unassignable_attempts") == [
