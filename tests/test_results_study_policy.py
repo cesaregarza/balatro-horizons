@@ -231,8 +231,12 @@ def test_an_unreadable_private_record_protects_its_slot_from_a_later_covered_win
     (world.root / "runs" / f"{damaged}.json").write_text('{"seed_ref": ')
     world.run(SEEDS[0], "guide", outcome="WIN", marker=True)
     world.run(SEEDS[0], "rules-only", outcome="WIN", marker=True)
-    found = reported(world)
-    results = found.results()
+    try:
+        found = reported(world)
+        results = found.results()
+    except ValueError:
+        # The record's damage must never stop the report, nor reach its output.
+        raise AssertionError("no report for a panel with an unreadable record") from None
     row = arm(world)
     assert (only_slot(row), row["covered"], row["wins"]) == ("unresolved", 0, 0)
     assert listed(row) == {(label(SEEDS[0]), 1): ("unresolved", damaged, "unassignable")}
