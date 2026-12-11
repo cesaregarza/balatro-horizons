@@ -334,4 +334,3 @@ def test_the_attested_results_are_the_results_valid_games():
     from balatro_horizons.harness import terminals
 
     assert getattr(terminals, "VALID_GAME_OUTCOMES", None) == VALID
-
