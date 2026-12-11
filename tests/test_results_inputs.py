@@ -443,6 +443,17 @@ def test_a_policy_is_a_v2_plan_s_only(setup, tmp_path, monkeypatch):
         verified_files(settings, data, {**plan, "study_policy": "no-soul-v1"})
 
 
+def test_a_policy_plan_names_each_config_as_its_launch_records_it(setup):
+    setup[3].write_text(json.dumps({"inputs": PANEL, "study_policy": "no-soul-v1"}))
+    bent = [CONDITIONS[0].model_copy(update={"config": "configs/./smoke.yaml"})]
+    with refused("RESULTS_CONFIG_PATH_NOT_CANONICAL"):
+        make_plan(setup[0], setup[1], bent, 2, panel=setup[3], checkout=Clean())
+    plan = with_policy(setup, "no-soul-v1")
+    renamed = [{**plan["conditions"][0], "config": "./configs/smoke.yaml"}]
+    with refused("RESULTS_CONFIG_PATH_NOT_CANONICAL"):
+        verified_files(setup[1], setup[0], rewritten(setup, plan, conditions=renamed))
+
+
 def test_a_v2_plan_without_a_policy_commits_to_its_list_alone(setup):
     plan, _ = planned(setup)
     assert "study_policy" not in plan
