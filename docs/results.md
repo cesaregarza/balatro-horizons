@@ -105,7 +105,12 @@ holds:
 - the knowledge condition;
 - the protocol version, kept only when it is one the harness writes (`agent-protocol-v1`
   today); any other is written as `different`, never as itself, and an absent or
-  unreadable one as `unknown`.
+  unreadable one as `unknown`;
+- for a run launched under the study policy, `soul_check`, the coverage marker: the check,
+  the policy and how many observations it read, written only when the game's attestation
+  names this run, its record's policy and the imported fresh episode, as
+  [the cloud runner](cloud-runner.md) describes. Every other run's facts have no such key,
+  so their bytes are as before. No plan counts the marker yet.
 
 What the worker's store names isn't trusted. Before the facts are written, their exact bytes
 are searched for the run's seed, read from the binding the controller made, and its seed

@@ -1448,9 +1448,14 @@ and the run ends as `boundary_unwritable`, ahead of the provider error its worke
 reports. Inside a game nothing changes: the episode may still re-send a rate-limited
 request.
 
-**The Soul stop.** Cloud play doesn't use it yet: a seed is an input, not a study's opt-in,
-so a seeded cloud run plays on past a Soul offer as any game does. `bh run --soul-check
-no-soul-v1` is the explicit switch. It reads each private observation's `raw_engine`,
+**The Soul stop.** A seed is an input, not a study's opt-in: a seeded cloud run plays on
+past a Soul offer as any game does unless its launch names the policy, `bh cloud launch
+--seed-file <seeds> --soul-check no-soul-v1`. Any other batch with the flag is refused
+`SOUL_CHECK_NEEDS_SEEDED_PLAY`, and any other policy `SOUL_CHECK_UNKNOWN`, both before
+anything is read or recorded. The run's record keeps the policy, and its worker passes `bh
+run --soul-check no-soul-v1 --soul-run-id <run>` only when the record carries it; a start
+that lost either flag plays nothing (`configuration_not_applied`). Locally, `bh run
+--soul-check no-soul-v1` is the same switch. It reads each private observation's `raw_engine`,
 after the seed check and before the observation is stored, any decision is made on it, or
 a terminal one is scored. The state decides what is read: in `SHOP` the shop, vouchers,
 packs and consumables; in a pack phase the pack and the consumables; in `BLIND_SELECT`,
@@ -1467,6 +1472,21 @@ problem. If any part of that fails, the stop keeps its outcome and its reason is
 `SOUL_RECEIPT_UNWRITTEN`, so only `SOUL_OFFERED` vouches for the receipt. A restored game
 isn't under the check, and a restore of a Soul-stopped episode is refused
 (`RESTORE_SOUL_STOPPED`).
+
+**Coverage.** A fresh checked game writes `soul-policy.json`, its check and policy, to its
+private folder before its first action, so a restore of a checked game cut short is refused
+(`RESTORE_STUDY_UNSUPPORTED`): only fresh attempts are supported. With a run ID, a game the
+check read clean to `WIN` or `GAME_LOSS`, its terminal observation included, also writes
+`soul-coverage.json`: its schema `soul-coverage-v1`, the check, the policy, the run ID, the
+episode ID and how many observations it read. Both use the receipt's write. Neither write
+can fail a game: one that fails leaves the game its outcome and no attestation, never a
+failure to retry. Without a run ID the game is checked but never attested. At homecoming,
+the run's facts gain the public marker, `soul_check` with the check, the policy and the
+count, only when the attestation equals what was launched: this run's ID and its record's
+policy, the imported episode, a game with no parent that ended `WIN` or `GAME_LOSS`, and the
+journal's observation count. A record without the policy gets no marker, whatever the store
+holds, and a launch whose worker left the check off gets none either. Nothing retries a
+seeded run on its own; relaunching an unplayed seed, and a reserve, are the operator's.
 
 Once the run's Droplet is verified gone, the private record judges this attempt.
 **Unplayed** only on firm evidence: the start was never sent, or the worker's final status
