@@ -159,6 +159,16 @@ def test_a_slot_s_evidence_names_missing_or_other_facts_before_its_stop_or_marke
         ("stopped", "r003", "facts_mismatch"), ("incomplete", "r004", "no_marker")]
 
 
+def test_a_marked_game_that_ended_without_a_valid_result_reads_no_valid_result(
+        tmp_path, monkeypatch):
+    # The Soul check passed, then the game failed mid-play: the marker is there, so the
+    # slot's evidence is the missing result, not a missing marker.
+    world = one_slot(tmp_path, monkeypatch)
+    world.run(SEEDS[0], outcome="INFRASTRUCTURE_FAILURE", marker=True)
+    assert listed(arm(world)) == {
+        (label(SEEDS[0]), 1): ("incomplete", "r001", "no_valid_result")}
+
+
 def test_no_facts_after_an_uncertain_delivery_hold_the_slot_and_a_later_win_is_surplus(
         tmp_path, monkeypatch):
     # No judgment, no summary and no facts: the start may have reached the worker.

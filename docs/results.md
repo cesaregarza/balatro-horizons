@@ -208,7 +208,8 @@ original primaries are planned: nothing here retries, resumes, redraws or substi
   the run that makes it so, with its reason, its evidence and its cost and cost status.
   The evidence is the first that holds: `facts_missing` (missing, unreadable or with no
   digest) or `facts_mismatch` (another config digest), then for a stop `durable` or
-  `receipt_unwritten`, then `no_marker`; an unresolved slot's is `unassignable` or
+  `receipt_unwritten`, then `no_marker`, or `no_valid_result` when the facts carry the
+  marker but the game ended without a valid result; an unresolved slot's is `unassignable` or
   `unbound_replicate`, below.
 - **Pairs.** Only a slot covered under both conditions pairs; each side's other slots are
   counted by state under `unpaired`. Each deck's row gives the same counts.

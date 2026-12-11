@@ -115,13 +115,14 @@ def checked(facts, policy):
     return marker is not None and (marker.check, marker.policy) == (CHECK, policy)
 
 
-def evidence(attempt):
+def evidence(attempt, policy):
     """Why a closed slot isn't covered, the first that holds: its facts missing or of another
-    config, a stop's receipt durable or not, or no marker."""
+    config, a stop's receipt durable or not, no marker, or a marked game with no valid
+    result, such as one that failed mid-play after a clean Soul check."""
     if attempt.facts_state is not None:
         return attempt.facts_state
     if attempt.outcome not in STOPS:
-        return "no_marker"
+        return "no_marker" if not checked(attempt.facts, policy) else "no_valid_result"
     return "durable" if attempt.facts.reason in (SOUL_OFFERED, SOUL_CHECK_UNREADABLE) else (
         "receipt_unwritten")
 
@@ -191,7 +192,7 @@ class Attempt:
         self.record = record
         self.cost_status, self.cost = priced(record)
         self.reason = facts.reason
-        self.evidence = evidence(self) if policy is not None else None
+        self.evidence = evidence(self, policy) if policy is not None else None
 
 
 class Report:
