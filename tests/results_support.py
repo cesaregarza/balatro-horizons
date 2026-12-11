@@ -2,6 +2,7 @@
 private binding and its facts, written as the controller writes them. Made-up seeds only."""
 
 import json
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 
 from seeded_support import private_root, settings_of
@@ -18,7 +19,7 @@ from balatro_horizons.cloud.ledger import (
     SeededSummary,
 )
 from balatro_horizons.cloud.run_facts import RunFacts, write_facts
-from balatro_horizons.cloud.seeded import bind
+from balatro_horizons.cloud.seeded import bind, save_run, seeded_run
 from balatro_horizons.config import ROOT, load_config
 from balatro_horizons.results import plan as results_plan
 from balatro_horizons.results import report as results_report
@@ -55,22 +56,40 @@ class Clean:
         return (ROOT / path).read_bytes()
 
 
+SOUL_CHECK = {"check": "soul-check-v1", "policy": "no-soul-v1", "observations": 5}
+
+
+@contextmanager
+def refused_as_assertion(wanted):
+    """Code from before the study policy refuses its inputs; a test that needs them then
+    fails by assertion, as a wrong answer would, not by the refusal's own error."""
+    try:
+        yield
+    except (ValueError, TypeError) as error:
+        if not wanted:
+            raise
+        raise AssertionError(f"not supported here: {error}") from None
+
+
 class World:
     """A plan over SEEDS, labelled in reverse (S01 is the last seed), and its runs."""
 
     def __init__(self, tmp_path, monkeypatch, conditions=CONDITIONS, replicates=1,
-                 seeds=SEEDS, inputs=None):
+                 seeds=SEEDS, inputs=None, policy=None):
         monkeypatch.setattr(results_plan.secrets, "SystemRandom", Reversing)
         monkeypatch.setattr(results_report, "Checkout", Clean)
         self.root = private_root(tmp_path)
         self.data = tmp_path / "data"
         self.settings = settings_of(seeded_root=str(self.root))
         panel = tmp_path / "panel.json"
-        panel.write_text(json.dumps({"seeds": seeds} if inputs is None else {"inputs": inputs}))
+        document = {"seeds": seeds} if inputs is None else {"inputs": inputs}
+        panel.write_text(json.dumps(document | ({} if policy is None else {
+            "study_policy": policy})))
         # A v2 plan's input decks, by seed.
         self.decks = {item["seed"]: item["deck"] for item in inputs or []}
-        self.plan = make_plan(self.data, self.settings, conditions, replicates, panel=panel,
-                              checkout=Clean())
+        with refused_as_assertion(policy is not None):
+            self.plan = make_plan(self.data, self.settings, conditions, replicates,
+                                  panel=panel, checkout=Clean())
         self.start = datetime.fromisoformat(self.plan["created_at"])
         self.conditions = {item["name"]: item for item in self.plan["conditions"]}
         self.ledger = Ledger(self.data / "cloud")
@@ -82,9 +101,12 @@ class World:
 
     def run(self, seed, condition="guide", outcome="WIN", *, minutes=None, reason=None,
             served=None, ante=8, rounds=3, settled=0.1, spend=0.05, model=..., commit=COMMIT,
-            digest=None, pair=..., facts=True, state="torn_down", spend_record=None):
+            digest=None, pair=..., facts=True, state="torn_down", spend_record=None,
+            marker=False, attempt=...):
         """One seeded run of `condition` on `seed`, started `minutes` after the plan. A model
-        run's spend record is final and clean, with `spend_record`'s fields over it."""
+        run's spend record is final and clean, with `spend_record`'s fields over it. `marker`
+        puts the Soul check's coverage marker in its facts; `attempt` sets what its private
+        record says of whether it played, "played", "unplayed" or None, else as bound."""
         self.count += 1
         run_id = f"r{self.count:03d}"
         fixed = self.conditions[condition]
@@ -110,14 +132,21 @@ class World:
                 "paid_calls": 1, "count_calls": 0, "final": True} | (spend_record or {}))
         record.move(state, at, "succeeded" if state == "torn_down" else None)
         self.ledger.save(record)
+        if attempt is not ...:
+            private = seeded_run(self.root, run_id)
+            private.attempt = attempt
+            save_run(self.root, private)
         if facts:
             default_reason = "VERIFIED_ENGINE_TERMINAL" if outcome in ("WIN", "GAME_LOSS") else (
                 "AGENT_PROTOCOL_FAILURE")
-            write_facts(self.ledger.root, RunFacts(
-                run_id=run_id, reason=reason or default_reason,
-                served_model=served or (model if model is not None else "none"),
-                config_digest=digest or (fixed["config_digests"][deck] if "config_digests"
-                                         in fixed else fixed["config_digest"]),
-                knowledge_condition=fixed["knowledge_condition"],
-                protocol_version="agent-protocol-v1"))
+            with refused_as_assertion(marker):
+                write_facts(self.ledger.root, RunFacts(
+                    run_id=run_id, reason=reason or default_reason,
+                    served_model=served or (model if model is not None else "none"),
+                    config_digest=digest or (fixed["config_digests"][deck]
+                                             if "config_digests" in fixed
+                                             else fixed["config_digest"]),
+                    knowledge_condition=fixed["knowledge_condition"],
+                    protocol_version="agent-protocol-v1",
+                    **({"soul_check": SOUL_CHECK} if marker else {})))
         return run_id
