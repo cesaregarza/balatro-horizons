@@ -146,6 +146,22 @@ def test_the_range_and_the_counts_over_a_mixed_panel(tmp_path, monkeypatch):
     assert row["covered_games_win_rate"] == 0.5
 
 
+def test_a_later_win_after_a_covered_loss_is_surplus_and_every_closed_state_counts(
+        tmp_path, monkeypatch):
+    world = planned(tmp_path, monkeypatch)
+    # S01's covered loss closes its slot, so the marked WIN after it is surplus, never a win.
+    world.run(SEEDS[0], outcome="GAME_LOSS", marker=True)
+    world.run(SEEDS[0], outcome="WIN", marker=True)
+    world.run(SEEDS[1], outcome="INFRASTRUCTURE_FAILURE", attempt=None)
+    world.run(SEEDS[2], outcome="SOUL_STOP", reason="SOUL_OFFERED")
+    world.run(SEEDS[3], outcome="WIN")
+    row = arm(world)
+    assert row["slots"] == slots(covered=1, incomplete=1, stopped=1, uncovered=1)
+    assert (row["covered"], row["wins"], row["surplus_attempts"]) == (1, 0, 1)
+    assert row["win_count_range"] == {"low": 0, "high": 3, "planned": 4, "rates": [0.0, 0.75]}
+    assert row["covered_games_win_rate"] == 0.0
+
+
 def test_a_policy_report_names_no_pass_rate_over_the_panel(tmp_path, monkeypatch):
     row = arm(mixed(tmp_path, monkeypatch))
     assert not {"valid", "win_rate", "wilson_95", "missing_outcome_bounds"} & set(row)
