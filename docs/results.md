@@ -169,14 +169,32 @@ listed with a count, and counted only in the measured attempt subtotal.
 A plan with a study policy counts so that no later attempt can rescue a slot. Only the
 original primaries are planned: nothing here retries, resumes, redraws or substitutes.
 
-- **When a slot closes.** At its first attempt that played, or may have, or that ended in
-  either Soul stop. Played is the private record's judgment of the attempt; one not yet
-  judged reads as played, so an uncertain delivery keeps the slot. Only an attempt judged
-  unplayed that didn't stop, a definite failure before play, leaves the slot open. Later
+- **Which slot a run is.** From what was written at its launch, never from its facts: its
+  label from its private record and bound seed, its condition from the ledger's requested
+  model, harness commit and config path (unset is `configs/smoke.yaml`) and the private
+  record's deck and stake, which a run launched without them fits either way. So a
+  policy plan refuses a condition whose `config` isn't in the one form a launch accepts
+  and records (`RESULTS_CONFIG_PATH_NOT_CANONICAL`), when it is made and when it is read.
+- **Runs out of the plan.** One that started before the plan, whose ledger launch facts
+  fit no condition, whose seed isn't the plan's, or that is a reserve's, is listed under
+  `unplanned_runs` with why. The ledger's proof is asked first, so a run whose private
+  record is lost but that the ledger shows is another launch stays unplanned.
+- **Runs that can't be placed.** One with no private record, an unreadable seed, or launch
+  facts that fit more than one condition, is listed under `unassignable_attempts` with
+  why. It could have been the first attempt at replicate 1 of any slot it fits (its own
+  label when its seed reads, else every primary). Each such slot still open, or closed by
+  an attempt that started after it, is `unresolved`: never covered, paired or counted in
+  the covered rate, whatever order the runs arrived in. A slot that closed before it is
+  untouched. It never produces a win, and the range never passes `planned`.
+- **When a slot closes.** At its first attempt, except one shown not to have played: its
+  start was never sent, or the private record judged it unplayed and its outcome is known
+  and isn't a stop. An attempt not yet judged, or judged unplayed with no outcome, which
+  could be a stop not yet home, holds the slot. Either Soul stop always closes it. Later
   attempts at a closed slot are surplus.
 - **Its state.** By the closing attempt: `covered` when it ended in a valid result and its
-  facts carry the policy's marker, `uncovered` for a valid result without it, `stopped`
-  after a Soul stop, which is never refilled, and `incomplete` after any other ending. A
+  facts are readable, carry the condition's config digest for the deck and the policy's
+  marker; `uncovered` for a valid result otherwise; `stopped` after a Soul stop, which is
+  never refilled; and `incomplete` after any other ending, an unknown one included. A
   slot with no closing attempt is `open`. Missing or unreadable evidence never leads to a
   substitution.
 - **What is observed.** Only a covered game is an observed win or loss. Each condition
@@ -186,14 +204,19 @@ original primaries are planned: nothing here retries, resumes, redraws or substi
   headline. `covered_games_win_rate`, with its Wilson interval, is the covered games' own
   rate, secondary and never the panel's; `valid`, `win_rate`, `wilson_95` and
   `missing_outcome_bounds` are left out.
-- **Stopped and uncovered slots.** Each is listed by its attempt's run ID, with its reason,
-  its evidence (`durable` for a stop whose receipt was written, `receipt_unwritten`, or
-  `no_marker` for a valid result without the marker) and its cost and cost status.
+- **Slots not covered.** `unresolved_slots` lists every slot neither covered nor open, by
+  the run that makes it so, with its reason, its evidence and its cost and cost status.
+  The evidence is the first that holds: `facts_missing` (missing, unreadable or with no
+  digest) or `facts_mismatch` (another config digest), then for a stop `durable` or
+  `receipt_unwritten`, then `no_marker`; an unresolved slot's is `unassignable`.
 - **Pairs.** Only a slot covered under both conditions pairs; each side's other slots are
   counted by state under `unpaired`. Each deck's row gives the same counts.
 
-A published report is never rewritten. A later reserve for a stopped slot would be a
-separate, audited revision under its own go.
+A published report is never rewritten: a report's output that exists is refused
+(`RESULTS_OUTPUT_EXISTS`). Facts that arrive later change no published report; a report
+made after them, to a new output, is a revision under its own record, never a
+replacement, and the slots its runs closed are the same. A later reserve for a stopped slot
+would be a separate, audited revision under its own go.
 
 ## Metrics
 
