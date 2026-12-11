@@ -175,7 +175,8 @@ def panel_sections(results):
              for row in results["conditions"] for deck, counts in row["decks"].items()]
     columns = DECK_COLUMNS
     if under_policy(results):
-        columns = ("condition", "deck", "planned", "attempts", "covered", "wins", *SLOT_STATES)
+        # SLOT_STATES opens with covered, so it names the covered column too.
+        columns = ("condition", "deck", "planned", "attempts", "wins", *SLOT_STATES)
     return [f"<p><strong>{cell(panel['headline'])}</strong></p>",
             *policy_sections(results),
             html_table("Screened deck mix", mix, ["deck", "primary", "reserve"]),

@@ -4,6 +4,7 @@ or loss. Without a policy the same runs report as they always did. Made-up seeds
 
 import csv
 import io
+import re
 
 import pytest
 from results_support import COMMIT, SEEDS, World
@@ -456,6 +457,15 @@ def test_the_outputs_headline_the_win_count_range_and_call_the_covered_rate_seco
         "Fixed-panel win counts", "Slots not covered", "Attempts that can&#x27;t be placed",
         "a secondary rate", "left_unpaired")] == [True] * 5
     assert "<th>win_rate</th>" not in page and "win_rate" not in header
+
+
+def test_the_per_deck_table_names_each_column_once(tmp_path, monkeypatch):
+    found = reported(mixed(tmp_path, monkeypatch))
+    page = (write_report(tmp_path / "report", found.results(), found.outcomes(),
+                         found.secrets) / "index.html").read_text()
+    head = page.split("<caption>Per-deck counts</caption><tr>", 1)[1].split("</tr>", 1)[0]
+    assert re.findall(r"<th>(.*?)</th>", head) == [
+        "condition", "deck", "planned", "attempts", "wins", *STATES]
 
 
 def test_without_a_policy_the_marker_changes_nothing(tmp_path, monkeypatch):
