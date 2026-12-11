@@ -19,6 +19,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
+from .categories import SLOT_STATES
 from .screen import leaks
 
 # The page shows the same columns the CSV holds.
@@ -33,6 +34,17 @@ CONDITION_COLUMNS = ("name", "planned", "attempts", "valid", "wins", "win_rate",
                      "attempt_model_spend_missing", "attempt_model_spend_partial",
                      "attempt_unsettled", "secondary_rounds_reached",
                      "secondary_rounds_left_out", "secondary_ante_left_out")
+# Under a study policy, the counts by slot state and the win-count range replace the valid
+# games, their rate and the missing-outcome bounds; the covered games' rate keeps its name.
+POLICY_CONDITION_COLUMNS = (
+    "name", "planned", *SLOT_STATES, "attempts", "wins", "win_count_low", "win_count_high",
+    "win_count_low_rate", "win_count_high_rate", "covered_games_win_rate",
+    "covered_games_wilson_95_low", "covered_games_wilson_95_high", "seed_bootstrap_95_low",
+    "seed_bootstrap_95_high", "seed_bootstrap_diagnostic", "coverage",
+    *CONDITION_COLUMNS[CONDITION_COLUMNS.index("cost_mean_usd"):])
+RANGE_COLUMNS = ("name", "planned", "win_count_low", "win_count_high", *SLOT_STATES)
+UNRESOLVED_COLUMNS = ("condition", "label", "replicate", "state", "run_id", "reason",
+                      "evidence", "cost_usd", "cost_status")
 PAIRED_COLUMNS = ("left", "right", "comparison", "axis", "also_differs", "matched_pairs",
                   "left_only_wins", "right_only_wins", "difference", "seed_bootstrap_95_low",
                   "seed_bootstrap_95_high", "seed_bootstrap_diagnostic")
@@ -67,9 +79,31 @@ def tally(counts):
     return "; ".join(f"{key}: {count}" for key, count in counts.items())
 
 
+def under_policy(results):
+    return "study_policy" in results["plan"]
+
+
+def condition_columns(results):
+    return POLICY_CONDITION_COLUMNS if under_policy(results) else CONDITION_COLUMNS
+
+
+def counted_columns(row, policy):
+    """A condition's headline counts: the slot states and the win-count range under a
+    policy, else the Wilson interval and the missing-outcome bounds."""
+    if not policy:
+        return {**flat(row, CONDITION_COLUMNS), **ends("wilson_95", row["wilson_95"]),
+                **ends("missing_outcome", row["missing_outcome_bounds"])}
+    found = row["win_count_range"]
+    return {**flat(row, POLICY_CONDITION_COLUMNS), **row["slots"],
+            "win_count_low": found["low"], "win_count_high": found["high"],
+            **dict(zip(("win_count_low_rate", "win_count_high_rate"), found["rates"],
+                       strict=True)),
+            **ends("covered_games_wilson_95", row["covered_games_wilson_95"])}
+
+
 def condition_rows(results):
-    return [{**flat(row, CONDITION_COLUMNS), **ends("wilson_95", row["wilson_95"]),
-             **ends("missing_outcome", row["missing_outcome_bounds"]),
+    policy = under_policy(results)
+    return [{**counted_columns(row, policy),
              **{f"cost_{key}_usd": row["cost_per_valid_game_usd"][key]
                 for key in ("mean", "median", "max")},
              **{f"{scope}_{status}": row[f"{scope}_cost_status"][status]
@@ -89,8 +123,15 @@ def compared(row):
             "also_differs": ", ".join(found["also_differs"])}
 
 
+def paired_columns(results):
+    return (*PAIRED_COLUMNS, "left_unpaired", "right_unpaired") if under_policy(results) else (
+        PAIRED_COLUMNS)
+
+
 def paired_rows(results):
-    return [{**flat(row, PAIRED_COLUMNS), **compared(row)}
+    return [{**flat(row, PAIRED_COLUMNS), **compared(row),
+             **{f"{side}_unpaired": tally(counts)
+                for side, counts in row.get("unpaired", {}).items()}}
             for row in results["paired_differences"]]
 
 
@@ -132,9 +173,55 @@ def panel_sections(results):
     mix = [{"deck": deck, **roles} for deck, roles in panel["screened_mix"].items()]
     decks = [{"condition": row["name"], "deck": deck, **counts}
              for row in results["conditions"] for deck, counts in row["decks"].items()]
+    columns = DECK_COLUMNS
+    if under_policy(results):
+        # SLOT_STATES opens with covered, so it names the covered column too.
+        columns = ("condition", "deck", "planned", "attempts", "wins", *SLOT_STATES)
     return [f"<p><strong>{cell(panel['headline'])}</strong></p>",
+            *policy_sections(results),
             html_table("Screened deck mix", mix, ["deck", "primary", "reserve"]),
-            html_table("Per-deck counts", decks, DECK_COLUMNS)]
+            html_table("Per-deck counts", decks, columns)]
+
+
+def policy_sections(results):
+    """Under a study policy, the headline: each condition's win-count range over the fixed
+    panel, then every slot that is neither covered nor open, by the attempt that makes it so,
+    and every attempt that can't be placed. None without one."""
+    if not under_policy(results):
+        return []
+    ranges = [{**flat(row, RANGE_COLUMNS), **row["slots"],
+               "win_count_low": row["win_count_range"]["low"],
+               "win_count_high": row["win_count_range"]["high"]}
+              for row in results["conditions"]]
+    unresolved = [{"condition": row["name"], **slot} for row in results["conditions"]
+                  for slot in row["unresolved_slots"]]
+    return [
+        f"<p>Study policy {cell(results['plan']['study_policy'])}. Only a covered game, one "
+        "the Soul check read clean to a valid result, is an observed win or loss. The fixed "
+        "panel's wins lie between the low count, every other slot a loss, and the high "
+        "count, every slot not covered a win; neither end is a pass rate, and the covered "
+        "games' own rate below is secondary. A stopped slot is never refilled; a slot an "
+        "attempt that can't be placed could have closed is unresolved, never covered; and a "
+        "published report is never rewritten.</p>",
+        html_table("Fixed-panel win counts", ranges, RANGE_COLUMNS),
+        html_table("Slots not covered", unresolved, UNRESOLVED_COLUMNS),
+        html_table("Attempts that can't be placed", results["unassignable_attempts"],
+                   ["run_id", "reason"])]
+
+
+def intro(results):
+    """What the conditions table counts. Under a policy its rate is the covered games' own,
+    beside the slot counts and the win-count range the headline gives."""
+    measured = ("Ante 8 wins over covered games, a secondary rate, with" if under_policy(results)
+                else "Ante 8 wins over valid games, with")
+    bounds = ("The win-count range is the fixed panel's wins if every slot not covered had "
+              "lost or won." if under_policy(results) else
+              "The missing-outcome bounds are the win rate if every missing slot had lost or "
+              "won.")
+    return (f"<p>{measured} a Wilson 95% interval and a seed-cluster bootstrap 95% interval. "
+            "A bootstrap diagnostic of <code>degenerate</code> means every seed's mean was "
+            f"the same, so a collapsed interval shows no certainty. {bounds} No score "
+            "combines these numbers.</p>")
 
 
 def page(results):
@@ -152,16 +239,12 @@ def page(results):
         f"<p>Plan made {cell(plan['created_at'])}: {seed_count(plan)}, "
         f"{cell(plan['replicates'])} replicates, commitment "
         f"{cell(plan['commitment']['algorithm'])} {cell(plan['commitment']['value'])}.</p>",
-        "<p>Ante 8 wins over valid games, with a Wilson 95% interval and a seed-cluster "
-        "bootstrap 95% interval. A bootstrap diagnostic of <code>degenerate</code> means "
-        "every seed's mean was the same, so a collapsed interval shows no certainty. The "
-        "missing-outcome bounds are the win rate if every missing slot had lost or won. "
-        "No score combines these numbers.</p>",
+        intro(results),
         *panel_sections(results),
-        html_table("Conditions", condition_rows(results), CONDITION_COLUMNS),
+        html_table("Conditions", condition_rows(results), condition_columns(results)),
         html_table("Endings by category", categories, ["name", *results["conditions"][0][
             "categories"]] if results["conditions"] else ["name"]),
-        html_table("Seed-paired differences", paired_rows(results), PAIRED_COLUMNS),
+        html_table("Seed-paired differences", paired_rows(results), paired_columns(results)),
         "<p>Isolated: the two conditions differ in exactly one of knowledge condition, "
         "stake, deck and model, and every other setting is shown equal. Confounded: one of "
         "those differs, and so do the settings named, or they can't be shown equal. Not "
@@ -195,7 +278,7 @@ def page(results):
 def rendered(results, outcomes):
     files = {
         "results.json": json.dumps(results, sort_keys=True, indent=2, ensure_ascii=False) + "\n",
-        "conditions.csv": table(condition_rows(results), CONDITION_COLUMNS),
+        "conditions.csv": table(condition_rows(results), condition_columns(results)),
         "seeds.csv": table(outcomes, ("label", "condition", "replicate", "outcome")),
         "index.html": page(results),
     }

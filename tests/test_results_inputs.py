@@ -7,6 +7,9 @@ loads, verifies and reports byte for byte. Made-up seeds only; the fixture's sal
 synthetic constant.
 """
 
+import contextlib
+import hashlib
+import hmac
 import json
 import os
 import shutil
@@ -377,3 +380,84 @@ def test_a_v2_page_counts_primaries_and_reserves_apart(tmp_path, monkeypatch):
     world = v2_world(tmp_path, monkeypatch)
     _, files = written_report(world, tmp_path)
     assert ": 3 primary seeds and 3 reserves, 2 replicates" in files["index.html"].decode()
+
+
+@contextlib.contextmanager
+def refused(code):
+    """Expect a refusal naming `code`. Code from before the study policy accepts what it
+    should refuse, and the test then fails by assertion rather than by pytest's own error."""
+    try:
+        yield
+    except ValueError as error:
+        assert code in str(error), f"refused {error}, not {code}"
+    else:
+        raise AssertionError(f"accepted where {code} was due")
+
+
+def with_policy(setup, policy, inputs=PANEL):
+    setup[3].write_text(json.dumps({"inputs": inputs, "study_policy": policy}))
+    return make_plan(setup[0], setup[1], CONDITIONS, 2, panel=setup[3], checkout=Clean())
+
+
+def rewritten(setup, plan, **fields):
+    """The plan as its public file would read with `fields` over it, or removed for None."""
+    found = {**plan, **fields}
+    return {key: value for key, value in found.items() if value is not None}
+
+
+def test_a_declared_policy_is_named_and_committed_beside_the_inputs(setup):
+    plan = with_policy(setup, "no-soul-v1")
+    assert plan.get("study_policy") == "no-soul-v1"
+    mapping, salt = verified_files(setup[1], setup[0], plan)
+    ordered = sorted(mapping, key=lambda entry: entry["label"])
+    expected = hmac.new(salt, results_plan.canonical_json(
+        {"inputs": ordered, "study_policy": "no-soul-v1"}).encode(), hashlib.sha256)
+    assert plan["commitment"]["value"] == expected.hexdigest()
+
+
+def test_a_policy_stripped_or_changed_after_the_plan_fails_its_commitment(setup, monkeypatch):
+    plan = with_policy(setup, "no-soul-v1")
+    with refused("RESULTS_COMMITMENT_MISMATCH"):
+        verified_files(setup[1], setup[0], rewritten(setup, plan, study_policy=None))
+    monkeypatch.setattr(results_plan, "STUDY_POLICIES", frozenset({"no-soul-v1", "other-v1"}))
+    with refused("RESULTS_COMMITMENT_MISMATCH"):
+        verified_files(setup[1], setup[0], rewritten(setup, plan, study_policy="other-v1"))
+
+
+def test_an_unknown_policy_is_refused_when_the_plan_is_made_and_when_it_is_read(setup):
+    with refused("RESULTS_STUDY_POLICY_UNKNOWN"):
+        with_policy(setup, "no-soul-v2")
+    plan = with_policy(setup, "no-soul-v1")
+    with refused("RESULTS_STUDY_POLICY_UNKNOWN"):
+        verified_files(setup[1], setup[0], rewritten(setup, plan, study_policy="no-soul-v2"))
+
+
+def test_a_policy_is_a_v2_plan_s_only(setup, tmp_path, monkeypatch):
+    setup[3].write_text(json.dumps({"seeds": SEEDS[:3], "study_policy": "no-soul-v1"}))
+    with refused("RESULTS_STUDY_POLICY_NEEDS_INPUTS"):
+        make_plan(setup[0], setup[1], CONDITIONS, 1, panel=setup[3], checkout=Clean())
+    monkeypatch.setattr(results_report, "Checkout", CleanAtCommit)
+    data, settings = copied_fixture(tmp_path / "v1")
+    plan = json.loads((data / "results" / V1_PLAN / "plan.json").read_text())
+    with refused("RESULTS_STUDY_POLICY_NEEDS_INPUTS"):
+        verified_files(settings, data, {**plan, "study_policy": "no-soul-v1"})
+
+
+def test_a_policy_plan_names_each_config_as_its_launch_records_it(setup):
+    setup[3].write_text(json.dumps({"inputs": PANEL, "study_policy": "no-soul-v1"}))
+    bent = [CONDITIONS[0].model_copy(update={"config": "configs/./smoke.yaml"})]
+    with refused("RESULTS_CONFIG_PATH_NOT_CANONICAL"):
+        make_plan(setup[0], setup[1], bent, 2, panel=setup[3], checkout=Clean())
+    plan = with_policy(setup, "no-soul-v1")
+    renamed = [{**plan["conditions"][0], "config": "./configs/smoke.yaml"}]
+    with refused("RESULTS_CONFIG_PATH_NOT_CANONICAL"):
+        verified_files(setup[1], setup[0], rewritten(setup, plan, conditions=renamed))
+
+
+def test_a_v2_plan_without_a_policy_commits_to_its_list_alone(setup):
+    plan, _ = planned(setup)
+    assert "study_policy" not in plan
+    mapping, salt = verified_files(setup[1], setup[0], plan)
+    ordered = sorted(mapping, key=lambda entry: entry["label"])
+    assert plan["commitment"]["value"] == hmac.new(
+        salt, results_plan.canonical_json(ordered).encode(), hashlib.sha256).hexdigest()

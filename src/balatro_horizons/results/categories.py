@@ -54,6 +54,10 @@ class Category(StrEnum):
 # The categories that came after reports whose bytes are fixed: a report shows them only
 # when one of its runs has either, so a report without a Soul stop reads as it did.
 SOUL_CATEGORIES = frozenset({Category.SOUL_STOP, Category.SOUL_CHECK_UNREADABLE})
+# Under a study policy, the states of a planned slot, by its closing attempt or its lack of
+# one. Only `covered` is an observed result; `unresolved` is a slot an attempt that can't be
+# placed could have closed.
+SLOT_STATES = ("covered", "uncovered", "stopped", "incomplete", "unresolved", "open")
 
 
 # The reason a game that reached the engine's own end carries; its outcome names it.

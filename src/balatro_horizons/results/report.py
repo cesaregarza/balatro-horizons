@@ -18,6 +18,27 @@ replicate closes at its first valid game, as a batch's slots do. Attempts after 
 replicate closed are surplus: listed with a count, counted nowhere but in the measured
 attempt subtotal.
 
+A plan that declares a study policy counts differently, so that no later attempt can rescue
+a slot. A run's slot comes from what was written at its launch, never from its facts: its
+label from its private record and bound seed, its condition from the ledger's requested
+model, harness commit and config path and the private record's deck and stake. A run the
+ledger alone shows is out of the plan is unplanned; one that can't be placed, for a missing
+private record, an unreadable seed or more than one condition, protects every first-replicate
+slot it could have closed and that hadn't closed before it: that slot is unresolved, never
+covered, and arrival order never decides which slot the run was. A slot closes at its first
+attempt that played, or may have, and always at either Soul stop: only a start never sent, or
+an attempt judged unplayed with a known outcome that isn't a stop, leaves it open. The
+closing attempt is the slot's: covered when it ended in a valid result and its facts are
+readable, carry the condition's config digest for the deck and the policy's coverage marker;
+uncovered when it ended in a valid result otherwise; stopped after a Soul stop, never
+refilled; and incomplete after any other ending, an unknown one included. A covered game's
+win or loss is the only observed result. The headline is the fixed panel's win-count range: from the covered wins, every
+other slot a loss, to the covered wins plus every slot not covered. The covered games' own
+rate is secondary, and only covered slots pair. Nothing binds an attempt to a replicate,
+so under a policy only the first replicate is filled: a later attempt is surplus, and makes
+the label's later replicates unresolved, never scored or paired. Without a policy, nothing
+here changes.
+
 Every value here comes from the ledger, each run's private record and bound seed, read
 through cloud/seeded.py, and its facts file, except each condition's reasoning effort, read
 from its config at its harness commit (see compare.py). No store is opened.
@@ -31,12 +52,15 @@ from pathlib import Path
 
 from balatro_horizons.cloud.harness import Checkout
 from balatro_horizons.cloud.ledger import Ledger
+from balatro_horizons.cloud.model_run import DEFAULT_CONFIG
 from balatro_horizons.cloud.run_facts import DIFFERENT, UNKNOWN, RunFacts, load_facts, trusted
 from balatro_horizons.cloud.seeded import bound_seed, private_root, seeded_run
 from balatro_horizons.evaluation.batches import VALID, cluster_diagnostic, cluster_interval
 from balatro_horizons.evaluation.intervals import wilson
+from balatro_horizons.harness.soul import CHECK, SOUL_CHECK_UNREADABLE, SOUL_OFFERED
+from balatro_horizons.harness.soul import OUTCOMES as SOUL_OUTCOMES
 
-from .categories import SOUL_CATEGORIES, Category, category
+from .categories import SLOT_STATES, SOUL_CATEGORIES, Category, category
 from .compare import comparison, interval, number, progress, reasoning_effort, resolved
 from .plan import plan_path, primaries, verified_files
 from .render import write_report
@@ -46,6 +70,7 @@ SCHEMA = "public-results-v1"
 
 # Each attempt's cost is one of these. Only a measured cost is priced.
 COST_STATUSES = ("measured", "model_spend_missing", "model_spend_partial", "unsettled")
+STOPS = frozenset(SOUL_OUTCOMES.values())
 
 
 def differs(requested, served):
@@ -84,10 +109,70 @@ def costs(attempts):
             number(counted["measured"] / len(attempts)) if attempts else None)
 
 
-class Attempt:
-    """One matched run, as the report counts it."""
+def checked(facts, policy):
+    """Whether the run's facts carry the coverage marker for `policy`."""
+    marker = facts.soul_check
+    return marker is not None and (marker.check, marker.policy) == (CHECK, policy)
 
-    def __init__(self, record, facts, condition, label):
+
+def evidence(attempt, policy):
+    """Why a closed slot isn't covered, the first that holds: its facts missing or of another
+    config, a stop's receipt durable or not, no marker, or a marked game with no valid
+    result, such as one that failed mid-play after a clean Soul check."""
+    if attempt.facts_state is not None:
+        return attempt.facts_state
+    if attempt.outcome not in STOPS:
+        return "no_marker" if not checked(attempt.facts, policy) else "no_valid_result"
+    return "durable" if attempt.facts.reason in (SOUL_OFFERED, SOUL_CHECK_UNREADABLE) else (
+        "receipt_unwritten")
+
+
+def passed_over(run, outcome):
+    """Whether a run that didn't stop leaves its slot open, on durable evidence only: its start
+    was never sent, or it was judged unplayed and its outcome is known. An unknown outcome
+    could be a stop, which reaches the ledger only at homecoming."""
+    return not run.start_sent or run.attempt == "unplayed" and outcome is not None
+
+
+def priced(record):
+    """The run's cost status, and its cost when that is measured."""
+    status = cost_status(record)
+    if status != "measured":
+        return status, None
+    spend = record.model_spend
+    return status, record.settled_usd + (spend.measured_usd if spend is not None else 0.0)
+
+
+class Unplaced:
+    """Under a policy, a run that can't be placed: why, and the (condition, label) pairs whose
+    first replicate it could have closed."""
+
+    evidence = "unassignable"
+
+    def __init__(self, record, reason, candidates):
+        self.run_id, self.started, self.reason = record.run_id, record.created_at, reason
+        self.candidates = candidates
+        self.cost_status, self.cost = priced(record)
+
+
+class Unbound:
+    """Under a policy, a later attempt at a label whose first replicate it can't be shown to
+    belong to: it makes every later replicate unresolved, and is surplus."""
+
+    evidence = "unbound_replicate"
+
+    def __init__(self, attempt):
+        self.run_id, self.reason = attempt.run_id, attempt.reason
+        self.cost, self.cost_status = attempt.cost, attempt.cost_status
+
+
+class Attempt:
+    """One matched run, as the report counts it. Under a study `policy`, it is valid only
+    when covered, and `closes` says whether it holds its slot. `found` says the facts were
+    read, and `expected` is the config digest they must carry to cover it."""
+
+    def __init__(self, record, facts, condition, label, run=None, policy=None, expected=None,
+                 found=True):
         self.run_id = record.run_id
         self.started = record.created_at
         self.condition, self.label = condition, label
@@ -95,17 +180,19 @@ class Attempt:
         self.outcome = summary.outcome if summary is not None else None
         self.ante = summary.ante if summary is not None else None
         self.rounds = summary.rounds if summary is not None else None
-        self.valid = self.outcome in VALID
+        self.closes = run is not None and (self.outcome in STOPS
+                                           or not passed_over(run, self.outcome))
+        self.facts_state = "facts_missing" if not found else (
+            "facts_mismatch" if policy is not None and facts.config_digest != expected else None)
+        self.covered = policy is not None and self.facts_state is None and checked(facts, policy)
+        self.valid = self.outcome in VALID and (policy is None or self.covered and self.closes)
         self.win = self.outcome == "WIN"
         self.category = category(self.outcome, facts.reason)
         self.facts = facts
         self.record = record
-        self.cost_status = cost_status(record)
-        if self.cost_status == "measured":
-            spend = record.model_spend
-            self.cost = record.settled_usd + (spend.measured_usd if spend is not None else 0.0)
-        else:
-            self.cost = None
+        self.cost_status, self.cost = priced(record)
+        self.reason = facts.reason
+        self.evidence = evidence(self, policy) if policy is not None else None
 
 
 class Report:
@@ -120,20 +207,27 @@ class Report:
         self.decks = {entry["label"]: entry["deck"] for entry in mapping if "deck" in entry}
         self.roles = {entry["label"]: entry["role"] for entry in mapping if "role" in entry}
         self.planned_labels = primaries(plan)
+        self.policy = plan.get("study_policy")
         self.created = datetime.fromisoformat(plan["created_at"])
         # Everything private the outputs must never hold.
         self.secrets = set(self.labels) | {self.salt.hex()}
-        self.unplanned, self.unreadable = [], []
+        self.unplanned, self.unreadable, self.unplaced = [], [], []
         self.slots, self.surplus = {}, defaultdict(list)
+        # Under a policy, each first-replicate slot an unplaced run protects, and that run;
+        # and each (condition, label)'s first attempt after its first replicate closed.
+        self.affected, self.later = {}, {}
         self.match_runs()
 
     def facts(self, run_id):
+        """The run's facts, a blank set when they are missing or unreadable, and whether they
+        were read with a config digest."""
         try:
             found = load_facts(self.ledger.root, run_id)
         except (OSError, ValueError):
             self.unreadable.append(run_id)
             found = None
-        return found or RunFacts(run_id=run_id)
+        return found or RunFacts(run_id=run_id), (
+            found is not None and found.config_digest != UNKNOWN)
 
     def expected(self, condition, label):
         """The deck and config digest a run of `condition` on `label` must have: the input's
@@ -175,40 +269,178 @@ class Report:
         label = self.labels[seed]
         if self.roles.get(label) == "reserve":
             return "reserve_not_substituted"
-        facts = self.facts(record.run_id)
+        facts, _ = self.facts(record.run_id)
         if facts.config_digest == UNKNOWN:
             return "facts_missing"
         matched = self.conditions_of(record, run, facts, label)
         if len(matched) != 1:
             return "condition_ambiguous" if matched else "condition_not_in_plan"
-        return Attempt(record, facts, matched[0]["name"], label)
+        return Attempt(record, facts, matched[0]["name"], label, run, self.policy)
+
+    def launched_as(self, record):
+        """The conditions the ledger's launch facts fit: requested model, harness commit and
+        config path, an unset path being the default the launch leaves unrecorded."""
+        requested = record.model_run.model if record.model_run is not None else None
+        commit = record.harness.commit if record.harness is not None else None
+        config = record.config or DEFAULT_CONFIG
+        return [condition for condition in self.plan["conditions"]
+                if (condition["model"], condition["harness_commit"], condition["config"])
+                == (requested, commit, config)]
+
+    def candidates(self, launched, run, label):
+        """The (condition, label) pairs of `launched` a run fits, on its own label or, unknown,
+        on every primary, by its recorded pair. A run without a pair fits on deck and stake."""
+        pair = (run.configuration.deck, run.configuration.stake) if (
+            run is not None and run.configuration is not None) else None
+        return [(condition["name"], each) for condition in launched
+                for each in (self.planned_labels if label is None else [label])
+                if pair in (None, (self.expected(condition, each)[0], condition["stake"]))]
+
+    def place(self, record):
+        """Under a policy, the run's attempt from its launch facts; an Unplaced when it can't
+        be placed; or why the ledger and its record show it is out of the plan. What the
+        ledger proves is asked first, so a lost record never protects a slot it couldn't
+        have had."""
+        if record.created_at < self.created:
+            return "started_before_plan"
+        launched = self.launched_as(record)
+        if not launched:
+            return "condition_not_in_plan"
+        try:
+            run = seeded_run(self.root, record.run_id)
+        except (OSError, ValueError):
+            # A record that can't be read or validated hides its seed as a lost one does.
+            # pydantic's ValidationError is a ValueError; its detail is never reported.
+            return Unplaced(record, "private_record_unreadable",
+                            self.candidates(launched, None, None))
+        if run is None:
+            return Unplaced(record, "private_record_missing", self.candidates(launched, None, None))
+        self.secrets.add(run.seed_ref)
+        try:
+            seed = bound_seed(self.root, run.seed_ref)
+        except ValueError:
+            return Unplaced(record, "seed_unavailable", self.candidates(launched, run, None))
+        self.secrets.add(seed)
+        if seed not in self.labels:
+            return "seed_not_in_plan"
+        label = self.labels[seed]
+        if self.roles.get(label) == "reserve":
+            return "reserve_not_substituted"
+        fits = self.candidates(launched, run, label)
+        if len(fits) != 1:
+            return Unplaced(record, "condition_ambiguous", fits) if fits else (
+                "condition_not_in_plan")
+        condition = next(item for item in launched if item["name"] == fits[0][0])
+        facts, found = self.facts(record.run_id)
+        return Attempt(record, facts, condition["name"], label, run, self.policy,
+                       self.expected(condition, label)[1], found)
+
+    def protected(self):
+        """Each first-replicate slot an unplaced run could have closed: open, or closed by an
+        attempt that started after it. The earliest such run is the slot's."""
+        affected = {}
+        for unplaced in sorted(self.unplaced, key=lambda item: (item.started, item.run_id)):
+            for name, label in unplaced.candidates:
+                key = (name, label, 1)
+                closer = next((item for item in self.slots.get(key, []) if item.closes), None)
+                if key not in affected and (closer is None or (closer.started, closer.run_id)
+                                            > (unplaced.started, unplaced.run_id)):
+                    affected[key] = unplaced
+        return affected
 
     def match_runs(self):
         attempts = defaultdict(list)
         for record in self.ledger.read().runs:
             if record.kind != "play" or record.classification != "seeded":
                 continue
-            found = self.match(record)
+            found = self.match(record) if self.policy is None else self.place(record)
             if isinstance(found, str):
                 self.unplanned.append({"run_id": record.run_id, "reason": found})
+            elif isinstance(found, Unplaced):
+                self.unplaced.append(found)
             else:
                 attempts[found.condition, found.label].append(found)
-        replicates = self.plan["replicates"]
+        # Under a policy nothing binds an attempt to a replicate, and a relaunch of the first
+        # looks like the second, so only the first is ever filled.
+        replicates = self.plan["replicates"] if self.policy is None else 1
         for key, found in attempts.items():
             replicate = 1
             for attempt in sorted(found, key=lambda item: (item.started, item.run_id)):
                 if replicate > replicates:
                     self.surplus[key[0]].append(attempt)
+                    self.later.setdefault(key, attempt)
                     continue
                 self.slots.setdefault((*key, replicate), []).append(attempt)
-                if attempt.valid:
+                if attempt.closes if self.policy is not None else attempt.valid:
                     replicate += 1
+        if self.policy is not None:
+            self.affected = self.protected()
 
     def chosen(self, name):
-        """Each slot's first valid game, by (label, replicate)."""
+        """Each slot's first valid game, by (label, replicate); never a slot an unplaced run
+        protects."""
         return {(label, replicate): next(item for item in found if item.valid)
                 for (condition, label, replicate), found in self.slots.items()
-                if condition == name and any(item.valid for item in found)}
+                if condition == name and any(item.valid for item in found)
+                and (condition, label, replicate) not in self.affected}
+
+    def slot(self, name, label, replicate):
+        """Under a policy, the slot's state and the attempt that gives it, or None while
+        open."""
+        if (name, label, replicate) in self.affected:
+            return "unresolved", self.affected[name, label, replicate]
+        if replicate > 1:
+            later = self.later.get((name, label))
+            return ("unresolved", Unbound(later)) if later is not None else ("open", None)
+        found = self.slots.get((name, label, replicate), [])
+        closer = next((item for item in found if item.closes), None)
+        if closer is None:
+            return "open", None
+        if closer.valid:
+            return "covered", closer
+        if closer.outcome in VALID:
+            return "uncovered", closer
+        return ("stopped" if closer.outcome in STOPS else "incomplete"), closer
+
+    def planned_slots(self, labels=None):
+        """Every planned (label, replicate), of `labels` or of every primary."""
+        return [(label, replicate) for label in (self.planned_labels if labels is None else labels)
+                for replicate in range(1, self.plan["replicates"] + 1)]
+
+    def states(self, name, keys):
+        """How many of the condition's slots `keys` are in each state."""
+        counted = Counter(self.slot(name, *key)[0] for key in keys)
+        return {state: counted[state] for state in SLOT_STATES}
+
+    def unresolved(self, name):
+        """Each slot neither covered nor open: the attempt that makes it so, why, its
+        evidence, and what it cost."""
+        rows = []
+        for label, replicate in self.planned_slots():
+            state, item = self.slot(name, label, replicate)
+            if state not in ("covered", "open"):
+                rows.append({"label": label, "replicate": replicate, "state": state,
+                             "run_id": item.run_id, "reason": item.reason,
+                             "evidence": item.evidence, "cost_usd": number(item.cost),
+                             "cost_status": item.cost_status})
+        return rows
+
+    def under_policy(self, found, name):
+        """A condition's counts under a policy. What would read as the panel's pass rate is
+        replaced: the headline is the win-count range over every planned slot, and the rate
+        over covered games keeps a name of its own."""
+        covered, wins, planned = found.pop("valid"), found["wins"], found["planned"]
+        rate, bounds = found.pop("win_rate"), found.pop("wilson_95")
+        del found["missing_outcome_bounds"]
+        high = wins + planned - covered
+        return {**found, "covered": covered,
+                "slots": self.states(name, self.planned_slots()),
+                "win_count_range": {
+                    "low": wins, "high": high, "planned": planned,
+                    "rates": [number(wins / planned), number(high / planned)] if planned
+                    else [None, None]},
+                "covered_games_win_rate": rate, "covered_games_wilson_95": bounds,
+                "unresolved_slots": self.unresolved(name)}
 
     def shown_categories(self):
         """Every category, with both Soul stops only when a matched run has either: a zero
@@ -267,12 +499,15 @@ class Report:
                 "ante_left_out": sum(item.ante is None for item in chosen.values()),
             },
         }
+        if self.policy is not None:
+            found = self.under_policy(found, name)
         if self.decks:
-            found["decks"] = self.per_deck(attempts, chosen)
+            found["decks"] = self.per_deck(attempts, chosen, name)
         return found
 
-    def per_deck(self, attempts, chosen):
-        """A v2 condition's planned slots, attempts, valid games and wins on each deck."""
+    def per_deck(self, attempts, chosen, name):
+        """A v2 condition's planned slots, attempts, valid games and wins on each deck; under
+        a policy, covered games and every slot state."""
         rows = {}
         for deck in sorted(set(self.decks.values())):
             labels = {label for label in self.planned_labels if self.decks[label] == deck}
@@ -280,6 +515,9 @@ class Report:
             rows[deck] = {"planned": len(labels) * self.plan["replicates"],
                           "attempts": sum(item.label in labels for item in attempts),
                           "valid": len(games), "wins": sum(item.win for item in games)}
+            if self.policy is not None:
+                rows[deck]["covered"] = rows[deck].pop("valid")
+                rows[deck] |= self.states(name, self.planned_slots(sorted(labels)))
         return rows
 
     def counted(self, name):
@@ -304,7 +542,11 @@ class Report:
         differences = defaultdict(list)
         for key in pairs:
             differences[key[0]].append(int(a[key].win) - int(b[key].win))
-        return {
+        # Under a policy only covered slots pair; each side's others are counted by state.
+        unpaired = {} if self.policy is None else {"unpaired": {
+            side: self.states(name, [key for key in self.planned_slots() if key not in pairs])
+            for side, name in (("left", left), ("right", right))}}
+        return unpaired | {
             "left": left, "right": right, "matched_pairs": len(pairs),
             "left_only_wins": sum(a[key].win and not b[key].win for key in pairs),
             "right_only_wins": sum(b[key].win and not a[key].win for key in pairs),
@@ -353,6 +595,11 @@ class Report:
             "unplanned_runs": sorted(self.unplanned, key=lambda item: item["run_id"]),
             "unreadable_facts": sorted(self.unreadable),
         }
+        if self.policy is not None:
+            found["plan"]["study_policy"] = self.policy
+            found["unassignable_attempts"] = sorted(
+                ({"run_id": item.run_id, "reason": item.reason} for item in self.unplaced),
+                key=lambda item: item["run_id"])
         if self.decks:
             found["plan"]["inputs"] = self.plan["inputs"]
             found["panel"] = self.panel()
@@ -379,9 +626,15 @@ class Report:
                 for replicate in range(1, self.plan["replicates"] + 1):
                     found = self.slots.get((condition["name"], label, replicate), [])
                     item = chosen.get((label, replicate)) or (found[-1] if found else None)
+                    code = item.category.value if item else "missing"
+                    if self.policy is not None:
+                        # The closing attempt's, which a valid result not covered turns into
+                        # `uncovered`; an open slot's as without a policy.
+                        state, closer = self.slot(condition["name"], label, replicate)
+                        code = state if state in ("uncovered", "unresolved") else (
+                            closer.category.value if closer else code)
                     rows.append({"label": label, "condition": condition["name"],
-                                 "replicate": replicate,
-                                 "outcome": item.category.value if item else "missing"})
+                                 "replicate": replicate, "outcome": code})
         return rows
 
 

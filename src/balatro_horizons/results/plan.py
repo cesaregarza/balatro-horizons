@@ -20,6 +20,11 @@ primaries and R01 on for reserves, with no shuffle. The commitment covers each i
 seed, deck and role, and the public plan lists each input's ID, deck and role. A condition
 in a v2 plan names no deck: it takes each input's, with one config digest per deck. A panel
 of seeds, or a count, still makes a v1 plan by the v1 path.
+
+A v2 panel may declare the study's policy, `study_policy`, from a closed list. The plan
+then names it, and the commitment covers the canonical JSON of {"inputs": the sorted list,
+"study_policy": the policy}, so the policy can't be stripped or changed after the plan is
+made. A v2 plan without one keeps the commitment over the list alone, byte for byte.
 """
 
 import hashlib
@@ -39,6 +44,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from balatro_horizons.cli.batch import apply_budget_flags, apply_pair
 from balatro_horizons.cloud.harness import COMMIT, Checkout
 from balatro_horizons.cloud.model_run import (
+    CONFIG_PATH,
     DEFAULT_AGENT,
     EpisodeChoice,
     choice_refusal,
@@ -47,6 +53,7 @@ from balatro_horizons.cloud.model_run import (
 from balatro_horizons.cloud.seeded import private_root
 from balatro_horizons.config import ROOT, load_config
 from balatro_horizons.evaluation.batches import _write_private, seed_panel
+from balatro_horizons.harness.soul import POLICY as NO_SOUL
 from balatro_horizons.observations.projection import canonical_json
 from balatro_horizons.run_configuration import OPTIONS
 from balatro_horizons.storage.journal import atomic_json, digest
@@ -58,6 +65,8 @@ SCHEMA_INPUTS = "results-plan-v2"
 # Each role's ID prefix, primaries first.
 ROLES = {"primary": "S", "reserve": "R"}
 INPUT_KEYS = {"seed", "deck", "role"}
+# The policies a v2 plan may declare.
+STUDY_POLICIES = frozenset({NO_SOUL})
 # A seed as a panel holds it.
 SEED = re.compile(r"[A-Za-z0-9]{1,64}")
 SALT_BYTES = 32
@@ -175,10 +184,26 @@ def primaries(plan):
     return [item["id"] for item in plan["inputs"] if item["role"] == "primary"]
 
 
-def commitment(salt, mapping):
-    """HMAC-SHA256 under `salt` over the label-to-seed list, sorted by label."""
+def commitment(salt, mapping, policy=None):
+    """HMAC-SHA256 under `salt` over the label-to-seed list, sorted by label, and with the
+    study's policy beside it when the plan declares one."""
     ordered = sorted(mapping, key=lambda entry: entry["label"])
-    return hmac.new(salt, canonical_json(ordered).encode(), hashlib.sha256).hexdigest()
+    committed = ordered if policy is None else {"inputs": ordered, "study_policy": policy}
+    return hmac.new(salt, canonical_json(committed).encode(), hashlib.sha256).hexdigest()
+
+
+def study_policy(value):
+    """A declared policy, refused unless it is one the study knows."""
+    if value not in STUDY_POLICIES:
+        raise ValueError("RESULTS_STUDY_POLICY_UNKNOWN")
+    return value
+
+
+def canonical_configs(configs):
+    """Under a policy, a run's condition is matched on the config path its launch recorded,
+    so each condition must name its config in the one form a launch accepts and records."""
+    if not all(isinstance(config, str) and CONFIG_PATH.fullmatch(config) for config in configs):
+        raise ValueError("RESULTS_CONFIG_PATH_NOT_CANONICAL")
 
 
 def read_conditions(path):
@@ -211,7 +236,9 @@ def make_plan(data_dir, settings, conditions, replicates, *, root=ROOT, panel=No
     head = checked_out(checkout or Checkout(root))
     if any(condition.harness_commit != head for condition in conditions):
         raise ValueError("RESULTS_HARNESS_COMMIT_NOT_HEAD")
-    inputs = panel_inputs(panel)
+    inputs, policy = panel_inputs(panel)
+    if policy is not None:
+        canonical_configs([condition.config for condition in conditions])
     if inputs is None:
         fixed_conditions = [fixed(condition, root) for condition in conditions]
     else:
@@ -223,7 +250,7 @@ def make_plan(data_dir, settings, conditions, replicates, *, root=ROOT, panel=No
     try:
         if inputs is not None:
             return published(data_dir, plan_id, folder, fixed_conditions, replicates, inputs,
-                             clock, SCHEMA_INPUTS)
+                             clock, SCHEMA_INPUTS, policy)
         return planned(data_dir, plan_id, folder, fixed_conditions, replicates, panel, count,
                        clock)
     except BaseException:
@@ -233,19 +260,25 @@ def make_plan(data_dir, settings, conditions, replicates, *, root=ROOT, panel=No
 
 
 def panel_inputs(panel):
-    """A v2 panel's checked inputs, or None for a count or a panel of seeds. A v2 panel is
-    read before any condition is fixed, since its decks fix them; a v1 plan keeps its order,
-    its conditions fixed before its panel's seeds are checked."""
+    """A v2 panel's checked inputs and its policy or None, or (None, None) for a count or a
+    panel of seeds. A v2 panel is read before any condition is fixed, since its decks fix
+    them; a v1 plan keeps its order, its conditions fixed before its panel's seeds are
+    checked. A policy is a v2 panel's only."""
     if panel is None:
-        return None
+        return None, None
     try:
         document = json.loads(Path(panel).read_text())
     except (OSError, ValueError):
         # Read again, and refused at the same point as before, by the v1 path.
-        return None
-    if not (isinstance(document, dict) and "inputs" in document):
-        return None
-    return read_inputs(document["inputs"])
+        return None, None
+    if not isinstance(document, dict):
+        return None, None
+    if "inputs" not in document:
+        if "study_policy" in document:
+            raise ValueError("RESULTS_STUDY_POLICY_NEEDS_INPUTS")
+        return None, None
+    policy = document.get("study_policy")
+    return read_inputs(document["inputs"]), None if policy is None else study_policy(policy)
 
 
 def planned(data_dir, plan_id, folder, fixed_conditions, replicates, panel, count, clock):
@@ -266,9 +299,10 @@ def planned(data_dir, plan_id, folder, fixed_conditions, replicates, panel, coun
 
 
 def published(data_dir, plan_id, folder, fixed_conditions, replicates, mapping, clock,
-              schema):
-    """Commit to `mapping` under a fresh salt, then write it, the salt and the public plan.
-    A v2 plan also lists each input's ID, deck and role, which hold no seed."""
+              schema, policy=None):
+    """Commit to `mapping`, and any policy, under a fresh salt, then write the list, the
+    salt and the public plan. A v2 plan also lists each input's ID, deck and role, which
+    hold no seed, and names its policy."""
     seeds = [entry["seed"] for entry in mapping]
     salt = secrets.token_bytes(SALT_BYTES)
     public = {
@@ -279,10 +313,12 @@ def published(data_dir, plan_id, folder, fixed_conditions, replicates, mapping, 
         "labels": [entry["label"] for entry in mapping],
         "replicates": replicates,
         "commitment": {"algorithm": "HMAC-SHA256", "salt_bytes": SALT_BYTES,
-                       "value": commitment(salt, mapping)},
+                       "value": commitment(salt, mapping, policy)},
     }
     if schema == SCHEMA_INPUTS:
         public["inputs"] = public_inputs(mapping)
+    if policy is not None:
+        public["study_policy"] = policy
     # The bytes atomic_json writes, screened before anything private or public is.
     if leaks({"plan.json": (canonical_json(public) + "\n").encode()}, [*seeds, salt.hex()]):
         raise ValueError("RESULTS_PLAN_PRIVACY_SCAN_FAILED")
@@ -351,7 +387,12 @@ def verified_files(settings, data_dir, plan):
     # compare_digest takes only ASCII text, so the value's shape is checked first.
     if not (isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)):
         raise ValueError("RESULTS_COMMITMENT_VALUE_INVALID")
-    if not hmac.compare_digest(commitment(salt, mapping), value):
+    if "study_policy" in plan and not inputs:
+        raise ValueError("RESULTS_STUDY_POLICY_NEEDS_INPUTS")
+    policy = study_policy(plan["study_policy"]) if "study_policy" in plan else None
+    if policy is not None:
+        canonical_configs([condition.get("config") for condition in plan["conditions"]])
+    if not hmac.compare_digest(commitment(salt, mapping, policy), value):
         raise ValueError("RESULTS_COMMITMENT_MISMATCH")
     # Only now is the private list the committed one, so the public decks and roles are
     # checked against it; the report takes every input's deck from the private list.
