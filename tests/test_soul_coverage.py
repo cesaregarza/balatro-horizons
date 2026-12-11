@@ -2,10 +2,11 @@
 homecoming writes from it only when it names what the controller launched.
 
 The runs are offline, on the heuristic agent and the fake game with an engine part, as in
-test_soul_stop_run. A checked game records its policy before its first action; with the
-controller's run ID, one the check read clean to WIN or LOSS is attested. A game that
-stopped, ran unwrapped or without a run ID, or whose records failed to write, is never
-attested, and a checked game cut short is never restored.
+test_soul_stop_run. A checked game records its policy before its first observation, or
+ends there; with the controller's run ID, one the check read clean to a valid result is
+attested, and its summary holds the attestation's digest once the write completed. A game
+that stopped, ran unwrapped or without a run ID, or whose attestation didn't complete, gives
+no marker, and a checked game cut short is never restored.
 """
 
 import json
@@ -17,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 from cloud_support import FakeClock, described, packed, store_members
-from seeded_support import engine_part
+from seeded_support import engine_part, seed_file
 from test_soul_stop_run import SENTINEL, SOUL, Engine, opened_path, run
 
 from balatro_horizons.cloud import stores
@@ -25,7 +26,8 @@ from balatro_horizons.cloud.run_facts import load_facts, read_facts, record_fact
 from balatro_horizons.game.fake import FakeGame
 from balatro_horizons.harness.money import BudgetExhausted
 from balatro_horizons.harness.runtime import Runner
-from balatro_horizons.storage.journal import Store
+from balatro_horizons.results.categories import Category, category
+from balatro_horizons.storage.journal import Store, digest
 from balatro_horizons.workbench.restoration import prepare_restore
 
 POLICY = "no-soul-v1"
@@ -60,7 +62,8 @@ def observations(store, eid):
 
 def fail_write(monkeypatch, name, step):
     """Make the private `name` fail at its create, with an error that is or isn't an
-    OSError, or at its folder's sync, which every later private write then meets too."""
+    OSError, at its own sync once its whole text is written, or at its folder's sync, which
+    every later sync of the folder then meets too."""
     opening, syncing = pathlib.Path.open, os.fsync
 
     def open_(path, *arguments, **options):
@@ -71,9 +74,11 @@ def fail_write(monkeypatch, name, step):
         return opening(path, *arguments, **options)
 
     def fsync(descriptor):
-        named = opened_path(descriptor)
-        if step == "folder" and stat.S_ISDIR(os.fstat(descriptor).st_mode) and (
-                "private_runs" in named):
+        named, folder = opened_path(descriptor), stat.S_ISDIR(os.fstat(descriptor).st_mode)
+        if step == "file" and not folder and named.endswith("/" + name):
+            raise OSError("sync failed")
+        if step == "folder" and folder and "private_runs" in named and (
+                pathlib.Path(named) / name).exists():
             raise OSError("sync failed")
         return syncing(descriptor)
 
@@ -89,16 +94,21 @@ def test_a_clean_checked_game_records_its_policy_and_is_attested(tmp_path, engin
         "schema": "soul-coverage-v1", "check": "soul-check-v1", "policy": POLICY,
         "run_id": RUN, "episode_id": eid,
         "observations": observations(tmp_path / "store", eid)}
+    # The completion: the digest of exactly what was written.
+    assert Store(tmp_path / "store").summary(eid).get("soul_coverage") == digest(
+        json.loads((private / ATTESTATION).read_text()))
 
 
 def test_without_a_run_id_the_game_is_checked_but_never_attested(tmp_path, engine):
-    _, _, private = studied(tmp_path, run_id=None)
+    eid, _, private = studied(tmp_path, run_id=None)
     assert (private / STUDY_RECORD).exists() and not (private / ATTESTATION).exists()
+    assert "soul_coverage" not in Store(tmp_path / "store").summary(eid)
 
 
 def test_an_unwrapped_game_leaves_neither_record(tmp_path, engine):
-    _, _, private = studied(tmp_path, check=False)
+    eid, _, private = studied(tmp_path, check=False)
     assert not (private / STUDY_RECORD).exists() and not (private / ATTESTATION).exists()
+    assert "soul_coverage" not in Store(tmp_path / "store").summary(eid)
 
 
 @pytest.mark.parametrize("at", [0, 2, "terminal"])
@@ -114,23 +124,50 @@ def test_a_run_id_without_the_check_is_refused(tmp_path, engine, capsys):
     assert json.loads(capsys.readouterr().err) == {"error": "SOUL_RUN_ID_NEEDS_CHECK"}
 
 
-@pytest.mark.parametrize("step", ["create", "other"])
+@pytest.mark.parametrize("step", ["create", "other", "file", "folder"])
 def test_an_attestation_that_can_t_be_written_leaves_the_result_and_no_coverage(
         tmp_path, engine, monkeypatch, step):
     fail_write(monkeypatch, ATTESTATION, step)
     eid, _, private = studied(tmp_path)
+    summary = Store(tmp_path / "store").summary(eid)
     # Never a failure a batch retries: a retry would be a later attempt.
-    assert Store(tmp_path / "store").summary(eid)["outcome"] == "WIN"
-    assert not (private / ATTESTATION).exists()
+    assert summary["outcome"] == "WIN" and "soul_coverage" not in summary
+    if step in ("create", "other"):
+        assert not (private / ATTESTATION).exists()
+        return
+    # A sync failed after the whole attestation was on disk. It stays where it is, nothing
+    # cleans it up, and it still matches the launch; without the completion it gives no
+    # marker. The import itself syncs as usual.
+    assert json.loads((private / ATTESTATION).read_text())["episode_id"] == eid
+    monkeypatch.undo()
+    assert marker(tmp_path, eid) is None
 
 
-@pytest.mark.parametrize("step", ["create", "other", "folder"])
-def test_a_policy_record_that_can_t_be_written_plays_on_and_never_attests(
+@pytest.mark.parametrize("step", ["create", "other", "file", "folder"])
+def test_a_policy_record_that_can_t_be_written_ends_the_game_before_it_plays(
         tmp_path, engine, monkeypatch, step):
     fail_write(monkeypatch, STUDY_RECORD, step)
-    eid, _, private = studied(tmp_path)
-    assert Store(tmp_path / "store").summary(eid)["outcome"] == "WIN"
+    boundary = tmp_path / "boundary"
+    eid, _, private = studied(tmp_path, "--seed-file", seed_file(tmp_path, [SENTINEL]),
+                              "--slot", 0, "--boundary-file", boundary, code=1)
+    store = Store(tmp_path / "store")
+    summary = store.summary(eid)
+    assert (summary["outcome"], summary["reason"]) == (
+        "INFRASTRUCTURE_FAILURE", "SOUL_POLICY_UNWRITTEN")
+    assert category(summary["outcome"], summary["reason"]) == Category.SETUP
+    # Nothing was observed, checkpointed, decided, asked of a provider or done, so the
+    # seed's boundary was never marked and the attempt is unplayed.
+    assert [event["type"] for event in store.events(eid)] == ["episode_start", "terminal"]
+    assert engine.seen == 0 and not boundary.exists()
+    assert (summary["committed_actions"], summary["provider_calls"], summary["cost_usd"]) == (
+        0, 0, 0)
     assert not (private / ATTESTATION).exists()
+    # A restore is refused before any game starts: by the record a failed sync left behind,
+    # or else because no observation was ever made to restore from.
+    refusal = ("RESTORE_STUDY_UNSUPPORTED" if step in ("file", "folder")
+               else "RESTORE_CHECKPOINT_MISSING")
+    with pytest.raises(ValueError, match=f"^{refusal}$"):
+        prepare_restore(store, eid, paid_enabled=False)
 
 
 def interrupted(monkeypatch, at):
