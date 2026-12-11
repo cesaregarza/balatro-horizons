@@ -208,9 +208,17 @@ original primaries are planned: nothing here retries, resumes, redraws or substi
   the run that makes it so, with its reason, its evidence and its cost and cost status.
   The evidence is the first that holds: `facts_missing` (missing, unreadable or with no
   digest) or `facts_mismatch` (another config digest), then for a stop `durable` or
-  `receipt_unwritten`, then `no_marker`; an unresolved slot's is `unassignable`.
+  `receipt_unwritten`, then `no_marker`; an unresolved slot's is `unassignable` or
+  `unbound_replicate`, below.
 - **Pairs.** Only a slot covered under both conditions pairs; each side's other slots are
   counted by state under `unpaired`. Each deck's row gives the same counts.
+- **Replicates.** Nothing binds an attempt to a replicate at launch, and a relaunch of
+  replicate 1 looks the same as replicate 2. So under a policy only replicate 1 is ever
+  filled. Every later attempt at a condition and label is surplus, and while one exists
+  that label's later replicates are `unresolved`, listed by the first such attempt with
+  evidence `unbound_replicate`; with none they are `open`. Replicates after the first are
+  never scored or paired until an attempt-to-replicate binding exists, and that binding
+  is a prerequisite for a multi-replicate study. A plan may still declare them.
 
 A published report is never rewritten: a report's output that exists is refused
 (`RESULTS_OUTPUT_EXISTS`). Facts that arrive later change no published report; a report
