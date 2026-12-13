@@ -285,11 +285,18 @@ export type StudyCondition = {
   rounds_reached: Record<string, number>;
   max_episode_cost_usd: number | null;
   max_batch_cost_usd: number | null;
+  spend: StudySpend;
 };
+export type StudySpend = {
+  attempts: number; priced: number; total_usd: number | null; mean_usd: number | null;
+  median_usd: number | null; min_usd: number | null; max_usd: number | null; stdev_usd: number | null;
+  model_usd: number | null; infrastructure_usd: number | null; actions: number; model_usd_per_action: number | null;
+};
+export type StudyModel = { model: string | null; reasoning_effort: string | null; conditions: string[]; spend: StudySpend };
 export type Study = {
   plan_id: string; computed_at: string; every_seconds: number; age_seconds: number; stale: boolean;
-  live_read_at: string; study_policy: string; conditions: StudyCondition[]; slots: StudySlot[];
-  unassignable_attempts: number;
+  live_read_at: string; study_policy: string; models: StudyModel[]; conditions: StudyCondition[];
+  slots: StudySlot[]; unassignable_attempts: number;
 };
 export type LaunchPreset = { name: string; agent: string; paid: boolean; per_game_cap_usd: number | null };
 export type LaunchCount = { count: number; refusals: string[]; shortfall_usd: number };

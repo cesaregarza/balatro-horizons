@@ -29,7 +29,9 @@ from balatro_horizons.cloud.ledger import RUN_ID_PATTERN, RunRecord, Stage, Work
 from .categories import SLOT_STATES, Category
 from .screen import leaks
 
-SCHEMA = "study-view-v1"
+# v2 added each condition's and model's spend; a v1 envelope reads as another version until
+# the writer's next run replaces it.
+SCHEMA = "study-view-v2"
 ENVELOPE = "study.json"
 PLAN_ID = re.compile(r"[0-9a-f]{32}")
 # Each attempt's cost is one of these. Only a measured cost is priced.
@@ -53,6 +55,8 @@ Count = Annotated[int, Field(ge=0)]
 Usd = Annotated[float, Field(ge=0)]
 Digits = Annotated[str, Field(pattern=r"^[0-9]{1,4}$")]
 Hex32 = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+Model = Annotated[str, Field(pattern=r"^[A-Za-z0-9._:/@-]{1,200}$")]
+Effort = Annotated[str, Field(pattern=r"^[a-z]{1,16}$")]
 RunState = RunRecord.model_fields["state"].annotation
 WorkerState = WorkerStatus.model_fields["state"].annotation
 
@@ -125,6 +129,34 @@ class GameCost(Strict):
     games: Count
 
 
+class Spend(Strict):
+    """Measured attempts' spend, surplus included (report.spend): `priced` of `attempts`
+    were measured, and per-action spend covers those that recorded their `actions`."""
+
+    attempts: Count
+    priced: Count
+    total_usd: Usd | None
+    mean_usd: Usd | None
+    median_usd: Usd | None
+    min_usd: Usd | None
+    max_usd: Usd | None
+    stdev_usd: Usd | None
+    model_usd: Usd | None
+    infrastructure_usd: Usd | None
+    actions: Count
+    model_usd_per_action: Usd | None
+
+
+class ModelGroup(Strict):
+    """The conditions run with one model at one reasoning effort; none for a run that asks
+    no model, and unknown when the config can't prove the effort."""
+
+    model: Model | None
+    reasoning_effort: Effort | None
+    conditions: list[Name]
+    spend: Spend
+
+
 class Headline(Strict):
     """A condition's counts, copied from the report's own condition object, and its caps."""
 
@@ -144,6 +176,7 @@ class Headline(Strict):
     rounds_reached: dict[Digits, Count]
     max_episode_cost_usd: Usd | None
     max_batch_cost_usd: Usd | None
+    spend: Spend
 
 
 class Commitment(Strict):
@@ -161,6 +194,7 @@ class View(Strict):
     computed_at: Time
     every_seconds: int = Field(ge=1)
     study_policy: Name
+    models: list[ModelGroup]
     conditions: list[Headline]
     slots: list[Slot]
     unassignable_attempts: Count

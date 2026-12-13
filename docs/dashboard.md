@@ -128,6 +128,18 @@ rename fails, the new envelope is in place and whole but a power loss may undo
 it; the command refuses with `RESULTS_VIEW_NOT_SYNCED`, and the next run
 writes it again.
 
+The page groups the conditions under the model the plan names for them and the
+reasoning effort their config proves at its harness commit, as the report reads
+it; a config that can't prove it reads `unknown`. Each group and each condition
+charts its spend over every attempt, surplus included: of the measured
+attempts, the minimum, median, mean and maximum cost a game, the spread as a
+standard deviation, the model and infrastructure parts, and model spend per
+committed action over the measured attempts that recorded their actions.
+Unmeasured attempts are counted beside the priced ones and never priced. The
+measured attempt spend is labeled for what it sums, never beside the ordinary
+attempt count. Envelopes from before these charts read as another version until
+the writer's next run replaces them.
+
 `GET /api/study` lists the plans with a view, newest first, and
 `GET /api/study/{plan_id}` returns one. Both need the operator token, so anyone
 the tailnet dashboard admits can read them: the bootstrap route hands out the

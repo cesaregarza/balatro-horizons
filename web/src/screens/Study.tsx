@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { studyPlan, studyPlans, type Study, type StudyListed, type StudyAttempt, type StudyCondition, type StudySlot } from "../api/client";
+import { studyPlan, studyPlans, type Study, type StudyListed, type StudyAttempt, type StudyCondition, type StudySlot, type StudySpend } from "../api/client";
 import { usePolling } from "../usePolling";
 import { money, when } from "./cloudFormat";
 import "./study.css";
@@ -58,25 +58,44 @@ function StudyView({ study }: { study: Study }) {
       <p className="muted">Live stage and spend read {when(study.live_read_at)}. Outcome, ante and rounds appear only after a game's import.</p>
       {study.unassignable_attempts > 0 && <p>{study.unassignable_attempts} attempt{study.unassignable_attempts === 1 ? "" : "s"} can't be placed in any slot.</p>}
     </section>
-    {study.conditions.map((condition) => <Condition key={condition.name} condition={condition} slots={study.slots.filter((slot) => slot.condition === condition.name)} />)}
+    {study.models.map((group) => {
+      const label = `${group.model ?? "No model"} · ${group.reasoning_effort ?? "no"} reasoning`;
+      return <section key={label} aria-label={`Model ${label}`}>
+        <h2>{label}</h2>
+        <section className="panel" aria-label={`Spend for ${label}`}><h3>All its conditions</h3><SpendCharts spend={group.spend} /></section>
+        {study.conditions.filter((condition) => group.conditions.includes(condition.name)).map((condition) => <Condition key={condition.name} condition={condition} slots={study.slots.filter((slot) => slot.condition === condition.name)} />)}
+      </section>;
+    })}
   </>;
 }
 
 function Condition({ condition, slots }: { condition: StudyCondition; slots: StudySlot[] }) {
   const range = condition.win_count_range;
   return <section className="panel" aria-label={`Condition ${condition.name}`}>
-    <h2>{condition.name}</h2>
+    <h3>{condition.name}</h3>
     <dl className="study-headline">
       <dt>Covered</dt><dd>{condition.covered} of {condition.planned}</dd>
       <dt>Wins</dt><dd>{condition.wins}</dd>
       <dt>Win range</dt><dd>{range.low}–{range.high} of {range.planned}</dd>
-      <dt>Measured spend</dt><dd>{usd(condition.measured_attempt_cost_usd)} over {condition.attempts} attempts</dd>
+      <dt>Measured attempt spend (includes surplus; excludes unmeasured)</dt><dd>{usd(condition.measured_attempt_cost_usd)} · {condition.spend.priced} of {condition.spend.attempts} attempts priced</dd>
       <dt>Caps</dt><dd>{usd(condition.max_episode_cost_usd)} a game · {usd(condition.max_batch_cost_usd)} a batch</dd>
     </dl>
     <ul className="study-states">{STATES.map((state) => <li key={state} className={`slot-${state}`}>{state} {condition.slots[state] ?? 0}</li>)}</ul>
     <div className="study-grid" role="list" aria-label={`Slots for ${condition.name}`}>{slots.map((slot) => <Slot key={`${slot.label}-${slot.replicate}`} slot={slot} />)}</div>
-    <div className="study-histograms"><Histogram title="Ante reached" counts={condition.ante_reached} /><Histogram title="Rounds reached" counts={condition.rounds_reached} /></div>
+    <SpendCharts spend={condition.spend} />
+    <div className="study-histograms"><Bars title="Ante reached" rows={Object.entries(condition.ante_reached)} /><Bars title="Rounds reached" rows={Object.entries(condition.rounds_reached)} /></div>
   </section>;
+}
+
+// Every figure here is the report's own; the page only scales the bars.
+function SpendCharts({ spend }: { spend: StudySpend }) {
+  const priced = (rows: [string, number | null][]) => rows.filter((row): row is [string, number] => row[1] !== null);
+  return <div className="study-histograms">
+    <Bars title={`Spend per game, ${spend.priced} of ${spend.attempts} attempts priced`} format={money} rows={priced([["Min", spend.min_usd], ["Median", spend.median_usd], ["Mean", spend.mean_usd], ["Max", spend.max_usd]])}
+      note={spend.stdev_usd === null ? undefined : `Spread (standard deviation) ${money(spend.stdev_usd)}`} />
+    <Bars title="Model and infrastructure spend, priced attempts" format={money} rows={priced([["Model", spend.model_usd], ["Infrastructure", spend.infrastructure_usd]])}
+      note={spend.model_usd_per_action === null ? "No priced attempt recorded its actions." : `Model spend per committed action ${money(spend.model_usd_per_action)}, over ${spend.actions} actions`} />
+  </div>;
 }
 
 function Slot({ slot }: { slot: StudySlot }) {
@@ -95,10 +114,10 @@ function Attempt({ item }: { item: StudyAttempt }) {
   </li>;
 }
 
-function Histogram({ title, counts }: { title: string; counts: Record<string, number> }) {
-  const entries = Object.entries(counts);
-  const top = Math.max(1, ...entries.map(([, value]) => value));
+function Bars({ title, rows, format = String, note }: { title: string; rows: [string, number][]; format?: (value: number) => string; note?: string }) {
+  const top = Math.max(...rows.map(([, value]) => value), 0) || 1;
   return <figure className="study-histogram"><figcaption>{title}</figcaption>
-    {entries.length === 0 ? <p className="muted">None yet.</p> : entries.map(([key, value]) => <div key={key} className="bar-row"><span>{key}</span><span className="bar" style={{ width: `${(value / top) * 100}%` }} /><span>{value}</span></div>)}
+    {rows.length === 0 ? <p className="muted">None yet.</p> : rows.map(([key, value]) => <div key={key} className="bar-row"><span>{key}</span><span className="bar" style={{ width: `${(value / top) * 100}%` }} /><span>{format(value)}</span></div>)}
+    {note && <p className="muted">{note}</p>}
   </figure>;
 }

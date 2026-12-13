@@ -4,5 +4,6 @@
 .slot-incomplete { background: #3d2f4d; }
 .slot-unresolved { background: #4d2036; }
 .slot-open { background: #26303d; }
-.study-histogram .bar-row { display: grid; grid-template-columns: 2.5em 1fr 2.5em; gap: 6px; }
+.study-histogram { margin: 0 0 12px; }
+.study-histogram .bar-row { display: grid; grid-template-columns: 6.5em 1fr 4.5em; gap: 6px; align-items: center; font-size: 0.9em; }
 .study-histogram .bar { height: 10px; background: #92a5bd; }
