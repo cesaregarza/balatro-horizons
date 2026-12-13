@@ -122,8 +122,11 @@ object; each slot by label, deck, replicate and state, with its attempts by
 ordinal, category, ante, rounds and cost) and a crosswalk from each attempt's slot
 key, condition, label, replicate and ordinal, to its run ID. Only a plan with a
 study policy has a view. Attempts that can't be placed count once for the plan,
-under no condition. The envelope is replaced by one rename, so a failed write
-leaves the old one whole.
+under no condition. The envelope is replaced by one rename. A write that fails
+before the rename leaves the old envelope whole. If the folder sync after the
+rename fails, the new envelope is in place and whole but a power loss may undo
+it; the command refuses with `RESULTS_VIEW_NOT_SYNCED`, and the next run
+writes it again.
 
 `GET /api/study` lists the plans with a view, newest first, and
 `GET /api/study/{plan_id}` returns one. Both need the operator token, so anyone

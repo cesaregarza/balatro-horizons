@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { studyPlan, studyPlans, type Study, type StudyAttempt, type StudyCondition, type StudySlot } from "../api/client";
+import { studyPlan, studyPlans, type Study, type StudyListed, type StudyAttempt, type StudyCondition, type StudySlot } from "../api/client";
 import { usePolling } from "../usePolling";
 import { money, when } from "./cloudFormat";
 import "./study.css";
@@ -16,30 +16,39 @@ const FAILURES: Record<string, string> = {
 const usd = (value: number | null) => (value === null ? "—" : money(value));
 const count = (value: number | null) => (value === null ? "—" : String(value));
 
+const message = (caught: unknown) => (caught instanceof Error ? caught.message : String(caught));
+const Failure = ({ code }: { code: string }) => <div role="alert" className="error"><p>{FAILURES[code] ?? "The study view could not be read."}</p><code>{code}</code></div>;
+
 // The browser shows only the fields it names here; the server sends nothing else, and the
 // page never works out a count itself. A failed read replaces the page: old data would read
 // as current.
 export function StudyTab() {
-  const [plans, setPlans] = useState<string[] | null>(null);
+  const [plans, setPlans] = useState<StudyListed[] | null>(null);
   const [chosen, setChosen] = useState("");
-  const [study, setStudy] = useState<Study | null>(null);
   const [failure, setFailure] = useState("");
-  const fail = (caught: unknown) => { setStudy(null); setFailure(caught instanceof Error ? caught.message : String(caught)); };
   usePolling(true, REFRESH_MS, studyPlans, (listed) => {
-    const readable = listed.filter((row) => !row.error).map((row) => row.plan_id);
-    setPlans(readable);
-    if (!chosen || !readable.includes(chosen)) setChosen(readable[0] ?? "");
-  }, fail);
-  usePolling(Boolean(chosen), REFRESH_MS, () => studyPlan(chosen), (next) => { setStudy(next); setFailure(""); }, fail);
+    setPlans(listed);
+    setFailure("");
+    if (!listed.some((row) => row.plan_id === chosen)) setChosen(listed[0]?.plan_id ?? "");
+  }, (caught) => setFailure(message(caught)));
+  const damaged = plans?.find((row) => row.plan_id === chosen)?.error ?? "";
   return <>
     <h1>Study</h1>
     <p className="muted">The official reporter's base count, as <code>bh results report</code> gives it. A replay is never promoted over the attempt it replays, and a signed-off supplement may differ.</p>
-    {plans && plans.length > 1 && <label className="study-plan">Plan <select value={chosen} onChange={(event) => { setStudy(null); setChosen(event.target.value); }}>{plans.map((id) => <option key={id} value={id}>{id}</option>)}</select></label>}
-    {failure && <div role="alert" className="error"><p>{FAILURES[failure] ?? "The study view could not be read."}</p><code>{failure}</code></div>}
-    {plans && plans.length === 0 && !failure && <p>No plan has a study view yet.</p>}
-    {!study && !failure && plans?.length !== 0 && <p role="status">Reading the study view…</p>}
-    {study && <StudyView study={study} />}
+    {plans && plans.length > 1 && <label className="study-plan">Plan <select value={chosen} onChange={(event) => setChosen(event.target.value)}>{plans.map((row) => <option key={row.plan_id} value={row.plan_id}>{row.plan_id}</option>)}</select></label>}
+    {failure || damaged ? <Failure code={failure || damaged} />
+      : plans?.length === 0 ? <p>No plan has a study view yet.</p>
+      // Keyed by plan: a new plan remounts, so nothing from the last plan's reads can land.
+      : chosen && <PlanStudy key={chosen} planId={chosen} />}
   </>;
+}
+
+function PlanStudy({ planId }: { planId: string }) {
+  const [study, setStudy] = useState<Study | null>(null);
+  const [failure, setFailure] = useState("");
+  usePolling(true, REFRESH_MS, () => studyPlan(planId), (next) => { setStudy(next); setFailure(""); }, (caught) => { setStudy(null); setFailure(message(caught)); });
+  if (failure) return <Failure code={failure} />;
+  return study ? <StudyView study={study} /> : <p role="status">Reading the study view…</p>;
 }
 
 function StudyView({ study }: { study: Study }) {

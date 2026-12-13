@@ -73,6 +73,7 @@ def run_report(args):
 def run_view(args):
     from datetime import UTC, datetime
 
+    from balatro_horizons.cloud.durable import ReplacedNotSynced
     from balatro_horizons.results.report import view
     from balatro_horizons.storage.journal import identifier
 
@@ -80,6 +81,10 @@ def run_view(args):
         plan_id = identifier(args.plan_id)
         written = view(args.data_dir, load_settings(args.cloud_config), plan_id,
                        datetime.now(UTC), args.every)
+    except ReplacedNotSynced:
+        # The new view is in place and whole; only its durability is unconfirmed.
+        print(json.dumps({"error": "RESULTS_VIEW_NOT_SYNCED"}))
+        return 2
     except (OSError, ValueError) as error:
         return refusal(error, "RESULTS_VIEW_FAILED")
     print(json.dumps({"plan_id": plan_id, "view": str(written)}))

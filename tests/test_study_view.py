@@ -192,6 +192,36 @@ def test_the_command_publishes_the_view_with_its_cadence(world, tmp_path, capsys
     assert oct(path.stat().st_mode & 0o777) == oct(0o600)
 
 
+def test_a_failed_sync_after_the_rename_is_refused_and_leaves_the_new_envelope_whole(
+        world, tmp_path, capsys, monkeypatch):
+    config = tmp_path / "cloud.yaml"
+    config.write_text(yaml.safe_dump(json.loads(world.settings.model_dump_json())))
+    arguments = ["--data-dir", world.data, "results", "view", world.plan["plan_id"],
+                 "--every", "120", "--cloud-config", config]
+    written(world)
+    old = envelope(world)
+    real = durable.sync_directory
+
+    def unsynced(directory):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(durable, "sync_directory", unsynced)
+    assert bh(arguments) == 2
+    assert json.loads(capsys.readouterr().out) == {"error": "RESULTS_VIEW_NOT_SYNCED"}
+    # In place and whole: one new generation throughout, which read_envelope checks.
+    unconfirmed = envelope(world)
+    assert unconfirmed.generation != old.generation
+    assert unconfirmed.projection.every_seconds == 120
+    monkeypatch.setattr(durable, "sync_directory", real)
+    assert bh(arguments) == 0
+    capsys.readouterr()
+    final = envelope(world)
+    assert final.generation not in (old.generation, unconfirmed.generation)
+    assert final.projection.generation == final.crosswalk.generation == final.generation
+    assert [entry.name for entry in envelope_path(world.data, world.plan["plan_id"]).parent
+            .iterdir() if entry.name.startswith("study")] == ["study.json"]
+
+
 # The dashboard.
 
 def settings_file(tmp_path):

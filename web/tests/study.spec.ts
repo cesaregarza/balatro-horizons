@@ -27,12 +27,19 @@ const study = {
   crosswalk: { links: [{ run_id: SENTINELS[1] }] },
 };
 
-async function mockStudy(page: Page, answer: () => { status?: number; body: unknown }) {
+type Answer = { status?: number; body: unknown; delay?: number };
+const listed = (plan_id: string) => ({ plan_id, computed_at: study.computed_at, age_seconds: 60, stale: false });
+
+async function mockStudy(page: Page, answer: (plan: string) => Answer, listing: () => object[] = () => [listed(PLAN)]) {
   await page.route("**/api/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === "/api/bootstrap") return route.fulfill({ json: { operator_token: "mock", config: { workbench: false, models: {}, model_capabilities: {}, budgets: {} }, workbench: false, view_only: true, paid_credentials: {} } });
-    if (path === "/api/study") return route.fulfill({ json: [{ plan_id: PLAN, computed_at: study.computed_at, age_seconds: 60, stale: false }] });
-    if (path === `/api/study/${PLAN}`) { const { status = 200, body } = answer(); return route.fulfill({ status, json: body }); }
+    if (path === "/api/study") return route.fulfill({ json: listing() });
+    if (path.startsWith("/api/study/")) {
+      const { status = 200, body, delay = 0 } = answer(path.slice("/api/study/".length));
+      await new Promise((done) => setTimeout(done, delay));
+      return route.fulfill({ status, json: body }).catch(() => undefined);
+    }
     if (["/api/episodes", "/api/panels", "/api/batches"].includes(path)) return route.fulfill({ json: [] });
     if (path === "/api/operator/status") return route.fulfill({ json: { running: false, active_episode: null, episodes: [], error: null } });
     return route.fulfill({ json: {} });
@@ -83,5 +90,30 @@ for (const code of ["STUDY_VIEW_MALFORMED", "CLOUD_LEDGER_UNREADABLE"]) {
     await expect(page.getByRole("region", { name: "Condition guide" })).toBeVisible();
     await expect(page.getByRole("alert")).toContainText(code, { timeout: 15000 });
     await expect(page.getByRole("region", { name: "Condition guide" })).toHaveCount(0);
+  });
+}
+
+test("a plan on screen that the listing marks damaged shows its code, not the old study", async ({ page }) => {
+  let lists = 0;
+  await mockStudy(page, () => ({ body: study }), () => (++lists === 1 ? [listed(PLAN)] : [{ plan_id: PLAN, error: "STUDY_VIEW_MALFORMED" }]));
+  await page.goto("/#study");
+  await expect(page.getByRole("region", { name: "Condition guide" })).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText("STUDY_VIEW_MALFORMED", { timeout: 15000 });
+  await expect(page.getByRole("region", { name: "Condition guide" })).toHaveCount(0);
+});
+
+const OTHER = "b".repeat(32);
+const other = { ...study, plan_id: OTHER, conditions: [{ ...condition, name: "rules-only" }], slots: [] };
+for (const late of [{ body: study }, { status: 503, body: { error: "STUDY_VIEW_MALFORMED" } }]) {
+  test(`a late ${late.status ? "failure" : "answer"} for the last plan never shows under the next`, async ({ page }) => {
+    await mockStudy(page, (plan) => (plan === OTHER ? { body: other } : { ...late, delay: 3000 }), () => [listed(PLAN), listed(OTHER)]);
+    await page.goto("/#study");
+    await page.getByLabel("Plan").selectOption(OTHER);
+    // Promptly, not after the ten-second interval.
+    await expect(page.getByRole("region", { name: "Condition rules-only" })).toBeVisible({ timeout: 2000 });
+    await page.waitForTimeout(3500);
+    await expect(page.getByRole("region", { name: "Condition rules-only" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Condition guide" })).toHaveCount(0);
+    await expect(page.getByRole("alert")).toHaveCount(0);
   });
 }

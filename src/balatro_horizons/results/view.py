@@ -221,7 +221,9 @@ def repeated(keys):
 
 def publish(data_dir, projection, links, secrets):
     """Validate and screen the envelope, then replace the plan's with one rename (temp file in
-    the same folder, fsync, rename, fsync the folder); a failure leaves the old one."""
+    the same folder, fsync, rename, fsync the folder). A failure before the rename leaves the
+    old envelope whole; a failed folder sync after it raises ReplacedNotSynced, with the new
+    envelope in place and whole but its durability unconfirmed."""
     if repeated((link["condition"], link["label"], link["replicate"], link["attempt"])
                 for link in links):
         raise ValueError("RESULTS_VIEW_KEY_REPEATED")
