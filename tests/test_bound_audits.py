@@ -47,7 +47,7 @@ def members(certificate=(), white=(), bound=(), drop=()):
     return {name: value for name, value in files.items() if name not in drop}
 
 
-RECORD = SimpleNamespace(run_id="r1",
+RECORD = SimpleNamespace(game_id="r1",
                          harness=SimpleNamespace(native_fingerprint=NATIVE_FINGERPRINT))
 
 
