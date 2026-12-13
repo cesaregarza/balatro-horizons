@@ -68,10 +68,10 @@ def ids(worker):
     return [worker.run_id] if worker.games is None else list(worker.games)
 
 
-def settle_games(ledger, settings, now):
+def settle_games(ledger, now):
     """End every game left unended by a crash: one whose worker is torn down, by its
-    worker's reason, then judged as its settlement would have, and one whose admission
-    never finished, as refused. The caller holds the ledger lock, which every admission
+    worker's reason, and one whose admission never finished, as refused. None is judged
+    here: its spend may not be sealed yet, and recovery's judge_settled judges after it. The caller holds the ledger lock, which every admission
     holds from a game's write to its worker's, so a game is never caught between the two.
     Any other game with no worker record is damage, which check_games holds: it is left as
     it is, for the operator."""
@@ -85,13 +85,13 @@ def settle_games(ledger, settings, now):
             continue
         elif worker.state == "torn_down" and game.game_id in ids(worker):
             end(ledger, game, worker.teardown_reason, now)
-            # Once only: a judged attempt is never judged again.
-            judge_attempt(ledger.root, settings, game)
 
 
 def judge_settled(ledger, settings):
-    """Judge every seeded game of a torn-down worker that is still unjudged, as a crash, or
-    a judgment write that failed, after the worker settled leaves it. A judged attempt is
+    """Judge every seeded game of a torn-down worker that is still unjudged, as a crash, a
+    judgment write that failed, or a spend file not yet final when its worker settled leaves
+    it. Recovery calls it after sealing every spend, so the verdict is written whatever the
+    sealed file says. A judged attempt is
     never judged again, and nothing here sends anything. A torn-down worker whose game file
     is gone holds nothing, so it is passed over, and so is a record in the shape before
     workers: an earlier release's judgment, or its absence, stands."""
@@ -102,4 +102,4 @@ def judge_settled(ledger, settings):
             game = ledger.game_of(worker)
         except LedgerDamaged:
             continue
-        judge_attempt(ledger.root, settings, game)
+        judge_attempt(ledger.root, settings, game, sealed=True)

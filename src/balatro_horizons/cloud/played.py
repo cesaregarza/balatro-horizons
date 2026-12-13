@@ -4,7 +4,8 @@ The boundary is the agent's first game action, or for a model run the first requ
 proxy forwards upstream, whichever comes first. Each side marks it durably before crossing
 it: the worker in a file whose mark every later status carries, the proxy in the spend
 file. The attempt is judged once the run's Droplet is verified gone, so the worker is
-fenced, and its proxy, if any, closed. It is unplayed only on firm evidence: the start was
+fenced, and its proxy, if any, closed. A verdict that would rest on a spend file not yet
+final waits for a restart's recovery, which seals every spend before it judges. It is unplayed only on firm evidence: the start was
 never sent, or the worker's final status lacks the mark and, for a model run, the proxy's
 final spend file for this run lacks it too. Anything else is played: a status that isn't
 final, a spend file that is missing, unreadable, not final or another run's. The judgment
@@ -62,10 +63,13 @@ def final_spend_of(ledger_root, game):
         return None
 
 
-def judge_attempt(ledger_root, settings, game):
+def judge_attempt(ledger_root, settings, game, sealed=False):
     """Write the verdict, and what the files count as gone on, on a seeded game's private
-    record once its worker settled. Any fault leaves it unjudged, which reads as played; it
-    never fails the teardown that calls it."""
+    record once its worker settled. A verdict resting on a spend file not yet final is
+    written only `sealed`, by recovery after it sealed every spend: before that, the seal
+    may yet finalize the file into firmer evidence, so the game is left pending. Any fault
+    leaves it unjudged too. Pending reads as played; it never fails the teardown that calls
+    it."""
     if game is None or game.classification != "seeded":
         return
     try:
@@ -73,8 +77,10 @@ def judge_attempt(ledger_root, settings, game):
         run = seeded_run(root, game.game_id)
         if run is None or run.attempt is not None:
             return
-        run.attempt, run.attempt_evidence = judgment(game, run, final_spend_of(ledger_root,
-                                                                                game))
+        verdict = judgment(game, run, final_spend_of(ledger_root, game))
+        if verdict[1] == "spend_not_final" and not sealed:
+            return
+        run.attempt, run.attempt_evidence = verdict
         run.files_gone = files_gone(game)
         save_run(root, run)
     except (OSError, ValueError):

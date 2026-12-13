@@ -179,8 +179,12 @@ def test_a_proxy_mark_that_cant_be_written_forwards_nothing_and_names_the_run(
     assert game.model_spend.refusals.get("MODEL_BOUNDARY_UNWRITABLE", 0) >= 1
     run = private_record(root, "r1")
     if every_write:
-        # The spend file on disk never became final, so the attempt can't be shown unplayed.
-        assert run.attempt == "played"
+        # The spend file on disk never became final, so the attempt waits, read as played,
+        # for a restart's recovery to seal the file and judge it by what the file says.
+        assert run.attempt is None
+        cloud.restarted(channel=None).recover()
+        run = private_record(root, "r1")
+        assert (run.attempt, run.attempt_evidence) == ("unplayed", "both_marks_absent")
     else:
         assert (run.attempt, run.attempt_evidence) == ("unplayed", "both_marks_absent")
         assert not read_spend(spend_path(cloud.root, "r1")).boundary

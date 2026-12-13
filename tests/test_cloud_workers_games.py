@@ -37,6 +37,8 @@ from balatro_horizons.cloud.ledger import (
     RunRecord,
     WorkerStatus,
 )
+from balatro_horizons.cloud.model_run import cap_micro_usd
+from balatro_horizons.cloud.model_spend import SpendBook, read_spend, spend_path
 from balatro_horizons.cloud.played import judgment
 from balatro_horizons.cloud.seeded import SeededRun
 from balatro_horizons.cloud.status import status_report
@@ -283,7 +285,7 @@ def test_a_live_worker_whose_game_ended_is_torn_down_as_game_ended(cloud):
     assert cloud.game().result == "store_not_imported" and cloud.owned_ids("r1") == []
 
 
-def test_reconcile_ends_and_judges_once_a_game_its_torn_down_worker_left_unended(
+def test_reconcile_ends_a_game_its_torn_down_worker_left_unended_and_judges_none(
         cloud, monkeypatch):
     judged = []
     monkeypatch.setattr(games, "judge_attempt",
@@ -298,7 +300,8 @@ def test_reconcile_ends_and_judges_once_a_game_its_torn_down_worker_left_unended
     cloud.reconcile()
     cloud.reconcile()
     assert (cloud.game().state, cloud.game().result) == ("ended", "worker_deadline")
-    assert judged == ["r1"]
+    # Its spend may not be sealed yet: only recovery judges, after its seal.
+    assert judged == []
 
 
 # A live worker whose game can't be read
@@ -549,7 +552,7 @@ def test_a_crash_after_recovery_ends_the_game_and_before_its_judgment_is_judged_
     monkeypatch.undo()
     assert cloud.ledger.get("r1").state == "torn_down" and not cloud.game().ended
 
-    def crash(*arguments):
+    def crash(*arguments, **options):
         raise RuntimeError("crashed before the judgment")
 
     monkeypatch.setattr(games, "judge_attempt", crash)
@@ -587,6 +590,69 @@ def test_a_restart_leaves_an_earlier_releases_unjudged_record_as_it_is(tmp_path,
     cloud.root.joinpath("games", "r1.json").rename(cloud.root.parent / "set-aside.json")
     cloud.restarted(channel=None).recover()
     assert attempt(root) == (None, None)
+
+
+LUNA = ModelRun(agent="luna6", model="gpt-6-luna", max_episode_cost_usd=1.0,
+                max_batch_cost_usd=5.0)
+SEALED = ("unplayed", "both_marks_absent")
+
+
+def unsealed(cloud, controller, ended=True):
+    """The seeded game as a model game whose worker settled before its proxy finished the
+    spend file, which holds no mark and isn't final, and whose judgment a crash left out;
+    unless `ended`, the crash came between the worker's save and its game's end."""
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(teardown, "judge_attempt", lambda *arguments: None)
+        fenced(cloud, controller)
+    game = cloud.game()
+    game.model_run = LUNA
+    if not ended:
+        game.history = [step for step in game.history if step.state != "ended"]
+        game.state, game.result = game.history[-1].state, None
+    cloud.ledger.save_game(game)
+    SpendBook(spend_path(cloud.root, "r1"), "r1", LUNA.model,
+              cap_micro_usd(LUNA.max_episode_cost_usd), seeded=True)
+    assert not read_spend(spend_path(cloud.root, "r1")).final
+
+
+@pytest.mark.parametrize(("ended", "reconciled"), [(True, False), (False, False),
+                                                   (False, True)],
+                         ids=["game-ended", "game-unended", "reconciled-first"])
+def test_an_unsealed_model_game_is_judged_after_the_seal_the_same_at_every_cut(
+        tmp_path, ended, reconciled):
+    cloud, root, controller = running(tmp_path)
+    unsealed(cloud, controller, ended)
+    if reconciled:
+        cloud.reconcile()
+        assert cloud.game().ended and attempt(root) == (None, None)
+    judged_by_recovery(cloud, root, expected=SEALED)
+
+
+def test_a_teardown_during_recovery_leaves_an_unsealed_model_game_to_the_seal(tmp_path):
+    cloud, root, controller = running(tmp_path)
+    unsealed(cloud, controller)
+    # The worker's teardown was cut short of its settlement: recovery takes it up again.
+    record = cloud.ledger.get("r1")
+    record.move("tearing_down", cloud.clock(), record.teardown_reason)
+    record.verified_at = record.settled_usd = None
+    cloud.ledger.save(record)
+    judged_by_recovery(cloud, root, expected=SEALED)
+    assert cloud.ledger.get("r1").state == "torn_down"
+
+
+def test_a_spend_file_the_seal_cant_finalize_is_judged_not_final_once_after_it(
+        tmp_path, monkeypatch):
+    cloud, root, controller = running(tmp_path)
+    unsealed(cloud, controller, ended=False)
+
+    def unwritable(book):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(SpendBook, "_write", unwritable)
+    cloud.reconcile()
+    assert cloud.game().ended and attempt(root) == (None, None)
+    judged_by_recovery(cloud, root, expected=("played", "spend_not_final"))
+    assert not read_spend(spend_path(cloud.root, "r1")).final
 
 
 def test_a_launch_request_waits_on_a_started_game_with_no_worker_and_not_on_a_refused_one(

@@ -726,10 +726,10 @@ class Controller:
                 self.evaluate(record)
             reconcile_inventory(self.ledger, self.provider, self.settings, self.teardown,
                                 self.clock)
-            games.settle_games(self.ledger, self.settings, self.clock())
+            games.settle_games(self.ledger, self.clock())
             seal_spend(self.ledger, self.ledger.runs(), self.models)
-            # Once every spend is final and no proxy is alive: a judgment a crash or a
-            # failed write left out after a worker settled.
+            # Once every spend is final and no proxy is alive: a judgment a crash, a failed
+            # write or a spend file not yet final left out after a worker settled.
             games.judge_settled(self.ledger, self.settings)
         self.home.import_stores()
 
