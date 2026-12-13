@@ -323,9 +323,10 @@ GAME_FIELDS = ("batch_id", "kind", "seed_ref", "classification", "receipt", "con
 class RunRecord(LaterFields):
     """A worker: its Droplet, its deadline, its reservation, its teardown and settlement.
     The run tag and every ownership path name it by its run ID. A record written before
-    workers outlived a game has `games` unset and holds its one game's fields itself; it is
-    read as it is and never rewritten. A worker written since holds none of them: its games
-    are records of their own."""
+    workers outlived a game has `games` unset and holds its one game's fields itself. Those
+    are never rewritten: a game's writes go to its own record. Its machine fields are still
+    saved, in the old shape with no `games` key. A worker written since holds no game
+    fields: its games are records of their own."""
 
     # Times must carry a zone and amounts must be finite: the gate subtracts and sums them.
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)

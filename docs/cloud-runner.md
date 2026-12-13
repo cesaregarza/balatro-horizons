@@ -81,14 +81,12 @@ reservation covers that whole lifetime. Unset, as in settings written before thi
 release, `max_worker_hours` is `max_run_hours`, and the reservation is exactly what it
 was; set, it must be at least `max_run_hours` (`WORKER_HOURS_BELOW_RUN_HOURS`). A game's
 limit is `max_run_hours` from its start, and never past its worker's deadline. The
-ticket that brought workers asked for a worker deadline of the boot window plus
-`max_worker_hours`; it is counted from the create instead, so the reservation, the
-overdue alert and the reconciler's stale teardown all read the one deadline the record
-holds, and a boot that runs long eats into the worker's hours rather than extending
-them. The worker's `bh-worker-<worker_id>` unit ends at the worker's deadline, and the
-game's `--deadline` at the game's. The display unit, `bh-display-<game_id>`, stays on
-the game's deadline: it belongs to one game, so the worker deadline the ticket named for
-it would let a display outlive its game.
+worker's deadline counts from the create, so the reservation, the overdue alert and the
+reconciler's stale teardown all read the one deadline the record holds, and a boot that
+runs long eats into the worker's hours rather than extending them. The worker's
+`bh-worker-<worker_id>` unit ends at the worker's deadline, and the game's `--deadline`
+at the game's. The display unit, `bh-display-<game_id>`, stays on the game's deadline,
+because it belongs to one game.
 
 Each step that writes both records has an order, and a crash between the two writes
 reads one way:
@@ -121,9 +119,10 @@ worker plays one game the controller tears it down as soon as the game ends, so 
 only matters when the controller is not running.
 
 A record written before this release has no `games` key and holds its one game's
-fields itself. It is read as it is and never rewritten: its game is read through a
-read-only view, and the first write any game path needs saves `games/<run_id>.json`,
-which wins over the view from then on. The run file stays byte for byte as it was.
+fields itself. Its game fields are never rewritten: its game is read through a read-only
+view, and the first write any game path needs saves `games/<run_id>.json`, which wins
+over the view from then on. Its machine fields are still written by a teardown,
+settlement or orphan adoption, in the old shape and with no `games` key.
 
 The deploy is forward-only. An earlier release rejects a worker record's `games` key
 and doesn't read `games/`, so once a new record exists it cannot read the ledger. Deploy
