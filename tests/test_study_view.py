@@ -142,6 +142,21 @@ def test_spend_prices_measured_attempts_surplus_included_and_groups_by_model(
         pytest.approx(statistics.pstdev(pooled), abs=1e-6))
 
 
+def test_spend_takes_the_workers_settled_cost_and_the_games_model_spend(
+        tmp_path, monkeypatch):
+    world = studied(tmp_path, monkeypatch)
+    world.run(SEEDS[0], "guide", "WIN", marker=True, settled=0.1, spend=0.3)
+    split(world, "r001", "w-sentinel")
+    worker = world.ledger.get("w-sentinel")
+    worker.settled_usd = 0.25
+    world.ledger.save(worker)
+    written(world)
+    guide = next(item for item in envelope(world).projection.conditions if item.name == "guide")
+    assert (guide.spend.priced, guide.spend.infrastructure_usd, guide.spend.model_usd,
+            guide.spend.total_usd, guide.spend.actions) == (
+        1, pytest.approx(0.25), pytest.approx(0.3), pytest.approx(0.55), 40)
+
+
 @pytest.mark.parametrize(("model", "effort"), [
     ("Provider Model (preview) é" + "x" * 300, "extra high"), ("m", "7")])
 def test_any_model_and_effort_the_config_admits_publishes_and_reads_back(world, model, effort):

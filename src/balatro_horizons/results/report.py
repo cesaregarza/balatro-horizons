@@ -117,9 +117,9 @@ def spend(attempts):
     never priced."""
     measured = [item for item in attempts if item.cost_status == "measured"]
     paid = [item.cost for item in measured]
-    model = [item.record.model_spend.measured_usd if item.record.model_spend else 0.0
+    model = [item.game.model_spend.measured_usd if item.game.model_spend else 0.0
              for item in measured]
-    summaries = [item.record.seeded_summary for item in measured]
+    summaries = [item.game.seeded_summary for item in measured]
     acted = [(spent, summary.actions) for spent, summary in zip(model, summaries, strict=True)
              if summary is not None and summary.actions]
     actions = sum(count for _, count in acted)
@@ -131,7 +131,7 @@ def spend(attempts):
             "mean_usd": stat(statistics.fmean), "median_usd": stat(statistics.median),
             "min_usd": stat(min), "max_usd": stat(max), "stdev_usd": stat(statistics.pstdev),
             "model_usd": stat(sum, model),
-            "infrastructure_usd": stat(sum, [item.record.settled_usd for item in measured]),
+            "infrastructure_usd": stat(sum, [item.settled_usd for item in measured]),
             "actions": actions,
             "model_usd_per_action": number(sum(spent for spent, _ in acted) / actions)
             if actions else None}
@@ -219,6 +219,8 @@ class Attempt:
         self.category = category(self.outcome, facts.reason)
         self.facts = facts
         self.game = game
+        # Its worker's settled cost, all of it while a worker plays one game, as priced().
+        self.settled_usd = worker.settled_usd
         self.cost_status, self.cost = priced(worker, game)
         self.reason = facts.reason
         self.evidence = evidence(self, policy) if policy is not None else None
