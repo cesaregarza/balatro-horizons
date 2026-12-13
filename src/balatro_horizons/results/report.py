@@ -110,6 +110,33 @@ def costs(attempts):
             number(counted["measured"] / len(attempts)) if attempts else None)
 
 
+def spend(attempts):
+    """The study view's spend of `attempts`, surplus included: what each measured attempt
+    cost, split into infrastructure and model spend, and model spend per committed action
+    over the measured attempts that recorded their actions. Unmeasured ones are counted,
+    never priced."""
+    measured = [item for item in attempts if item.cost_status == "measured"]
+    paid = [item.cost for item in measured]
+    model = [item.record.model_spend.measured_usd if item.record.model_spend else 0.0
+             for item in measured]
+    summaries = [item.record.seeded_summary for item in measured]
+    acted = [(spent, summary.actions) for spent, summary in zip(model, summaries, strict=True)
+             if summary is not None and summary.actions]
+    actions = sum(count for _, count in acted)
+
+    def stat(function, values=paid):
+        return number(function(values)) if paid else None
+
+    return {"attempts": len(attempts), "priced": len(measured), "total_usd": stat(sum),
+            "mean_usd": stat(statistics.fmean), "median_usd": stat(statistics.median),
+            "min_usd": stat(min), "max_usd": stat(max), "stdev_usd": stat(statistics.pstdev),
+            "model_usd": stat(sum, model),
+            "infrastructure_usd": stat(sum, [item.record.settled_usd for item in measured]),
+            "actions": actions,
+            "model_usd_per_action": number(sum(spent for spent, _ in acted) / actions)
+            if actions else None}
+
+
 def checked(facts, policy):
     """Whether the run's facts carry the coverage marker for `policy`."""
     marker = facts.soul_check
@@ -659,6 +686,7 @@ class Report:
             "plan_id": self.plan["plan_id"], "commitment": self.plan["commitment"],
             "computed_at": utc_second(now).isoformat(), "every_seconds": every,
             "study_policy": self.policy,
+            "models": self.models(),
             "conditions": [self.headline(condition) for condition in self.plan["conditions"]],
             "slots": slots, "unassignable_attempts": len(self.unplaced)}
         return projection, links
@@ -671,7 +699,21 @@ class Report:
                                 for key in ("low", "high", "planned")},
             "rounds_reached": found["secondary"]["rounds_reached"],
             "max_episode_cost_usd": condition.get("max_episode_cost_usd"),
-            "max_batch_cost_usd": condition.get("max_batch_cost_usd")}
+            "max_batch_cost_usd": condition.get("max_batch_cost_usd"),
+            "spend": spend(self.counted(condition["name"]))}
+
+    def models(self):
+        """The plan's conditions grouped by the model the plan names and the reasoning effort
+        its config proves, in plan order, each group with the spend of all its attempts."""
+        groups = {}
+        for condition in self.plan["conditions"]:
+            key = condition.get("model"), reasoning_effort(condition, self.checkout)
+            groups.setdefault(key, []).append(condition["name"])
+        # The config's setting may be any value; the view shows it as text.
+        return [{"model": model, "reasoning_effort": None if effort in (None, "") else str(effort),
+                 "conditions": names,
+                 "spend": spend([item for name in names for item in self.counted(name)])}
+                for (model, effort), names in groups.items()]
 
     def slot_row(self, name, label, replicate, outcome):
         """One slot, its state and code, and its attempts in the order they started, with

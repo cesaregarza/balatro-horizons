@@ -6,8 +6,13 @@ const SENTINELS = ["ZZSEEDSENTINEL", "run-sentinel-0001", "worker-sentinel", "ev
 const live = { available: true, run_state: "running", worker: { stage: "play", state: "running", actions: 41, beats: 9, started_at: "2030-01-01T11:50:00Z", worker_id: SENTINELS[2] }, model_spend_usd: 0.42, model_exposure_usd: 0.01, model_cap_usd: 1, infrastructure_usd: 0.12, run_id: SENTINELS[1] };
 const attempt = (fields: object) => ({ attempt: 1, category: "win", ante: 8, rounds: 24, cost_usd: 0.5, cost_status: "measured", closed: true, surplus: false, live, reason: SENTINELS[3], ...fields });
 const slot = (label: string, state: string, attempts: object[], fields: object = {}) => ({ label, deck: "RED", role: "primary", condition: "guide", replicate: 1, state, outcome: state, attempts, ...fields });
+// One priced ordinary attempt ($0.40), one priced surplus attempt ($0.85) and one unmeasured one.
+const spend = {
+  attempts: 3, priced: 2, total_usd: 1.25, mean_usd: 0.625, median_usd: 0.625, min_usd: 0.4, max_usd: 0.85, stdev_usd: 0.225,
+  model_usd: 0.95, infrastructure_usd: 0.3, actions: 80, model_usd_per_action: 0.011875,
+};
 const condition = {
-  name: "guide", planned: 4, attempts: 3, covered: 1, wins: 1,
+  name: "guide", planned: 4, attempts: 2, covered: 1, wins: 1, spend,
   slots: { covered: 1, uncovered: 1, stopped: 0, incomplete: 0, unresolved: 0, open: 2 },
   win_count_range: { low: 1, high: 4, planned: 4 }, covered_games_win_rate: 1,
   cost_per_valid_game_usd: { mean: 0.5, median: 0.5, max: 0.5, games: 1 }, measured_attempt_cost_usd: 1.25,
@@ -17,6 +22,7 @@ const condition = {
 const study = {
   plan_id: PLAN, computed_at: "2030-01-01T12:00:00Z", every_seconds: 300, age_seconds: 60, stale: false,
   live_read_at: "2030-01-01T12:01:00Z", study_policy: "no-soul-v1", unassignable_attempts: 1,
+  models: [{ model: "model-a", reasoning_effort: "high", conditions: ["guide", "rules-only"], spend }],
   conditions: [condition],
   slots: [
     slot("S01", "covered", [attempt({}), attempt({ attempt: 2, closed: false, surplus: true, live: { ...live, available: false, run_state: null, worker: null } })], { seed: SENTINELS[0] }),
@@ -69,11 +75,26 @@ test("phone study tab shows the headline, the slot grid and each attempt, and no
   await expect(slots.first()).toContainText("$0.42 of $1.00");
   await expect(slots.first()).toContainText("surplus");
   await expect(slots.first()).toContainText("Live status unavailable.");
-  await expect(arm.getByRole("figure").first()).toContainText("Ante reached");
+  await expect(arm.getByRole("figure").filter({ hasText: "Ante reached" })).toBeVisible();
   const text = await page.locator("body").innerText();
   for (const sentinel of SENTINELS) expect(text).not.toContain(sentinel);
   expect(await page.locator("html").innerHTML()).not.toContain(SENTINELS[0]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("each condition sits under its model and level, with the report's spend charted and the measured spend labeled for what it sums", async ({ page }) => {
+  await mockStudy(page, () => ({ body: study }));
+  await page.goto("/#study");
+  const group = page.getByRole("region", { name: "Model model-a · high reasoning" });
+  await expect(group.getByRole("heading", { name: "model-a · high reasoning", level: 2 })).toBeVisible();
+  const arm = group.getByRole("region", { name: "Condition guide" });
+  await expect(arm).toContainText("Measured attempt spend (includes surplus; excludes unmeasured)$1.25 · 2 of 3 attempts priced");
+  await expect(arm).not.toContainText("over 2 attempts");
+  const perGame = arm.getByRole("figure").filter({ hasText: "Spend per priced attempt, 2 of 3 attempts priced" });
+  for (const row of ["Min$0.40", "Median$0.625", "Mean$0.625", "Max$0.85", "Spread (standard deviation) $0.225"]) await expect(perGame).toContainText(row);
+  const split = arm.getByRole("figure").filter({ hasText: "Model and infrastructure spend" });
+  for (const row of ["Model$0.95", "Infrastructure$0.30", "Model spend per committed action $0.011875, over 80 actions"]) await expect(split).toContainText(row);
+  await expect(group.getByRole("region", { name: "Spend for model-a · high reasoning" })).toContainText("Max$0.85");
 });
 
 test("a stale view says so", async ({ page }) => {
