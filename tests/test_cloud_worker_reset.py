@@ -496,6 +496,24 @@ def test_a_mount_at_or_under_anything_planned_refuses_the_reset_before_any_delet
     assert "removed" not in record
 
 
+def test_a_directory_at_the_display_socket_refuses_the_reset_before_any_delete(machine,
+                                                                               layout):
+    # The display's socket and lock are unlinked, never deleted as trees.
+    run(machine, layout, deadline=DEADLINE)
+    left = leave_what_a_game_user_could_write(machine, layout)
+    layout.display_socket.unlink()
+    layout.display_socket.mkdir()
+    inside = layout.display_socket / "inside.txt"
+    inside.write_text("left by the last game")
+    planted = [path for path in left if path != layout.display_socket] + [inside]
+    del machine.commands[:], machine.stages[:]
+    code, status, _ = next_game(machine, layout, "g2", deadline=DEADLINE)
+    assert_no_delete_started(machine, planted)
+    assert (code, status["stage"], status["reason"]) == (
+        1, "reset", "reset boundary: display not a file")
+    assert record_of(layout)["refused"] == "reset boundary: display not a file"
+
+
 def test_a_mount_that_only_shares_a_prefix_with_the_home_is_not_beneath_it(machine,
                                                                           layout):
     assert not reset.beneath("/srv/player2", "/srv/player")
@@ -542,6 +560,7 @@ def test_a_process_that_appears_after_the_drain_fails_the_processes_proof(machin
 @pytest.mark.parametrize("reason", [
     "reset drain failed: processes", "reset boundary: owned mount",
     "reset boundary: mount under home", "reset boundary: mount under earlier",
+    "reset boundary: display not a file",
     "reset unproved: kernel_keys", "game user mismatch: passwd player",
     "game user mismatch: group 2000"])
 def test_a_reset_failure_keeps_its_name_in_a_closed_status(reason):

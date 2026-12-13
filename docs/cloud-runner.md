@@ -289,7 +289,10 @@ each swept mount as a root of its own. Before anything is deleted, the reset ref
 one UID or GID 2000 owns, as `reset boundary: owned mount`, and anything planned for
 deletion whole that is a mount point or has one beneath it, as
 `reset boundary: mount under <home|harness|staging|owned|earlier>`. Paths are compared
-by whole components, so `/srv/player2` is not beneath `/srv/player`. The record keeps
+by whole components, so `/srv/player2` is not beneath `/srv/player`. The display's
+socket and lock are unlinked, never deleted as trees: a directory at either path refuses
+the reset, again before anything is deleted, as `reset boundary: display not a file`.
+The record keeps
 the planned counts and the refusal. With the plan cleared, it deletes the account,
 without `userdel --remove`, since the home goes by path, and its group, then what was
 planned and the display's socket and lock. The walk leaves out these types, for these
@@ -329,7 +332,8 @@ pinned UID and GID, each lookup's outcome (`found`, `absent`, `exit <code>` or
 mounts, owned entries, owned mount points and earlier games' entries; a refusal, if
 any; what it removed; and each proof. A drain that leaves a process fails the stage as
 `reset drain failed: processes`, a plan that a mount point refuses fails it as
-`reset boundary: owned mount` or `reset boundary: mount under <target>`, and a proof
+`reset boundary: owned mount`, `reset boundary: mount under <target>` or
+`reset boundary: display not a file`, and a proof
 that fails fails it as `reset unproved: <proof>`; each keeps its name in a check run's
 closed status. A check that fails, such as `pgrep`'s, fails it by its own reason.
 Either way the run ends `worker_reset_failed`: the worker is retired, never given

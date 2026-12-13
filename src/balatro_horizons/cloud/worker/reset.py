@@ -171,6 +171,10 @@ class Reset:
         refusal = "reset boundary: owned mount" if mount_points else next(
             (f"reset boundary: mount under {name}" for name, paths in groups
              for path in paths if any(beneath(point, path) for point in points)), None)
+        # The display's socket and lock are unlinked, never deleted as trees.
+        if not refusal and any(os.path.isdir(path) and not os.path.islink(path)
+                               for path in (layout.display_socket, layout.display_lock)):
+            refusal = "reset boundary: display not a file"
         if refusal:
             record["refused"] = refusal
             raise self.base.StageFailed(refusal)
@@ -184,8 +188,8 @@ class Reset:
             "staging": remove(layout.staging),
             # By name as well as by owner: a display killed hard leaves both, and its lock
             # would stop the next display.
-            "display_socket": remove(layout.display_socket),
-            "display_lock": remove(layout.display_lock),
+            "display_socket": remove(layout.display_socket, recursive=False),
+            "display_lock": remove(layout.display_lock, recursive=False),
             "owned_entries": [remove(path) for path in entries].count("deleted")}
         objects = self.sysv_objects()
         for option, key in objects:
@@ -350,13 +354,14 @@ def entries_of(directory):
     return found
 
 
-def remove(path):
-    """Delete a file, a link or a whole tree, never following a link; "deleted", or
-    "absent" when there was nothing."""
+def remove(path, recursive=True):
+    """Delete a file, a link or, when `recursive`, a whole tree, never following a link;
+    "deleted", or "absent" when there was nothing. Without `recursive`, a directory is
+    unlinked, which fails, so no tree goes."""
     path = str(path)
     if not os.path.lexists(path):
         return "absent"
-    if os.path.isdir(path) and not os.path.islink(path):
+    if recursive and os.path.isdir(path) and not os.path.islink(path):
         shutil.rmtree(path)
     else:
         os.unlink(path)
