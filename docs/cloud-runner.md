@@ -325,9 +325,14 @@ so the key count is read again every half second until UID 2000's row goes, for 
 It writes `reset.json`, root-only in the game's directory, with the game's identity; the
 pinned UID and GID, each lookup's outcome (`found`, `absent`, `exit <code>` or
 `mismatch`), and whether the machine is `fresh`, with no earlier game's directory, or
-`reused`; what it removed; and each proof. A proof that fails fails the stage as
-`reset unproved: <proof>`, and a check that fails, such as `pgrep`'s, fails it by its own
-reason. Either way the run ends `worker_reset_failed`: the worker is retired, never given
+`reused`; the drain's outcome (`clean` or `processes remain`); the planned counts of
+mounts, owned entries, owned mount points and earlier games' entries; a refusal, if
+any; what it removed; and each proof. A drain that leaves a process fails the stage as
+`reset drain failed: processes`, a plan that a mount point refuses fails it as
+`reset boundary: owned mount` or `reset boundary: mount under <target>`, and a proof
+that fails fails it as `reset unproved: <proof>`; each keeps its name in a check run's
+closed status. A check that fails, such as `pgrep`'s, fails it by its own reason.
+Either way the run ends `worker_reset_failed`: the worker is retired, never given
 another game.
 
 Not proved: what the left-out filesystem types hold, for the reasons in the table;

@@ -42,7 +42,7 @@ from worker_support import (
     write_table,
 )
 
-from balatro_horizons.cloud.worker import harness_setup, reset, worker
+from balatro_horizons.cloud.worker import check, harness_setup, reset, worker
 from balatro_horizons.game.linux_bridge import MACHINE_VARIABLES
 
 DEADLINE = START + timedelta(seconds=3000, microseconds=5)
@@ -486,6 +486,7 @@ def test_a_mount_at_or_under_anything_planned_refuses_the_reset_before_any_delet
     write_table(layout, {**mounted(layout), point: "ext4"})
     del machine.commands[:], machine.stages[:]
     code, status, _ = next_game(machine, layout, "g2", deadline=DEADLINE)
+    assert_no_delete_started(machine, planted)
     assert (code, status["stage"], status["reason"]) == (
         1, "reset", f"reset boundary: {refusal}")
     record = record_of(layout)
@@ -493,7 +494,6 @@ def test_a_mount_at_or_under_anything_planned_refuses_the_reset_before_any_delet
         "failed", "clean", f"reset boundary: {refusal}")
     assert record["planned"]["mounts"] == len(mounted(layout)) + 1
     assert "removed" not in record
-    assert_no_delete_started(machine, planted)
 
 
 def test_a_mount_that_only_shares_a_prefix_with_the_home_is_not_beneath_it(machine,
@@ -515,13 +515,38 @@ def test_a_drain_that_never_empties_stops_the_reset_before_any_delete(machine, l
     machine.stubborn = True
     del machine.commands[:], machine.stages[:]
     code, status, _ = next_game(machine, layout, "g2", deadline=DEADLINE)
+    assert_no_delete_started(machine, planted)
+    assert ipc_keys(layout) != [] and machine.processes
     assert (code, status["stage"], status["reason"]) == (
         1, "reset", "reset drain failed: processes")
     record = record_of(layout)
     assert (record["result"], record["drain"]) == ("failed", "processes remain")
     assert not {"planned", "removed", "proofs"} & set(record)
-    assert_no_delete_started(machine, planted)
-    assert ipc_keys(layout) != [] and machine.processes
+
+
+def test_a_process_that_appears_after_the_drain_fails_the_processes_proof(machine, layout):
+    run(machine, layout, deadline=DEADLINE)
+    real = machine.run
+
+    def respawning(argv, **arguments):
+        if argv[0] == "userdel":
+            machine.processes = True
+        return real(argv, **arguments)
+
+    machine.run = respawning
+    code, status, _ = next_game(machine, layout, "g2", deadline=DEADLINE)
+    assert (code, status["reason"]) == (1, "reset unproved: processes")
+    assert record_of(layout)["drain"] == "clean"
+
+
+@pytest.mark.parametrize("reason", [
+    "reset drain failed: processes", "reset boundary: owned mount",
+    "reset boundary: mount under home", "reset boundary: mount under earlier",
+    "reset unproved: kernel_keys", "game user mismatch: passwd player",
+    "game user mismatch: group 2000"])
+def test_a_reset_failure_keeps_its_name_in_a_closed_status(reason):
+    assert check.closed(reason) == reason
+    assert check.closed("reset boundary: mount under /srv") == check.FALLBACK
 
 
 def test_the_message_queue_proof_reads_the_table_again(machine, layout):
