@@ -5,11 +5,12 @@ proxy forwards upstream, whichever comes first. Each side marks it durably befor
 it: the worker in a file whose mark every later status carries, the proxy in the spend
 file. The attempt is judged once the run's Droplet is verified gone, so the worker is
 fenced, and its proxy, if any, closed. A verdict that would rest on a spend file not yet
-final waits for a restart's recovery, which seals every spend before it judges. It is unplayed only on firm evidence: the start was
-never sent, or the worker's final status lacks the mark and, for a model run, the proxy's
-final spend file for this run lacks it too. Anything else is played: a status that isn't
-final, a spend file that is missing, unreadable, not final or another run's. The judgment
-describes this attempt, never whether its seed may be used again.
+final waits for a seal, which judges the games it covered once it has sealed. It is
+unplayed only on firm evidence: the start was never sent, or the worker's final status
+lacks the mark and, for a model run, the proxy's final spend file for this run lacks it
+too. Anything else is played: a status that isn't final, a spend file that is missing,
+unreadable, not final or another run's. The judgment describes this attempt, never whether
+its seed may be used again.
 
 The same settle records what the worker's seed files count as gone on: its final status's
 cleanup report when every item in it is deleted or absent, else the verified destruction
@@ -66,8 +67,8 @@ def final_spend_of(ledger_root, game):
 def judge_attempt(ledger_root, settings, game, sealed=False):
     """Write the verdict, and what the files count as gone on, on a seeded game's private
     record once its worker settled. A verdict resting on a spend file not yet final is
-    written only `sealed`, by recovery after it sealed every spend: before that, the seal
-    may yet finalize the file into firmer evidence, so the game is left pending. Any fault
+    written only `sealed`, by a seal that covered the game: before that, the seal may yet
+    finalize the file into firmer evidence, so the game is left pending. Any fault
     leaves it unjudged too. Pending reads as played; it never fails the teardown that calls
     it."""
     if game is None or game.classification != "seeded":

@@ -179,12 +179,10 @@ def test_a_proxy_mark_that_cant_be_written_forwards_nothing_and_names_the_run(
     assert game.model_spend.refusals.get("MODEL_BOUNDARY_UNWRITABLE", 0) >= 1
     run = private_record(root, "r1")
     if every_write:
-        # The spend file on disk never became final, so the attempt waits, read as played,
-        # for a restart's recovery to seal the file and judge it by what the file says.
-        assert run.attempt is None
-        cloud.restarted(channel=None).recover()
-        run = private_record(root, "r1")
+        # The proxy never made its file final: settlement left the attempt pending, and the
+        # seal of a tick after the link stopped, in this process, judged it by the sealed file.
         assert (run.attempt, run.attempt_evidence) == ("unplayed", "both_marks_absent")
+        assert read_spend(spend_path(cloud.root, "r1")).final
     else:
         assert (run.attempt, run.attempt_evidence) == ("unplayed", "both_marks_absent")
         assert not read_spend(spend_path(cloud.root, "r1")).boundary

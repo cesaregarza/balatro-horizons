@@ -551,8 +551,10 @@ class Controller:
                     held.enter_context(self.ledger.lock())
                 except LedgerBusy:
                     return runs
-                seal_spend(self.ledger, [self.ledger.get(run_id) for run_id in idle],
-                           self.models)
+                covered = [self.ledger.get(run_id) for run_id in idle]
+                seal_spend(self.ledger, covered, self.models)
+                # Under the same lock: a verdict an unfinished file held back at settlement.
+                games.judge_settled(self.ledger, self.settings, covered, self.models)
         return runs
 
     def evaluate(self, record):
@@ -730,7 +732,7 @@ class Controller:
             seal_spend(self.ledger, self.ledger.runs(), self.models)
             # Once every spend is final and no proxy is alive: a judgment a crash, a failed
             # write or a spend file not yet final left out after a worker settled.
-            games.judge_settled(self.ledger, self.settings)
+            games.judge_settled(self.ledger, self.settings, models=self.models)
         self.home.import_stores()
 
     def abandon_provisioning(self, record):

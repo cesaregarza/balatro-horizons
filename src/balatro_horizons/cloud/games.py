@@ -71,10 +71,10 @@ def ids(worker):
 def settle_games(ledger, now):
     """End every game left unended by a crash: one whose worker is torn down, by its
     worker's reason, and one whose admission never finished, as refused. None is judged
-    here: its spend may not be sealed yet, and recovery's judge_settled judges after it. The caller holds the ledger lock, which every admission
-    holds from a game's write to its worker's, so a game is never caught between the two.
-    Any other game with no worker record is damage, which check_games holds: it is left as
-    it is, for the operator."""
+    here: its spend may not be sealed yet, and judge_settled judges after a seal. The
+    caller holds the ledger lock, which every admission holds from a game's write to its
+    worker's, so a game is never caught between the two. Any other game with no worker
+    record is damage, which check_games holds: it is left as it is, for the operator."""
     for game in ledger.games():
         if game.ended:
             continue
@@ -87,19 +87,23 @@ def settle_games(ledger, now):
             end(ledger, game, worker.teardown_reason, now)
 
 
-def judge_settled(ledger, settings):
-    """Judge every seeded game of a torn-down worker that is still unjudged, as a crash, a
-    judgment write that failed, or a spend file not yet final when its worker settled leaves
-    it. Recovery calls it after sealing every spend, so the verdict is written whatever the
-    sealed file says. A judged attempt is
-    never judged again, and nothing here sends anything. A torn-down worker whose game file
-    is gone holds nothing, so it is passed over, and so is a record in the shape before
-    workers: an earlier release's judgment, or its absence, stands."""
-    for worker in ledger.runs():
+def judge_settled(ledger, settings, runs=None, models=None):
+    """Judge each seeded game of a torn-down worker in `runs`, every run by default, that
+    is still unjudged, as a crash, a judgment write that failed, or a spend file not yet
+    final when its worker settled leaves it. Every seal calls it under its own locks with
+    the runs and the model links (`models`) it was given, so the verdict is written whatever
+    the sealed file says; a game a link in this process holds, which the seal skipped, is
+    skipped too. A judged attempt is never judged again, and nothing here sends anything. A
+    torn-down worker whose game file is gone holds nothing, so it is passed over, and so is
+    a record in the shape before workers: an earlier release's judgment, or its absence,
+    stands."""
+    for worker in ledger.runs() if runs is None else runs:
         if worker.state != "torn_down" or worker.games is None:
             continue
         try:
             game = ledger.game_of(worker)
         except LedgerDamaged:
+            continue
+        if game is not None and models is not None and models.holds(game.game_id):
             continue
         judge_attempt(ledger.root, settings, game, sealed=True)

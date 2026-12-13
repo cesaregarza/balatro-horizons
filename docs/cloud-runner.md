@@ -110,14 +110,16 @@ reads one way:
   reconciler and a restart each end it.
 
 The worker settles once, and its seeded game is then judged once. A verdict that would
-rest on a spend file not yet final is left pending until a restart's recovery has sealed
-every spend; pending reads as played. Ending a game a crash left unended, by the reconciler
-or a restart, judges nothing. A crash after the settlement, or a judgment write that fails,
-can leave the game unjudged too, so each restart's recovery, once every spend is sealed and
-no proxy is alive, judges every seeded game of a torn-down worker still unjudged, by what
-the sealed file says: `spend_not_final` only when the file could not be sealed. It covers games recorded by this release: a record
-written before it is never judged again, judged or not. A written judgment never
-changes, and nothing is sent again. A live worker whose
+rest on a spend file not yet final is left pending until a seal; pending reads as played.
+Ending a game a crash left unended, by the reconciler or a restart, judges nothing. A crash
+after the settlement, or a judgment write that fails, can leave the game unjudged too. So
+every seal, under the locks that prove no proxy is alive, then judges each seeded game of
+a torn-down worker it covered that is still unjudged, by what the sealed file says:
+`spend_not_final` only when the file could not be sealed. A restart's recovery seals every
+spend; a controller's tick seals its idle model runs; `bh cloud reconcile` and
+`bh cloud cancel` seal when they get the controller lock. A skipped seal judges nothing.
+This covers games recorded by this release: a record written before it is never judged
+again, judged or not. A written judgment never changes, and nothing is sent again. A live worker whose
 game file is missing or does not read is held as `LEDGER_DAMAGED`: the controller's
 step, a restart's recovery, the reconciler and the gate all stop on it, and nothing is
 deleted on a guess. The one exception is the shared stop after an error on the
@@ -1796,10 +1798,10 @@ Once the run's Droplet is verified gone, the private record judges this attempt.
 lacks the mark and, for a model run, the proxy's final spend file for this run lacks it
 too. Everything else is **played**: a timeout, a controller restart, a call whose delivery
 is uncertain, a status that never became final, a spend file that is missing, unreadable,
-not final or another run's. A verdict resting on a spend file not yet final is written only
-after a restart's recovery seals it, and until then the attempt is pending, read as played.
-The judgment describes this attempt, not whether the seed may be used again. Nothing
-re-runs a started game.
+not final or another run's. A verdict resting on a spend file not yet final is written
+only after a seal, and until then the attempt is pending, read as played. The judgment
+describes this attempt, not whether the seed may be used again. Nothing re-runs a started
+game.
 
 **Cleanup.** After packing the archive, on success and on failure, the worker deletes the
 seed, the store, the game's request ledger, the saves and the Lovely log with the check's

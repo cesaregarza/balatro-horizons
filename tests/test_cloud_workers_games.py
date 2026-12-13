@@ -22,6 +22,7 @@ from test_cloud_play import finishes
 from test_cloud_seeded_played import CLEAN, attempt, reads, running, spend_of, status
 from worker_support import START
 
+from balatro_horizons.cli.cloud import sealed_spend
 from balatro_horizons.cloud import games, install, teardown
 from balatro_horizons.cloud import played as played_module
 from balatro_horizons.cloud import reconcile as reconcile_module
@@ -653,6 +654,24 @@ def test_a_spend_file_the_seal_cant_finalize_is_judged_not_final_once_after_it(
     assert cloud.game().ended and attempt(root) == (None, None)
     judged_by_recovery(cloud, root, expected=("played", "spend_not_final"))
     assert not read_spend(spend_path(cloud.root, "r1")).final
+
+
+def test_a_live_settlement_left_pending_is_judged_by_the_next_ticks_seal(tmp_path):
+    cloud, root, controller = running(tmp_path)
+    unsealed(cloud, controller)
+    controller.tick()
+    assert attempt(root) == SEALED and read_spend(spend_path(cloud.root, "r1")).final
+
+
+def test_the_reconcile_commands_seal_judges_a_pending_game_only_when_it_gets_the_lock(
+        tmp_path):
+    cloud, root, controller = running(tmp_path)
+    unsealed(cloud, controller)
+    with cloud.ledger.controller_lock():
+        assert sealed_spend(cloud.ledger, cloud.settings) == {"skipped": "CONTROLLER_BUSY"}
+    assert attempt(root) == (None, None)
+    assert sealed_spend(cloud.ledger, cloud.settings)["sealed"] == ["r1"]
+    assert attempt(root) == SEALED
 
 
 def test_a_launch_request_waits_on_a_started_game_with_no_worker_and_not_on_a_refused_one(
