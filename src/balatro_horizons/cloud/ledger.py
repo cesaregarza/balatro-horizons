@@ -595,20 +595,24 @@ class Ledger:
         the shape before workers, a fresh view of that run."""
         return self.get_game(game.game_id) or legacy_game(self.get(game.worker_id))
 
-    def check_games(self):
+    def check_games(self, runs=None, games=None):
         """Raise LedgerDamaged when a live worker's game can't be read: a worker may then be
         playing a game no reader can see, so every pass that would end it stops, and
-        nothing is deleted."""
-        for worker in self.runs():
-            if worker.live:
-                self.game_of(worker)
+        nothing is deleted. Checks `runs` against `games` when a read already holds both."""
+        runs = self.runs() if runs is None else runs
+        found = {game.game_id: game for game in (self.games(runs) if games is None else games)}
+        for worker in runs:
+            named = found.get(worker.games[-1]) if worker.live and worker.games else None
+            if worker.live and worker.games and (named is None
+                                                 or named.worker_id != worker.run_id):
+                raise LedgerDamaged("LEDGER_DAMAGED")
 
-    def games(self):
+    def games(self, runs=None):
         """Every game: each saved, then each run's in the shape before workers that has no
-        game file of its own."""
+        game file of its own, from `runs` when a read already holds them."""
         saved = [read_game(path) for path in json_files(self.games_dir)]
         named = {game.game_id for game in saved}
-        return saved + [legacy_game(record) for record in self.runs()
+        return saved + [legacy_game(record) for record in (self.runs() if runs is None else runs)
                         if record.games is None and record.run_id not in named]
 
     def unmatched(self):
@@ -641,8 +645,9 @@ class Ledger:
         inventory = self.inventory()
         unmatched = self.unmatched()
         runs = self.runs()
-        self.check_games()
-        return Records(runs=runs, unmatched=unmatched, inventory=inventory, games=self.games())
+        games = self.games(runs)
+        self.check_games(runs, games)
+        return Records(runs=runs, unmatched=unmatched, inventory=inventory, games=games)
 
     @contextmanager
     def lock(self, wait_seconds=0.0):

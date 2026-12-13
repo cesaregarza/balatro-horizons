@@ -153,14 +153,12 @@ def stop_reason(record, settings, now):
 
 
 def game_stop_reason(worker, game, settings, now):
-    """Why the worker's game must stop at `now`: its worker's reason, then the game's own
-    limit."""
-    reason = stop_reason(worker, settings, now)
-    if reason:
-        return reason
-    if game.deadline is not None and now >= game.deadline:
+    """Why the worker's game must stop at `now`: a cancel, the game's own limit, then its
+    worker's reasons. A limit that falls with its worker's deadline, as when the two hours
+    are the same, names the game's."""
+    if not worker.cancel_requested and game.deadline is not None and now >= game.deadline:
         return "deadline"
-    return None
+    return stop_reason(worker, settings, now)
 
 
 def ends(worker, game):
@@ -284,9 +282,12 @@ class Install:
                 reply = self.call(worker, command, stdin=stdin, timeout=min(timeout, left))
                 if not reply.ok:
                     return self.failed_call(worker, game, step, reply)
+            # Read before the start is recorded, so a seed that can't be read starts nothing.
+            configuration = (self.seeded_pair(game)[1] if game.classification == "seeded"
+                             else game.configuration)
         except SeedRefUnavailable:
-            # Raised as the seed's push is built, so none of it was sent and the worker
-            # was not started.
+            # Raised as the seed's push or the start is built, so none of it was sent and
+            # the worker was not started.
             return Progress(failure="seed_ref_unavailable")
         stop, _ = self.time_left(worker, game)
         if stop:
@@ -307,7 +308,7 @@ class Install:
         stop, left = self.time_left(worker, game)
         if stop:
             return Progress(failure=stop)
-        reply = self.call(worker, self.start_of(worker, game), stdin=None,
+        reply = self.call(worker, self.start_of(worker, game, configuration), stdin=None,
                           timeout=min(CALL_SECONDS, left))
         if not reply.ok:
             return self.failed_call(worker, game, "start", reply)
@@ -360,12 +361,11 @@ class Install:
         except (OSError, ValueError):
             raise SeedRefUnavailable from None
 
-    def start_of(self, worker, game):
+    def start_of(self, worker, game, configuration):
         """The detached start, built just before it is sent: the game ends by its own limit,
         and the unit by its worker's deadline. Never 0, which several systemd timeouts read
         as no limit: under a second left still ends in one."""
         seeded = game.classification == "seeded"
-        configuration = self.seeded_pair(game)[1] if seeded else game.configuration
         seconds = max(1, math.floor((worker.deadline - self.clock()).total_seconds()))
         return start_command(self.link.access.bundle, game.deadline, game.kind, game.harness,
                              game.certificate_used, game.config, game.model_run, seeded,

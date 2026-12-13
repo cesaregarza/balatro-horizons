@@ -17,6 +17,7 @@ what a reader makes of a crash between the two writes:
 from datetime import timedelta
 
 from .ledger import GameRecord
+from .played import judge_attempt
 
 # A game whose worker record was never written: it had no Droplet and never started.
 REFUSED = "refused"
@@ -69,11 +70,11 @@ def ids(worker):
     return [worker.run_id] if worker.games is None else list(worker.games)
 
 
-def settle_games(ledger, now):
+def settle_games(ledger, settings, now):
     """End every game left unended by a crash: one whose worker is torn down, by its
-    worker's reason, and one whose worker record was never written, as refused. The
-    caller holds the ledger lock, which every admission holds from a game's write to its
-    worker's, so a game is never caught between the two."""
+    worker's reason, then judged as its settlement would have, and one whose worker record
+    was never written, as refused. The caller holds the ledger lock, which every admission
+    holds from a game's write to its worker's, so a game is never caught between the two."""
     for game in ledger.games():
         if game.ended:
             continue
@@ -82,3 +83,5 @@ def settle_games(ledger, now):
             end(ledger, game, REFUSED, now)
         elif worker.state == "torn_down" and game.game_id in ids(worker):
             end(ledger, game, worker.teardown_reason, now)
+            # Once only: a judged attempt is never judged again.
+            judge_attempt(ledger.root, settings, game)

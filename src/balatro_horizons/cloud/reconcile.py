@@ -45,7 +45,7 @@ def reconcile(ledger, provider, settings, *, clock=utc_now, sleep=time.sleep,
                 if reason:
                     torn.append(summary(resolver.tear_down(record, reason), resolver))
         found = reconcile_inventory(ledger, provider, settings, teardown, clock)
-        settle_games(ledger, clock())
+        settle_games(ledger, settings, clock())
         return {"runs": torn} | found
 
 

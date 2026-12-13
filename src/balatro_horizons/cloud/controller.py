@@ -710,6 +710,8 @@ class Controller:
         model run that left supervision, then import what is pending."""
         # The tag samples of its teardowns are written once the ledger lock is let go.
         with self.teardown.held_samples(), self.ledger.lock(LOCK_WAIT_SECONDS):
+            # A live worker whose game can't be read stops recovery before anything ends.
+            self.ledger.check_games()
             for record in self.ledger.runs():
                 if not record.live:
                     continue
@@ -723,7 +725,7 @@ class Controller:
                 self.evaluate(record)
             reconcile_inventory(self.ledger, self.provider, self.settings, self.teardown,
                                 self.clock)
-            games.settle_games(self.ledger, self.clock())
+            games.settle_games(self.ledger, self.settings, self.clock())
             seal_spend(self.ledger, self.ledger.runs(), self.models)
         self.home.import_stores()
 

@@ -109,7 +109,9 @@ reads one way:
 
 The worker settles once, and its seeded game is then judged once. A live worker whose
 game file is missing or does not read is held as `LEDGER_DAMAGED`: the controller's
-step, the reconciler and the gate all stop on it, and nothing is deleted on a guess.
+step, a restart's recovery, the reconciler and the gate all stop on it, and nothing is
+deleted on a guess. The one exception is the shared stop after an error on the
+supervising loop, which still tears every supervised worker down as `controller_error`.
 
 With the controller down, a worker whose game has ended stays up until its worker
 deadline, when the reconciler tears it down: that deadline is the backstop. While a
