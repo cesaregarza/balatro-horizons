@@ -84,15 +84,15 @@ def differs(requested, served):
     return trusted(requested, served) == DIFFERENT
 
 
-def cost_status(record):
-    """`measured` only for a settled run that requested no model, or whose spend record is
-    final with no exposure and no open reservation; zero model spend is only a run's that
-    requested no model. Else the first of unsettled, a model run's missing spend record, and
-    a partial one, whose measured spend is a floor."""
-    spend = record.model_spend
-    if record.settled_usd is None:
+def cost_status(worker, game):
+    """`measured` only for a game whose worker settled and that requested no model, or whose
+    spend record is final with no exposure and no open reservation; zero model spend is only
+    a game's that requested no model. Else the first of unsettled, a model game's missing
+    spend record, and a partial one, whose measured spend is a floor."""
+    spend = game.model_spend
+    if worker.settled_usd is None:
         return "unsettled"
-    if record.model_run is None:
+    if game.model_run is None:
         return "measured"
     if spend is None:
         return "model_spend_missing"
@@ -134,13 +134,14 @@ def passed_over(run, outcome):
     return not run.start_sent or run.attempt == "unplayed" and outcome is not None
 
 
-def priced(record):
-    """The run's cost status, and its cost when that is measured."""
-    status = cost_status(record)
+def priced(worker, game):
+    """The game's cost status, and its cost when that is measured: its worker's settled cost,
+    all of it while a worker plays one game, and its own model spend."""
+    status = cost_status(worker, game)
     if status != "measured":
         return status, None
-    spend = record.model_spend
-    return status, record.settled_usd + (spend.measured_usd if spend is not None else 0.0)
+    spend = game.model_spend
+    return status, worker.settled_usd + (spend.measured_usd if spend is not None else 0.0)
 
 
 class Unplaced:
@@ -149,10 +150,10 @@ class Unplaced:
 
     evidence = "unassignable"
 
-    def __init__(self, record, reason, candidates):
-        self.run_id, self.started, self.reason = record.run_id, record.created_at, reason
+    def __init__(self, worker, game, reason, candidates):
+        self.run_id, self.started, self.reason = game.game_id, worker.created_at, reason
         self.candidates = candidates
-        self.cost_status, self.cost = priced(record)
+        self.cost_status, self.cost = priced(worker, game)
 
 
 class Unbound:
@@ -171,12 +172,12 @@ class Attempt:
     when covered, and `closes` says whether it holds its slot. `found` says the facts were
     read, and `expected` is the config digest they must carry to cover it."""
 
-    def __init__(self, record, facts, condition, label, run=None, policy=None, expected=None,
-                 found=True):
-        self.run_id = record.run_id
-        self.started = record.created_at
+    def __init__(self, worker, game, facts, condition, label, run=None, policy=None,
+                 expected=None, found=True):
+        self.run_id = game.game_id
+        self.started = worker.created_at
         self.condition, self.label = condition, label
-        summary = record.seeded_summary
+        summary = game.seeded_summary
         self.outcome = summary.outcome if summary is not None else None
         self.ante = summary.ante if summary is not None else None
         self.rounds = summary.rounds if summary is not None else None
@@ -189,8 +190,8 @@ class Attempt:
         self.win = self.outcome == "WIN"
         self.category = category(self.outcome, facts.reason)
         self.facts = facts
-        self.record = record
-        self.cost_status, self.cost = priced(record)
+        self.game = game
+        self.cost_status, self.cost = priced(worker, game)
         self.reason = facts.reason
         self.evidence = evidence(self, policy) if policy is not None else None
 
@@ -237,9 +238,9 @@ class Report:
         deck = self.decks[label]
         return deck, condition["config_digests"].get(deck)
 
-    def conditions_of(self, record, run, facts, label):
-        requested = record.model_run.model if record.model_run is not None else None
-        commit = record.harness.commit if record.harness is not None else None
+    def conditions_of(self, game, run, facts, label):
+        requested = game.model_run.model if game.model_run is not None else None
+        commit = game.harness.commit if game.harness is not None else None
         pair = (run.configuration.deck, run.configuration.stake) if (
             run.configuration is not None) else None
         found = []
@@ -252,9 +253,9 @@ class Report:
                 found.append(condition)
         return found
 
-    def match(self, record):
-        """The run's condition and label, or why it is unplanned."""
-        run = seeded_run(self.root, record.run_id)
+    def match(self, worker, game):
+        """The game's condition and label, or why it is unplanned."""
+        run = seeded_run(self.root, game.game_id)
         if run is None:
             return "private_record_missing"
         try:
@@ -262,27 +263,27 @@ class Report:
         except ValueError:
             return "seed_unavailable"
         self.secrets |= {seed, run.seed_ref}
-        if record.created_at < self.created:
+        if worker.created_at < self.created:
             return "started_before_plan"
         if seed not in self.labels:
             return "seed_not_in_plan"
         label = self.labels[seed]
         if self.roles.get(label) == "reserve":
             return "reserve_not_substituted"
-        facts, _ = self.facts(record.run_id)
+        facts, _ = self.facts(game.game_id)
         if facts.config_digest == UNKNOWN:
             return "facts_missing"
-        matched = self.conditions_of(record, run, facts, label)
+        matched = self.conditions_of(game, run, facts, label)
         if len(matched) != 1:
             return "condition_ambiguous" if matched else "condition_not_in_plan"
-        return Attempt(record, facts, matched[0]["name"], label, run, self.policy)
+        return Attempt(worker, game, facts, matched[0]["name"], label, run, self.policy)
 
-    def launched_as(self, record):
+    def launched_as(self, game):
         """The conditions the ledger's launch facts fit: requested model, harness commit and
         config path, an unset path being the default the launch leaves unrecorded."""
-        requested = record.model_run.model if record.model_run is not None else None
-        commit = record.harness.commit if record.harness is not None else None
-        config = record.config or DEFAULT_CONFIG
+        requested = game.model_run.model if game.model_run is not None else None
+        commit = game.harness.commit if game.harness is not None else None
+        config = game.config or DEFAULT_CONFIG
         return [condition for condition in self.plan["conditions"]
                 if (condition["model"], condition["harness_commit"], condition["config"])
                 == (requested, commit, config)]
@@ -296,30 +297,32 @@ class Report:
                 for each in (self.planned_labels if label is None else [label])
                 if pair in (None, (self.expected(condition, each)[0], condition["stake"]))]
 
-    def place(self, record):
-        """Under a policy, the run's attempt from its launch facts; an Unplaced when it can't
-        be placed; or why the ledger and its record show it is out of the plan. What the
-        ledger proves is asked first, so a lost record never protects a slot it couldn't
+    def place(self, worker, game):
+        """Under a policy, the game's attempt from its launch facts; an Unplaced when it
+        can't be placed; or why the ledger and its record show it is out of the plan. What
+        the ledger proves is asked first, so a lost record never protects a slot it couldn't
         have had."""
-        if record.created_at < self.created:
+        if worker.created_at < self.created:
             return "started_before_plan"
-        launched = self.launched_as(record)
+        launched = self.launched_as(game)
         if not launched:
             return "condition_not_in_plan"
         try:
-            run = seeded_run(self.root, record.run_id)
+            run = seeded_run(self.root, game.game_id)
         except (OSError, ValueError):
             # A record that can't be read or validated hides its seed as a lost one does.
             # pydantic's ValidationError is a ValueError; its detail is never reported.
-            return Unplaced(record, "private_record_unreadable",
+            return Unplaced(worker, game, "private_record_unreadable",
                             self.candidates(launched, None, None))
         if run is None:
-            return Unplaced(record, "private_record_missing", self.candidates(launched, None, None))
+            return Unplaced(worker, game, "private_record_missing",
+                            self.candidates(launched, None, None))
         self.secrets.add(run.seed_ref)
         try:
             seed = bound_seed(self.root, run.seed_ref)
         except ValueError:
-            return Unplaced(record, "seed_unavailable", self.candidates(launched, run, None))
+            return Unplaced(worker, game, "seed_unavailable",
+                            self.candidates(launched, run, None))
         self.secrets.add(seed)
         if seed not in self.labels:
             return "seed_not_in_plan"
@@ -328,11 +331,11 @@ class Report:
             return "reserve_not_substituted"
         fits = self.candidates(launched, run, label)
         if len(fits) != 1:
-            return Unplaced(record, "condition_ambiguous", fits) if fits else (
+            return Unplaced(worker, game, "condition_ambiguous", fits) if fits else (
                 "condition_not_in_plan")
         condition = next(item for item in launched if item["name"] == fits[0][0])
-        facts, found = self.facts(record.run_id)
-        return Attempt(record, facts, condition["name"], label, run, self.policy,
+        facts, found = self.facts(game.game_id)
+        return Attempt(worker, game, facts, condition["name"], label, run, self.policy,
                        self.expected(condition, label)[1], found)
 
     def protected(self):
@@ -350,12 +353,15 @@ class Report:
 
     def match_runs(self):
         attempts = defaultdict(list)
-        for record in self.ledger.read().runs:
-            if record.kind != "play" or record.classification != "seeded":
+        for worker in self.ledger.read().runs:
+            # An attempt is a game: the ledger's one accessor finds a worker's.
+            game = self.ledger.game_of(worker)
+            if game is None or game.kind != "play" or game.classification != "seeded":
                 continue
-            found = self.match(record) if self.policy is None else self.place(record)
+            found = (self.match(worker, game) if self.policy is None
+                     else self.place(worker, game))
             if isinstance(found, str):
-                self.unplanned.append({"run_id": record.run_id, "reason": found})
+                self.unplanned.append({"run_id": game.game_id, "reason": found})
             elif isinstance(found, Unplaced):
                 self.unplaced.append(found)
             else:
@@ -565,7 +571,7 @@ class Report:
         requested = condition["model"]
         served = Counter(item.facts.served_model for item in attempts)
         protocols = Counter(item.facts.protocol_version for item in attempts)
-        records = [item.record for item in attempts]
+        records = [item.game for item in attempts]
         return {
             "condition": condition["name"],
             "requested_model": requested,

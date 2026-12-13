@@ -76,7 +76,7 @@ def generation_file(ledger_root, bundle_sha256, generation, member):
             / Path(member).name)
 
 
-def store_certificate(archive_path, record, bundle_sha256, ledger_root):
+def store_certificate(archive_path, game, bundle_sha256, ledger_root):
     """Store a passed battery's certificate from its evidence archive as a new generation,
     then select it: "stored"; "selection_uncertain" when the pointer names the new
     generation but a power loss may undo that; or the name of the check or write that
@@ -96,7 +96,7 @@ def store_certificate(archive_path, record, bundle_sha256, ledger_root):
         return "environment_hash_mismatch"
     if lock.get("bundle_sha256") != bundle_sha256:
         return "bundle_mismatch"
-    if certificate.get("native_implementation_hash") != record.harness.native_fingerprint:
+    if certificate.get("native_implementation_hash") != game.harness.native_fingerprint:
         return "native_hash_mismatch"
     if bound_profile(certificate, lock_digest, audits.__getitem__) is None:
         return "profile_evidence_mismatch"
@@ -105,7 +105,7 @@ def store_certificate(archive_path, record, bundle_sha256, ledger_root):
     try:
         ensure_directory(generations)
         # Fresh and owner-only; its entry is durable before any file goes in.
-        generation = Path(tempfile.mkdtemp(prefix=f"{record.run_id}.", dir=generations))
+        generation = Path(tempfile.mkdtemp(prefix=f"{game.game_id}.", dir=generations))
         sync_directory(generations)
         durable_bytes(generation / Path(record_name).name, record_data, private=True)
         durable_bytes(generation / Path(LOCK).name, lock_data, private=True)

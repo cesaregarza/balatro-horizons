@@ -19,6 +19,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from . import games
 from .certificates import CERTIFICATE, generation_file
 from .durable import durable_json
 from .harness import harness_path
@@ -81,10 +82,10 @@ class StatusRead:
     mismatched: bool = False
 
 
-def game_identity(run_id):
-    """One game per worker: the game is the run, its one assignment the first, and its
-    worker the run's own machine."""
-    return {"game_id": run_id, "assignment": 1, "worker_id": run_id}
+def game_identity(game):
+    """What binds a status, and its archive, to the game: its ID, its assignment and its
+    worker."""
+    return {"game_id": game.game_id, "assignment": game.assignment, "worker_id": game.worker_id}
 
 
 def game_directory(run_id):
@@ -110,10 +111,10 @@ def unbound(status):
     return status.model_copy(update=dict.fromkeys(IDENTITY) | {"evidence_archive": archive})
 
 
-def bound_read(reply, record, status):
-    """The read of a status the run may trust: setup's own, which is news only once it
-    failed, or the game's, whose identity and its archive's match the run's."""
-    expected = game_identity(record.run_id)
+def bound_read(reply, game, status):
+    """The read of a status the game may trust: its worker's setup's own, which is news only
+    once it failed, or the game's, whose identity and its archive's match the game's."""
+    expected = game_identity(game)
     if status.worker_id != expected["worker_id"]:
         return StatusRead(reply, mismatched=True)
     if status.game_id is None and status.assignment is None:
@@ -140,15 +141,31 @@ def boot_deadline(record, settings):
 
 
 def stop_reason(record, settings, now):
-    """Why a supervised run must stop at `now`, whatever its worker reports: a cancel, the
-    run deadline, then while it provisions, the boot deadline. Every check uses this."""
+    """Why a supervised worker must stop at `now`, whatever it reports: a cancel, the
+    worker's deadline, then while it provisions, the boot deadline. Every check uses this."""
     if record.cancel_requested:
         return "cancelled"
     if now >= record.deadline:
-        return "deadline"
+        return "worker_deadline"
     if record.state == "provisioning" and now >= boot_deadline(record, settings):
         return boot_timeout_reason(record)
     return None
+
+
+def game_stop_reason(worker, game, settings, now):
+    """Why the worker's game must stop at `now`: its worker's reason, then the game's own
+    limit."""
+    reason = stop_reason(worker, settings, now)
+    if reason:
+        return reason
+    if game.deadline is not None and now >= game.deadline:
+        return "deadline"
+    return None
+
+
+def ends(worker, game):
+    """When the game must be over: its own limit once started, else its worker's."""
+    return game.deadline or worker.deadline
 
 
 class WorkerLink:
@@ -166,42 +183,42 @@ class WorkerLink:
                    known_hosts_path(self.ledger_root, record.run_id), record.address, command,
                    stdin=stdin, stdout=stdout, timeout=timeout)
 
-    def read_status(self, record, timeout=CALL_SECONDS):
-        """The one place a worker's status is parsed. A check run's must fit the closed
+    def read_status(self, worker, game, timeout=CALL_SECONDS):
+        """The one place a worker's status is parsed. A check game's must fit the closed
         check model and hold its bound seed nowhere, as the receipt is checked, and its data
-        the record then keeps as the generic status; a play or certify run's fits the generic
-        one. A seeded run's follows the check's rules too: no tails, no observed seed and
-        its bound seed nowhere. A status that fits neither, or whose seed can't be read to
-        check it, is malformed; one that fits but names another game, assignment or worker
-        is mismatched, so a stale one is never read as this game's."""
-        reply = self.call(record, status_command(record.run_id), timeout=timeout)
+        the record then keeps as the generic status; a play or certify game's fits the
+        generic one. A seeded game's follows the check's rules too: no tails, no observed
+        seed and its bound seed nowhere. A status that fits neither, or whose seed can't be
+        read to check it, is malformed; one that fits but names another game, assignment or
+        worker is mismatched, so a stale one is never read as this game's."""
+        reply = self.call(worker, status_command(game.game_id), timeout=timeout)
         if not reply.ok or not reply.stdout.strip():
             return StatusRead(reply)
         if len(reply.stdout) > STATUS_BYTES:
             return StatusRead(reply, malformed=True)
         try:
-            if record.kind == "check":
+            if game.kind == "check":
                 check = CheckStatus.model_validate_json(reply.stdout)
-                if bound_seed(self.ledger_root, record.seed_ref) in check.model_dump_json():
+                if bound_seed(self.ledger_root, game.seed_ref) in check.model_dump_json():
                     return StatusRead(reply, malformed=True)
                 status = check.as_worker_status()
             else:
                 status = WorkerStatus.model_validate_json(reply.stdout)
-                if record.classification == "seeded" and self.seed_shown(record, reply.stdout,
-                                                                        status):
+                if game.classification == "seeded" and self.seed_shown(game, reply.stdout,
+                                                                      status):
                     return StatusRead(reply, malformed=True)
-            return bound_read(reply, record, status)
+            return bound_read(reply, game, status)
         except (ValidationError, SeedRefUnavailable):
             return StatusRead(reply, malformed=True)
 
-    def seed_shown(self, record, data, status):
-        """Whether a seeded run's status breaks the check's rules: a log tail or an observed
+    def seed_shown(self, game, data, status):
+        """Whether a seeded game's status breaks the check's rules: a log tail or an observed
         seed, which could hold the seed, or the bound seed itself anywhere in its bytes. A
         seed that can't be read to check counts as shown."""
         if status.evidence or "seed" in status.observed:
             return True
         try:
-            seed = seeded_bound_seed(self.settings, self.ledger_root, record.run_id)
+            seed = seeded_bound_seed(self.settings, self.ledger_root, game.game_id)
         except (OSError, ValueError):
             return True
         return seed.encode() in data or seed in status.model_dump_json()
@@ -219,129 +236,149 @@ class Install:
         # The model runs' links, which only the launch's process holds.
         self.models = models
 
-    def step(self, record):
-        if record.worker_started_at is not None:
-            return self.check_worker(record)
-        droplet, gone = self.read_droplet(record)
+    def step(self, worker, game):
+        if worker.worker_started_at is not None:
+            return self.check_worker(worker, game)
+        droplet, gone = self.read_droplet(worker, game)
         if gone:
             return Progress(failure="boot_failed")
         if droplet is None or droplet.status != "active":
             return Progress()
-        # Before the address check, so a run that fails it still shows what the provider sent.
-        keep_network_shape(self.ledger.root, record.run_id, droplet.network_shape)
+        # Before the address check, so a worker that fails it still shows what the provider
+        # sent.
+        keep_network_shape(self.ledger.root, worker.run_id, droplet.network_shape)
         if droplet.public_ipv4 is None:
             return Progress(failure="no_public_ipv4")
-        if record.address is None:
-            record.address = droplet.public_ipv4
-            self.ledger.save(record)
-        return self.start_worker(record)
+        if worker.address is None:
+            worker.address = droplet.public_ipv4
+            self.ledger.save(worker)
+        return self.start_worker(worker, game)
 
-    def read_droplet(self, record):
+    def read_droplet(self, worker, game):
         """The Droplet, and whether it is known gone; a failed read is neither. The read may
         take only the time left, and one that runs out of it has failed."""
-        droplet_id = min(record.resource_ids(), default=None)
+        droplet_id = min(worker.resource_ids(), default=None)
         if droplet_id is None:
             return None, True
         try:
             droplet = self.provider.get_droplet(
-                droplet_id, time_left=lambda: self.time_left(record)[1])
+                droplet_id, time_left=lambda: self.time_left(worker, game)[1])
         except Exception:
             return None, False
         return droplet, droplet is None
 
-    def start_worker(self, record):
-        if record.model_run is not None and (self.models is None
-                                             or not self.models.ready(record)):
-            # Only the process that recorded a model run holds its key and token.
+    def start_worker(self, worker, game):
+        """Install the worker and its game's files, then start the game. The caller holds the
+        worker's run lock, which a stop takes too: the game's start is recorded, with its
+        limit, before its start is sent, so a stop that wins the lock sends none, and once
+        it is recorded the game counts as started, sent or not."""
+        if game.model_run is not None and (self.models is None
+                                           or not self.models.ready(game)):
+            # Only the process that recorded a model game holds its key and token.
             return Progress(failure="model_link_unavailable")
         try:
-            for step, command, stdin, timeout in self.install_calls(record):
-                stop, left = self.time_left(record)
+            for step, command, stdin, timeout in self.install_calls(game):
+                stop, left = self.time_left(worker, game)
                 if stop:
                     return Progress(failure=stop)
-                if step == "start" and record.classification == "seeded":
-                    try:
-                        mark_start_sent(self.settings, self.ledger.root, record.run_id)
-                    except (OSError, ValueError):
-                        # Unrecorded, a start could be sent and its game later judged unplayed.
-                        return Progress(failure="start_unrecorded")
-                if step == "start" and record.model_run is not None:
-                    failure = self.models.open(record)
-                    if failure:
-                        return Progress(failure=failure)
-                reply = self.call(record, command, stdin=stdin, timeout=min(timeout, left))
+                reply = self.call(worker, command, stdin=stdin, timeout=min(timeout, left))
                 if not reply.ok:
-                    return self.failed_call(record, step, reply)
+                    return self.failed_call(worker, game, step, reply)
         except SeedRefUnavailable:
             # Raised as the seed's push is built, so none of it was sent and the worker
             # was not started.
             return Progress(failure="seed_ref_unavailable")
-        record.worker_started_at = self.clock()
-        self.ledger.save(record)
+        stop, _ = self.time_left(worker, game)
+        if stop:
+            return Progress(failure=stop)
+        if game.start_sent_at is None:
+            # Once only: a start sent again keeps the game's first limit.
+            games.start(self.ledger, self.settings, worker, game, self.clock())
+        if game.classification == "seeded":
+            try:
+                mark_start_sent(self.settings, self.ledger.root, game.game_id)
+            except (OSError, ValueError):
+                # Unrecorded, a start could be sent and its game later judged unplayed.
+                return Progress(failure="start_unrecorded")
+        if game.model_run is not None:
+            failure = self.models.open(worker, game)
+            if failure:
+                return Progress(failure=failure)
+        stop, left = self.time_left(worker, game)
+        if stop:
+            return Progress(failure=stop)
+        reply = self.call(worker, self.start_of(worker, game), stdin=None,
+                          timeout=min(CALL_SECONDS, left))
+        if not reply.ok:
+            return self.failed_call(worker, game, "start", reply)
+        worker.worker_started_at = self.clock()
+        self.ledger.save(worker)
         return Progress()
 
-    def install_calls(self, record):
-        """The pinned probe, the worker's files, the bundle, the harness, a play or check run's
-        certificate, a check run's seed and a model run's token, then the detached start. A
-        model run's link opens just before the start. The game's own files go in its
-        directory."""
+    def install_calls(self, game):
+        """The pinned probe, the worker's files, the bundle, the harness, a play or check
+        game's certificate, a check game's seed and a model game's token. The game's own
+        files go in its directory."""
         bundle = self.link.access.bundle
-        game = game_directory(record.run_id)
+        directory = game_directory(game.game_id)
         yield "probe", "true", None, CALL_SECONDS
-        seeded = record.classification == "seeded"
+        seeded = game.classification == "seeded"
         # A seeded play job deletes what its seed reached with the check job's cleanup.
-        kinds = (record.kind, *KIND_NEEDS.get(record.kind, ()), *(("check",) if seeded else ()))
+        kinds = (game.kind, *KIND_NEEDS.get(game.kind, ()), *(("check",) if seeded else ()))
         for name in (*WORKER_FILES, *(KIND_FILES[kind] for kind in kinds)):
             source = (WORKER_SOURCE / name).read_bytes()
             yield "push_worker", push_command(name), source, CALL_SECONDS
         yield "push_bundle", push_command(bundle.name), bundle.path, BUNDLE_SECONDS
-        # A batch's runs share the archive, named after its first run.
+        # A batch's games share the archive, named after its first game.
         yield ("push_harness", push_command(HARNESS_NAME),
-               harness_path(self.ledger.root, record.batch), BUNDLE_SECONDS)
-        certificate = record.certificate_used
+               harness_path(self.ledger.root, game.batch), BUNDLE_SECONDS)
+        certificate = game.certificate_used
         if certificate is not None:
-            yield ("push_certificate", push_command(CERTIFICATE_NAME, game),
+            yield ("push_certificate", push_command(CERTIFICATE_NAME, directory),
                    generation_file(self.ledger.root, bundle.sha256, certificate.generation,
                                    CERTIFICATE), CALL_SECONDS)
-        if record.seed_ref is not None:
+        if game.seed_ref is not None:
             # On stdin, so the seed is in no argument list; the one slot, in the file's shape.
             # The seed bound at admission, on every attempt; never the operator's file.
-            seed = bound_seed(self.ledger.root, record.seed_ref)
-            yield ("push_seed", push_command(SEED_NAME, game),
+            seed = bound_seed(self.ledger.root, game.seed_ref)
+            yield ("push_seed", push_command(SEED_NAME, directory),
                    json.dumps({"seeds": [seed]}).encode(), CALL_SECONDS)
-        configuration = record.configuration
         if seeded:
-            # As a check run's, on stdin and on every attempt, read through its private record,
-            # which keeps its pair too. Unreadable, nothing is started.
-            try:
-                seed, configuration = seeded_start(self.settings, self.ledger.root,
-                                                   record.run_id)
-            except (OSError, ValueError):
-                raise SeedRefUnavailable from None
-            yield ("push_seed", push_command(SEED_NAME, game),
+            # As a check game's, on stdin and on every attempt, read through its private
+            # record, which keeps its pair too. Unreadable, nothing is started.
+            seed, _ = self.seeded_pair(game)
+            yield ("push_seed", push_command(SEED_NAME, directory),
                    json.dumps({"seeds": [seed]}).encode(), CALL_SECONDS)
-        if record.model_run is not None:
+        if game.model_run is not None:
             # On stdin, so the token is in no argument list.
-            yield ("push_token", push_command(TOKEN_NAME, game),
-                   self.models.token(record.run_id).encode(), CALL_SECONDS)
-        # Read as the start is built, just before it is sent: the unit ends by the deadline.
-        # Never 0, which several systemd timeouts read as no limit: under a second left still
-        # ends in one.
-        seconds = max(1, math.floor((record.deadline - self.clock()).total_seconds()))
-        command = start_command(bundle, record.deadline, record.kind, record.harness,
-                                certificate, record.config, record.model_run, seeded,
-                                configuration, record.soul_check, run_id=record.run_id,
-                                seconds=seconds)
-        yield "start", command, None, CALL_SECONDS
+            yield ("push_token", push_command(TOKEN_NAME, directory),
+                   self.models.token(game.game_id).encode(), CALL_SECONDS)
 
-    def check_worker(self, record):
-        stop, left = self.time_left(record)
+    def seeded_pair(self, game):
+        try:
+            return seeded_start(self.settings, self.ledger.root, game.game_id)
+        except (OSError, ValueError):
+            raise SeedRefUnavailable from None
+
+    def start_of(self, worker, game):
+        """The detached start, built just before it is sent: the game ends by its own limit,
+        and the unit by its worker's deadline. Never 0, which several systemd timeouts read
+        as no limit: under a second left still ends in one."""
+        seeded = game.classification == "seeded"
+        configuration = self.seeded_pair(game)[1] if seeded else game.configuration
+        seconds = max(1, math.floor((worker.deadline - self.clock()).total_seconds()))
+        return start_command(self.link.access.bundle, game.deadline, game.kind, game.harness,
+                             game.certificate_used, game.config, game.model_run, seeded,
+                             configuration, game.soul_check, game=game, seconds=seconds)
+
+    def check_worker(self, worker, game):
+        stop, left = self.time_left(worker, game)
         if stop:
             return Progress(failure=stop)
-        read = self.link.read_status(record, timeout=min(CALL_SECONDS, left))
-        self.note_failure(record, read.reply)
+        read = self.link.read_status(worker, game, timeout=min(CALL_SECONDS, left))
+        self.note_failure(worker, read.reply)
         if not read.reply.ok:
-            return self.failed_call(record, "status", read.reply)
+            return self.failed_call(worker, game, "status", read.reply)
         if read.malformed:
             return Progress(failure="worker_status_malformed")
         if read.mismatched:
@@ -350,17 +387,18 @@ class Install:
         if status is None:
             return Progress()
         if status.state == "failed":
-            return Progress(failure=worker_failure(record, status), status=status)
+            return Progress(failure=worker_failure(game, status), status=status)
         if status.state == "finished" or (status.stage, status.state) in STARTED:
             return Progress(playing=True, status=status)
         return Progress()
 
-    def time_left(self, record):
+    def time_left(self, worker, game):
         """Read the clock: why the boot must stop now, if it must, and the seconds left
-        before the earlier of the boot and run deadlines. Earlier calls' time is spent."""
+        before the earlier of the boot deadline and the game's end. Earlier calls' time is
+        spent."""
         now = self.clock()
-        ends = min(boot_deadline(record, self.settings), record.deadline)
-        return stop_reason(record, self.settings, now), (ends - now).total_seconds()
+        end = min(boot_deadline(worker, self.settings), ends(worker, game))
+        return game_stop_reason(worker, game, self.settings, now), (end - now).total_seconds()
 
     def call(self, record, command, *, stdin, timeout):
         reply = self.link.call(record, command, stdin=stdin, timeout=timeout)
@@ -376,14 +414,14 @@ class Install:
             record.last_ssh_failure = failure
             self.ledger.save(record)
 
-    def failed_call(self, record, step, reply):
+    def failed_call(self, worker, game, step, reply):
         """Unreachable and mismatched hosts wait for the boot timeout. A call that timed out
         with no time left was cut off by its cap, so the deadline names it. Any other
         failure is named by its step."""
         if reply.outcome in RETRIED:
             return Progress()
         if reply.outcome == "timed_out":
-            stop, _ = self.time_left(record)
+            stop, _ = self.time_left(worker, game)
             if stop:
                 return Progress(failure=stop)
         return Progress(failure=f"ssh_{reply.outcome}:{step}")
@@ -399,16 +437,17 @@ def push_command(name, directory=WORKER_DIR):
 
 def start_command(bundle, deadline, kind, harness, certificate=None, config=None,
                   model_run=None, seeded=False, configuration=None, soul_check=None, *,
-                  run_id, seconds):
-    """One detached unit, named for the game and ending `seconds` from now, at the run's
-    deadline: setup, then only once setup exits 0, the game. The game names its game ID,
-    assignment and worker ID, the job's kind, the harness archive's descriptor and, for a
-    play job, the certificate's, then a config other than the smoke config, a model run's
-    agent and caps, whether a play job is seeded, its chosen deck and stake, and a seeded
-    run's study policy with the run's ID, which its attestation names. The seed itself is
-    never here. Each invocation appends to its own log."""
-    identity = game_identity(run_id)
-    game = game_directory(run_id)
+                  game, seconds):
+    """One detached unit, named for the worker and ending `seconds` from now, at its
+    worker's deadline: setup, then only once setup exits 0, the game, which ends by its own
+    `deadline`. The game names its game ID, assignment and worker ID, the job's kind, the
+    harness archive's descriptor and, for a play job, the certificate's, then a config other
+    than the smoke config, a model game's agent and caps, whether a play job is seeded, its
+    chosen deck and stake, and a seeded game's study policy with the game's ID, which its
+    attestation names. The seed itself is never here. Each invocation appends to its own
+    log."""
+    identity = game_identity(game)
+    directory = game_directory(game.game_id)
     described = ["--game-id", identity["game_id"], "--assignment", str(identity["assignment"]),
                  "--worker-id", identity["worker_id"], "--kind", kind,
                  "--harness-bytes", str(harness.bytes), "--harness-sha256", harness.sha256]
@@ -426,19 +465,19 @@ def start_command(bundle, deadline, kind, harness, certificate=None, config=None
     if configuration is not None:
         described += ["--deck", configuration.deck, "--stake", configuration.stake]
     if soul_check is not None:
-        described += ["--soul-check", soul_check, "--run-id", run_id]
+        described += ["--soul-check", soul_check, "--run-id", game.game_id]
     worker = ["/usr/bin/python3", "-I", f"{WORKER_DIR}/worker.py"]
     setup = [*worker, "setup", "--worker-id", identity["worker_id"]]
     play = [*worker, "game", *described,
             "--bundle-name", bundle.name, "--bundle-bytes", str(bundle.bytes),
             "--bundle-sha256", bundle.sha256, "--deadline", deadline.isoformat()]
     script = (f"{shlex.join(setup)} >> {shlex.quote(WORKER_DIR + '/setup.log')} 2>&1"
-              f" && exec {shlex.join(play)} >> {shlex.quote(game + '/worker.log')} 2>&1")
+              f" && exec {shlex.join(play)} >> {shlex.quote(directory + '/worker.log')} 2>&1")
     unit = shlex.join([
-        "systemd-run", f"--unit=bh-worker-{run_id}", "--collect", "--property=UMask=0077",
-        f"--property=RuntimeMaxSec={seconds}", "/bin/sh", "-c", script,
+        "systemd-run", f"--unit=bh-worker-{game.worker_id}", "--collect",
+        "--property=UMask=0077", f"--property=RuntimeMaxSec={seconds}", "/bin/sh", "-c", script,
     ])
-    return f"umask 077 && mkdir -p {shlex.quote(game)} && {unit}"
+    return f"umask 077 && mkdir -p {shlex.quote(directory)} && {unit}"
 
 
 def networks_path(ledger_root, run_id):

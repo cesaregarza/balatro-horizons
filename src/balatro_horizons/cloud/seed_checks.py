@@ -95,14 +95,14 @@ def bound_seed(ledger_root, ref):
     return seed
 
 
-def store_receipt(ledger_root, record, data):
+def store_receipt(ledger_root, game, data):
     """Check the receipt the worker sent against the allowlist and the seed, and keep it
     owner-only under the private root. The outcome it states, or REFUSED when it fails any
     check or can't be kept, in which case nothing is stored."""
     try:
         receipt = validate_receipt(json.loads(data),
-                                   seed=bound_seed(ledger_root, record.seed_ref))
-        durable_json(private_child(ledger_root, "receipts") / f"{record.run_id}.json",
+                                   seed=bound_seed(ledger_root, game.seed_ref))
+        durable_json(private_child(ledger_root, "receipts") / f"{game.game_id}.json",
                      receipt, private=True)
     except (ValueError, OSError, KeyError, TypeError):
         return REFUSED

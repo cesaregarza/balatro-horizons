@@ -34,8 +34,17 @@ from .hostkey import (
     pin_host_key,
     user_data,
 )
-from .install import CALL_SECONDS, Install, WorkerLink, boot_deadline, stop_reason, unbound
-from .ledger import RUN_ID_PATTERN, LaunchPair, LedgerBusy, ModelRun, RunRecord
+from . import games
+from .install import (
+    CALL_SECONDS,
+    Install,
+    WorkerLink,
+    boot_deadline,
+    ends,
+    game_stop_reason,
+    unbound,
+)
+from .ledger import RUN_ID_PATTERN, LaunchPair, LedgerBusy, LedgerDamaged, ModelRun, RunRecord
 from .model_run import (
     DEFAULT_CONFIG,
     ChoiceRefused,
@@ -56,6 +65,8 @@ from .settings import droplet_name, run_tag, utc_now
 from .teardown import Teardown
 
 SUPERVISED_STATES = ("provisioning", "running")
+# A live worker with no game in play: its game ended before its teardown began.
+GAME_ENDED = "game_ended"
 
 
 def require_run_id(run_id):
@@ -75,36 +86,40 @@ def refused(run_id, reasons, record=None):
     return {"outcome": "refused", "run_id": run_id, "reasons": reasons} | state
 
 
-def created(outcome, record):
-    """A recorded run's result: its outcome and state, and its batch if it has one."""
-    batch = {} if record.batch_id is None else {"batch_id": record.batch_id}
+def created(outcome, record, game):
+    """A recorded run's result: its outcome and state, and its game's batch if it has
+    one."""
+    batch = {} if game is None or game.batch_id is None else {"batch_id": game.batch_id}
     return {"outcome": outcome, "run_id": record.run_id, "state": record.state} | batch
 
 
 def seal_spend(ledger, runs, models=None):
-    """Seal the spend of each model run in `runs` that is in no supervised state, has a spend
-    file, and has no link in this process (`models`): when the file isn't final, or the
-    record doesn't hold its final totals, finalize the file from disk and keep its totals on
-    the record. A second pass changes nothing, and nothing goes upstream. The caller holds
-    the ledger lock and the controller lock, which proves no other launch's process is
-    alive, so no proxy can be writing the file. Never raises: a run whose file can't be read
-    or written is left as it is and listed as unsealed."""
+    """Seal the spend of each model game on a worker in `runs` that is in no supervised
+    state, has a spend file, and has no link in this process (`models`): when the file isn't
+    final, or the game doesn't hold its final totals, finalize the file from disk and keep
+    its totals on the game. A second pass changes nothing, and nothing goes upstream. The
+    caller holds the ledger lock and the controller lock, which proves no other launch's
+    process is alive, so no proxy can be writing the file. Never raises: a game whose file
+    can't be read or written is left as it is and listed as unsealed."""
     sealed, unsealed = [], []
     for record in runs:
-        if (record.model_run is None or record.state in SUPERVISED_STATES
-                or (models is not None and models.holds(record.run_id))):
+        if record.state in SUPERVISED_STATES:
             continue
         try:
-            spend = final_spend(ledger.root, record)
-            if spend is not None and record.model_spend is not None:
+            game = ledger.game_of(record)
+            if (game is None or game.model_run is None
+                    or (models is not None and models.holds(game.game_id))):
+                continue
+            spend = final_spend(ledger.root, game)
+            if spend is not None and game.model_spend is not None:
                 # Refusals only grow, and a proxy's own snapshot may hold one no write landed.
-                kept = record.model_spend.refusals
+                kept = game.model_spend.refusals
                 spend.refusals = {code: max(count, kept.get(code, 0))
                                   for code, count in (kept | spend.refusals).items()}
-            if spend is not None and spend != record.model_spend:
-                record.model_spend = spend
-                ledger.save(record)
-                sealed.append(record.run_id)
+            if spend is not None and spend != game.model_spend:
+                game.model_spend = spend
+                ledger.save_game(game)
+                sealed.append(game.game_id)
         except Exception:
             unsealed.append(record.run_id)
     return {"sealed": sealed, "unsealed": unsealed}
@@ -225,9 +240,10 @@ class Controller:
             yield result
 
     def batch_refusals(self, run_ids, existing):
-        """Why the batch can't launch as a whole, once its front checks passed: a recorded
-        run ID, a run still under supervision, or the admission checks for all its runs."""
-        if any(existing):
+        """Why the batch can't launch as a whole, once its front checks passed: a run ID
+        recorded as a worker or a game, a run still under supervision, or the admission
+        checks for all its runs."""
+        if any(existing) or any(map(self.ledger.get_game, run_ids)):
             return ["RUN_ID_EXISTS"]
         # A run still supervised, such as a running run the launch's recovery kept, gets no
         # step until the creates end, and their checks count only the batch's own runs, so
@@ -329,20 +345,20 @@ class Controller:
         except OSError:
             return refused(run_id, ["SEEDED_ROOT_UNSAFE"])
         # A seeded run's pair is kept privately, beside its seed's binding.
-        record = self.persist_new(run_id, kind, harness, certificate, config_path, model_run,
-                                  batch_id, seed_ref, seed is not None,
-                                  None if seed is not None else pair, choice.soul_check)
+        record, game = self.persist_new(run_id, kind, harness, certificate, config_path,
+                                        model_run, batch_id, seed_ref, seed is not None,
+                                        None if seed is not None else pair, choice.soul_check)
         if earlier and self.too_near(earlier, REQUEST_SECONDS):
-            return self.close_unsent(record, "DEADLINE_TOO_NEAR")
+            return self.close_unsent(record, game, "DEADLINE_TOO_NEAR")
         try:
             droplet = self.send_create(self.spec(run_id, host_key), earlier)
         except Exception as error:
             if never_acted(error):
-                return self.close_unsent(record, "NO_TIME_LEFT")
-            return self.create_failed(record, error, deferred=bool(earlier))
+                return self.close_unsent(record, game, "NO_TIME_LEFT")
+            return self.create_failed(record, game, error, deferred=bool(earlier))
         record.remember(droplet.id)
         self.ledger.save(record)
-        return created("launched", record)
+        return created("launched", record, game)
 
     def send_create(self, spec, earlier):
         """Send the create. When runs were created before it, its whole call, retries and
@@ -363,10 +379,11 @@ class Controller:
         margin = timedelta(seconds=seconds + self.settings.poll_seconds)
         return self.clock() + margin >= ends
 
-    def close_unsent(self, record, code):
+    def close_unsent(self, record, game, code):
         """End a run whose create made nothing: it was never sent, or the API answered each
-        attempt 429. There is nothing to look for or delete, so the run settles at once at
-        no cost, with its model run's key and token let go, and is refused with `code`."""
+        attempt 429. There is nothing to look for or delete, so the worker settles at once
+        at no cost, with its model game's key and token let go, then its game ends, and the
+        run is refused with `code`."""
         self.close_link(record)
         now = self.clock()
         record.teardown_reason = "create_not_sent"
@@ -374,10 +391,11 @@ class Controller:
         record.settled_usd = 0.0
         record.move("torn_down", now, record.teardown_reason)
         self.ledger.save(record)
-        judge_attempt(self.ledger.root, self.settings, record)
-        return created("refused", record) | {"reasons": [code]}
+        game = games.end_unended(self.ledger, record, now)
+        judge_attempt(self.ledger.root, self.settings, game)
+        return created("refused", record, game) | {"reasons": [code]}
 
-    def create_failed(self, record, error, deferred=False):
+    def create_failed(self, record, game, error, deferred=False):
         """Tear down a create the API rejected, or hold one that may have succeeded. When
         `deferred`, only the first step is taken here, durably, and the run's own step takes
         the rest, as for any teardown it resumes."""
@@ -396,28 +414,31 @@ class Controller:
             # The create may have succeeded; only positive evidence may release it.
             record = self.resolver.hold(record, "create_failed")
         outcome = "create_unresolved" if record.state == "create_unresolved" else "create_failed"
-        return created(outcome, record)
+        return created(outcome, record, game)
 
     def persist_new(self, run_id, kind="play", harness=None, certificate=None, config=None,
                     model_run=None, batch_id=None, seed_ref=None, seeded=False,
                     configuration=None, soul_check=None):
-        """Write the run, its kind, batch, classification and absolute deadline, its
-        harness, a play or check run's certificate and config, a check run's seed reference,
-        a model run's agent, model and caps, an ordinary play run's pair, and a seeded run's
-        study policy, before the create."""
+        """Write the game, then its worker, before the create. The game holds its kind,
+        batch, classification, harness, a play or check game's certificate and config, a
+        check game's seed reference, a model game's agent, model and caps, an ordinary play
+        game's pair, and a seeded game's study policy. The worker holds its absolute
+        deadline and its reservation for its whole lifetime. In this release a worker plays
+        one game, and both take the run's ID."""
         now = self.clock()
-        record = RunRecord(
-            run_id=run_id, kind=kind, batch_id=batch_id, harness=harness,
+        game = games.assign(
+            self.ledger, run_id, run_id, now, kind=kind, batch_id=batch_id, harness=harness,
             certificate_used=certificate, config=config, model_run=model_run,
             seed_ref=seed_ref, classification="seeded" if seeded else "ordinary",
-            configuration=configuration, soul_check=soul_check,
-            state="provisioning", created_at=now,
-            deadline=now + timedelta(hours=self.settings.max_run_hours),
+            configuration=configuration, soul_check=soul_check)
+        record = RunRecord(
+            run_id=run_id, games=[game.game_id], state="provisioning", created_at=now,
+            deadline=now + timedelta(hours=self.settings.worker_hours),
             reserved_usd=self.settings.worst_case_usd, create_attempted_at=now,
         )
         record.move("provisioning", now)
         self.ledger.save(record)
-        return record
+        return record, game
 
     def spec(self, run_id, host_key):
         return DropletSpec(
@@ -435,8 +456,7 @@ class Controller:
         started = []
         for record in self.ledger.runs():
             if (record.run_id not in self.steps and record.run_id not in self.failures
-                    and (record.live or (self.models is not None
-                                         and self.models.holds(record.run_id)))):
+                    and (record.live or self.holds(record))):
                 # Tracked before the next start is tried, so if that one fails, the
                 # shared stop still waits on this step.
                 self.steps[record.run_id] = self.start(self.step, record.run_id)
@@ -444,7 +464,14 @@ class Controller:
         wait(started, timeout=self.settings.poll_seconds)
         self.collect()
         runs = self.seal_idle()
-        return bool(self.steps) or any(record.state in SUPERVISED_STATES for record in runs)
+        # A held run, failed but not torn down, needs no more supervision from this loop.
+        return bool(self.steps) or any(record.state in SUPERVISED_STATES
+                                       and record.run_id not in self.failures
+                                       for record in runs)
+
+    def holds(self, record):
+        """Whether this process holds a link of one of the worker's games."""
+        return self.models is not None and any(map(self.models.holds, games.ids(record)))
 
     def start(self, work, run_id):
         """`work` for the run, its step or its teardown, on a thread of its own; its outcome
@@ -475,6 +502,10 @@ class Controller:
             if record.live:
                 try:
                     self.evaluate(record)
+                except LedgerDamaged as error:
+                    # A worker whose game can't be read is held, never torn down on a
+                    # guess; the gate refuses launches until the ledger is mended.
+                    return error
                 except Exception as error:
                     record = self.ledger.get(run_id)
                     if record.state in SUPERVISED_STATES:
@@ -506,7 +537,13 @@ class Controller:
         and never waited for: a cancel or a reconcile holding it across a teardown must not
         stall the loop, and the next tick tries again."""
         runs = self.ledger.runs()
-        idle = [record.run_id for record in runs if record.model_run is not None
+        try:
+            modelled = {game.worker_id for game in self.ledger.games()
+                        if game.model_run is not None}
+        except LedgerDamaged:
+            # Sealing waits for a ledger every reader can read.
+            return runs
+        idle = [record.run_id for record in runs if record.run_id in modelled
                 and record.state not in SUPERVISED_STATES and record.run_id not in self.steps]
         if idle:
             with ExitStack() as held:
@@ -521,115 +558,129 @@ class Controller:
     def evaluate(self, record):
         if record.state in ("create_unresolved", "tearing_down", "cleanup_unverified"):
             return self.resolver.tear_down(record, record.teardown_reason)
-        self.note_link(record)
+        game = self.ledger.game_of(record)
+        if game is None or game.ended:
+            # Its game ended before its teardown began, or it was given none.
+            return self.resolver.tear_down(record, GAME_ENDED)
+        self.note_link(record, game)
         if record.state == "provisioning":
-            return self.check_boot(record)
-        reason = self.teardown_reason(record)
-        return self.resolver.tear_down(record, reason) if reason else record
+            return self.check_boot(record, game)
+        reason = self.teardown_reason(record, game)
+        return self.end(record, game, reason) if reason else record
 
-    def teardown_reason(self, record):
-        """Why a running run ends in this tick, if it does. Only a higher committed-move or
-        heartbeat count, read by this controller, restarts the heartbeat grace."""
+    def end(self, record, game, reason):
+        """End the game, then tear its worker down, both by `reason`: in this release a
+        worker plays one game."""
+        games.end(self.ledger, game, reason, self.clock())
+        return self.resolver.tear_down(record, reason)
+
+    def teardown_reason(self, record, game):
+        """Why a running game, and its worker, end in this tick, if they do. Only a higher
+        committed-move or heartbeat count, read by this controller, restarts the heartbeat
+        grace."""
         now = self.clock()
-        reason = stop_reason(record, self.settings, now)
+        reason = game_stop_reason(record, game, self.settings, now)
         if reason:
             return reason
-        left = (record.deadline - now).total_seconds()
+        left = (ends(record, game) - now).total_seconds()
         report = self.channel.report(record.run_id, timeout=min(CALL_SECONDS, left))
         if report.status is not None:
-            # Saved with this tick's teardown or progress, as evidence even when a stop
-            # reason wins; a read that brings neither changes nothing worth keeping.
-            self.keep_status(record, report.status)
+            # Saved with this tick's end or progress, as evidence even when a stop reason
+            # wins; a read that brings neither changes nothing worth keeping.
+            self.keep_status(game, report.status)
         # The read took time, so its report counts only if no stop reason holds once it has
         # returned, and the heartbeat grace is judged at that time too.
         read_at = self.clock()
-        reason = stop_reason(record, self.settings, read_at)
+        reason = game_stop_reason(record, game, self.settings, read_at)
         if reason:
             return reason
         if report.failure:
-            self.home.copy(record, report.status)
-            return self.named_failure(record, report.failure)
+            self.home.copy(record, game, report.status)
+            return self.named_failure(game, report.failure)
         if report.finished:
-            # The teardown follows the copy and a certify run's store. A copied play run's
+            # The end follows the copy and a certify game's store. A copied play game's
             # import follows the teardown, and its result then replaces this reason.
-            self.home.copy(record, report.status)
+            self.home.copy(record, game, report.status)
             # A copy that succeeds only once the deadline has passed keeps what it brought
-            # home, and the deadline names the run. One the deadline cut off is named in
-            # the copy's outcome, and the run by what is missing.
-            reason = stop_reason(record, self.settings, self.clock())
-            if reason and record.results_copy == "copied":
+            # home, and the deadline names the game. One the deadline cut off is named in
+            # the copy's outcome, and the game by what is missing.
+            reason = game_stop_reason(record, game, self.settings, self.clock())
+            if reason and game.results_copy == "copied":
                 return reason
-            return IMPORT_PENDING if record.import_pending else finished_reason(record)
-        if grew(report.actions, record.actions_seen) or grew(report.beats, record.beats_seen):
-            record.actions_seen = max(report.actions or 0, record.actions_seen)
-            record.beats_seen = max(report.beats or 0, record.beats_seen)
-            record.grace_from = read_at
-            self.ledger.save(record)
-        if read_at - record.grace_from > timedelta(seconds=self.settings.heartbeat_grace_seconds):
+            return IMPORT_PENDING if game.import_pending else finished_reason(game)
+        if grew(report.actions, game.actions_seen) or grew(report.beats, game.beats_seen):
+            game.actions_seen = max(report.actions or 0, game.actions_seen)
+            game.beats_seen = max(report.beats or 0, game.beats_seen)
+            game.grace_from = read_at
+            self.ledger.save_game(game)
+        if read_at - game.grace_from > timedelta(seconds=self.settings.heartbeat_grace_seconds):
             return "heartbeat_lost"
         return None
 
-    def named_failure(self, record, failure):
-        """A seeded model run whose proxy could not mark its boundary ends under that name,
+    def named_failure(self, game, failure):
+        """A seeded model game whose proxy could not mark its boundary ends under that name,
         ahead of the provider error its worker then reports."""
-        if self.models is not None and self.models.boundary_unwritable(record.run_id):
+        if self.models is not None and self.models.boundary_unwritable(game.game_id):
             return "boundary_unwritable"
         return failure
 
-    def keep_status(self, record, status):
-        """The worker's status as the ledger keeps it, without the identity its read was
-        checked by: a seeded run's also without its archive's size and SHA256, which only its
-        private record keeps."""
+    def keep_status(self, game, status):
+        """The worker's status as the game keeps it, without the identity its read was
+        checked by: a seeded game's also without its archive's size and SHA256, which only
+        its private record keeps."""
         status = unbound(status)
-        if record.classification == "seeded":
+        if game.classification == "seeded":
             status = status.model_copy(update={"evidence_archive": None})
-        record.worker_status = status
+        game.worker_status = status
 
-    def note_link(self, record):
-        """Once a model run's worker has started, a tunnel the launch's process finds gone
-        is noted once. The run goes on to its own end: its next model request fails. A
+    def note_link(self, record, game):
+        """Once a model game's worker has started, a tunnel the launch's process finds gone
+        is noted once. The game goes on to its own end: its next model request fails. A
         process without the links, such as a cancel's, can't see the tunnel."""
-        if (self.models is not None and record.model_run is not None
-                and record.model_link is None and record.worker_started_at is not None
-                and self.models.lost(record)):
-            record.model_link = "lost"
-            self.ledger.save(record)
+        if (self.models is not None and game.model_run is not None
+                and game.model_link is None and record.worker_started_at is not None
+                and self.models.lost(game)):
+            game.model_link = "lost"
+            self.ledger.save_game(game)
 
     def close_link(self, record, held_only=False):
-        """Stop a model run's proxy, then its tunnel, and keep its final spend on the
-        record. With `held_only`, only a link this process holds is stopped."""
-        if self.models is None or record.model_run is None:
+        """Stop the proxy of the worker's model game, then its tunnel, and keep its final
+        spend on the game. With `held_only`, only a link this process holds is stopped."""
+        if self.models is None:
             return
-        if held_only and not self.models.holds(record.run_id):
+        game = self.ledger.game_of(record)
+        if game is None or game.model_run is None:
             return
-        before = record.model_spend
-        self.models.close(record)
-        if record.model_spend != before:
-            self.ledger.save(record)
+        if held_only and not self.models.holds(game.game_id):
+            return
+        before = game.model_spend
+        self.models.close(game)
+        if game.model_spend != before:
+            self.ledger.save_game(game)
 
-    def check_boot(self, record):
-        """A run provisions from the create until its worker reports that the episode, or
-        the battery, has started."""
-        reason = stop_reason(record, self.settings, self.clock())
+    def check_boot(self, record, game):
+        """A worker provisions from the create until it reports that its game's episode, or
+        battery, has started."""
+        reason = game_stop_reason(record, game, self.settings, self.clock())
         if reason:
-            return self.resolver.tear_down(record, reason)
-        progress = self.install.step(record)
+            return self.end(record, game, reason)
+        progress = self.install.step(record, game)
         if progress.status is not None:
-            self.keep_status(record, progress.status)
+            self.keep_status(game, progress.status)
         if progress.failure:
-            self.home.copy(record, progress.status)
-            return self.resolver.tear_down(record, self.named_failure(record,
-                                                                      progress.failure))
+            self.home.copy(record, game, progress.status)
+            return self.end(record, game, self.named_failure(game, progress.failure))
         # The step took time, so a stop reason that holds once it has returned comes first:
         # the start is then too late, and no news is not waited on.
         returned_at = self.clock()
-        reason = stop_reason(record, self.settings, returned_at)
+        reason = game_stop_reason(record, game, self.settings, returned_at)
         if reason:
-            return self.resolver.tear_down(record, reason)
+            return self.end(record, game, reason)
         if progress.playing:
-            record.actions_seen = progress.status.actions
-            record.beats_seen = progress.status.beats
-            record.grace_from = returned_at
+            game.actions_seen = progress.status.actions
+            game.beats_seen = progress.status.beats
+            game.grace_from = returned_at
+            games.playing(self.ledger, game, returned_at)
             record.move("running", returned_at)
             self.ledger.save(record)
         return record
@@ -665,12 +716,14 @@ class Controller:
                 if record.state == "provisioning":
                     self.abandon_provisioning(record)
                     continue
-                if record.state == "running":
-                    record.grace_from = self.clock()
-                    self.ledger.save(record)
+                game = self.ledger.game_of(record)
+                if record.state == "running" and game is not None and not game.ended:
+                    game.grace_from = self.clock()
+                    self.ledger.save_game(game)
                 self.evaluate(record)
             reconcile_inventory(self.ledger, self.provider, self.settings, self.teardown,
                                 self.clock)
+            games.settle_games(self.ledger, self.clock())
             seal_spend(self.ledger, self.ledger.runs(), self.models)
         self.home.import_stores()
 

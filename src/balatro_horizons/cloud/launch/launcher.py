@@ -234,9 +234,14 @@ class Launcher:
 
     def finish(self, record):
         """Make the record final once its batch is resolved, read from the ledger: none of
-        its runs was recorded, or every one is torn down. Unresolved, it is left as it is."""
-        found = {run_id: self.ledger.get(run_id) for run_id in record.run_ids}
-        found = {run_id: run for run_id, run in found.items() if run is not None}
+        its games' workers was recorded, or every one is torn down. A game whose worker was
+        never recorded counts as refused. Unresolved, it is left as it is."""
+        found = {}
+        for run_id in record.run_ids:
+            game = self.ledger.get_game(run_id)
+            worker = self.ledger.get(run_id if game is None else game.worker_id)
+            if worker is not None:
+                found[run_id] = worker
         if not all(run.state == "torn_down" for run in found.values()):
             return False
         known = {outcome.run_id for outcome in record.runs}
@@ -421,7 +426,8 @@ class Launcher:
         refusal = identity_refusal(self.deployment, settings, record.terms["ledger_id"])
         if refusal:
             return [refusal]
-        if any(self.ledger.get(run_id) is not None for run_id in record.run_ids):
+        if any(self.ledger.get(run_id) is not None or self.ledger.get_game(run_id) is not None
+               for run_id in record.run_ids):
             return ["RUN_ID_EXISTS"]
         reasons, _ = self.changed(record)
         if reasons:

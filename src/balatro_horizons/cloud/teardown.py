@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from datetime import timedelta
 
 from .creation import CLOCK_SKEW_SECONDS
+from .games import end_unended
 from .ledger import DestroyEvidence
 from .played import judge_attempt
 from .settings import run_tag
@@ -270,8 +271,15 @@ class Teardown:
         record.settled_usd = round(max(hours, 0) * self.settings.hourly_price_usd, 6)
         record.move("torn_down", record.verified_at, record.teardown_reason)
         self.ledger.save(record)
+        try:
+            # A game its worker's teardown ended goes down with it, by the same reason.
+            game = end_unended(self.ledger, record, record.verified_at)
+        except (OSError, ValueError):
+            # Never fails the settlement: a game that can't be read or written is left as it
+            # is, and the reconciler's next pass ends it.
+            game = None
         # The worker is verified gone and its proxy closed, so its marks can no longer change.
-        judge_attempt(self.ledger.root, self.settings, record)
+        judge_attempt(self.ledger.root, self.settings, game)
         # Never retried: a crash before it leaves a settled run with no lookup recorded.
         lookup_ends = self.clock() + timedelta(seconds=LOOKUP_SECONDS)
         self.corroborate(record, self.until(lookup_ends))

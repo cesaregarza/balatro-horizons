@@ -62,10 +62,10 @@ function RunTable({ runs }: { runs: CloudRun[] }) {
   return <section className="panel" aria-label="Run records">
     <h2>Runs</h2>
     {runs.length === 0 ? <p>No cloud runs are recorded yet.</p> : <div className="table-wrap"><table className="cloud-runs">
-      <thead><tr><th>Run</th><th>State</th><th>Created</th><th>Original deadline</th><th>Teardown reason</th><th>Cost</th><th>Reserved</th><th>Settled</th></tr></thead>
+      <thead><tr><th>Run</th><th>State</th><th>Created</th><th>Worker deadline</th><th>Result</th><th>Cost</th><th>Reserved</th><th>Settled</th></tr></thead>
       <tbody>{runs.map((run) => <tr key={run.run_id}>
         <td><code>{run.run_id}</code></td><td>{run.state}</td><td>{when(run.created_at)}</td><td>{when(run.deadline)}</td>
-        <td>{run.teardown_reason ?? "—"}</td><td>{usd(run.cost_usd)}</td><td>{usd(run.reserved_usd)}</td><td>{run.settled_usd === null ? "—" : usd(run.settled_usd)}</td>
+        <td>{run.result ?? run.teardown_reason ?? "—"}</td><td>{usd(run.cost_usd)}</td><td>{usd(run.reserved_usd)}</td><td>{run.settled_usd === null ? "—" : usd(run.settled_usd)}</td>
       </tr>)}</tbody>
     </table></div>}
   </section>;

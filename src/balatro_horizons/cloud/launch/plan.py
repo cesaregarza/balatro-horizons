@@ -59,6 +59,8 @@ def preview_terms(settings, settings_sha256, name, count, runs, now, ledger_id, 
         "infrastructure": {
             "region": settings.region, "size": settings.size,
             "hourly_price_usd": settings.hourly_price_usd, "max_run_hours": settings.max_run_hours,
+            # A game's worker, and its reservation, last this long from its create.
+            "max_worker_hours": settings.worker_hours,
             "per_game_usd": round(worst, 6), "batch_usd": round(count * worst, 6),
             "remaining_after_usd": round(remaining_budget_usd(runs, settings, now) - count * worst,
                                          6),
@@ -75,6 +77,13 @@ def public_terms(terms):
                                if key != "config"}}
 
 
+def recorded_ids(records):
+    """Every ID the ledger holds: each worker's, and each game's, a game's admission writing
+    it before its worker."""
+    return ({record.run_id for record in records.runs}
+            | {game.game_id for game in records.games})
+
+
 def count_refusals(settings, name, count, records, now, request_id):
     """The controller's own refusals for a batch of `count` from this preset: its durable
     blockers, slots and budget, the batch's choice, and run IDs already recorded, which are
@@ -82,8 +91,7 @@ def count_refusals(settings, name, count, records, now, request_id):
     preset = settings.launch_presets[name]
     reasons = launch_refusals(records, settings, now, count)
     reasons.append(choice_refusal(choice_of(preset, count), "play", count))
-    ids = set(run_ids(request_id, count))
-    if any(record.run_id in ids for record in records.runs):
+    if set(run_ids(request_id, count)) & recorded_ids(records):
         reasons.append("RUN_ID_EXISTS")
     return list(dict.fromkeys(filter(None, reasons)))
 
@@ -102,9 +110,9 @@ class CountOffer:
         self.remaining = remaining_budget_usd(records.runs, settings, now)
         prefix = run_prefix(request_id)
         # Only an index `run_ids` writes, so "-03" or "-0" collides with no count.
-        recorded = [int(index) for index in (record.run_id.removeprefix(prefix)
-                                             for record in records.runs
-                                             if record.run_id.startswith(prefix))
+        recorded = [int(index) for index in (run_id.removeprefix(prefix)
+                                             for run_id in recorded_ids(records)
+                                             if run_id.startswith(prefix))
                     if index.isdecimal() and index == str(int(index)) and int(index) >= 1]
         self.lowest = min(recorded, default=None)
 

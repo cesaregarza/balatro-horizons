@@ -21,6 +21,7 @@ export function Spend({ terms }: { terms: LaunchTerms }) {
         <dt>Region and size</dt><dd>{infra.region} · {infra.size}</dd>
         <dt>Hourly rate</dt><dd>{money(infra.hourly_price_usd)}</dd>
         <dt>Maximum hours</dt><dd>{infra.max_run_hours}</dd>
+        <dt>Worker hours</dt><dd>{infra.max_worker_hours}</dd>
         <dt>Budget left after</dt><dd>{money(infra.remaining_after_usd)}</dd>
         <dt>Reserved per game</dt><dd>{money(infra.per_game_usd)}</dd>
         <dt>Reserved for the batch</dt><dd>{money(infra.batch_usd)}</dd>

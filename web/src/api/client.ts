@@ -240,6 +240,8 @@ export type CloudRun = {
   created_at: string;
   deadline: string;
   teardown_reason: string | null;
+  // How the worker's game ended; the teardown reason says why the worker did.
+  result: string | null;
   cost_usd: number;
   reserved_usd: number;
   settled_usd: number | null;
@@ -262,7 +264,7 @@ export type LaunchTerms = {
   preset: { name: string; agent: string; paid: boolean; per_game_cap_usd: number | null };
   infrastructure: {
     region: string; size: string; hourly_price_usd: number; max_run_hours: number;
-    per_game_usd: number; batch_usd: number; remaining_after_usd: number;
+    max_worker_hours: number; per_game_usd: number; batch_usd: number; remaining_after_usd: number;
   };
   model: { agent: string; per_game_cap_usd: number; batch_cap_usd: number; model?: string } | null;
   // Only in the launcher's signed plan, never in a preview.

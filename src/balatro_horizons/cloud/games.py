@@ -1,0 +1,84 @@
+"""A game's lifetime on its worker: assigned, started, playing, ended.
+
+The worker's record owns the machine and the money; its game's record owns what the game
+plays and what came home. Each is written on its own, so each step names its order and
+what a reader makes of a crash between the two writes:
+
+- admission writes the game, then the worker, then sends the create: a game whose worker
+  record never came has no Droplet, and ends refused;
+- the start writes start_sent_at, under the worker's run lock, before the start is sent:
+  from then on the game counts as started, sent or not;
+- a game's end is written before its worker's teardown begins: a live worker whose game
+  has ended is torn down as `game_ended`;
+- a teardown the game did not cause ends the game after its worker settles, with the
+  worker's reason: a game whose worker is torn down counts as ended until then.
+"""
+
+from datetime import timedelta
+
+from .ledger import GameRecord
+
+# A game whose worker record was never written: it had no Droplet and never started.
+REFUSED = "refused"
+
+
+def assign(ledger, game_id, worker_id, now, **launch):
+    """Record a game for its worker, before the worker's own record."""
+    game = GameRecord(game_id=game_id, worker_id=worker_id, state="assigned", **launch)
+    game.move("assigned", now)
+    ledger.save_game(game)
+    return game
+
+
+def start(ledger, settings, worker, game, now):
+    """Mark the game started, with its limit, before its start is sent. The caller holds
+    the worker's run lock, which a stop takes too."""
+    game.start_sent_at = now
+    game.deadline = min(now + timedelta(hours=settings.max_run_hours), worker.deadline)
+    game.move("started", now)
+    ledger.save_game(game)
+
+
+def playing(ledger, game, now):
+    """The worker reported the game's play begun."""
+    game.move("playing", now)
+    ledger.save_game(game)
+
+
+def end(ledger, game, result, now):
+    """End the game with its result, once; an ended game keeps the result it has."""
+    if game.ended:
+        return game
+    game.result = result
+    game.move("ended", now, result)
+    ledger.save_game(game)
+    return game
+
+
+def end_unended(ledger, worker, now):
+    """End the torn-down worker's game, if it has one not yet ended, by the worker's
+    teardown reason: the game went down with its worker. Returns the game, if any."""
+    game = ledger.game_of(worker)
+    if game is not None and not game.ended:
+        end(ledger, game, worker.teardown_reason, now)
+    return game
+
+
+def ids(worker):
+    """The IDs of the worker's games; a record in the shape before workers holds its one."""
+    return [worker.run_id] if worker.games is None else list(worker.games)
+
+
+def settle_games(ledger, now):
+    """End every game left unended by a crash: one whose worker is torn down, by its
+    worker's reason, and one whose worker record was never written, as refused. The
+    caller holds the ledger lock, which every admission holds from a game's write to its
+    worker's, so a game is never caught between the two."""
+    for game in ledger.games():
+        if game.ended:
+            continue
+        worker = ledger.get(game.worker_id)
+        if worker is None:
+            end(ledger, game, REFUSED, now)
+        elif worker.state == "torn_down" and game.game_id in ids(worker):
+            end(ledger, game, worker.teardown_reason, now)

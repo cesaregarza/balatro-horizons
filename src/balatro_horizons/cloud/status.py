@@ -11,9 +11,10 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict
 
+from .games import ids
 from .gate import blockers, exposure_usd, launch_refusals, remaining_budget_usd
 from .launch.identity import ledger_view
-from .ledger import Ledger, SeededSummary
+from .ledger import GameRecord, Ledger, SeededSummary
 from .model_spend import read_spend, spend_path, totals
 from .settings import load_settings
 
@@ -54,39 +55,58 @@ def active_alerts(records, settings, now):
             for blocker in blockers(records, settings, now)]
 
 
-def episode_of(record):
-    """A play run's imported episode, as status shows it: its ID and its outcome."""
-    summary = record.episode_summary
+def episode_of(game):
+    """A play game's imported episode, as status shows it: its ID and its outcome."""
+    summary = game.episode_summary
     return None if summary is None else {"episode_id": summary.episode_id,
                                          "outcome": summary.outcome}
 
 
-def model_of(ledger_root, record):
-    """A model run's agent, model, cap and link, and its spend: the record's final copy, or
-    while the run lasts, its proxy's file as it stands. Measured spend and held exposure
+def model_of(ledger_root, game):
+    """A model game's agent, model, cap and link, and its spend: the game's final copy, or
+    while the game lasts, its proxy's file as it stands. Measured spend and held exposure
     are apart."""
-    run = record.model_run
-    spend = record.model_spend
+    run = game.model_run
+    spend = game.model_spend
     if spend is None:
-        found = read_spend(spend_path(ledger_root, record.run_id))
+        found = read_spend(spend_path(ledger_root, game.game_id))
         spend = None if found is None else totals(found)
     return {"agent": run.agent, "model": run.model, "cap_usd": run.max_episode_cost_usd,
-            "link": record.model_link,
+            "link": game.model_link,
             "spend": None if spend is None else spend.model_dump(mode="json")}
 
 
-def by_batch(runs):
-    """The runs with each batch's together, the batches in the order their first run comes."""
-    order = {}
+def joined(runs, found):
+    """Each worker with its game, from one read of the games: a worker given none, or one
+    torn down whose game file is gone, shows none."""
+    by_id = {game.game_id: game for game in found}
+    pairs = []
     for record in runs:
-        order.setdefault(record.batch, len(order))
-    return sorted(runs, key=lambda record: order[record.batch])
+        named = ids(record)
+        game = by_id.get(named[-1]) if named else None
+        pairs.append((record, game if game is not None and game.worker_id == record.run_id
+                      else None))
+    return pairs
+
+
+def by_batch(pairs):
+    """The workers with each batch's together, the batches in the order their first game
+    comes; a worker without a game is its own."""
+    def batch(pair):
+        record, game = pair
+        return record.run_id if game is None else game.batch
+
+    order = {}
+    for pair in pairs:
+        order.setdefault(batch(pair), len(order))
+    return sorted(pairs, key=lambda pair: order[batch(pair)])
 
 
 def status_report(ledger, settings, now):
     # Each kind of record is read once, and every field built from it uses that one read.
     records = ledger.read()
-    runs, inventory = records.runs, records.inventory
+    runs, inventory, found = records.runs, records.inventory, records.games
+    workers = {record.run_id for record in runs}
     refusals = launch_refusals(records, settings, now)
     return {
         "read_at": now.isoformat(),
@@ -102,9 +122,14 @@ def status_report(ledger, settings, now):
         "budget_usd": {
             "total": settings.infrastructure_budget_usd,
             "remaining": round(remaining_budget_usd(runs, settings, now), 6),
+            # A worker's reservation, under the name its readers know.
             "worst_case_per_run": round(settings.worst_case_usd, 6),
         },
-        "runs": [run_row(ledger.root, record, settings, now) for record in by_batch(runs)],
+        "runs": [run_row(ledger.root, record, game, settings, now)
+                 for record, game in by_batch(joined(runs, found))],
+        # Games whose worker record was never written: their admission did not finish, so
+        # they had no Droplet and never started.
+        "not_admitted": sorted(game.game_id for game in found if game.worker_id not in workers),
     }
 
 
@@ -122,6 +147,7 @@ class SeededRow(BaseModel):
     created_at: str
     deadline: str
     teardown_reason: str | None
+    result: str | None
     results_copy: str | None
     store_import: str | None
     summary: SeededSummary | None
@@ -131,22 +157,26 @@ class SeededRow(BaseModel):
     model: dict | None = None
 
 
-def run_row(ledger_root, record, settings, now):
+def run_row(ledger_root, record, game, settings, now):
+    """A worker's row, with its game's: the worker's teardown reason says why the machine
+    ended, and `result` how its game did."""
+    game = game or GameRecord(game_id=record.run_id, worker_id=record.run_id, state="ended",
+                              result=None)
     row = {
-        "run_id": record.run_id, "batch_id": record.batch, "state": record.state,
+        "run_id": record.run_id, "batch_id": game.batch, "state": record.state,
         "created_at": record.created_at.isoformat(), "deadline": record.deadline.isoformat(),
-        "teardown_reason": record.teardown_reason, "results_copy": record.results_copy,
-        "store_import": record.store_import,
+        "teardown_reason": record.teardown_reason, "result": game.result,
+        "results_copy": game.results_copy, "store_import": game.store_import,
         # The gate's own estimate, so the runs add up to the total less the remainder.
         "cost_usd": round(exposure_usd(record, settings, now), 6),
         "reserved_usd": record.reserved_usd, "settled_usd": record.settled_usd,
-    } | ({} if record.model_run is None else {"model": model_of(ledger_root, record)})
-    if record.classification != "seeded":
-        configuration = ({} if record.configuration is None
-                         else {"configuration": record.configuration.model_dump()})
-        return row | configuration | {"episode": episode_of(record)}
+    } | ({} if game.model_run is None else {"model": model_of(ledger_root, game)})
+    if game.classification != "seeded":
+        configuration = ({} if game.configuration is None
+                         else {"configuration": game.configuration.model_dump()})
+        return row | configuration | {"episode": episode_of(game)}
     return SeededRow.model_validate(row | {"classification": "seeded",
-                                           "summary": record.seeded_summary}).model_dump(
+                                           "summary": game.seeded_summary}).model_dump(
         mode="json", exclude_unset=True)
 
 

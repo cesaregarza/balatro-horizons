@@ -246,8 +246,8 @@ class ModelLinks:
         self.prepared[run_id] = Prepared(model, limits, self.environ[KEY_NAME],
                                          secrets.token_hex(32))
 
-    def ready(self, record):
-        return record.run_id in self.prepared
+    def ready(self, game):
+        return game.game_id in self.prepared
 
     def holds(self, run_id):
         """Whether this process holds anything of the run's: its key and token, or a link."""
@@ -256,59 +256,60 @@ class ModelLinks:
     def token(self, run_id):
         return self.prepared[run_id].token
 
-    def open(self, record):
-        """Start the run's proxy over its spend file, then the tunnel to it; a link already
-        open stays as it is. None once both started, else the failure that stops the run,
-        which a fence makes every open. A fence waits while a link starts."""
+    def open(self, worker, game):
+        """Start the game's proxy over its spend file, then the tunnel to it on its worker;
+        a link already open stays as it is. None once both started, else the failure that
+        stops the game, which a fence makes every open. A fence waits while a link starts."""
         with self.lock:
-            return "model_link_unavailable" if self.fenced else self.start_link(record)
+            return "model_link_unavailable" if self.fenced else self.start_link(worker, game)
 
-    def start_link(self, record):
-        if record.run_id in self.links:
+    def start_link(self, worker, game):
+        if game.game_id in self.links:
             return None
-        prepared = self.prepared[record.run_id]
+        prepared = self.prepared[game.game_id]
         try:
-            book = SpendBook(spend_path(self.root, record.run_id), record.run_id,
+            book = SpendBook(spend_path(self.root, game.game_id), game.game_id,
                              prepared.model.model,
-                             cap_micro_usd(record.model_run.max_episode_cost_usd),
-                             seeded=record.classification == "seeded")
+                             cap_micro_usd(game.model_run.max_episode_cost_usd),
+                             seeded=game.classification == "seeded")
             proxy = ModelProxy(book, prepared.model, prepared.limits, prepared.key,
-                               prepared.token, socket_path(self.root, record.run_id),
+                               prepared.token, socket_path(self.root, game.game_id),
                                upstream=self.upstream)
             proxy.start()
         except (OSError, ValueError):
             return "model_link_unavailable"
-        link = self.links[record.run_id] = Link(proxy)
+        link = self.links[game.game_id] = Link(proxy)
         try:
             link.tunnel = self.transport.start(tunnel_argv(
-                self.access.ssh_key_path, known_hosts_path(self.root, record.run_id),
-                record.address, model_socket(record.run_id), proxy.socket_path))
+                self.access.ssh_key_path, known_hosts_path(self.root, worker.run_id),
+                worker.address, model_socket(game.game_id), proxy.socket_path))
         except OSError:
             return "model_link_unavailable"
         return None
 
-    def lost(self, record):
-        """Whether the run's tunnel is gone: it exited, or this process never started it."""
-        link = self.links.get(record.run_id)
+    def lost(self, game):
+        """Whether the game's tunnel is gone: it exited, or this process never started it."""
+        link = self.links.get(game.game_id)
         return link is None or link.tunnel is None or link.tunnel.poll() is not None
 
-    def close(self, record):
-        """Stop the run's proxy, which writes its final snapshot, then its tunnel, and keep
-        the final spend on the record. With no proxy in this process, as after a restart,
-        the final snapshot is written from the file. Never raises: the teardown goes on."""
+    def close(self, game):
+        """Stop the game's proxy, which writes its final snapshot, then its tunnel, and keep
+        the final spend on the game's record. With no proxy in this process, as after a
+        restart, the final snapshot is written from the file. Never raises: the teardown
+        goes on."""
         with self.lock:
-            self.prepared.pop(record.run_id, None)
-            link = self.links.pop(record.run_id, None)
+            self.prepared.pop(game.game_id, None)
+            link = self.links.pop(game.game_id, None)
         try:
             if link is not None:
                 stop(link)
-            record.model_spend = final_spend(self.root, record)
+            game.model_spend = final_spend(self.root, game)
         except Exception:
             # The spend file keeps what was written; the teardown must not wait on it.
             pass
         if link is not None and link.proxy.book.boundary_unwritable:
             # The book's own snapshot, which holds the refusal even when no write landed.
-            record.model_spend = link.proxy.book.totals()
+            game.model_spend = link.proxy.book.totals()
 
     def boundary_unwritable(self, run_id):
         """Whether the run's proxy, in this process, failed to mark its boundary."""
@@ -346,18 +347,18 @@ class ModelLinks:
                 pass
 
 
-def final_spend(ledger_root, record):
-    """A model run's final totals from its spend file, or None when it has none. A file that
+def final_spend(ledger_root, game):
+    """A model game's final totals from its spend file, or None when it has none. A file that
     isn't final is finalized from disk first, so any attempt still open becomes exposure at
     its whole reservation. The caller holds the controller lock and no proxy of its own over
     the file, so no proxy can be writing it."""
-    path = spend_path(ledger_root, record.run_id)
+    path = spend_path(ledger_root, game.game_id)
     spend = read_spend(path)
     if spend is None:
         return None
     if not spend.final:
-        book = SpendBook(path, record.run_id, record.model_run.model,
-                         cap_micro_usd(record.model_run.max_episode_cost_usd))
+        book = SpendBook(path, game.game_id, game.model_run.model,
+                         cap_micro_usd(game.model_run.max_episode_cost_usd))
         book.finalize()
         spend = book.spend
     return totals(spend)

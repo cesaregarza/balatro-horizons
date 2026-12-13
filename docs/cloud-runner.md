@@ -63,6 +63,68 @@ unknown field, with `CLOUD_ACCESS_INVALID`.
 | `bundle.path` | The absolute path of the game bundle on the controller host. |
 | `bundle.name`, `bundle.bytes`, `bundle.sha256` | The bundle's descriptor. |
 
+## Workers and games
+
+A run is two records. Its **worker** is the machine: its Droplet, its tags, its
+deadline, its reservation, its teardown and its settlement, in `cloud/runs/<run_id>.json`.
+Its **game** is what the machine plays: its kind, batch, harness, certificate, config,
+model, seed reference, status, archive copy, import and result, in
+`cloud/games/<game_id>.json`. Every ownership path, creation, teardown, the reconciler,
+clearance and the gate, reads workers alone, so in that code "run" means a worker, and
+its run tag `bh-run:<run_id>` names the worker. A game holds no money and no create
+field. In this release a worker plays one game, and both take the run's ID; readers
+still go from a game to its worker by its `worker_id`, and from a worker to its game by
+its `games` list.
+
+Two deadlines bound them. A worker lives `max_worker_hours` from its create, and its
+reservation covers that whole lifetime. Unset, as in settings written before this
+release, `max_worker_hours` is `max_run_hours`, and the reservation is exactly what it
+was; set, it must be at least `max_run_hours` (`WORKER_HOURS_BELOW_RUN_HOURS`). A game's
+limit is `max_run_hours` from its start, and never past its worker's deadline. The
+ticket that brought workers asked for a worker deadline of the boot window plus
+`max_worker_hours`; it is counted from the create instead, so the reservation, the
+overdue alert and the reconciler's stale teardown all read the one deadline the record
+holds, and a boot that runs long eats into the worker's hours rather than extending
+them. The worker's `bh-worker-<worker_id>` unit ends at the worker's deadline, and the
+game's `--deadline` at the game's. The display unit, `bh-display-<game_id>`, stays on
+the game's deadline: it belongs to one game, so the worker deadline the ticket named for
+it would let a display outlive its game.
+
+Each step that writes both records has an order, and a crash between the two writes
+reads one way:
+
+- **Admission** writes the game, `assigned`, then the worker, then sends the create. A
+  game whose worker record never came had no Droplet: status lists it under
+  `not_admitted`, the launch request counts it refused, and the next reconcile or
+  restart ends it as `refused`. It holds and deletes nothing.
+- **The start** writes the game's `start_sent_at` and its limit under the worker's run
+  lock, then sends the start. A stop takes the same lock: if it comes first, no start
+  is sent; once `start_sent_at` is written, the game counts as started, sent or not.
+- **A game's end** is written before its worker's teardown begins, with the same
+  reason. A live worker whose game has ended is torn down as `game_ended`.
+- **Any other teardown**, such as a cancel, the worker deadline, an orphan or a boot
+  failure, settles the worker first, then ends its game with the worker's reason. A
+  game whose worker is torn down counts as ended until then; settlement, the
+  reconciler and a restart each end it.
+
+The worker settles once, and its seeded game is then judged once. A live worker whose
+game file is missing or does not read is held as `LEDGER_DAMAGED`: the controller's
+step, the reconciler and the gate all stop on it, and nothing is deleted on a guess.
+
+With the controller down, a worker whose game has ended stays up until its worker
+deadline, when the reconciler tears it down: that deadline is the backstop. While a
+worker plays one game the controller tears it down as soon as the game ends, so this
+only matters when the controller is not running.
+
+A record written before this release has no `games` key and holds its one game's
+fields itself. It is read as it is and never rewritten: its game is read through a
+read-only view, and the first write any game path needs saves `games/<run_id>.json`,
+which wins over the view from then on. The run file stays byte for byte as it was.
+
+The deploy is forward-only. An earlier release rejects a worker record's `games` key
+and doesn't read `games/`, so once a new record exists it cannot read the ledger. Deploy
+only on a quiescent ledger, and roll back only while no record has `games`.
+
 ## Run lifecycle
 
 1. **Preflight.** Once the launch gate admits a launch, a batch's runs all at
@@ -78,8 +140,9 @@ unknown field, with `CLOUD_ACCESS_INVALID`.
    [The certificate a play run uses](#the-certificate-a-play-run-uses) and
    [Model runs](#model-runs).
    These refusals leave no record either.
-3. **Persist first.** The run, its harness, a play run's certificate and the run's
-   absolute UTC deadline (`now + max_run_hours`) are written before the create.
+3. **Persist first.** The game, with its harness and a play run's certificate, then
+   the worker, with its absolute UTC deadline (`now + max_worker_hours`) and its
+   reservation, are written before the create.
 4. **Create.** One Droplet is created with two tags, the owner tag
    `bh-owner:<controller_id>` and the run tag `bh-run:<run_id>`, the registered SSH
    key, and user data that installs the run's host key. See
@@ -88,9 +151,10 @@ unknown field, with `CLOUD_ACCESS_INVALID`.
    controller connects over SSH. It pushes the worker program, its reset, the stages
    both jobs share, the job's own stages and the pins, then the bundle, the harness,
    and into the game's directory a play run's certificate and a model run's token. It
-   opens a model run's link to its proxy, then starts the worker detached with
-   `systemd-run`, setup then the game in one unit that ends at the run's deadline, so
-   no tick waits on the install. Each call starts only while time is left before the boot and run
+   records the game's start and its limit, opens a model run's link to its proxy,
+   then starts the worker detached with `systemd-run`, setup then the game in one unit
+   that ends at the worker's deadline, the game ending at its own, so no tick waits on
+   the install. Each call starts only while time is left before the boot and run
    deadlines, so a call that returns after one has passed is followed by the
    teardown alone. Each later tick reads the worker's status file over SSH.
 6. **Start.** The run stays `provisioning` until the worker reports that the
@@ -697,6 +761,9 @@ with no outcome.
 
 ### Teardown reasons
 
+A game's end names its result, and its worker's teardown the same reason, except where
+the table says otherwise. The run deadline below is the game's limit.
+
 | Trigger | Teardown reason |
 | --- | --- |
 | A read before the run deadline finds a play run's worker finished, with its archive copied. The import follows the teardown, and its result then replaces this reason, in a history entry of its own | `import_pending` |
@@ -717,16 +784,20 @@ with no outcome.
 | The game's reset failed, or proved less than a clean machine. The worker is retired | `worker_reset_failed` |
 | The create call is rejected with a 4xx, or an ambiguous create resolves | `create_failed` |
 | A batch's later create is known to have made nothing: the check right before its send refused it, or it ran out of its 30 seconds before any attempt the API may have acted on | `create_not_sent` |
-| The absolute deadline passes | `deadline` |
+| The game's limit passes | `deadline` |
+| The worker's deadline passes, which also ends a game still on it | `worker_deadline` |
+| A live worker's game ended before its teardown began, as after a crash between the two. The game keeps its own result | `game_ended` |
+| A game whose worker record was never written; the game's result only, as it had no worker | `refused` |
 | A cancel request | `cancelled` |
 | No higher heartbeat count, or committed-move count in a status kept from the scripted driver, within `heartbeat_grace_seconds`, whether or not the reads succeed | `heartbeat_lost` |
 | An error in the run's own step; or any error or interrupt in the supervising loop, which ends every supervised run | `controller_error` |
 | A run still provisioning when a controller starts | `restart_while_provisioning` |
 | An owner-tagged Droplet with no live ledger run | `orphan` |
 
-Only `import_pending` changes after the teardown. Any other reason is final, such as
-a worker failure or an adopted `orphan`; an import that follows it records only
-`store_import` and `episode_summary`.
+Only a game's `import_pending` result changes after the teardown: the import replaces
+it on the game, and its worker's teardown reason stays `import_pending`. Any other
+result is final, such as a worker failure or an adopted `orphan`; an import that
+follows it records only `store_import` and `episode_summary`.
 
 `boot_timeout_seconds` covers everything from the create until the episode or the
 battery starts, including the install and the `harness` and `lock` stages. It is
@@ -843,8 +914,8 @@ phase of a request, connecting, sending and each read, not on the whole request,
 at most four retries of a 429, which the API answers before acting, after waits of up
 to 30 seconds each.
 
-Each later run is checked twice against the earliest boot or run deadline of the runs
-this batch has created, as `boot_timeout_seconds` and `max_run_hours` set them.
+Each later run is checked twice against the earliest boot or worker deadline of the
+runs this batch has created, as `boot_timeout_seconds` and `max_worker_hours` set them.
 Before its host key, the key's 30 seconds, the create's 30 seconds and one poll must
 fit before that deadline. Right before the create is sent, once the run's record is
 durable, the create's 30 seconds and one poll must still fit, however long the key
@@ -2058,8 +2129,12 @@ Each run reports `cost_usd`, the launch gate's own
 estimate ([Budget](#budget)), next to `reserved_usd`, `settled_usd` and
 `results_copy`, which is unset until a copy is tried. A play run also reports
 `store_import`, unset until an import is tried, and `episode`, its imported
-episode's ID and outcome. While its import is pending, its `teardown_reason` reads
-`import_pending`. A model run also reports `model`; see
+episode's ID and outcome. Each row is a worker joined with its game: `teardown_reason`
+is why the worker ended, and `result` how its game did, which the dashboard shows,
+falling back to the teardown reason. While a play run's import is pending, both read
+`import_pending`; once it ends, `result` reads its outcome, such as `succeeded`, and
+the worker's reason stays. `deadline` is the worker's. Games whose worker record was
+never written are listed under `not_admitted`. A model run also reports `model`; see
 [Model runs](#model-runs). Each run reports `batch_id`, its batch's first run, or its
 own ID for a run launched alone, and each batch's runs are listed together. The
 report also carries `read_at`, and `workers`: the live runs, `live`, against
@@ -2378,8 +2453,10 @@ add owned Droplets after check 4, and its own inventory sweep tears down orphans
 ## Budget
 
 Infrastructure spend is bounded separately from model spend. A launch is refused
-when its worst case, `max_run_hours × hourly_price_usd`, exceeds the remaining
-`infrastructure_budget_usd`; a batch's worst case is that times its runs. Live runs
+when its worst case, a worker's whole lifetime, `max_worker_hours × hourly_price_usd`,
+exceeds the remaining `infrastructure_budget_usd`; a batch's worst case is that times
+its runs. Unset, `max_worker_hours` is `max_run_hours`. Status still reports it as
+`worst_case_per_run`. Live runs
 count at the larger of their reserved worst case and their elapsed hours at the
 hourly price; torn-down runs count at their settled cost. The budget is a
 reservation checked at admission, not a cap on the bill: a Droplet whose deletion is
@@ -2396,7 +2473,8 @@ expands any run ID, and refuses a larger one with `CLOUD_LAUNCH_COUNT_INVALID`.
 
 ## Ledger
 
-The ledger holds one JSON file per run in `cloud/runs/`. Each write survives power
+The ledger holds one JSON file per worker in `cloud/runs/` and one per game in
+`cloud/games/`; see [Workers and games](#workers-and-games). Each write survives power
 loss, not just a process crash: a temporary file in the same directory is written,
 flushed and synced, renamed into place, and then the directory is synced. A new
 directory is synced into its parent. A crash at any point leaves the previous
