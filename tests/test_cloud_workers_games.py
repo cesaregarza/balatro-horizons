@@ -26,6 +26,7 @@ from balatro_horizons.cloud import games, install, teardown
 from balatro_horizons.cloud import played as played_module
 from balatro_horizons.cloud import reconcile as reconcile_module
 from balatro_horizons.cloud.access import Bundle
+from balatro_horizons.cloud.launch.launcher import Launcher
 from balatro_horizons.cloud.ledger import (
     GAME_FIELDS,
     GameRecord,
@@ -570,6 +571,41 @@ def test_a_judgment_whose_write_failed_is_judged_on_the_next_pass(tmp_path, monk
     monkeypatch.undo()
     assert attempt(root) == (None, None)
     judged_by_recovery(cloud, root)
+
+
+def test_a_restart_leaves_an_earlier_releases_unjudged_record_as_it_is(tmp_path, monkeypatch):
+    cloud, root, controller = running(tmp_path)
+    monkeypatch.setattr(teardown, "judge_attempt", lambda *arguments: None)
+    fenced(cloud, controller)
+    monkeypatch.undo()
+    # The same run as an earlier release recorded it: one record, its game's fields its own.
+    record, game = cloud.ledger.get("r1"), cloud.game()
+    for name in GAME_FIELDS:
+        setattr(record, name, getattr(game, name))
+    record.games = None
+    cloud.ledger.save(record)
+    cloud.root.joinpath("games", "r1.json").rename(cloud.root.parent / "set-aside.json")
+    cloud.restarted(channel=None).recover()
+    assert attempt(root) == (None, None)
+
+
+def test_a_launch_request_waits_on_a_started_game_with_no_worker_and_not_on_a_refused_one(
+        cloud):
+    saved = []
+    launcher = SimpleNamespace(ledger=cloud.ledger, clock=cloud.clock,
+                               files=SimpleNamespace(save=saved.append))
+    for game_id in ("g8", "g9"):
+        games.assign(cloud.ledger, game_id, game_id, cloud.clock())
+    games.start(cloud.ledger, cloud.settings,
+                SimpleNamespace(deadline=cloud.clock() + timedelta(hours=4)),
+                cloud.ledger.get_game("g9"), cloud.clock())
+    started = SimpleNamespace(run_ids=["g8", "g9"], runs=[], state="launched", final_at=None)
+    assert Launcher.finish(launcher, started) is False
+    assert saved == [] and started.final_at is None
+    # A game whose admission never finished counts as refused, and resolves the request.
+    refused = SimpleNamespace(run_ids=["g8"], runs=[], state="launched", final_at=None)
+    assert Launcher.finish(launcher, refused) is True
+    assert saved == [refused] and refused.final_at == cloud.clock()
 
 
 def test_an_ordinary_game_is_never_judged(cloud, monkeypatch):

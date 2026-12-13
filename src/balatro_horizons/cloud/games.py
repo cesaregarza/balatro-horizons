@@ -93,9 +93,10 @@ def judge_settled(ledger, settings):
     """Judge every seeded game of a torn-down worker that is still unjudged, as a crash, or
     a judgment write that failed, after the worker settled leaves it. A judged attempt is
     never judged again, and nothing here sends anything. A torn-down worker whose game file
-    is gone holds nothing, so it is passed over."""
+    is gone holds nothing, so it is passed over, and so is a record in the shape before
+    workers: an earlier release's judgment, or its absence, stands."""
     for worker in ledger.runs():
-        if worker.state != "torn_down":
+        if worker.state != "torn_down" or worker.games is None:
             continue
         try:
             game = ledger.game_of(worker)

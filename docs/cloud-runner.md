@@ -112,8 +112,9 @@ reads one way:
 The worker settles once, and its seeded game is then judged once. A crash after the
 settlement, or a judgment write that fails, can leave the game unjudged, so each restart's
 recovery, once every spend is final and no proxy is alive, judges every seeded game of a
-torn-down worker still unjudged. A written judgment never changes, and nothing is sent
-again. A live worker whose
+torn-down worker still unjudged. It covers games recorded by this release: a record
+written before it is never judged again, judged or not. A written judgment never
+changes, and nothing is sent again. A live worker whose
 game file is missing or does not read is held as `LEDGER_DAMAGED`: the controller's
 step, a restart's recovery, the reconciler and the gate all stop on it, and nothing is
 deleted on a guess. The one exception is the shared stop after an error on the
