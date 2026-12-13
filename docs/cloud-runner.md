@@ -1673,10 +1673,19 @@ dashboard that shares the ledger before the first play launch.
 
 A worker's status adds the `reset` stage and the game's identity, and its archive's
 descriptor the identity too. The controller strips the identity before it keeps a
-status, so a run record holds none of it. A run whose reset failed keeps a status
-with the `reset` stage, which a release from before it rejects; update every
+status, so a run record holds none of it. Any run on this release may keep a status at
+the `reset` stage, since the boot keeps every status it reads and a read may land
+during the reset, and a release from before it rejects that stage. Update every
 controller, reconciler and dashboard that shares the ledger before the first launch
 on this release.
+
+Deploy it only while no run is live. A worker from an earlier release writes its status
+at `/var/lib/bh-worker/status.json`, which this release never reads: it reads the
+game's directory, then `setup.json`, and finds neither, which is no news. The deploy's
+restart tears a provisioning run down as `restart_while_provisioning`, as any restart
+does. A running run is adopted with its grace started afresh, but no read ever reaches
+its status, so it ends `heartbeat_lost` unless its deadline or a cancel comes first, and
+its archive is never copied.
 
 Records kept from the scripted driver still load and show: its stages, `actions`,
 `outcome`, the game's version, seed and unit, the game's stderr tail, and the
