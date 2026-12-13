@@ -64,12 +64,13 @@ from .categories import SLOT_STATES, SOUL_CATEGORIES, Category, category
 from .compare import comparison, interval, number, progress, reasoning_effort, resolved
 from .plan import plan_path, primaries, verified_files
 from .render import write_report
+from .view import COST_STATUSES, publish, utc_second
 
 SCHEMA = "public-results-v1"
-
-
-# Each attempt's cost is one of these. Only a measured cost is priced.
-COST_STATUSES = ("measured", "model_spend_missing", "model_spend_partial", "unsettled")
+# The report's own condition fields the study view's headline copies.
+HEADLINE_KEYS = ("name", "planned", "attempts", "covered", "wins", "slots", "win_count_range",
+                 "covered_games_win_rate", "cost_per_valid_game_usd",
+                 "measured_attempt_cost_usd", "surplus_attempts", "categories", "ante_reached")
 STOPS = frozenset(SOUL_OUTCOMES.values())
 
 
@@ -643,9 +644,69 @@ class Report:
                                  "replicate": replicate, "outcome": code})
         return rows
 
+    def view(self, now, every):
+        """The study view (view.py): a projection of the report's own condition objects and
+        slot codes, every planned slot with its attempts, and the crosswalk from each
+        attempt's full slot key to its run. Only a study policy has slot states."""
+        if self.policy is None:
+            raise ValueError("RESULTS_VIEW_NEEDS_STUDY_POLICY")
+        codes = {(row["condition"], row["label"], row["replicate"]): row["outcome"]
+                 for row in self.outcomes()}
+        slots, links = [], []
+        for condition in self.plan["conditions"]:
+            for label, replicate in self.planned_slots():
+                slot, found = self.slot_row(condition["name"], label, replicate,
+                                            codes[condition["name"], label, replicate])
+                slots.append(slot)
+                links += [{"condition": condition["name"], "label": label,
+                           "replicate": replicate, "attempt": index + 1, "run_id": item.run_id}
+                          for index, item in enumerate(found)]
+        projection = {
+            "plan_id": self.plan["plan_id"], "commitment": self.plan["commitment"],
+            "computed_at": utc_second(now).isoformat(), "every_seconds": every,
+            "study_policy": self.policy,
+            "conditions": [self.headline(condition) for condition in self.plan["conditions"]],
+            "slots": slots, "unassignable_attempts": len(self.unplaced)}
+        return projection, links
+
+    def headline(self, condition):
+        """The condition's report object, cut to the fields the view's Headline allows."""
+        found = self.condition(condition)
+        return {key: found[key] for key in HEADLINE_KEYS} | {
+            "win_count_range": {key: found["win_count_range"][key]
+                                for key in ("low", "high", "planned")},
+            "rounds_reached": found["secondary"]["rounds_reached"],
+            "max_episode_cost_usd": condition.get("max_episode_cost_usd"),
+            "max_batch_cost_usd": condition.get("max_batch_cost_usd")}
+
+    def slot_row(self, name, label, replicate, outcome):
+        """One slot, its state and code, and its attempts in the order they started, with
+        the attempts themselves. Surplus attempts, which came after every replicate closed,
+        are listed on the label's last replicate."""
+        state, closer = self.slot(name, label, replicate)
+        surplus = [item for item in self.surplus[name] if item.label == label]
+        found = sorted(self.slots.get((name, label, replicate), []) + (
+            surplus if replicate == self.plan["replicates"] else []),
+            key=lambda item: (item.started, item.run_id))
+        return {"label": label, "deck": self.decks.get(label), "role": self.roles.get(label),
+                "condition": name, "replicate": replicate, "state": state, "outcome": outcome,
+                "attempts": [{"attempt": index + 1, "category": item.category.value,
+                              "ante": item.ante, "rounds": item.rounds,
+                              "cost_usd": number(item.cost), "cost_status": item.cost_status,
+                              "closed": item is closer, "surplus": item in surplus}
+                             for index, item in enumerate(found)]}, found
+
 
 def report(data_dir, settings, plan_id, output):
     """Write the plan's public results to `output`; return its path."""
     plan = json.loads(plan_path(data_dir, plan_id).read_text())
     found = Report(data_dir, settings, plan)
     return write_report(output, found.results(), found.outcomes(), found.secrets)
+
+
+def view(data_dir, settings, plan_id, now, every):
+    """Publish the plan's study view beside its plan, written every `every` seconds; return
+    its path."""
+    plan = json.loads(plan_path(data_dir, plan_id).read_text())
+    found = Report(data_dir, settings, plan)
+    return publish(data_dir, *found.view(now, every), found.secrets)

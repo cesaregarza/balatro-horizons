@@ -87,7 +87,7 @@ def test_documented_workbench_route_counts(tmp_path):
             for method in methods if method in {"get", "post", "put", "patch", "delete"}
         })
     off, on = routes
-    assert len(off) == 27 and len(on) == 48
+    assert len(off) == 29 and len(on) == 50
     assert off < on and len(on - off) == 21
     assert ("/api/operator/episodes", "post") in off
     assert ("/api/cloud/status", "get") in off

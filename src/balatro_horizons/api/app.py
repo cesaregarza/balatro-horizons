@@ -21,6 +21,7 @@ from . import (
     routes_explore,
     routes_runs,
     routes_settings,
+    routes_study,
 )
 from .middleware import ensure_loopback, install_middleware, validate_public_origin
 
@@ -122,7 +123,7 @@ def install_state(app, store, review, workbench, config, settings_path, output_r
 
 def include_routes(app, workbench_enabled, view_only):
     modules = (routes_runs, routes_explore, routes_settings, routes_batches, routes_annotate,
-               routes_cloud)
+               routes_cloud, routes_study)
     for module in modules:
         app.include_router(module.router)
     if not view_only:

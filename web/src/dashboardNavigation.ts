@@ -1,7 +1,7 @@
-export type DashboardTab = "runs" | "explore" | "review" | "human" | "batches" | "models" | "comparison" | "cloud";
+export type DashboardTab = "runs" | "explore" | "review" | "human" | "batches" | "models" | "comparison" | "cloud" | "study";
 export type DashboardRoute = { tab: DashboardTab; episodeId?: string; decision?: number; section?: "connection" };
 
-const tabs = new Set<DashboardTab>(["runs", "explore", "review", "human", "batches", "models", "comparison", "cloud"]);
+const tabs = new Set<DashboardTab>(["runs", "explore", "review", "human", "batches", "models", "comparison", "cloud", "study"]);
 export function readRoute(hash = window.location.hash): DashboardRoute {
   const path = hash.replace(/^#/, "");
   // Only this exact path opens the model form; any other path under #models is the tab alone.
