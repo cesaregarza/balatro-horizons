@@ -11,7 +11,6 @@ import hashlib
 import io
 import json
 import os
-import shlex
 import stat
 import sys
 import time
@@ -25,9 +24,9 @@ from worker_support import (
     BUILD,
     BUNDLE,
     CERTIFICATE,
+    GAME_ID,
     HARNESS,
     PACKAGE,
-    GAME_ID,
     START,
     Clock,
     FakeMachine,
