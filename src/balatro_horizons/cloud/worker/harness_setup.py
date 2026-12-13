@@ -30,9 +30,13 @@ class HarnessSetup:
         root = worker.layout.worker
         self.uv = root / "uv" / "uv"
         self.archive = root / HARNESS_NAME
-        self.harness = root / "harness"
+        self.harness = worker.layout.harness
         self.bh = self.harness / ".venv" / "bin" / "bh"
-        self.evidence = root / EVIDENCE_NAME
+
+    @property
+    def evidence(self):
+        """The game's own archive, in its directory."""
+        return self.worker.layout.game_dir / EVIDENCE_NAME
 
     def install_uv(self, archive):
         """uv's own top directory is dropped, as the runner's is."""
@@ -106,7 +110,8 @@ class HarnessSetup:
                     archive.add(path, arcname=name, recursive=False)
             os.replace(partial, self.evidence)
             self.worker.status["evidence_archive"] = {
-                "bytes": self.evidence.stat().st_size, "sha256": sha256(self.evidence)}
+                "bytes": self.evidence.stat().st_size, "sha256": sha256(self.evidence),
+                **self.base.identity(self.worker.job)}
         except (OSError, tarfile.TarError) as error:
             return self.base.error_code(error)
         return None

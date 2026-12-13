@@ -23,6 +23,7 @@ from cloud_support import (
     snapshot,
     worker_status,
 )
+from worker_support import job
 
 from balatro_horizons.cli import main
 from balatro_horizons.cloud import stores
@@ -592,15 +593,19 @@ def test_a_real_offline_episode_packed_by_the_worker_is_imported_by_the_controll
     layout = worker.Layout(worker=tmp_path / "worker", home=tmp_path / "player",
                            display_socket=tmp_path / "X99")
     layout.worker.mkdir()
+    layout.bind("run-1")
+    layout.game_dir.mkdir(parents=True)
     runner = worker.Worker(None, layout)
+    runner.job = job()
     stages = episode.KindStages(runner, worker, harness_setup.HarnessSetup(runner, worker))
     assert main(["--data-dir", str(stages.store), "run",
                  "--config", str(ROOT / worker.SMOKE_CONFIG),
                  "--agent", "heuristic", "--offline"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert stages.pack() is None
-    archive = (layout.worker / harness_setup.EVIDENCE_NAME).read_bytes()
-    assert runner.status["evidence_archive"] == {"bytes": len(archive), "sha256": sha256(archive)}
+    archive = (layout.game_dir / harness_setup.EVIDENCE_NAME).read_bytes()
+    assert runner.status["evidence_archive"] == {"bytes": len(archive), "sha256": sha256(archive),
+                                                 **worker.identity(runner.job)}
     with tarfile.open(fileobj=io.BytesIO(archive)) as opened:
         contents = {member.name: opened.extractfile(member).read() for member in opened}
     assert all(stores.MEMBER.fullmatch(name) for name in contents)

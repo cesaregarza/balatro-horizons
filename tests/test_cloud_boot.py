@@ -7,7 +7,6 @@ a deadline partway through.
 """
 
 import json
-import shlex
 import stat
 from dataclasses import replace
 from datetime import timedelta
@@ -26,6 +25,7 @@ from cloud_support import (
     assert_shape_holds_no_address,
     cloud_settings,
     play_only,
+    worker_invocations,
     worker_status,
 )
 
@@ -410,15 +410,15 @@ def test_an_earlier_run_deadline_stops_the_install_in_the_tick(tmp_path, job_kin
 
 
 def test_each_step_may_take_only_the_time_left_when_it_starts(tmp_path):
-    # Each call takes five seconds. The install runs from t=1,135 to t=1,185, and the next
+    # Each call takes five seconds. The install runs from t=1,130 to t=1,185, and the next
     # tick's read from t=1,190 to t=1,195, before the boot deadline.
     cloud = timed_cloud(tmp_path, poll_seconds=5)
     cloud.transport.durations = dict.fromkeys([*STEPS, "push_harness", "push_certificate"], 5)
-    controller = ticked_at(cloud, 1135)
+    controller = ticked_at(cloud, 1130)
     cloud.clock.advance(cloud.settings.poll_seconds)
     controller.tick()
     assert cloud.transport.steps() == [*cloud.install_steps(), "status"]
-    assert timeouts(cloud) == [60, 60, 55, 50, 45, 40, 35, 30, 25, 20, 10]
+    assert timeouts(cloud) == [60, 60, 60, 55, 50, 45, 40, 35, 30, 25, 20, 10]
     assert cloud.ledger.get("r1").state == "running"
 
 
@@ -567,13 +567,17 @@ def test_the_worker_starts_with_the_bundle_descriptor_and_the_run_deadline(cloud
     launched_and_ticked(cloud, 1)
     starts = calls_for(cloud, "start")
     assert len(starts) == 1
-    command = shlex.split(starts[0][1][-1])
-    assert command[:4] == ["systemd-run", "--unit=bh-worker", "--collect",
-                           "--property=UMask=0077"]
-    assert command[command.index("--bundle-name"):] == [
+    outer, setup, game = worker_invocations(starts[0][1][-1])
+    deadline = cloud.ledger.get("r1").deadline
+    # One unit, named for the game, that systemd stops at the run's deadline.
+    unit = outer[outer.index("systemd-run"):outer.index("/bin/sh")]
+    assert unit == ["systemd-run", "--unit=bh-worker-r1", "--collect", "--property=UMask=0077",
+                    f"--property=RuntimeMaxSec={int((deadline - cloud.clock()).total_seconds())}"]
+    assert setup == ["setup", "--worker-id", "r1"]
+    assert game[:7] == ["game", "--game-id", "r1", "--assignment", "1", "--worker-id", "r1"]
+    assert game[game.index("--bundle-name"):] == [
         "--bundle-name", BUNDLE_NAME, "--bundle-bytes", str(len(BUNDLE_BYTES)),
-        "--bundle-sha256", BUNDLE_SHA256,
-        "--deadline", cloud.ledger.get("r1").deadline.isoformat()]
+        "--bundle-sha256", BUNDLE_SHA256, "--deadline", deadline.isoformat()]
 
 
 def test_every_ssh_call_uses_the_pinned_host_key_and_the_access_key(cloud):

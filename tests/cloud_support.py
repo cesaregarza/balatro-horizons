@@ -35,8 +35,16 @@ from balatro_horizons.cloud.fake import (
     SimulatedCrash,
 )
 from balatro_horizons.cloud.harness import Checkout
-from balatro_horizons.cloud.install import CERTIFICATE_NAME, HARNESS_NAME, SEED_NAME, TOKEN_NAME
-from balatro_horizons.cloud.ledger import Ledger
+from balatro_horizons.cloud.install import (
+    CERTIFICATE_NAME,
+    HARNESS_NAME,
+    SEED_NAME,
+    TOKEN_NAME,
+    WORKER_DIR,
+    WORKER_FILES,
+    game_identity,
+)
+from balatro_horizons.cloud.ledger import IDENTITY, Ledger
 from balatro_horizons.cloud.reconcile import reconcile
 from balatro_horizons.cloud.results import EVIDENCE_NAME, RECEIPT_NAME
 from balatro_horizons.cloud.settings import CloudSettings, run_tag
@@ -67,6 +75,7 @@ OPERATOR_FILES = tempfile.TemporaryDirectory(prefix="bh-operator-")
 play_only = pytest.mark.parametrize("job_kind", ["play"])
 # The real seconds a held call waits for its release before it goes on regardless.
 HOLD_SECONDS = 5
+IDENTITY_KEYS = set(IDENTITY)
 
 
 def packed(files):
@@ -371,7 +380,7 @@ class FakeTransport:
         statuses = self.statuses[run_id] if isinstance(self.statuses, dict) else self.statuses
         status = statuses.pop(0) if len(statuses) > 1 else statuses[0]
         return finished(argv, 0, stdout=status if isinstance(status, bytes)
-                        else json.dumps(status).encode())
+                        else json.dumps(bound_to(status, run_id)).encode())
 
     def keygen(self, argv):
         path = Path(argv[argv.index("-f") + 1])
@@ -388,6 +397,39 @@ class FakeTransport:
     def runs_steps(self):
         """Each SSH call's run ID and step, in order; a tunnel names no run."""
         return [(run_of(call[1]), call[0]) for call in self.calls if call[0] != "tunnel"]
+
+
+def worker_invocations(command):
+    """The controller's start command's outer words, and the worker's two invocations in
+    it, setup's and the game's, each as the argv after the worker's path."""
+    outer = shlex.split(command)
+    script = shlex.split(outer[outer.index("-c") + 1])
+    found = []
+    for at, word in enumerate(script):
+        if word == f"{WORKER_DIR}/worker.py":
+            assert script[at - 2:at] == ["/usr/bin/python3", "-I"]
+            found.append(script[at + 1:script.index(">>", at)])
+    setup, game = found
+    return outer, setup, game
+
+
+def game_arguments(command):
+    """The game's own arguments in the start command, as the worker's parse_job takes them."""
+    _, _, game = worker_invocations(command)
+    assert game[0] == "game"
+    return game[1:]
+
+
+def bound_to(status, run_id):
+    """A status as the run's own worker writes it: its game's identity, and its archive's,
+    unless the test gave either an identity of its own."""
+    if run_id is None or IDENTITY_KEYS & status.keys():
+        return status
+    identity = game_identity(run_id)
+    archive = status.get("evidence_archive")
+    if isinstance(archive, dict) and not IDENTITY_KEYS & archive.keys():
+        status = {**status, "evidence_archive": {**archive, **identity}}
+    return {**status, **identity}
 
 
 def run_of(argv):
@@ -436,7 +478,7 @@ def step_of(command, stdin):
                     "push_worker")
     if command == "true":
         return "probe"
-    if command.startswith("systemd-run"):
+    if "systemd-run" in command:
         return "start"
     if "status.json" in command:
         return "status"
@@ -548,8 +590,9 @@ class Cloud:
         """The install's SSH calls for this kind, the start last: the worker's files, the
         bundle and the harness, and a play run's certificate after them."""
         certificate = ["push_certificate"] if self.kind == "play" else []
-        return ["probe", *["push_worker"] * 5, "push_bundle", "push_harness", *certificate,
-                "start"]
+        # The worker's own files, and its job's stages.
+        workers = ["push_worker"] * (len(WORKER_FILES) + 1)
+        return ["probe", *workers, "push_bundle", "push_harness", *certificate, "start"]
 
     def creates(self):
         return [call for call in self.provider.calls if call[0] == "create"]

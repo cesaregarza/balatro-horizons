@@ -44,6 +44,7 @@ CLOSED_REASONS = tuple(re.compile(pattern) for pattern in (
     rf"{NAME} (timed out|could not start|exit \d{{1,3}}|size mismatch|sha256 mismatch|"
     r"download failed|larger than pinned|unreadable)",
     r"pins unreadable", r"unexpected [A-Za-z_][A-Za-z0-9_]{0,63}",
+    r"reset unproved: [a-z_]{1,40}",
     r"evidence not packed: [A-Za-z0-9_]{1,40}"))
 FALLBACK = "check failed"
 
@@ -56,7 +57,7 @@ class KindStages:
         self.setup = setup
         # The certificate's install is the play job's own.
         self.play = base.load_beside("episode").KindStages(worker, base, setup)
-        root = worker.layout.worker
+        root = worker.layout.game_dir
         self.seed = root / SEED_NAME
         self.receipt = root / RECEIPT_NAME
         self.scratch = root / SCRATCH_NAME

@@ -10,12 +10,11 @@ transport and git stand in, so nothing connects.
 
 import hashlib
 import json
-import shlex
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from cloud_support import Cloud, FakeTransport, worker_status
+from cloud_support import Cloud, FakeTransport, game_arguments, worker_status
 from seeded_support import (
     SEEDS,
     Watched,
@@ -57,11 +56,7 @@ def calls_for(cloud, step, run_id=None):
 
 def started_with(cloud):
     """Each start's worker arguments, as the worker parses them."""
-    starts = []
-    for call in calls_for(cloud, "start"):
-        command = shlex.split(call[1][-1])
-        starts.append(command[command.index("/var/lib/bh-worker/worker.py") + 1:])
-    return starts
+    return [game_arguments(call[1][-1]) for call in calls_for(cloud, "start")]
 
 
 def flags_of(arguments):
@@ -330,8 +325,8 @@ def start_arguments():
 
 def test_the_start_command_names_the_policy_and_run_id_when_the_record_carries_them():
     arguments = start_arguments()
-    command = shlex.split(start_command(*arguments, seeded=True,
-                                        soul_check=POLICY, run_id="r1"))
+    command = game_arguments(start_command(*arguments, seeded=True, soul_check=POLICY,
+                                           run_id="r1", seconds=7200))
     index = command.index("--soul-check")
     assert command[index:index + 4] == ["--soul-check", POLICY, "--run-id", "r1"]
 
@@ -339,7 +334,7 @@ def test_the_start_command_names_the_policy_and_run_id_when_the_record_carries_t
 @pytest.mark.parametrize("seeded", [False, True], ids=["ordinary", "seeded"])
 def test_the_start_command_without_a_policy_is_byte_identical_to_the_earlier_one(seeded):
     arguments = start_arguments()
-    earlier = install.start_command(*arguments, seeded=seeded)
+    earlier = install.start_command(*arguments, seeded=seeded, run_id="r1", seconds=7200)
     assert start_command(*arguments, seeded=seeded, soul_check=None,
-                         run_id="r1") == earlier
+                         run_id="r1", seconds=7200) == earlier
     assert "--soul-check" not in earlier and "--run-id" not in earlier

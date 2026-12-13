@@ -18,6 +18,8 @@ import pytest
 from worker_support import (
     CERTIFICATE,
     EPISODE_ID,
+    GAME_ID,
+    WORKER_ID,
     Clock,
     FakeMachine,
     episode_files,
@@ -31,7 +33,9 @@ from balatro_horizons.cloud.worker import episode, worker
 from balatro_horizons.evidence import certification
 from balatro_horizons.game.linux_bridge import MACHINE_VARIABLES
 
-PLAY_STAGES = ["packages", "dependencies", "bundle", "harness", "user", "display", "lock",
+# Setup's stages, then the game's.
+SETUP_STAGES = ["packages", "dependencies"]
+PLAY_STAGES = [*SETUP_STAGES, "reset", "bundle", "harness", "user", "display", "lock",
                "certificate", "episode"]
 # What the archive holds after the fake episode: the files of the episode's folders but
 # its lock, then its exposure log.
@@ -56,7 +60,7 @@ def installed(layout):
 
 
 def archived(layout):
-    with tarfile.open(layout.worker / "evidence.tar.gz") as archive:
+    with tarfile.open(layout.game_dir / "evidence.tar.gz") as archive:
         return archive.getmembers()
 
 
@@ -86,10 +90,11 @@ def test_the_play_stages_run_in_order_each_written_before_its_commands(machine, 
         first.setdefault(stage, command)
     # The certificate stage runs no command; the episode's one command is `bh`.
     assert list(first.items()) == [
-        ("packages", "cloud-init"), ("dependencies", "apt-get"), ("bundle", "tar"),
-        ("harness", "tar"), ("user", "id"), ("display", "systemd-run"), ("lock", "chown"),
-        ("episode", "bh")]
-    assert set(status["started_at"]) == set(PLAY_STAGES)
+        ("packages", "cloud-init"), ("dependencies", "apt-get"), ("reset", "id"),
+        ("bundle", "tar"), ("harness", "tar"), ("user", "useradd"), ("display", "systemd-run"),
+        ("lock", "chown"), ("episode", "bh")]
+    # The game's status names its own stages; setup's are in setup's.
+    assert set(status["started_at"]) == set(PLAY_STAGES) - set(SETUP_STAGES)
     assert [c for c in machine.commands if "--unit=bh-game" in c] == []
     WorkerStatus.model_validate(status)
 
@@ -119,7 +124,7 @@ def test_the_certificate_is_installed_root_only_where_the_run_gate_reads_it(mach
 def test_a_certificate_unlike_its_descriptor_fails_its_stage_and_no_episode_runs(machine,
                                                                                 layout, data,
                                                                                 reason):
-    (layout.worker / "certificate.json").write_bytes(data)
+    (layout.game_dir / "certificate.json").write_bytes(data)
     code, status, _ = run(machine, layout)
     assert (code, status["state"], status["stage"], status["reason"]) == (
         1, "failed", "certificate", reason)
@@ -148,7 +153,7 @@ def test_the_installed_certificate_replaces_a_link_never_writing_through_it(mach
 def test_the_episode_is_one_bh_run_with_exactly_the_machine_variables(machine, layout):
     _, status, runner = run(machine, layout)
     harness = layout.worker / "harness"
-    store = layout.worker / "store"
+    store = layout.game_dir / "store"
     variables = {"BH_LINUX_DISPLAY": ":99", "BH_LINUX_RUN_HOME": str(layout.home),
                  "BH_LINUX_PROTON_RUNNER": str(layout.runners / "GE-Proton11-14-x86_64"),
                  "BH_LINUX_WINE_PREFIX": str(layout.prefix)}
@@ -171,7 +176,8 @@ def test_the_worker_names_what_the_controller_names():
     assert worker.CONFIG_PATH.pattern == model_run.CONFIG_PATH.pattern
     assert worker.AGENT.pattern == model_run.AGENT.pattern
     assert episode.TOKEN_NAME == install.TOKEN_NAME
-    assert f"{install.WORKER_DIR}/{episode.SOCKET_NAME}" == install.MODEL_SOCKET
+    assert (f"{install.GAMES_DIR}/r1/{episode.SOCKET_NAME}" == install.model_socket("r1")
+            == f"{install.game_directory('r1')}/{episode.SOCKET_NAME}")
 
 
 def test_the_archive_holds_the_episodes_files_and_its_exposure_log_alone(machine, layout):
@@ -181,9 +187,11 @@ def test_the_archive_holds_the_episodes_files_and_its_exposure_log_alone(machine
     assert all(member.isfile() for member in members)
     # Every name is one the controller's import accepts.
     assert all(stores.MEMBER.fullmatch(member.name) for member in members)
-    archive = layout.worker / "evidence.tar.gz"
+    archive = layout.game_dir / "evidence.tar.gz"
+    # The archive names the game it is from, as the status does.
     assert status["evidence_archive"] == {
-        "bytes": archive.stat().st_size, "sha256": hashlib.sha256(archive.read_bytes()).hexdigest()}
+        "bytes": archive.stat().st_size, "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+        "game_id": GAME_ID, "assignment": 1, "worker_id": WORKER_ID}
     assert stat.S_IMODE(archive.stat().st_mode) == 0o600
     WorkerStatus.model_validate(status)
 
@@ -202,12 +210,13 @@ def test_an_episode_without_an_exposure_log_is_packed_without_one(machine, layou
 
 def test_a_failed_episode_packs_its_store_before_its_final_status(machine, layout,
                                                                   monkeypatch):
-    archive = layout.worker / "evidence.tar.gz"
+    archive = layout.game_dir / "evidence.tar.gz"
     seen = []
     write = worker.write_private
+    game_status = layout.status
 
     def recording(path, text):
-        if path == layout.status and json.loads(text)["state"] != "running":
+        if path == game_status and json.loads(text)["state"] != "running":
             seen.append((json.loads(text)["state"], archive.exists()))
         write(path, text)
 
@@ -231,7 +240,7 @@ def test_a_store_without_exactly_one_episode_fails_the_pack_by_name(machine, lay
     assert (code, status["state"], status["stage"], status["reason"]) == (
         1, "failed", "episode", f"evidence not packed: {problem}")
     assert "evidence_archive" not in status
-    assert not (layout.worker / "evidence.tar.gz").exists()
+    assert not (layout.game_dir / "evidence.tar.gz").exists()
 
 
 def test_a_failed_episode_keeps_its_own_reason_when_nothing_can_be_packed(machine, layout):
@@ -288,11 +297,11 @@ def test_an_entry_the_import_would_refuse_fails_the_pack_by_name(machine, layout
     code, status, _ = run(machine, layout)
     assert (code, status["state"], status["stage"], status["reason"]) == (
         1, "failed", "episode", f"evidence not packed: {problem}")
-    assert not (layout.worker / "evidence.tar.gz").exists()
+    assert not (layout.game_dir / "evidence.tar.gz").exists()
 
 
 def test_a_store_that_cannot_be_packed_fails_a_finished_episode(machine, layout):
-    (layout.worker / "evidence.tar.gz.part").mkdir()
+    (layout.game_dir / "evidence.tar.gz.part").mkdir()
     code, status, _ = run(machine, layout)
     assert (code, status["state"], status["stage"], status["reason"]) == (
         1, "failed", "episode", "evidence not packed: EISDIR")

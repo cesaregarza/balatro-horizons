@@ -21,8 +21,8 @@ from balatro_horizons.cloud.worker import check, worker
 SENTINEL = "ZZSENTNL"
 CONFIG = "configs/check/blue-gold.yaml"
 CHECK = ("--config", CONFIG)
-CHECK_STAGES = ["packages", "dependencies", "bundle", "harness", "user", "display", "lock",
-                "certificate", "check"]
+CHECK_STAGES = ["packages", "dependencies", "reset", "bundle", "harness", "user", "display",
+                "lock", "certificate", "check"]
 RECEIPT = {"schema": 1, "kind": "opening_check", "outcome": "reached_shop"}
 RECEIPT_TEXT = json.dumps(RECEIPT)
 LOG = "Mods/lovely/log/lovely-2026.12.05-11.30.00.log"
@@ -42,7 +42,7 @@ def machine(layout):
 
 def push_seed(layout):
     """The controller's push: root-only, beside the worker."""
-    descriptor = os.open(layout.worker / "seed.json", os.O_WRONLY | os.O_CREAT, 0o600)
+    descriptor = os.open(layout.game_dir / "seed.json", os.O_WRONLY | os.O_CREAT, 0o600)
     with os.fdopen(descriptor, "w") as stream:
         stream.write(json.dumps({"seeds": [SENTINEL]}))
 
@@ -119,9 +119,9 @@ def play_with_traces(machine, layout, *, code):
 def reachable(layout):
     """Every byte the controller can read from the worker: the status, the receipt and the
     archive's members."""
-    data = b"".join((layout.worker / name).read_bytes() for name in ("status.json", "receipt.json")
-                    if (layout.worker / name).exists())
-    archive = layout.worker / "evidence.tar.gz"
+    data = b"".join((layout.game_dir / name).read_bytes() for name in ("status.json", "receipt.json")
+                    if (layout.game_dir / name).exists())
+    archive = layout.game_dir / "evidence.tar.gz"
     if archive.exists():
         with tarfile.open(archive) as opened:
             data += b"".join(opened.extractfile(member).read() for member in opened.getmembers())
@@ -134,7 +134,7 @@ def check_run(machine, layout, **arguments):
 
 def left_behind(layout):
     roaming = layout.prefix / "drive_c/users/steamuser/AppData/Roaming"
-    return [layout.worker / "seed.json", layout.worker / "check-scratch",
+    return [layout.game_dir / "seed.json", layout.game_dir / "check-scratch",
             *(layout.game / f"{LEDGER}{suffix}" for suffix in ("", ".prev", ".tmp")),
             layout.game / "Mods/lovely/log", roaming / "BalatroHorizons",
             roaming / "LOVE/BalatroHorizons"]
@@ -169,10 +169,10 @@ def test_the_command_names_the_pushed_files_and_no_seed(seeded, machine, layout)
                  "BH_LINUX_PROTON_RUNNER": str(layout.runners / "GE-Proton11-14-x86_64"),
                  "BH_LINUX_WINE_PREFIX": str(layout.prefix)}
     assert machine.watched == [([
-        str(harness / ".venv/bin/bh"), "--data-dir", str(layout.worker / "check-scratch"),
+        str(harness / ".venv/bin/bh"), "--data-dir", str(layout.game_dir / "check-scratch"),
         "check-opening", "--config", str(harness / CONFIG),
-        "--seed-file", str(layout.worker / "seed.json"), "--slot", "0",
-        "--receipt", str(layout.worker / "receipt.json")], variables, harness)]
+        "--seed-file", str(layout.game_dir / "seed.json"), "--slot", "0",
+        "--receipt", str(layout.game_dir / "receipt.json")], variables, harness)]
     assert SENTINEL not in str(machine.commands) + str(machine.watched)
     assert runner.token not in str(machine.commands)
 
@@ -181,7 +181,7 @@ def test_the_command_names_the_pushed_files_and_no_seed(seeded, machine, layout)
     (lambda path: None, "absent"), (lambda path: path.symlink_to(path.parent / "elsewhere"),
                                     "deleted"), (lambda path: path.mkdir(), "deleted")])
 def test_a_missing_or_irregular_seed_file_refuses_before_any_command(machine, layout, make, seed):
-    make(layout.worker / "seed.json")
+    make(layout.game_dir / "seed.json")
     fake_check(machine, layout)
     code, status, _ = check_run(machine, layout)
     assert (code, status["state"], status["stage"], status["reason"]) == (
@@ -238,10 +238,10 @@ def test_a_link_in_the_way_is_unlinked_never_followed(seeded, machine, layout):
 
 def test_only_the_receipt_comes_home_and_no_archive_is_made(seeded, machine, layout):
     code, status, _ = check_run(machine, layout)
-    receipt = layout.worker / "receipt.json"
+    receipt = layout.game_dir / "receipt.json"
     assert code == 0 and json.loads(receipt.read_text()) == RECEIPT
     assert status["receipt"] == {"bytes": receipt.stat().st_size}
-    assert "evidence_archive" not in status and not (layout.worker / "evidence.tar.gz").exists()
+    assert "evidence_archive" not in status and not (layout.game_dir / "evidence.tar.gz").exists()
 
 
 @pytest.mark.parametrize("receipt,problem", [
@@ -255,7 +255,7 @@ def test_a_missing_oversize_or_linked_receipt_fails_its_stage(
 
         def linking(argv, **arguments):
             code = watch(argv, **arguments)
-            (layout.worker / "receipt.json").symlink_to(layout.worker / "seed.json")
+            (layout.game_dir / "receipt.json").symlink_to(layout.game_dir / "seed.json")
             return code
 
         machine.watch = linking
@@ -296,7 +296,7 @@ def fresh_droplet(layout):
     the last attempt left in the worker's own files stays."""
     shutil.rmtree(layout.home)
     for name in ("staging", "harness", "downloads", "uv", "uv-cache", "uv-python"):
-        shutil.rmtree(layout.worker / name, ignore_errors=True)
+        shutil.rmtree(layout.game_dir / name, ignore_errors=True)
 
 
 @pytest.mark.parametrize("attempts", [(0,), (1,), (0, 1), (1, 0)],
@@ -311,11 +311,11 @@ def test_the_seed_reaches_nothing_the_controller_reads_in_any_attempt(machine, l
         assert exit_code == code
         assert status["reason"] == (None if code == 0 else "bh check-opening exit 1")
         assert SENTINEL.encode() not in reachable(layout)
-        assert not (layout.worker / "evidence.tar.gz").exists()
+        assert not (layout.game_dir / "evidence.tar.gz").exists()
         assert "evidence" not in status and "evidence_archive" not in status
         # A relaunch's receipt is its own: a failed attempt leaves none of an earlier one.
         assert ("receipt" in status) == (code == 0)
-        assert (layout.worker / "receipt.json").exists() == (code == 0)
+        assert (layout.game_dir / "receipt.json").exists() == (code == 0)
 
 
 @pytest.mark.parametrize("code", [0, 1])
@@ -326,6 +326,6 @@ def test_control_the_play_job_on_the_same_traces_carries_the_seed_home(machine, 
     assert SENTINEL.encode() in reachable(layout)
     assert "evidence_archive" in status
     assert (SENTINEL in json.dumps(status.get("evidence", {}))) == bool(code)
-    members = tarfile.open(layout.worker / "evidence.tar.gz").getnames()
+    members = tarfile.open(layout.game_dir / "evidence.tar.gz").getnames()
     assert f"private_runs/{EPISODE_ID}/engine-error-1.json" in members
-    assert stat.S_IMODE((layout.worker / "evidence.tar.gz").stat().st_mode) == 0o600
+    assert stat.S_IMODE((layout.game_dir / "evidence.tar.gz").stat().st_mode) == 0o600

@@ -28,6 +28,7 @@ from cloud_support import (
     Cloud,
     FakeTransport,
     described,
+    game_arguments,
     evidence_files,
     packed,
     worker_status,
@@ -103,19 +104,19 @@ def test_the_install_pushes_the_certify_stages_and_the_harness_and_passes_the_ki
     pushes = calls_for(cloud, "push_worker")
     names = [shlex.split(call[1][-1])[-1].rsplit("/", 1)[-1] for call in pushes]
     assert names == [*WORKER_FILES, KIND_FILES["certify"]] == [
-        "worker.py", "diagnostics.py", "harness_setup.py", "pins.toml", "certify.py"]
+        "worker.py", "reset.py", "diagnostics.py", "harness_setup.py", "pins.toml",
+        "certify.py"]
     for name, (_, _, stdin, _) in zip(names, pushes, strict=True):
         assert stdin == (WORKER_SOURCE / name).read_bytes()
     (push,) = calls_for(cloud, "push_harness")
     assert push[2] == cloud.root / "harness" / "r1.tar.gz"
     assert shlex.split(push[1][-1])[-1] == "/var/lib/bh-worker/harness.tar.gz"
     (start,) = calls_for(cloud, "start")
-    command = shlex.split(start[1][-1])
-    script = command.index("/var/lib/bh-worker/worker.py")
-    assert command[script + 1:command.index("--bundle-name")] == [
-        "--kind", "certify", "--harness-bytes", str(len(HEAD_ARCHIVE)),
+    command = game_arguments(start[1][-1])
+    assert command[:command.index("--bundle-name")] == [
+        "--game-id", "r1", "--assignment", "1", "--worker-id", "r1", "--kind", "certify", "--harness-bytes", str(len(HEAD_ARCHIVE)),
         "--harness-sha256", hashlib.sha256(HEAD_ARCHIVE).hexdigest()]
-    job = worker.parse_job(command[script + 1:])
+    job = worker.parse_job(command)
     assert (job.kind, job.harness_bytes, job.harness_sha256) == (
         "certify", len(HEAD_ARCHIVE), hashlib.sha256(HEAD_ARCHIVE).hexdigest())
 
@@ -575,9 +576,10 @@ def test_a_failed_battery_hands_its_failure_record_home_before_the_teardown(
         cloud, tmp_path, monkeypatch):
     # The worker's own run packs this archive. Its battery fails in an audited case, and the
     # case's failure record is in the archive.
-    layout = layout_in(tmp_path / "machine")
+    # The run's own worker: its game is the run.
+    layout = layout_in(tmp_path / "machine", game_id="r1")
     code, status, _ = fails_in_a_case(FakeMachine(layout, Clock()), layout, monkeypatch)
-    evidence = (layout.worker / "evidence.tar.gz").read_bytes()
+    evidence = (layout.game_dir / "evidence.tar.gz").read_bytes()
     assert (code, status["state"], status["stage"]) == (1, "failed", "battery")
     files = members(evidence)
     (name,) = [name for name in files if name.endswith("/failure.json")]

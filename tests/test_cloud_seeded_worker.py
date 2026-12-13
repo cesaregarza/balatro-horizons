@@ -87,7 +87,7 @@ def seeded(machine, layout):
 
 
 def archive_bytes(layout):
-    with tarfile.open(layout.worker / "evidence.tar.gz") as opened:
+    with tarfile.open(layout.game_dir / "evidence.tar.gz") as opened:
         return b"".join(opened.extractfile(member).read() for member in opened.getmembers())
 
 
@@ -106,8 +106,8 @@ def test_a_seeded_play_command_names_the_pushed_files_and_no_seed(seeded, machin
     assert code == 0 and len(machine.watched) == 1
     assert argv[argv.index("run"):] == [
         "run", "--config", str(harness / "configs/smoke.yaml"), "--agent", "heuristic",
-        "--seed-file", str(layout.worker / "seed.json"), "--slot", "0",
-        "--boundary-file", str(layout.worker / "boundary")]
+        "--seed-file", str(layout.game_dir / "seed.json"), "--slot", "0",
+        "--boundary-file", str(layout.game_dir / "boundary")]
     assert SENTINEL not in str(machine.commands) + str(machine.watched)
     assert runner.token not in str(machine.commands)
 
@@ -122,7 +122,7 @@ def test_an_unseeded_play_command_has_no_seed_slot_or_boundary_flag(machine, lay
     lambda path: None, lambda path: path.symlink_to(path.parent / "elsewhere"),
     lambda path: path.mkdir()], ids=["absent", "symlink", "directory"])
 def test_a_missing_or_irregular_seed_file_refuses_before_any_bh_run(machine, layout, make):
-    make(layout.worker / "seed.json")
+    make(layout.game_dir / "seed.json")
     fake_play(machine, layout)
     code, status, _ = seeded_run(machine, layout)
     assert (code, status["state"], status["stage"], status["reason"]) == (
@@ -151,7 +151,7 @@ def test_bh_run_s_own_exits_end_a_seeded_run_under_their_own_name(
     code, status, _ = seeded_run(machine, layout)
     assert (code, status["state"], status["stage"], status["reason"]) == (
         1, "failed", "episode", reason)
-    assert "boundary" not in status and not (layout.worker / "boundary").exists()
+    assert "boundary" not in status and not (layout.game_dir / "boundary").exists()
 
 
 def test_exit_80_on_an_unseeded_play_job_is_an_ordinary_exit(machine, layout):
@@ -174,7 +174,7 @@ def test_the_mark_survives_later_writes_after_the_file_is_gone(machine, layout):
     push_seed(layout)
     fake_play(machine, layout, remove_mark=True)
     code, status, _ = seeded_run(machine, layout)
-    assert code == 0 and not (layout.worker / "boundary").exists()
+    assert code == 0 and not (layout.game_dir / "boundary").exists()
     assert status["boundary"] == "crossed"
 
 
@@ -190,12 +190,12 @@ def test_a_mark_that_cannot_be_checked_reads_as_crossed(machine, layout, monkeyp
 
     monkeypatch.setattr(worker.os, "lstat", refusing)
     code, status, _ = seeded_run(machine, layout)
-    assert code == 0 and not (layout.worker / "boundary").exists()
+    assert code == 0 and not (layout.game_dir / "boundary").exists()
     assert status["boundary"] == "crossed"
 
 
 def test_an_unseeded_job_never_carries_the_mark(machine, layout):
-    (layout.worker / "boundary").write_text("crossed")
+    (layout.game_dir / "boundary").write_text("crossed")
     _, status, _ = run(machine, layout)
     assert "boundary" not in status
 
@@ -210,9 +210,9 @@ def test_everything_the_seed_reached_is_deleted_once_the_archive_is_packed(
     cleanup_of(status)
     assert all(not os.path.lexists(path) for path in left_behind(layout) if path.name !=
                "check-scratch")
-    assert not (layout.worker / "store").exists()
+    assert not (layout.game_dir / "store").exists()
     # The archive was packed before the store, the scratch, was deleted.
-    with tarfile.open(layout.worker / "evidence.tar.gz") as opened:
+    with tarfile.open(layout.game_dir / "evidence.tar.gz") as opened:
         names = sorted(opened.getnames())
     assert names == sorted(
         name for name in episode_files() if name.startswith(("public_runs/", "private_runs/"))
@@ -239,8 +239,8 @@ def test_a_deletion_that_fails_is_reported_and_changes_nothing_else(
     code, status, _ = seeded_run(machine, layout)
     assert (code, status["state"], status["reason"]) == (0, "finished", None)
     cleanup_of(status, ledger="failed")
-    assert (layout.worker / "evidence.tar.gz").exists()
-    assert not (layout.worker / "store").exists()
+    assert (layout.game_dir / "evidence.tar.gz").exists()
+    assert not (layout.game_dir / "store").exists()
 
 
 def test_a_failed_seeded_job_reports_no_tails_and_an_unseeded_one_does(machine, layout):
@@ -248,7 +248,9 @@ def test_a_failed_seeded_job_reports_no_tails_and_an_unseeded_one_does(machine, 
     fake_play(machine, layout, code=1, leave_traces=True)
     _, status, _ = seeded_run(machine, layout)
     assert status["state"] == "failed" and "evidence" not in status
+    # The same machine's next game: set up, with the earlier game's user still there.
     plain = FakeMachine(layout, Clock())
+    plain.set_up = plain.user_exists = True
     plain.episode_exit = 1
     _, status, _ = run(plain, layout)
     assert status["state"] == "failed" and "evidence" in status
@@ -286,7 +288,7 @@ def test_the_seed_reaches_the_archive_alone(machine, layout, code):
     fake_play(machine, layout, code=code, leave_traces=True)
     exit_code, status, _ = seeded_run(machine, layout)
     assert exit_code == code
-    assert SENTINEL.encode() not in (layout.worker / "status.json").read_bytes()
+    assert SENTINEL.encode() not in (layout.game_dir / "status.json").read_bytes()
     assert SENTINEL not in json.dumps(status)
     # The archive is the one intended private transfer.
     assert SENTINEL.encode() in archive_bytes(layout)
@@ -368,7 +370,7 @@ def test_a_save_scan_that_fails_reads_failed_and_everything_else_is_still_cleane
     gone = [path for path in left_behind(layout) if path.name != "check-scratch"
             and "AppData" not in str(path)]
     assert all(not os.path.lexists(path) for path in gone)
-    assert not (layout.worker / "store").exists()
+    assert not (layout.game_dir / "store").exists()
     # Saves found under a root that could be read are still removed.
     saves = [path for path in left_behind(layout) if "AppData" in str(path)]
     assert all(os.path.lexists(path) for path in saves) == (top == "")
@@ -399,4 +401,4 @@ def test_a_listing_interrupted_after_a_user_reads_failed_and_that_user_s_saves_a
     # The one user it yielded keeps its saves on the list, so they are still removed.
     assert all(not os.path.lexists(path) for path in left_behind(layout)
                if path.name != "check-scratch")
-    assert not (layout.worker / "store").exists()
+    assert not (layout.game_dir / "store").exists()

@@ -19,6 +19,7 @@ from balatro_horizons.storage.journal import Store
 
 from .certificates import store_certificate
 from .ledger import LedgerBusy, SeededSummary
+from .install import unbound
 from .results import copy_evidence, copy_receipt, evidence_path
 from .run_facts import record_facts
 from .seed_checks import MISSING, store_receipt
@@ -120,7 +121,7 @@ class Homecoming:
             root, run = self.destination(record)
             if run is not None:
                 # Before the copy, so the private record names what any partial copy is.
-                run.archive = status.evidence_archive
+                run.archive = unbound(status).evidence_archive
                 save_run(root, run)
         except (Unclassified, OSError):
             record.results_copy = UNCLASSIFIED

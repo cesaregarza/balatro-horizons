@@ -11,6 +11,7 @@ also leaves the runtime umu fetches for them.
 import fnmatch
 import hashlib
 import json
+import os
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -30,6 +31,9 @@ CERTIFICATE = b'{"certificate_id": "stand-in", "status": "passed"}\n'
 BUILD = "4.0.20260101.100000"
 CERTIFICATE_ID = "c3" * 16
 EPISODE_ID = "e9" * 16
+# One game per worker: the game and the worker are both named for the run.
+GAME_ID = "run-1"
+WORKER_ID = GAME_ID
 
 
 def pin(name, data, use=None):
@@ -93,7 +97,20 @@ class FakeMachine:
         self.files = {p["url"]: data for p, data in zip(PINS["downloads"],
                                                         (RUNNER, PACKAGE, PACKAGE), strict=True)}
         self.files[PINS["uv"]["url"]] = UV
+        # The game user, who exists from useradd to userdel. Its ID is the test's own, so the
+        # reset's sweep finds what the test leaves in the layout's temporary roots, which are
+        # the test's own directories; the fake refuses a layout whose roots are the real ones.
+        default = worker.Layout()
+        if (layout.temporary == default.temporary or layout.user_runtime == default.user_runtime
+                or layout.display_lock == default.display_lock):
+            raise AssertionError("the fake machine needs the test's own temporary roots")
         self.user_exists = False
+        self.set_up = False
+        # Whether the game user has a process; a stubborn one survives every kill.
+        self.processes = False
+        self.stubborn = False
+        # What `systemctl list-units` lists after the reset's stop: no unit unless one sticks.
+        self.listed_units = ""
         self.display_up = True
         self.units = {}
         self.broken = None
@@ -133,6 +150,18 @@ class FakeMachine:
         code = self.exits.get(name, 0)
         if argv[0] == "id":
             code = 0 if self.user_exists else 1
+        elif argv[0] == "useradd" and not code:
+            self.user_exists = True
+        elif argv[0] == "userdel" and not code:
+            self.user_exists = False
+        elif argv[0] == "pgrep":
+            code = self.exits.get(name, 0 if self.processes else 1)
+        elif argv[0] == "pkill":
+            self.processes = self.processes and self.stubborn
+        elif argv[:2] == ["systemctl", "stop"]:
+            for unit in self.units:
+                if any(fnmatch.fnmatchcase(unit, p.removesuffix(".service")) for p in argv[2:]):
+                    self.units[unit] = False
         elif argv[0] == "tar":
             self.extract(argv)
         elif argv[0] == "systemd-run":
@@ -188,6 +217,10 @@ class FakeMachine:
             return b"status: done\nerrors: []\n"
         if argv[-2:] == ["glxinfo", "-B"]:
             return b"OpenGL renderer string: llvmpipe (LLVM 17.0.6, 256 bits)\n"
+        if argv[:2] == ["id", "-u"]:
+            return f"{os.getuid()}\n".encode()
+        if argv[:2] == ["systemctl", "list-units"]:
+            return self.listed_units.encode()
         if argv[0] == "dpkg-query":
             return b"xvfb=2:21.1.12\npython3=3.12.3\n"
         if argv[0] == "journalctl":
@@ -257,15 +290,41 @@ def harness_leaves(machine, layout, harness=(), game=()):
     machine.watch = leaving
 
 
-def layout_in(directory):
+def during_episode(machine, change):
+    """Apply `change` to the machine once the harness command starts, after the reset: a
+    game unit the Linux bridge starts, or a systemd that stops answering, comes then."""
+    watch = machine.watch
+
+    def changed(argv, **arguments):
+        change()
+        return watch(argv, **arguments)
+
+    machine.watch = changed
+
+
+def layout_in(directory, game_id=GAME_ID):
+    """The worker's layout under `directory`, the temporary roots and the display's socket
+    and lock among it, bound to `game_id` with what the controller pushes in place."""
+    temporary = tuple(directory / name for name in ("tmp", "var-tmp", "shm"))
     layout = worker.Layout(worker=directory / "worker", home=directory / "player",
-                           display_socket=directory / "X99")
+                           display_socket=temporary[0] / ".X11-unix" / "X99",
+                           temporary=temporary, user_runtime=directory / "run-user",
+                           display_lock=temporary[0] / ".X99-lock")
     # The cgroup tree a game's unit is read from.
     layout.cgroup_root = directory / "cgroup"
     layout.worker.mkdir(parents=True)
+    for root in temporary:
+        root.mkdir()
     (layout.worker / "bundle.tar").write_bytes(BUNDLE)
     (layout.worker / "harness.tar.gz").write_bytes(HARNESS)
-    (layout.worker / "certificate.json").write_bytes(CERTIFICATE)
+    return bind(layout, game_id)
+
+
+def bind(layout, game_id):
+    """Bind the layout to the game and push its certificate, as the controller does."""
+    layout.bind(game_id)
+    layout.game_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (layout.game_dir / "certificate.json").write_bytes(CERTIFICATE)
     return layout
 
 
@@ -273,10 +332,14 @@ def described(name, data):
     return [f"--{name}-bytes", str(len(data)), f"--{name}-sha256", hashlib.sha256(data).hexdigest()]
 
 
-def job_arguments(deadline=START + timedelta(hours=2), kind="play", episode=()):
-    """The arguments the controller passes: the harness archive's descriptor for either job,
-    and a play job's certificate's, then `episode`, a play job's config, agent and caps."""
-    return ["--kind", kind, *described("harness", HARNESS),
+def job_arguments(deadline=START + timedelta(hours=2), kind="play", episode=(),
+                  game_id=GAME_ID, assignment=1, worker_id=None):
+    """The arguments the controller passes: the game's identity, its worker named for the
+    game unless given, the harness archive's descriptor for either job, and a play job's
+    certificate's, then `episode`, a play job's config, agent and caps."""
+    return ["--game-id", game_id, "--assignment", str(assignment),
+            "--worker-id", worker_id or game_id,
+            "--kind", kind, *described("harness", HARNESS),
             *(described("certificate", CERTIFICATE) if kind in ("play", "check") else []),
             *episode, "--bundle-name", "bundle.tar", *described("bundle", BUNDLE),
             "--deadline", deadline.isoformat()]
@@ -287,8 +350,27 @@ def job(**arguments):
     return worker.parse_job(job_arguments(**arguments))
 
 
-def run(machine, layout, **arguments):
-    """Run every stage and return the exit status, the status file and the worker."""
+def set_up(machine, layout, worker_id=None):
+    """Run setup, as the machine's first invocation, in setup's status and log; its exit
+    status. The worker is named for the game the layout is bound to unless given, and the
+    layout stays bound to it."""
+    bound = layout.status, layout.log
+    layout.status, layout.log = layout.setup_status, layout.worker / "setup.log"
+    try:
+        return worker.Worker(machine, layout, machine.clock).run(
+            worker.parse_setup(["--worker-id", worker_id or layout.game_dir.name]), PINS)
+    finally:
+        layout.status, layout.log = bound
+
+
+def run(machine, layout, setup=True, **arguments):
+    """Run setup unless the machine already ran it, then every stage of the game the layout
+    is bound to; the game's exit status, its status file and the worker."""
+    if setup and not machine.set_up:
+        if set_up(machine, layout):
+            raise AssertionError("the fake machine's setup failed")
+        machine.set_up = True
+    arguments.setdefault("game_id", layout.game_dir.name)
     runner = worker.Worker(machine, layout, machine.clock)
     code = runner.run(job(**arguments), PINS)
     return code, json.loads(layout.status.read_text()), runner

@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from worker_support import PINS, Clock, FakeMachine, job_arguments, layout_in
+from worker_support import PINS, Clock, FakeMachine, job_arguments, layout_in, set_up
 
 from balatro_horizons.cloud.ledger import WorkerStatus
 from balatro_horizons.cloud.worker import worker
@@ -21,8 +21,8 @@ TOKEN = "5e" * 32
 LUNA = "configs/gpt6-luna-smoke.yaml"
 CAPS = ["--max-episode-cost-usd", "0.3", "--max-batch-cost-usd", "5.0"]
 MODEL_EPISODE = ["--config", LUNA, "--agent", "luna6", *CAPS]
-PLAY_STAGES = ["packages", "dependencies", "bundle", "harness", "user", "display", "lock",
-               "certificate"]
+PLAY_STAGES = ["packages", "dependencies", "reset", "bundle", "harness", "user", "display",
+               "lock", "certificate"]
 
 
 @pytest.fixture
@@ -44,10 +44,10 @@ def linked(layout):
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     previous = os.umask(0o177)
     try:
-        listener.bind(str(layout.worker / "model.sock"))
+        listener.bind(str(layout.game_dir / "model.sock"))
     finally:
         os.umask(previous)
-    token = layout.worker / "model-token"
+    token = layout.game_dir / "model-token"
     token.write_text(TOKEN)
     token.chmod(0o600)
     yield listener
@@ -59,8 +59,9 @@ def ran(machine, layout, monkeypatch, episode=MODEL_EPISODE, kind="play"):
     exit status and the status file."""
     monkeypatch.setattr(worker, "tomllib", SimpleNamespace(loads=lambda text: PINS))
     deadline = datetime.now(UTC) + timedelta(hours=2)
-    code = worker.main(job_arguments(deadline, kind, list(episode)), machine=machine,
-                       layout=layout)
+    assert set_up(machine, layout) == 0
+    code = worker.main(["game", *job_arguments(deadline, kind, list(episode))],
+                       machine=machine, layout=layout)
     return code, json.loads(layout.status.read_text())
 
 
@@ -85,12 +86,12 @@ def test_a_model_runs_stages_check_its_link_between_the_certificate_and_the_epis
 def test_a_model_episode_runs_paid_with_its_caps_and_the_token_and_socket_beside_the_machine(
         machine, layout, linked, monkeypatch):
     code, status = ran(machine, layout, monkeypatch)
-    harness, store = layout.worker / "harness", layout.worker / "store"
+    harness, store = layout.worker / "harness", layout.game_dir / "store"
     assert code == 0 and machine.watched == [(
         [str(harness / ".venv/bin/bh"), "--data-dir", str(store), "run",
          "--config", str(harness / LUNA), "--agent", "luna6", "--allow-paid", *CAPS],
         machine_variables(layout) | {"OPENAI_API_KEY": TOKEN,
-                                     "BH_MODEL_PROXY_SOCKET": str(layout.worker / "model.sock")},
+                                     "BH_MODEL_PROXY_SOCKET": str(layout.game_dir / "model.sock")},
         harness)]
     assert "evidence_archive" in status
 
@@ -117,17 +118,17 @@ def test_a_heuristic_episode_runs_the_config_its_job_names_with_no_token(machine
 
 def no_socket(layout, listener):
     listener.close()
-    (layout.worker / "model.sock").unlink()
+    (layout.game_dir / "model.sock").unlink()
 
 
 def a_file(layout, listener):
     no_socket(layout, listener)
-    (layout.worker / "model.sock").write_text("not a socket\n")
+    (layout.game_dir / "model.sock").write_text("not a socket\n")
 
 
 def a_link_to_the_socket(layout, listener):
-    (layout.worker / "model.sock").rename(layout.worker / "elsewhere.sock")
-    (layout.worker / "model.sock").symlink_to(layout.worker / "elsewhere.sock")
+    (layout.game_dir / "model.sock").rename(layout.game_dir / "elsewhere.sock")
+    (layout.game_dir / "model.sock").symlink_to(layout.game_dir / "elsewhere.sock")
 
 
 def another_owner(layout, listener):
@@ -135,20 +136,20 @@ def another_owner(layout, listener):
 
 
 def open_to_others(layout, listener):
-    (layout.worker / "model.sock").chmod(0o660)
+    (layout.game_dir / "model.sock").chmod(0o660)
 
 
 def no_token(layout, listener):
-    (layout.worker / "model-token").unlink()
+    (layout.game_dir / "model-token").unlink()
 
 
 def a_link_to_a_token(layout, listener):
-    (layout.worker / "model-token").rename(layout.worker / "elsewhere-token")
-    (layout.worker / "model-token").symlink_to(layout.worker / "elsewhere-token")
+    (layout.game_dir / "model-token").rename(layout.game_dir / "elsewhere-token")
+    (layout.game_dir / "model-token").symlink_to(layout.game_dir / "elsewhere-token")
 
 
 def token(text):
-    return lambda layout, listener: (layout.worker / "model-token").write_text(text)
+    return lambda layout, listener: (layout.game_dir / "model-token").write_text(text)
 
 
 LINK_REFUSALS = {

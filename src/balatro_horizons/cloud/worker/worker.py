@@ -1,13 +1,17 @@
-"""The worker: install the game and the harness on this Droplet, then run one harness
-episode or certify the runtime, and report.
+"""The worker: set this Droplet up once, then for each game rebuild everything the game's
+user can write and run one harness episode, certify the runtime, or check a seed, and
+report.
 
-The controller copies this file, the stages both jobs share, the job's own stages and the
-pins here, with the bundle, the harness and a play job's certificate, then starts it as
-root with systemd-run. It uses only the standard library and imports nothing from the
-controller's package. It writes its status file, which the controller reads over SSH, as
-each stage starts, on each heartbeat while the battery or the episode runs, and at the
-end. A failure writes `failed` with the stage and a short reason, then the worker exits.
-The runtime's token is made here and never leaves the Droplet.
+The controller copies this file, the reset, the stages both jobs share, the job's own
+stages and the pins here, with the bundle, the harness and a play job's certificate, then
+starts it as root with systemd-run. `setup` installs the packages and checks the downloads,
+which alone persist across games; `game` resets the machine, then installs and runs one
+game, bound to its game ID, assignment and worker ID. Each writes its own status file,
+which the controller reads over SSH, as each stage starts, on each heartbeat while the
+battery or the episode runs, and at the end. A failure writes `failed` with the stage and
+a short reason, then the worker exits. The runtime's token is made here and never leaves
+the Droplet. It uses only the standard library and imports nothing from the controller's
+package.
 """
 
 import argparse
@@ -88,6 +92,12 @@ BOUNDARY_NAME = "boundary"
 STOPPED_EXITS = (3, 4)
 # A diagnostic that cannot be read.
 UNAVAILABLE = "unavailable"
+# The invocations, and the stage each reports a failure in before any stage began.
+FIRST_STAGES = {"setup": "packages", "game": "reset"}
+# A game's own units, each named with its game ID, and the Linux bridge's game units.
+DISPLAY_UNIT = "bh-display-"
+DEADLINE_UNIT = "bh-deadline-"
+GAME_UNITS = "bh-game-*.service"
 
 
 class StageFailed(Exception):
@@ -97,27 +107,46 @@ class StageFailed(Exception):
 class Layout:
     """Where things live on the Droplet; tests point it at a temporary directory.
 
-    The worker's own files are root-only. Everything the game uses is under the run's home.
+    The worker's own files are root-only: what setup installs, the harness, and one
+    directory per game for everything that game reads or reports. Everything the game uses
+    is under the run's home. The harness, the home and the game's runtime keep their paths,
+    which the certificate's runtime contract and the native lock name; the reset rebuilds
+    them in place.
     """
 
     def __init__(self, worker=Path("/var/lib/bh-worker"), home=Path("/srv/player"),
                  display_socket=Path("/tmp/.X11-unix/X99"), cgroup_root=Path("/sys/fs/cgroup"),
-                 owner=0):
+                 owner=0, temporary=(Path("/tmp"), Path("/var/tmp"), Path("/dev/shm")),
+                 user_runtime=Path("/run/user"), display_lock=Path("/tmp/.X99-lock")):
         self.worker = worker
         self.home = home
         self.display_socket = display_socket
+        self.display_lock = display_lock
         self.cgroup_root = cgroup_root
         # The user the worker runs as, which owns its files and a model run's socket.
         self.owner = owner
-        self.status = worker / "status.json"
-        self.log = worker / "worker.log"
+        # Where any user can write: the reset clears the game user's entries here.
+        self.temporary = temporary
+        self.user_runtime = user_runtime
+        self.games = worker / "games"
+        # Setup's status and log; a game's own replace them once it is bound.
+        self.setup_status = self.status = worker / "setup.json"
+        self.log = worker / "setup.log"
+        self.game_dir = None
         self.downloads = worker / "downloads"
-        self.staged_runner = worker / "staging/runner"
-        self.staged_bundle = worker / "staging/bundle"
+        self.staging = worker / "staging"
+        self.staged_bundle = self.staging / "bundle"
+        self.harness = worker / "harness"
         self.runners = home / "runners"
         self.game = home / "game"
         self.prefix = home / "prefix"
         self.evidence = home / "evidence"
+
+    def bind(self, game_id):
+        """The game's own root-only directory, status and log."""
+        self.game_dir = self.games / game_id
+        self.status = self.game_dir / "status.json"
+        self.log = self.game_dir / "worker.log"
 
 
 class Machine:
@@ -227,29 +256,42 @@ class Worker:
         self.clock = clock
         self.token = secrets.token_hex(32)
         self.job = self.pins = self.setup = self.kind_stages = self.diagnostics = None
+        self.reset = None
         self.status = {"stage": "packages", "state": "running", "reason": None,
                        "started_at": {}, "observed": {}}
 
     def stages(self):
+        if self.job.mode == "setup":
+            return (("packages", self.install_packages),
+                    ("dependencies", self.install_dependencies))
         setup = self.setup
-        return (("packages", self.install_packages), ("dependencies", self.install_dependencies),
-                ("bundle", self.unpack_bundle), ("harness", setup.unpack_harness),
-                ("user", self.create_user), ("display", self.start_display),
-                ("lock", setup.lock), *self.kind_stages.stages())
+        return (("reset", self.reset.run), ("bundle", self.unpack_bundle),
+                ("harness", setup.unpack_harness), ("user", self.create_user),
+                ("display", self.start_display), ("lock", setup.lock),
+                *self.kind_stages.stages())
 
     def run(self, job, pins):
-        """Every stage in order, then the final report; the exit status is 0 only once the
-        episode, or the battery, has finished. The failure diagnostics, the shared stages and
-        the job's own load first, so a missing one costs no install."""
+        """Every stage in order, then the final report; the exit status is 0 only once
+        setup, or the game's episode, battery or check, has finished. The failure
+        diagnostics, the shared stages, the reset and the job's own load first, so a missing
+        one costs no install."""
         self.job, self.pins = job, pins
+        self.status |= identity(job)
+        if job.mode == "game":
+            # Setup alone waited for cloud-init; each game reports what it recorded.
+            self.status["observed"]["cloud_init"] = guarded(
+                "cloud_init", lambda: json.loads(
+                    self.layout.setup_status.read_text())["observed"]["cloud_init"])
         base = sys.modules[__name__]
         try:
             self.diagnostics = load_beside("diagnostics").FailureDiagnostics(self, base)
             self.setup = load_beside("harness_setup").HarnessSetup(self, base)
-            self.kind_stages = load_beside(KIND_FILES[job.kind]).KindStages(self, base,
-                                                                           self.setup)
+            if job.mode == "game":
+                self.reset = load_beside("reset").Reset(self, base)
+                self.kind_stages = load_beside(KIND_FILES[job.kind]).KindStages(self, base,
+                                                                               self.setup)
         except StageFailed as failure:
-            return self.abort("packages", str(failure))
+            return self.abort(FIRST_STAGES[job.mode], str(failure))
         for stage, action in self.stages():
             self.begin(stage)
             try:
@@ -333,7 +375,7 @@ class Worker:
         mark, and one whose mark can't be checked carries it too, so none can drop it."""
         if self.seeded:
             try:
-                os.lstat(self.layout.worker / BOUNDARY_NAME)
+                os.lstat(self.layout.game_dir / BOUNDARY_NAME)
                 self.status["boundary"] = "crossed"
             except FileNotFoundError:
                 pass
@@ -366,11 +408,6 @@ class Worker:
             verify(path, pin["bytes"], pin["sha256"])
             files.append((pin["use"], path))
         self.apt("install", "-y", *(str(path) for use, path in files if use == "package"))
-        runner = next(path for use, path in files if use == "runner")
-        # The runner's own top directory is dropped, so its path never depends on it.
-        self.unpack(runner, self.layout.staged_runner, "--strip-components=1")
-        if not (self.layout.staged_runner / "proton").is_file():
-            raise StageFailed("runner has no proton script")
         self.setup.install_uv(next(path for use, path in files if use == "uv"))
 
     def unpack_bundle(self):
@@ -394,11 +431,18 @@ class Worker:
         return game
 
     def create_user(self):
-        if self.machine.run(["id", "-u", RUN_USER], check=False).returncode != 0:
-            self.machine.run(["useradd", "--home-dir", str(self.layout.home), "--create-home",
-                              "--shell", "/bin/bash", "--user-group", RUN_USER])
-        self.layout.runners.mkdir(parents=True, exist_ok=True)
-        os.rename(self.layout.staged_runner, self.layout.runners / runner_name(self.pins))
+        """A new run user and home, as the reset left none, with the runner unpacked from
+        its download, checked again, and the game moved from the bundle's staging."""
+        self.machine.run(["useradd", "--home-dir", str(self.layout.home), "--create-home",
+                          "--shell", "/bin/bash", "--user-group", RUN_USER])
+        pin = runner_pin(self.pins)
+        download = self.layout.downloads / pin["name"]
+        verify(download, pin["bytes"], pin["sha256"])
+        runner = self.layout.runners / runner_name(self.pins)
+        # The runner's own top directory is dropped, so its path never depends on it.
+        self.unpack(download, runner, "--strip-components=1")
+        if not (runner / "proton").is_file():
+            raise StageFailed("runner has no proton script")
         os.rename(self.staged_game(), self.layout.game)
         self.layout.evidence.mkdir(mode=0o700)
         for name in EVIDENCE_FILES:
@@ -406,11 +450,14 @@ class Worker:
         self.machine.run(["chown", "-R", f"{RUN_USER}:{RUN_USER}", str(self.layout.home)])
 
     def start_display(self):
-        """Xvfb in its own unit, then a bounded check that display :99 answers."""
-        self.start_unit("bh-display", XVFB, "display", self.layout.home)
+        """Xvfb in the game's own unit, and the stop of the game's units at its deadline,
+        then a bounded check that display :99 answers."""
+        unit = f"{DISPLAY_UNIT}{self.job.game_id}"
+        self.start_unit(unit, XVFB, "display", self.layout.home)
+        self.stop_games_at_deadline()
         give_up = self.clock() + timedelta(seconds=DISPLAY_SECONDS)
         while not self.machine.display_answers(self.layout.display_socket):
-            if not self.machine.unit_active("bh-display"):
+            if not self.machine.unit_active(unit):
                 raise StageFailed("display exited")
             if self.clock() >= give_up:
                 raise StageFailed("display did not answer")
@@ -429,6 +476,16 @@ class Worker:
             f"--property=RuntimeMaxSec={self.seconds_left()}", "--property=UMask=0077",
             f"--property=StandardOutput=file:{evidence / (output + '.out')}",
             f"--property=StandardError=file:{evidence / (output + '.err')}", *command,
+        ])
+
+    def stop_games_at_deadline(self):
+        """The Linux bridge starts each game in a unit of its own with no deadline, and it
+        stays as it is, inside the certified runtime; so a timer stops every game unit at
+        this game's deadline."""
+        self.machine.run([
+            "systemd-run", f"--unit={DEADLINE_UNIT}{self.job.game_id}", "--collect",
+            f"--on-active={self.seconds_left()}", "--timer-property=AccuracySec=1s",
+            "systemctl", "stop", GAME_UNITS,
         ])
 
     def seconds_left(self):
@@ -516,9 +573,20 @@ def regular(path):
         return False
 
 
+def runner_pin(pins):
+    return next(pin for pin in pins["downloads"] if pin["use"] == "runner")
+
+
 def runner_name(pins):
-    runner = next(pin for pin in pins["downloads"] if pin["use"] == "runner")
-    return runner["name"].removesuffix(".tar.gz")
+    return runner_pin(pins)["name"].removesuffix(".tar.gz")
+
+
+def identity(job):
+    """What binds a status to its invocation: setup's worker, or a game's game, assignment
+    and worker."""
+    if job.mode == "setup":
+        return {"worker_id": job.worker_id}
+    return {"game_id": job.game_id, "assignment": job.assignment, "worker_id": job.worker_id}
 
 
 def write_private(path, text):
@@ -600,11 +668,25 @@ class Arguments(argparse.ArgumentParser):
         raise StageFailed("bad arguments")
 
 
+def parse_setup(argv):
+    """Setup's one argument: the worker it sets up."""
+    parser = Arguments(prog="worker setup", add_help=False)
+    parser.add_argument("--worker-id", required=True)
+    job = parser.parse_args(argv)
+    if not RUN_ID.fullmatch(job.worker_id):
+        raise StageFailed("bad arguments")
+    job.mode, job.kind, job.seeded = "setup", None, False
+    return job
+
+
 def parse_job(argv):
-    """The job, the harness archive's descriptor, and for a play or check job only, the
-    certificate's and the config, with a play job's agent, a model's two caps and its deck
-    and stake."""
-    parser = Arguments(prog="worker", add_help=False)
+    """A game: its game ID, assignment and worker ID, the job, the harness archive's
+    descriptor, and for a play or check job only, the certificate's and the config, with a
+    play job's agent, a model's two caps and its deck and stake."""
+    parser = Arguments(prog="worker game", add_help=False)
+    parser.add_argument("--game-id", required=True)
+    parser.add_argument("--assignment", type=int, required=True)
+    parser.add_argument("--worker-id", required=True)
     parser.add_argument("--kind", choices=tuple(KIND_FILES), default="play")
     parser.add_argument("--harness-bytes", type=int, required=True)
     parser.add_argument("--harness-sha256", required=True)
@@ -627,7 +709,9 @@ def parse_job(argv):
     certified = job.kind in ("play", "check")
     model = job.agent != HEURISTIC
     caps = (job.max_episode_cost_usd, job.max_batch_cost_usd)
-    if (not BUNDLE_NAME.fullmatch(job.bundle_name) or job.deadline.tzinfo is None
+    if (not RUN_ID.fullmatch(job.game_id) or not RUN_ID.fullmatch(job.worker_id)
+            or job.assignment < 1
+            or not BUNDLE_NAME.fullmatch(job.bundle_name) or job.deadline.tzinfo is None
             or certified != (job.certificate_bytes is not None)
             or certified != (job.certificate_sha256 is not None)
             or not CONFIG_PATH.fullmatch(job.config) or not AGENT.fullmatch(job.agent)
@@ -646,17 +730,30 @@ def parse_job(argv):
             or any(model != (cap is not None) for cap in caps)
             or model and not all(0 < cap < float("inf") for cap in caps)):
         raise StageFailed("bad arguments")
+    job.mode = "game"
     return job
 
 
 def main(argv=None, *, machine=None, layout=None):
-    worker = Worker(machine or Machine(), layout or Layout())
+    """`setup --worker-id ID`, or `game` and the game's arguments. A game's status and log
+    are its own once its arguments parse; until then a failure is reported in setup's."""
+    argv = sys.argv[1:] if argv is None else argv
+    layout = layout or Layout()
+    worker = Worker(machine or Machine(), layout)
+    stage = "packages"
     try:
-        job = parse_job(sys.argv[1:] if argv is None else argv)
+        mode, *rest = argv or [None]
+        if mode not in FIRST_STAGES:
+            raise StageFailed("bad arguments")
+        job = parse_setup(rest) if mode == "setup" else parse_job(rest)
+        stage = FIRST_STAGES[mode]
+        if mode == "game":
+            layout.bind(job.game_id)
+            layout.game_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         pins = tomllib.loads(Path(__file__).with_name("pins.toml").read_text())
     except (StageFailed, OSError, ValueError) as error:
         reason = str(error) if isinstance(error, StageFailed) else "pins unreadable"
-        return worker.abort("packages", reason)
+        return worker.abort(stage, reason)
     return worker.run(job, pins)
 
 

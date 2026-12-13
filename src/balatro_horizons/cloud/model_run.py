@@ -29,7 +29,7 @@ from balatro_horizons.harness.soul import POLICY as NO_SOUL
 from balatro_horizons.run_configuration import OPTIONS
 
 from .hostkey import known_hosts_path
-from .install import MODEL_SOCKET
+from .install import model_socket
 from .model_proxy import ModelProxy
 from .model_spend import SpendBook, ceiling_charges, micro_usd, read_spend, spend_path, totals
 from .seed_checks import read_seed
@@ -282,7 +282,7 @@ class ModelLinks:
         try:
             link.tunnel = self.transport.start(tunnel_argv(
                 self.access.ssh_key_path, known_hosts_path(self.root, record.run_id),
-                record.address, MODEL_SOCKET, proxy.socket_path))
+                record.address, model_socket(record.run_id), proxy.socket_path))
         except OSError:
             return "model_link_unavailable"
         return None

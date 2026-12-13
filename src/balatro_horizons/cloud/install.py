@@ -23,7 +23,7 @@ from .certificates import CERTIFICATE, generation_file
 from .durable import durable_json
 from .harness import harness_path
 from .hostkey import known_hosts_path
-from .ledger import CheckStatus, WorkerStatus
+from .ledger import IDENTITY, CheckStatus, WorkerStatus
 from .provider import worker_failure
 from .seed_checks import SeedRefUnavailable, bound_seed
 from .seeded import mark_start_sent
@@ -31,24 +31,28 @@ from .seeded import run_seed as seeded_bound_seed
 from .seeded import run_start as seeded_start
 from .ssh import RETRIED, Reply, ssh
 
-# On the Droplet, root-only and outside any login home. The worker uses the same paths.
+# On the Droplet, root-only and outside any login home. The worker uses the same paths:
+# what setup installs and the shared archives here, and each game's own files in its
+# directory under GAMES_DIR, named by its game ID.
 WORKER_DIR = "/var/lib/bh-worker"
-STATUS_COMMAND = f"cat {WORKER_DIR}/status.json 2>/dev/null || true"
+GAMES_DIR = f"{WORKER_DIR}/games"
 WORKER_SOURCE = Path(__file__).parent / "worker"
-# The worker, its failure diagnostics, the stages both jobs share and the pins; the worker
-# loads the diagnostics and each job's own stages from their files, by their paths.
-WORKER_FILES = ("worker.py", "diagnostics.py", "harness_setup.py", "pins.toml")
+# The worker, its reset, its failure diagnostics, the stages both jobs share and the pins;
+# the worker loads the rest and each job's own stages from their files, by their paths.
+WORKER_FILES = ("worker.py", "reset.py", "diagnostics.py", "harness_setup.py", "pins.toml")
 KIND_FILES = {"play": "episode.py", "certify": "certify.py", "check": "check.py"}
 # A check job installs its certificate with the play job's own stage, loaded beside it.
 KIND_NEEDS = {"check": ("play",)}
-# Where the harness archive, and a play run's certificate, land beside the worker.
+# Where the harness archive lands beside the worker, and a play run's certificate in the
+# game's directory.
 HARNESS_NAME = "harness.tar.gz"
 CERTIFICATE_NAME = "certificate.json"
-# A model run's token, and the socket its tunnel forwards to the proxy, beside the worker.
+# A model run's token, and the socket its tunnel forwards to the proxy, in the game's
+# directory.
 TOKEN_NAME = "model-token"
-# A check run's one seed, beside the worker.
+SOCKET_NAME = "model.sock"
+# A check run's one seed, in the game's directory.
 SEED_NAME = "seed.json"
-MODEL_SOCKET = f"{WORKER_DIR}/model.sock"
 # The worker reports one of these once the episode, or the battery, has started.
 STARTED = (("episode", "running"), ("battery", "running"), ("check", "running"))
 CALL_SECONDS = 60
@@ -73,6 +77,56 @@ class StatusRead:
     reply: Reply
     status: WorkerStatus | None = None
     malformed: bool = False
+    # A status that names another game, assignment or worker than the run's own.
+    mismatched: bool = False
+
+
+def game_identity(run_id):
+    """One game per worker: the game is the run, its one assignment the first, and its
+    worker the run's own machine."""
+    return {"game_id": run_id, "assignment": 1, "worker_id": run_id}
+
+
+def game_directory(run_id):
+    return f"{GAMES_DIR}/{run_id}"
+
+
+def model_socket(run_id):
+    return f"{game_directory(run_id)}/{SOCKET_NAME}"
+
+
+def status_command(run_id):
+    """The game's status, or while it has none, setup's. A missing file reads as nothing."""
+    return (f"cat {game_directory(run_id)}/status.json 2>/dev/null"
+            f" || cat {WORKER_DIR}/setup.json 2>/dev/null || true")
+
+
+def unbound(status):
+    """The status as the ledger keeps it: the identity it was checked by is left out, so
+    a record stays in the shape earlier releases read."""
+    archive = status.evidence_archive
+    if archive is not None:
+        archive = archive.model_copy(update=dict.fromkeys(IDENTITY))
+    return status.model_copy(update=dict.fromkeys(IDENTITY) | {"evidence_archive": archive})
+
+
+def bound_read(reply, record, status):
+    """The read of a status the run may trust: setup's own, which is news only once it
+    failed, or the game's, whose identity and its archive's match the run's."""
+    expected = game_identity(record.run_id)
+    if status.worker_id != expected["worker_id"]:
+        return StatusRead(reply, mismatched=True)
+    if status.game_id is None and status.assignment is None:
+        return StatusRead(reply, status if status.state == "failed" else None)
+    archive = status.evidence_archive
+    if (identity_of(status) != expected
+            or archive is not None and identity_of(archive) != expected):
+        return StatusRead(reply, mismatched=True)
+    return StatusRead(reply, status)
+
+
+def identity_of(found):
+    return {name: getattr(found, name) for name in IDENTITY}
 
 
 def boot_timeout_reason(record):
@@ -118,8 +172,9 @@ class WorkerLink:
         the record then keeps as the generic status; a play or certify run's fits the generic
         one. A seeded run's follows the check's rules too: no tails, no observed seed and
         its bound seed nowhere. A status that fits neither, or whose seed can't be read to
-        check it, is malformed."""
-        reply = self.call(record, STATUS_COMMAND, timeout=timeout)
+        check it, is malformed; one that fits but names another game, assignment or worker
+        is mismatched, so a stale one is never read as this game's."""
+        reply = self.call(record, status_command(record.run_id), timeout=timeout)
         if not reply.ok or not reply.stdout.strip():
             return StatusRead(reply)
         if len(reply.stdout) > STATUS_BYTES:
@@ -135,7 +190,7 @@ class WorkerLink:
                 if record.classification == "seeded" and self.seed_shown(record, reply.stdout,
                                                                         status):
                     return StatusRead(reply, malformed=True)
-            return StatusRead(reply, status)
+            return bound_read(reply, record, status)
         except (ValidationError, SeedRefUnavailable):
             return StatusRead(reply, malformed=True)
 
@@ -228,8 +283,10 @@ class Install:
     def install_calls(self, record):
         """The pinned probe, the worker's files, the bundle, the harness, a play or check run's
         certificate, a check run's seed and a model run's token, then the detached start. A
-        model run's link opens just before the start."""
+        model run's link opens just before the start. The game's own files go in its
+        directory."""
         bundle = self.link.access.bundle
+        game = game_directory(record.run_id)
         yield "probe", "true", None, CALL_SECONDS
         seeded = record.classification == "seeded"
         # A seeded play job deletes what its seed reached with the check job's cleanup.
@@ -243,14 +300,14 @@ class Install:
                harness_path(self.ledger.root, record.batch), BUNDLE_SECONDS)
         certificate = record.certificate_used
         if certificate is not None:
-            yield ("push_certificate", push_command(CERTIFICATE_NAME),
+            yield ("push_certificate", push_command(CERTIFICATE_NAME, game),
                    generation_file(self.ledger.root, bundle.sha256, certificate.generation,
                                    CERTIFICATE), CALL_SECONDS)
         if record.seed_ref is not None:
             # On stdin, so the seed is in no argument list; the one slot, in the file's shape.
             # The seed bound at admission, on every attempt; never the operator's file.
             seed = bound_seed(self.ledger.root, record.seed_ref)
-            yield ("push_seed", push_command(SEED_NAME),
+            yield ("push_seed", push_command(SEED_NAME, game),
                    json.dumps({"seeds": [seed]}).encode(), CALL_SECONDS)
         configuration = record.configuration
         if seeded:
@@ -261,15 +318,18 @@ class Install:
                                                    record.run_id)
             except (OSError, ValueError):
                 raise SeedRefUnavailable from None
-            yield ("push_seed", push_command(SEED_NAME),
+            yield ("push_seed", push_command(SEED_NAME, game),
                    json.dumps({"seeds": [seed]}).encode(), CALL_SECONDS)
         if record.model_run is not None:
             # On stdin, so the token is in no argument list.
-            yield ("push_token", push_command(TOKEN_NAME),
+            yield ("push_token", push_command(TOKEN_NAME, game),
                    self.models.token(record.run_id).encode(), CALL_SECONDS)
+        # Read as the start is built, just before it is sent: the unit ends by the deadline.
+        seconds = math.floor((record.deadline - self.clock()).total_seconds())
         command = start_command(bundle, record.deadline, record.kind, record.harness,
                                 certificate, record.config, record.model_run, seeded,
-                                configuration, record.soul_check, record.run_id)
+                                configuration, record.soul_check, run_id=record.run_id,
+                                seconds=seconds)
         yield "start", command, None, CALL_SECONDS
 
     def check_worker(self, record):
@@ -282,6 +342,8 @@ class Install:
             return self.failed_call(record, "status", read.reply)
         if read.malformed:
             return Progress(failure="worker_status_malformed")
+        if read.mismatched:
+            return Progress(failure="worker_status_mismatch")
         status = read.status
         if status is None:
             return Progress()
@@ -325,23 +387,29 @@ class Install:
         return Progress(failure=f"ssh_{reply.outcome}:{step}")
 
 
-def push_command(name):
+def push_command(name, directory=WORKER_DIR):
     """Write stdin to a root-only file, renamed into place so a retried push replaces it whole."""
-    target = shlex.quote(f"{WORKER_DIR}/{name}")
-    partial = shlex.quote(f"{WORKER_DIR}/{name}.part")
-    return f"umask 077 && mkdir -p {WORKER_DIR} && cat > {partial} && mv {partial} {target}"
+    target = shlex.quote(f"{directory}/{name}")
+    partial = shlex.quote(f"{directory}/{name}.part")
+    folder = shlex.quote(directory)
+    return f"umask 077 && mkdir -p {folder} && cat > {partial} && mv {partial} {target}"
 
 
 def start_command(bundle, deadline, kind, harness, certificate=None, config=None,
-                  model_run=None, seeded=False, configuration=None, soul_check=None,
-                  run_id=None):
-    """The worker's start, with the job's kind, the harness archive's descriptor and, for a
+                  model_run=None, seeded=False, configuration=None, soul_check=None, *,
+                  run_id, seconds):
+    """One detached unit, named for the game and ending `seconds` from now, at the run's
+    deadline: setup, then only once setup exits 0, the game. The game names its game ID,
+    assignment and worker ID, the job's kind, the harness archive's descriptor and, for a
     play job, the certificate's, then a config other than the smoke config, a model run's
     agent and caps, whether a play job is seeded, its chosen deck and stake, and a seeded
     run's study policy with the run's ID, which its attestation names. The seed itself is
-    never here."""
-    log = f"{WORKER_DIR}/worker.log"
-    described = ["--harness-bytes", str(harness.bytes), "--harness-sha256", harness.sha256]
+    never here. Each invocation appends to its own log."""
+    identity = game_identity(run_id)
+    game = game_directory(run_id)
+    described = ["--game-id", identity["game_id"], "--assignment", str(identity["assignment"]),
+                 "--worker-id", identity["worker_id"], "--kind", kind,
+                 "--harness-bytes", str(harness.bytes), "--harness-sha256", harness.sha256]
     if certificate is not None:
         described += ["--certificate-bytes", str(certificate.bytes),
                       "--certificate-sha256", certificate.sha256]
@@ -357,13 +425,18 @@ def start_command(bundle, deadline, kind, harness, certificate=None, config=None
         described += ["--deck", configuration.deck, "--stake", configuration.stake]
     if soul_check is not None:
         described += ["--soul-check", soul_check, "--run-id", run_id]
-    return shlex.join([
-        "systemd-run", "--unit=bh-worker", "--collect", "--property=UMask=0077",
-        f"--property=StandardOutput=append:{log}", f"--property=StandardError=append:{log}",
-        "/usr/bin/python3", "-I", f"{WORKER_DIR}/worker.py", "--kind", kind, *described,
-        "--bundle-name", bundle.name, "--bundle-bytes", str(bundle.bytes),
-        "--bundle-sha256", bundle.sha256, "--deadline", deadline.isoformat(),
+    worker = ["/usr/bin/python3", "-I", f"{WORKER_DIR}/worker.py"]
+    setup = [*worker, "setup", "--worker-id", identity["worker_id"]]
+    play = [*worker, "game", *described,
+            "--bundle-name", bundle.name, "--bundle-bytes", str(bundle.bytes),
+            "--bundle-sha256", bundle.sha256, "--deadline", deadline.isoformat()]
+    script = (f"{shlex.join(setup)} >> {shlex.quote(WORKER_DIR + '/setup.log')} 2>&1"
+              f" && exec {shlex.join(play)} >> {shlex.quote(game + '/worker.log')} 2>&1")
+    unit = shlex.join([
+        "systemd-run", f"--unit=bh-worker-{run_id}", "--collect", "--property=UMask=0077",
+        f"--property=RuntimeMaxSec={seconds}", "/bin/sh", "-c", script,
     ])
+    return f"umask 077 && mkdir -p {shlex.quote(game)} && {unit}"
 
 
 def networks_path(ledger_root, run_id):
