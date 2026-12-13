@@ -34,6 +34,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 RUN_USER = "player"
+# The game user's UID and GID: the number a fresh worker's useradd gives, so the runtime
+# matches the certified one. The reset finds what an earlier game left by this number.
+RUN_ID = 1000
 APT_SECONDS = 900
 COMMAND_SECONDS = 120
 DISPLAY_SECONDS = 15
@@ -116,8 +119,7 @@ class Layout:
 
     def __init__(self, worker=Path("/var/lib/bh-worker"), home=Path("/srv/player"),
                  display_socket=Path("/tmp/.X11-unix/X99"), cgroup_root=Path("/sys/fs/cgroup"),
-                 owner=0, temporary=(Path("/tmp"), Path("/var/tmp"), Path("/dev/shm")),
-                 user_runtime=Path("/run/user"), display_lock=Path("/tmp/.X99-lock")):
+                 owner=0, display_lock=Path("/tmp/.X99-lock")):
         self.worker = worker
         self.home = home
         self.display_socket = display_socket
@@ -125,9 +127,12 @@ class Layout:
         self.cgroup_root = cgroup_root
         # The user the worker runs as, which owns its files and a model run's socket.
         self.owner = owner
-        # Where any user can write: the reset clears the game user's entries here.
-        self.temporary = temporary
-        self.user_runtime = user_runtime
+        self.run_uid = self.run_gid = RUN_ID
+        # What the reset reads: the mounts it sweeps by owner, the SysV IPC objects and the
+        # kernel's per-user key counts.
+        self.mounts = Path("/proc/self/mountinfo")
+        self.sysvipc = Path("/proc/sysvipc")
+        self.key_users = Path("/proc/key-users")
         self.games = worker / "games"
         # Setup's status and log; a game's own replace them once it is bound.
         self.setup_status = self.status = worker / "setup.json"
@@ -433,8 +438,11 @@ class Worker:
     def create_user(self):
         """A new run user and home, as the reset left none, with the runner unpacked from
         its download, checked again, and the game moved from the bundle's staging."""
-        self.machine.run(["useradd", "--home-dir", str(self.layout.home), "--create-home",
-                          "--shell", "/bin/bash", "--user-group", RUN_USER])
+        layout = self.layout
+        self.machine.run(["groupadd", "--gid", str(layout.run_gid), RUN_USER])
+        self.machine.run(["useradd", "--uid", str(layout.run_uid), "--gid", str(layout.run_gid),
+                          "--home-dir", str(layout.home), "--create-home", "--shell",
+                          "/bin/bash", RUN_USER])
         pin = runner_pin(self.pins)
         download = self.layout.downloads / pin["name"]
         verify(download, pin["bytes"], pin["sha256"])

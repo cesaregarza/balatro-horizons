@@ -97,14 +97,16 @@ class FakeMachine:
         self.files = {p["url"]: data for p, data in zip(PINS["downloads"],
                                                         (RUNNER, PACKAGE, PACKAGE), strict=True)}
         self.files[PINS["uv"]["url"]] = UV
-        # The game user, who exists from useradd to userdel. Its ID is the test's own, so the
-        # reset's sweep finds what the test leaves in the layout's temporary roots, which are
-        # the test's own directories; the fake refuses a layout whose roots are the real ones.
+        # The accounts and groups `getent` finds, by name, as their fields; the game user's
+        # exist from groupadd and useradd to userdel and groupdel. The layout pins the game
+        # user to the test's own IDs, so the reset's sweep finds what the test leaves in the
+        # mounts its table lists, which are the test's own directories; the fake refuses a
+        # layout that reads the real tables or roots.
         default = worker.Layout()
-        if (layout.temporary == default.temporary or layout.user_runtime == default.user_runtime
-                or layout.display_lock == default.display_lock):
-            raise AssertionError("the fake machine needs the test's own temporary roots")
-        self.user_exists = False
+        if any(getattr(layout, name, None) == getattr(default, name, False) for name in
+               ("mounts", "sysvipc", "key_users", "display_lock")):
+            raise AssertionError("the fake machine needs the test's own tables and roots")
+        self.passwd, self.group = {}, {}
         self.set_up = False
         # Whether the game user has a process; a stubborn one survives every kill.
         self.processes = False
@@ -148,12 +150,20 @@ class FakeMachine:
             raise worker.StageFailed(f"{argv[0]} timed out")
         name = Path(argv[0]).name
         code = self.exits.get(name, 0)
-        if argv[0] == "id":
-            code = 0 if self.user_exists else 1
+        if argv[0] == "getent":
+            code = self.exits.get(name, 0 if self.entry(argv[1], argv[2]) else 2)
+        elif argv[0] == "groupadd" and not code:
+            self.group[argv[-1]] = [argv[-1], "x", argv[argv.index("--gid") + 1], ""]
         elif argv[0] == "useradd" and not code:
-            self.user_exists = True
+            self.passwd[argv[-1]] = [argv[-1], "x", argv[argv.index("--uid") + 1],
+                                     argv[argv.index("--gid") + 1], "", "", ""]
         elif argv[0] == "userdel" and not code:
-            self.user_exists = False
+            self.passwd.pop(argv[-1], None)
+            self.group.pop(argv[-1], None)
+        elif argv[0] == "groupdel":
+            code = 0 if self.group.pop(argv[-1], None) else 6
+        elif argv[0] == "ipcrm" and not code:
+            self.remove_ipc(argv[1], argv[2])
         elif argv[0] == "pgrep":
             code = self.exits.get(name, 0 if self.processes else 1)
         elif argv[0] == "pkill":
@@ -217,8 +227,8 @@ class FakeMachine:
             return b"status: done\nerrors: []\n"
         if argv[-2:] == ["glxinfo", "-B"]:
             return b"OpenGL renderer string: llvmpipe (LLVM 17.0.6, 256 bits)\n"
-        if argv[:2] == ["id", "-u"]:
-            return f"{os.getuid()}\n".encode()
+        if argv[0] == "getent":
+            return (":".join(self.entry(argv[1], argv[2])) + "\n").encode()
         if argv[:2] == ["systemctl", "list-units"]:
             return self.listed_units.encode()
         if argv[0] == "dpkg-query":
@@ -232,6 +242,37 @@ class FakeMachine:
         if argv[:2] == ["systemctl", "show"]:
             return f"{self.control_groups.get(argv[-1], '')}\n".encode()
         return b""
+
+    @property
+    def user_exists(self):
+        return worker.RUN_USER in self.passwd
+
+    @user_exists.setter
+    def user_exists(self, exists):
+        """The game user and its group, at the layout's pinned IDs, or neither."""
+        self.passwd.pop(worker.RUN_USER, None)
+        self.group.pop(worker.RUN_USER, None)
+        if exists:
+            self.add_account(worker.RUN_USER, self.layout.run_uid, self.layout.run_gid)
+
+    def add_account(self, name, uid, gid, group=True):
+        self.passwd[name] = [name, "x", str(uid), str(gid), "", "", ""]
+        if group:
+            self.group[name] = [name, "x", str(gid), ""]
+
+    def entry(self, database, key):
+        """What `getent` finds by name or by number, the first in its database; or None. Both
+        databases' entries give the number third."""
+        return next((fields for fields in getattr(self, database).values()
+                     if key in (fields[0], fields[2])), None)
+
+    def remove_ipc(self, option, key):
+        """`ipcrm` deletes the object's row from its kind's table."""
+        kind = {"--shmem-id": "shm", "--semaphore-id": "sem", "--queue-id": "msg"}[option]
+        table = self.layout.sysvipc / kind
+        header, *rows = table.read_text().split("\n")
+        kept = [row for row in rows if row.strip() and row.split()[1] != key]
+        table.write_text("\n".join([header, *kept]) + "\n")
 
     def extract(self, argv):
         destination = Path(next(a for a in argv if a.startswith("--directory=")).split("=", 1)[1])
@@ -302,18 +343,68 @@ def during_episode(machine, change):
     machine.watch = changed
 
 
+# Each SysV IPC table's header, as Linux 6.8's /proc/sysvipc gives it.
+IPC_HEADERS = {
+    "shm": "       key      shmid perms                  size  cpid  lpid nattch   uid   gid"
+           "  cuid  cgid      atime      dtime      ctime                   rss"
+           "                  swap",
+    "sem": "       key      semid perms      nsems   uid   gid  cuid  cgid      otime      ctime",
+    "msg": "       key      msqid perms      cbytes       qnum lspid lrpid   uid   gid  cuid"
+           "  cgid      stime      rtime      ctime",
+}
+
+
+def plant_ipc(layout, kind, key, owner=None, creator=None):
+    """A SysV IPC object in its kind's table, owned by `owner` and made by `creator`, each
+    a UID and GID pair; the game user's for either not given. Its other fields are zero."""
+    owner = owner or (layout.run_uid, layout.run_gid)
+    creator = creator or (layout.run_uid, layout.run_gid)
+    names = IPC_HEADERS[kind].split()
+    values = {"uid": owner[0], "gid": owner[1], "cuid": creator[0], "cgid": creator[1],
+              names[1]: key}
+    with (layout.sysvipc / kind).open("a") as table:
+        table.write(" ".join(str(values.get(name, 0)) for name in names) + "\n")
+
+
+def mounted(layout):
+    """The roots the layout's mount table lists for the reset to sweep, each a directory of
+    the test's own, by its filesystem type; the pseudo filesystem's is one it leaves out."""
+    under = layout.worker.parent
+    return {under / "tmp": "tmpfs", under / "var-tmp": "ext4", under / "shm": "tmpfs",
+            under / "run": "tmpfs", under / "mqueue": "mqueue", under / "data": "ext4",
+            under / "kernel-view": "proc"}
+
+
+def write_table(layout, entries):
+    """The layout's mount table, in mountinfo's shape, listing each root by its type."""
+    layout.mounts.write_text("".join(
+        f"{n} 1 0:{n} / {root} rw,relatime shared:{n} - {kind} {kind} rw\n"
+        for n, (root, kind) in enumerate(entries.items(), start=30)))
+
+
 def layout_in(directory, game_id=GAME_ID):
-    """The worker's layout under `directory`, the temporary roots and the display's socket
-    and lock among it, bound to `game_id` with what the controller pushes in place."""
-    temporary = tuple(directory / name for name in ("tmp", "var-tmp", "shm"))
+    """The worker's layout under `directory`, bound to `game_id` with what the controller
+    pushes in place. The game user is pinned to the test's own IDs. Its mount table, SysV
+    IPC tables and key counts are the test's own files, the mounts it lists the test's own
+    directories, and the display's socket and lock are among them."""
+    tmp = directory / "tmp"
     layout = worker.Layout(worker=directory / "worker", home=directory / "player",
-                           display_socket=temporary[0] / ".X11-unix" / "X99",
-                           temporary=temporary, user_runtime=directory / "run-user",
-                           display_lock=temporary[0] / ".X99-lock")
+                           display_socket=tmp / ".X11-unix" / "X99",
+                           display_lock=tmp / ".X99-lock")
+    layout.run_uid, layout.run_gid = os.getuid(), os.getgid()
+    tables = directory / "tables"
+    layout.mounts, layout.sysvipc = tables / "mountinfo", tables / "sysvipc"
+    layout.key_users = tables / "key-users"
+    layout.sysvipc.mkdir(parents=True)
+    for kind, header in IPC_HEADERS.items():
+        (layout.sysvipc / kind).write_text(header + "\n")
+    layout.key_users.write_text("    0:    10 9/9 3/1000000 36/25000000\n")
+    roots = mounted(layout)
+    write_table(layout, roots)
     # The cgroup tree a game's unit is read from.
     layout.cgroup_root = directory / "cgroup"
     layout.worker.mkdir(parents=True)
-    for root in temporary:
+    for root in roots:
         root.mkdir()
     (layout.worker / "bundle.tar").write_bytes(BUNDLE)
     (layout.worker / "harness.tar.gz").write_bytes(HARNESS)

@@ -226,8 +226,8 @@ Setup runs the first two stages. Each game runs the rest, then its job's own:
    read the archive's files. A failure is named by its program, such as
    `uv exit 2`. For `uv sync`, the Droplet must reach the package index and the
    host uv downloads Python from.
-6. `user`: create the unprivileged account and its home, which the reset left none
-   of, check the runner's download again and unpack it there, and move the game in.
+6. `user`: create the unprivileged account `player` and its group, both at UID and GID
+   1000, and its home, which the reset left none of, check the runner's download again and unpack it there, and move the game in.
 7. `display`: start Xvfb in its own transient unit, `bh-display-<game_id>`, and a
    timer, `bh-deadline-<game_id>`, that stops every `bh-game-*` unit at the game's
    deadline, since the Linux bridge starts its games with none. Both end by the
@@ -256,24 +256,65 @@ in size.
 ### The reset
 
 Before each game, its first stage removes whatever the game's user could have
-written, and what an earlier game left as root. It stops every game, display and
-deadline unit, kills the game user's processes until none is left, within 30 seconds,
-and deletes the user with its home, which holds the Wine prefix, the game and the
-runner. It deletes every entry that user owns in `/tmp`, `/var/tmp` and `/dev/shm`, at
-any depth and following no link, and its runtime directory under `/run/user`; the
-display's socket and lock by name; the harness, with its native lock; and the bundle's
-staging. Each earlier game's directory is emptied but for its status and its reset's
-record. The game's own stages then rebuild the home, the runtime, the runner and the
-harness from their checked archives, at the paths they had, so the certificate's
-runtime contract and the native lock name the same paths for every game.
+written, and what an earlier game left as root. The game user is always `player` at
+UID and GID 1000, so the reset finds what an earlier game left by that number, even
+when the account itself is gone.
 
-It then proves each is gone: no such unit listed, no process of the user, no user, no
-home, harness or staging, no entry of the user's in the temporary directories, no
-display socket or lock, and no earlier game's files. It writes `reset.json`, root-only
-in the game's directory, with the game's identity, what it removed and each proof. A
-proof that fails fails the stage as `reset unproved: <proof>`, and a check that fails,
-such as `pgrep`'s, fails it by its own reason. Either way the run ends
-`worker_reset_failed`: the worker is retired, never given another game.
+It first looks the account and its group up with `getent`, each by name and by number.
+`getent` exits 0 when it finds the key and 2 when there is none. Any other exit fails the
+stage as `getent exit <code>` before anything is removed, so a lookup that fails never
+reads as no account. An entry found must be `player` at UID and GID 1000. A `player` at
+another number, or the number under another name, fails the stage as
+`game user mismatch: <database> <key>`, again before anything is removed, so the sweep
+below never deletes another account's files.
+
+It then stops every game, display and deadline unit and kills UID 1000's processes
+until none is left, within 30 seconds. It deletes the account with its home, which holds
+the Wine prefix, the game and the runner, and its group. It deletes every entry that UID
+1000 or GID 1000 owns on every mounted filesystem, at any depth and following no link,
+the POSIX message queues' mount (`mqueue`) among them. Each mount is walked on its own
+filesystem: no mount point beneath it is taken or entered. The sweep reads the mounts
+from `/proc/self/mountinfo` and leaves out these types, for these reasons:
+
+| Type | Why it is left out |
+|---|---|
+| `proc` | A view of the processes; the processes proof covers them. |
+| `sysfs`, `securityfs`, `debugfs`, `tracefs`, `configfs`, `efivarfs`, `fusectl`, `binfmt_misc` | Kernel interfaces only root writes. |
+| `pstore` | The kernel's crash records. |
+| `bpf` | Pinned BPF objects, which only root may pin. |
+| `cgroup`, `cgroup2` | The units' control groups; the units proof covers them. |
+| `devpts` | The processes' terminals, which end with them. |
+| `autofs` | A mount trigger; what it mounts is listed and swept on its own. |
+| `squashfs` | A read-only image. |
+
+It removes every SysV IPC object, shared memory, semaphore set or message queue, whose
+owner or creator has UID or GID 1000, as `/proc/sysvipc` lists them, with `ipcrm`. It
+also deletes the display's socket and lock by name, the harness with its native lock,
+and the bundle's staging. Each earlier game's directory is emptied but for its status
+and its reset's record. The game's own stages then rebuild the home, the runtime, the
+runner and the harness from their checked archives, at the paths they had, so the
+certificate's runtime contract and the native lock name the same paths for every game.
+
+It then proves each is gone: no such unit listed; no process of UID 1000; no account
+and no group found by name or number; no home, harness or staging; no entry of UID or
+GID 1000's on a swept mount; no mount point beneath one that UID or GID 1000 owns, which
+the sweep can't delete, such as a login's runtime directory; a message-queue mount in
+the table, so the queues were swept; no SysV IPC object of theirs; no kernel key of UID
+1000's, as `/proc/key-users` counts them; no display socket or lock; and no earlier
+game's files. Kernel keys are proved, not removed: a key left fails the reset.
+
+It writes `reset.json`, root-only in the game's directory, with the game's identity; the
+pinned UID and GID, each lookup's outcome (`found`, `absent`, `exit <code>` or
+`mismatch`), and whether the machine is `fresh`, with no earlier game's directory, or
+`reused`; what it removed; and each proof. A proof that fails fails the stage as
+`reset unproved: <proof>`, and a check that fails, such as `pgrep`'s, fails it by its own
+reason. Either way the run ends `worker_reset_failed`: the worker is retired, never given
+another game.
+
+Not proved: what the left-out filesystem types hold, for the reasons in the table;
+abstract Unix sockets and file locks, which end with the processes that hold them, as
+the processes proof shows; and anything the game user could leave outside the classes
+above. Nothing else is swept or proved.
 
 ### The bundle's mod tree
 

@@ -90,8 +90,8 @@ def test_the_play_stages_run_in_order_each_written_before_its_commands(machine, 
         first.setdefault(stage, command)
     # The certificate stage runs no command; the episode's one command is `bh`.
     assert list(first.items()) == [
-        ("packages", "cloud-init"), ("dependencies", "apt-get"), ("reset", "id"),
-        ("bundle", "tar"), ("harness", "tar"), ("user", "useradd"), ("display", "systemd-run"),
+        ("packages", "cloud-init"), ("dependencies", "apt-get"), ("reset", "getent"),
+        ("bundle", "tar"), ("harness", "tar"), ("user", "groupadd"), ("display", "systemd-run"),
         ("lock", "chown"), ("episode", "bh")]
     # The game's status names its own stages; setup's are in setup's.
     assert set(status["started_at"]) == set(PLAY_STAGES) - set(SETUP_STAGES)

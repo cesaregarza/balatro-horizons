@@ -1,21 +1,23 @@
 """The reset before every game, and a second game on the same machine, on the fake
 machine.
 
-Setup runs once; each game then starts with its reset. The reset ends the game user's
-processes, deletes the user with its home, its entries in the temporary directories and
-shared memory, its runtime directory, the display's socket and lock, the harness and the
-bundle's staging, and empties each earlier game's directory but its status and its reset
-record; the game's own stages rebuild the rest from their checked archives. It proves each
-is gone and writes its record, root-only, in the game's directory. A reset that proves less
+Setup runs once; each game then starts with its reset. The reset looks the game user up by
+name and by its pinned number, fails closed on a lookup it can't read or an account that
+isn't the game user, ends the pinned UID's processes, deletes the account and its group,
+every entry the pinned UID or GID owns on the mounts it sweeps, its SysV IPC objects, the
+display's socket and lock, the harness and the bundle's staging, and empties each earlier
+game's directory but its status and its reset record; the game's own stages rebuild the
+rest from their checked archives. It proves each is gone, and that the UID holds no kernel
+key, and writes its record, root-only, in the game's directory. A reset that proves less
 fails the game at its first stage, which the controller treats as retiring the worker.
 
-The fake machine's game user has the test's own user ID, so the reset's sweep finds what a
-test leaves in the layout's temporary roots, which are the test's own directories.
+The fake machine's game user is pinned to the test's own IDs, so the reset's sweep finds
+what a test leaves in the mounts the layout's table lists, which are the test's own
+directories, and in its SysV IPC and key tables, which are the test's own files.
 """
 
 import hashlib
 import json
-import os
 import stat
 from datetime import timedelta
 from pathlib import Path
@@ -23,13 +25,17 @@ from pathlib import Path
 import pytest
 from worker_support import (
     BUNDLE,
+    IPC_HEADERS,
     START,
     Clock,
     FakeMachine,
     bind,
     harness_leaves,
     layout_in,
+    mounted,
+    plant_ipc,
     run,
+    write_table,
 )
 
 from balatro_horizons.cloud.worker import harness_setup, reset, worker
@@ -55,20 +61,34 @@ def record_of(layout):
 
 
 def leave_what_a_game_user_could_write(machine, layout):
-    """What a game, and its user, leave behind: files in its home, entries in each
-    temporary root and shared memory, its runtime directory, a running process, and the
-    display's socket and lock. Each path is returned."""
-    uid = os.getuid()
+    """What a game, and its user, leave behind: files in its home, an entry on each mount
+    the reset sweeps, the message queues' among them, its runtime directory, a running
+    process, a SysV IPC object of each kind, and the display's socket and lock. Each path is
+    returned."""
+    roots = [root for root, kind in mounted(layout).items() if kind != "proc"]
     left = [layout.home / ".wine-leftover", layout.prefix / "drive_c" / "save.dat",
-            *(root / f"bh-left-{n}" for n, root in enumerate(layout.temporary)),
-            layout.temporary[0] / "nested" / "deep.txt",
-            layout.user_runtime / str(uid) / "bus",
+            *(root / f"bh-left-{n}" for n, root in enumerate(roots)),
+            roots[0] / "nested" / "deep.txt",
+            layout.worker.parent / "run" / "user" / str(layout.run_uid) / "bus",
             layout.display_socket, layout.display_lock]
     for path in left:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("left by the last game")
     machine.processes = True
+    for n, kind in enumerate(IPC_HEADERS, start=7):
+        plant_ipc(layout, kind, n)
     return left
+
+
+def lingering(paths):
+    return [path for path in paths if path.exists()
+            and path.read_text() == "left by the last game"]
+
+
+def ipc_keys(layout):
+    """The ID of every SysV IPC object left in the layout's tables."""
+    return sorted(row.split()[1] for kind in IPC_HEADERS
+                  for row in (layout.sysvipc / kind).read_text().split("\n")[1:] if row.strip())
 
 
 def next_game(machine, layout, game_id, **arguments):
@@ -92,12 +112,21 @@ def test_a_second_game_on_the_same_machine_starts_clean_and_runs(machine, layout
     assert second["started_at"]["reset"] and first["started_at"]["reset"]
     record = record_of(layout)
     assert record["result"] == "clean" and all(record["proofs"].values())
-    assert record["game_user_uid"] == os.getuid()
+    uid, gid = str(layout.run_uid), str(layout.run_gid)
+    assert record["game_user"] == {
+        "uid": layout.run_uid, "gid": layout.run_gid, "machine": "reused",
+        "lookups": {"passwd player": "found", f"passwd {uid}": "found",
+                    "group player": "found", f"group {gid}": "found"}}
+    # The first game's reset found no account, on a machine no game had run on.
+    first_record = json.loads((first_dir / reset.RECORD_NAME).read_text())
+    assert first_record["game_user"]["machine"] == "fresh"
+    assert set(first_record["game_user"]["lookups"].values()) == {"absent"}
     # Nothing the last game's user could write survived to this game: the paths it left
     # are gone, or made anew by this game's own stages.
-    assert not [path for path in left if path.exists()
-                and path.read_text() == "left by the last game"]
+    assert not lingering(left) and ipc_keys(layout) == []
     assert machine.processes is False
+    # This game's user has the pinned numbers again.
+    assert machine.passwd["player"][2:4] == [uid, gid] and machine.group["player"][2] == gid
     assert any(c[:2] == ["pkill", "--signal"] for c in machine.commands)
     # The earlier game keeps only its status and its reset record.
     assert sorted(p.name for p in first_dir.iterdir()) == ["reset.json", "status.json"]
@@ -119,19 +148,34 @@ def test_the_reset_ends_every_unit_and_rebuilds_the_user_and_harness(machine, la
     next_game(machine, layout, "g2", deadline=DEADLINE)
     reset_commands = [c for c, (_, stage) in zip(machine.commands, machine.stages, strict=True)
                       if stage == "reset"]
-    assert reset_commands[:2] == [["id", "-u", worker.RUN_USER],
-                                  ["systemctl", "stop", *reset.UNITS]]
+    uid, gid = str(layout.run_uid), str(layout.run_gid)
+    assert reset_commands[:5] == [
+        ["getent", "passwd", "player"], ["getent", "passwd", uid],
+        ["getent", "group", "player"], ["getent", "group", gid],
+        ["systemctl", "stop", *reset.UNITS]]
     assert ["userdel", "--remove", worker.RUN_USER] in reset_commands
-    # The user, the runner and the harness are made again from their checked archives.
-    made = [c[0] for c in machine.commands if c[0] in ("useradd", "tar")]
-    assert made == ["tar", "tar", "useradd", "tar"]
+    # The user, the runner and the harness are made again from their checked archives, the
+    # user and its group at the pinned numbers.
+    made = [c for c in machine.commands if c[0] in ("groupadd", "useradd", "tar")]
+    assert [c[0] for c in made] == ["tar", "tar", "groupadd", "useradd", "tar"]
+    assert made[2:4] == [
+        ["groupadd", "--gid", gid, "player"],
+        ["useradd", "--uid", uid, "--gid", gid, "--home-dir", str(layout.home),
+         "--create-home", "--shell", "/bin/bash", "player"]]
 
 
 @pytest.mark.parametrize(("break_it", "unproved"), [
     (lambda machine, layout: setattr(machine, "stubborn", True), "processes"),
     (lambda machine, layout: setattr(machine, "listed_units", "bh-game-1a.service\n"), "units"),
     (lambda machine, layout: machine.exits.update({"userdel": 1}), "user"),
-], ids=["process-survives", "unit-survives", "user-survives"])
+    (lambda machine, layout: machine.exits.update({"ipcrm": 1}), "sysv_objects"),
+    (lambda machine, layout: layout.key_users.write_text(
+        f"    0:    10 9/9\n{layout.run_uid:>5}:     1 1/1 1/200 9/20000\n"), "kernel_keys"),
+    (lambda machine, layout: write_table(layout, {
+        root: kind for root, kind in mounted(layout).items() if kind != "mqueue"}),
+     "message_queues"),
+], ids=["process-survives", "unit-survives", "user-survives", "ipc-survives",
+        "key-held", "no-queue-mount"])
 def test_a_reset_that_proves_less_fails_the_game_at_its_first_stage(machine, layout,
                                                                     break_it, unproved):
     run(machine, layout, deadline=DEADLINE)
@@ -171,12 +215,12 @@ def test_the_display_the_game_units_and_the_worker_end_by_the_games_deadline(mac
     assert {"bh-display-*.service", "bh-deadline-*.timer"} <= set(reset.UNITS)
 
 
-def test_the_reset_never_follows_a_link_out_of_a_temporary_root(machine, layout, tmp_path):
+def test_the_reset_never_follows_a_link_out_of_a_swept_mount(machine, layout, tmp_path):
     run(machine, layout, deadline=DEADLINE)
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "keep.txt").write_text("not the game user's to lose")
-    (layout.temporary[1] / "link").symlink_to(outside, target_is_directory=True)
+    (layout.worker.parent / "var-tmp" / "link").symlink_to(outside, target_is_directory=True)
     code, _, _ = next_game(machine, layout, "g2", deadline=DEADLINE)
     assert code == 0 and (outside / "keep.txt").read_text() == "not the game user's to lose"
 
@@ -223,7 +267,7 @@ def test_arguments_that_do_not_parse_are_reported_in_setups_status(tmp_path, arg
     assert [path.name for path in layout.games.iterdir()] == ["run-1"]
 
 
-def test_the_fake_machine_refuses_the_real_temporary_roots(tmp_path):
+def test_the_fake_machine_refuses_the_real_tables_and_roots(tmp_path):
     with pytest.raises(AssertionError):
         FakeMachine(worker.Layout(worker=tmp_path / "w", home=tmp_path / "h"), Clock())
 
@@ -243,3 +287,97 @@ def test_the_harness_leaves_are_swept_with_the_harness(machine, layout):
     next_game(machine, layout, "g2", deadline=DEADLINE)
     # The second game's own episode leaves it again; the first's copy went with the reset.
     assert record_of(layout)["removed"]["harness"] == "deleted"
+
+
+@pytest.mark.parametrize("code", [1, 3], ids=["getent-error", "getent-enumeration"])
+def test_a_lookup_that_neither_finds_nor_rules_out_the_user_fails_before_removing(
+        machine, layout, code):
+    run(machine, layout, deadline=DEADLINE)
+    left = leave_what_a_game_user_could_write(machine, layout)
+    machine.exits["getent"] = code
+    code_, status, _ = next_game(machine, layout, "g2", deadline=DEADLINE)
+    assert (code_, status["stage"], status["reason"]) == (1, "reset", f"getent exit {code}")
+    record = record_of(layout)
+    assert record["result"] == "failed"
+    assert record["game_user"]["lookups"] == {"passwd player": f"exit {code}"}
+    # Nothing was removed: a failed lookup never reads as no account.
+    assert lingering(left) == left and machine.processes
+
+
+@pytest.mark.parametrize(("accounts", "mismatch"), [
+    (lambda machine, uid, gid: machine.add_account("player", uid + 1, gid), "passwd player"),
+    (lambda machine, uid, gid: machine.add_account("player", uid, gid + 1, group=False),
+     "passwd player"),
+    (lambda machine, uid, gid: machine.add_account("someone", uid, gid, group=False),
+     "passwd {uid}"),
+    (lambda machine, uid, gid: machine.group.update(player=["player", "x", str(gid + 1), ""]),
+     "group player"),
+    (lambda machine, uid, gid: machine.group.update(staff=["staff", "x", str(gid), ""]),
+     "group {gid}"),
+], ids=["user-at-another-uid", "user-in-another-group", "uid-under-another-name",
+        "group-at-another-gid", "gid-under-another-name"])
+def test_an_account_that_is_not_the_pinned_game_user_fails_the_reset(machine, layout,
+                                                                     accounts, mismatch):
+    run(machine, layout, deadline=DEADLINE)
+    left = leave_what_a_game_user_could_write(machine, layout)
+    machine.passwd.clear(), machine.group.clear()
+    accounts(machine, layout.run_uid, layout.run_gid)
+    del machine.commands[:], machine.stages[:]
+    mismatch = mismatch.format(uid=layout.run_uid, gid=layout.run_gid)
+    code, status, _ = next_game(machine, layout, "g2", deadline=DEADLINE)
+    assert (code, status["stage"], status["reason"]) == (
+        1, "reset", f"game user mismatch: {mismatch}")
+    assert record_of(layout)["game_user"]["lookups"][mismatch] == "mismatch"
+    # Nothing of another account's was touched.
+    assert lingering(left) == left and machine.processes
+    assert not [c for c in machine.commands if c[0] in ("userdel", "groupdel", "pkill", "ipcrm")
+                or c[:2] == ["systemctl", "stop"]]
+
+
+def test_a_missing_account_still_has_what_its_uid_left_removed(machine, layout):
+    # The account went without its files (userdel without --remove): the reset finds what
+    # it left by the pinned number.
+    run(machine, layout, deadline=DEADLINE)
+    left = leave_what_a_game_user_could_write(machine, layout)
+    machine.passwd.clear(), machine.group.clear()
+    del machine.commands[:], machine.stages[:]
+    code, status, _ = next_game(machine, layout, "g2", deadline=DEADLINE)
+    assert (code, status["state"]) == (0, "finished")
+    record = record_of(layout)
+    assert record["result"] == "clean"
+    assert set(record["game_user"]["lookups"].values()) == {"absent"}
+    assert record["game_user"]["machine"] == "reused"
+    assert not lingering(left) and ipc_keys(layout) == [] and machine.processes is False
+    assert ["pkill", "--signal", "KILL", "--uid", str(layout.run_uid)] in machine.commands
+    assert not any(c[0] in ("userdel", "groupdel") for c in machine.commands)
+
+
+def test_the_reset_removes_the_sysv_objects_the_game_user_made_or_owns_and_no_other(
+        machine, layout):
+    run(machine, layout, deadline=DEADLINE)
+    other = (layout.run_uid + 1, layout.run_gid + 1)
+    plant_ipc(layout, "shm", 11)
+    plant_ipc(layout, "sem", 12, owner=other)
+    plant_ipc(layout, "msg", 13, creator=other)
+    plant_ipc(layout, "shm", 14, owner=other, creator=other)
+    code, _, _ = next_game(machine, layout, "g2", deadline=DEADLINE)
+    assert code == 0 and ipc_keys(layout) == ["14"]
+    assert [c for c in machine.commands if c[0] == "ipcrm"] == [
+        ["ipcrm", "--shmem-id", "11"], ["ipcrm", "--semaphore-id", "12"],
+        ["ipcrm", "--queue-id", "13"]]
+    assert record_of(layout)["removed"]["sysv_objects"] == 3
+
+
+def test_the_sweep_covers_every_mount_but_the_kernels_views(machine, layout):
+    # A mount beyond /tmp, /var/tmp and /dev/shm, and the message queues', are swept; a
+    # pseudo filesystem is left out by its type, whatever it holds.
+    run(machine, layout, deadline=DEADLINE)
+    under = layout.worker.parent
+    swept = [under / "data" / "srv" / "left.txt", under / "mqueue" / "bh-queue"]
+    view = under / "kernel-view" / "left.txt"
+    for path in [*swept, view]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("left by the last game")
+    code, _, _ = next_game(machine, layout, "g2", deadline=DEADLINE)
+    assert code == 0 and not lingering(swept) and lingering([view]) == [view]
+    assert not (under / "data" / "srv").exists()
