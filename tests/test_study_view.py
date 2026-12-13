@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import statistics
 import sys
 from datetime import UTC, datetime, timedelta
 
@@ -102,14 +103,21 @@ def test_spend_prices_measured_attempts_surplus_included_and_groups_by_model(
     world.run(SEEDS[0], "guide", "GAME_LOSS", marker=True, settled=0.2, spend=0.6)  # surplus
     world.run(SEEDS[1], "guide", "WIN", marker=True, settled=0.1, spend=0.5,
               spend_record={"final": False})                                    # unmeasured
+    # Settled without a start: priced like any attempt, so the chart's unit is the priced
+    # attempt, not the played game.
+    world.run(SEEDS[2], "guide", None, start_sent=False, settled=0.02, spend=0.0)
+    # A smaller priced sample under the other condition, pooled with guide's in a shared group.
+    world.run(SEEDS[3], "rules-only", "GAME_LOSS", marker=True, settled=0.1, spend=0.1)
     written(world)
     projection = envelope(world).projection
     guide = next(item for item in projection.conditions if item.name == "guide")
-    expected = {"attempts": 3, "priced": 2, "total_usd": 1.2, "mean_usd": 0.6,
-                "median_usd": 0.6, "min_usd": 0.4, "max_usd": 0.8, "stdev_usd": 0.2,
-                "model_usd": 0.9, "infrastructure_usd": 0.3, "actions": 80,
-                "model_usd_per_action": 0.9 / 80}
-    assert guide.spend.model_dump() == pytest.approx(expected)
+    paid = [0.4, 0.8, 0.02]
+    expected = {"attempts": 4, "priced": 3, "total_usd": sum(paid),
+                "mean_usd": statistics.fmean(paid), "median_usd": 0.4, "min_usd": 0.02,
+                "max_usd": 0.8, "stdev_usd": statistics.pstdev(paid), "model_usd": 0.9,
+                "infrastructure_usd": 0.32, "actions": 80, "model_usd_per_action": 0.9 / 80}
+    # The report rounds to six places (compare.number).
+    assert guide.spend.model_dump() == pytest.approx(expected, abs=1e-6)
     # The caption's value is the reporter's own sum over the same priced attempts.
     assert guide.measured_attempt_cost_usd == pytest.approx(guide.spend.total_usd)
     found = Report(world.data, world.settings, world.plan)
@@ -119,8 +127,23 @@ def test_spend_prices_measured_attempts_surplus_included_and_groups_by_model(
         groups.setdefault(key, []).append(condition["name"])
     assert [(item.model, item.reasoning_effort, item.conditions)
             for item in projection.models] == [(*key, names) for key, names in groups.items()]
+    # A group's spend is over all its attempts pooled, never a sum or mean of its conditions'.
     together = next(item for item in projection.models if "guide" in item.conditions)
-    assert together.spend.priced == 2 and together.spend.total_usd == pytest.approx(1.2)
+    pooled = paid + ([0.2] if "rules-only" in together.conditions else [])
+    assert (together.spend.priced, together.spend.mean_usd, together.spend.stdev_usd) == (
+        len(pooled), pytest.approx(statistics.fmean(pooled), abs=1e-6),
+        pytest.approx(statistics.pstdev(pooled), abs=1e-6))
+
+
+@pytest.mark.parametrize(("model", "effort"), [
+    ("Provider Model (preview) é" + "x" * 300, "extra high"), ("m", "7")])
+def test_any_model_and_effort_the_config_admits_publishes_and_reads_back(world, model, effort):
+    found = Report(world.data, world.settings, world.plan)
+    projection, links = found.view(NOW, EVERY)
+    projection["models"][0] |= {"model": model, "reasoning_effort": effort}
+    publish(world.data, projection, links, found.secrets)
+    shown = envelope(world).projection.models[0]
+    assert (shown.model, shown.reasoning_effort) == (model, effort)
 
 
 def test_each_slot_lists_its_attempts_and_the_crosswalk_keys_each_by_the_full_slot(world):

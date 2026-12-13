@@ -55,8 +55,9 @@ Count = Annotated[int, Field(ge=0)]
 Usd = Annotated[float, Field(ge=0)]
 Digits = Annotated[str, Field(pattern=r"^[0-9]{1,4}$")]
 Hex32 = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
-Model = Annotated[str, Field(pattern=r"^[A-Za-z0-9._:/@-]{1,200}$")]
-Effort = Annotated[str, Field(pattern=r"^[a-z]{1,16}$")]
+# Display labels from the public config, with ModelConfig's own contract for a model name
+# (any non-empty text) so no identifier a config admits can block the whole view.
+ConfigText = Annotated[str, Field(min_length=1)]
 RunState = RunRecord.model_fields["state"].annotation
 WorkerState = WorkerStatus.model_fields["state"].annotation
 
@@ -151,8 +152,8 @@ class ModelGroup(Strict):
     """The conditions run with one model at one reasoning effort; none for a run that asks
     no model, and unknown when the config can't prove the effort."""
 
-    model: Model | None
-    reasoning_effort: Effort | None
+    model: ConfigText | None
+    reasoning_effort: ConfigText | None
     conditions: list[Name]
     spend: Spend
 

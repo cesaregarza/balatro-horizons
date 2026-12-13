@@ -709,7 +709,9 @@ class Report:
         for condition in self.plan["conditions"]:
             key = condition.get("model"), reasoning_effort(condition, self.checkout)
             groups.setdefault(key, []).append(condition["name"])
-        return [{"model": model, "reasoning_effort": effort, "conditions": names,
+        # The config's setting may be any value; the view shows it as text.
+        return [{"model": model, "reasoning_effort": None if effort in (None, "") else str(effort),
+                 "conditions": names,
                  "spend": spend([item for name in names for item in self.counted(name)])}
                 for (model, effort), names in groups.items()]
 

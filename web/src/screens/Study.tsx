@@ -91,7 +91,7 @@ function Condition({ condition, slots }: { condition: StudyCondition; slots: Stu
 function SpendCharts({ spend }: { spend: StudySpend }) {
   const priced = (rows: [string, number | null][]) => rows.filter((row): row is [string, number] => row[1] !== null);
   return <div className="study-histograms">
-    <Bars title={`Spend per game, ${spend.priced} of ${spend.attempts} attempts priced`} format={money} rows={priced([["Min", spend.min_usd], ["Median", spend.median_usd], ["Mean", spend.mean_usd], ["Max", spend.max_usd]])}
+    <Bars title={`Spend per priced attempt, ${spend.priced} of ${spend.attempts} attempts priced`} format={money} rows={priced([["Min", spend.min_usd], ["Median", spend.median_usd], ["Mean", spend.mean_usd], ["Max", spend.max_usd]])}
       note={spend.stdev_usd === null ? undefined : `Spread (standard deviation) ${money(spend.stdev_usd)}`} />
     <Bars title="Model and infrastructure spend, priced attempts" format={money} rows={priced([["Model", spend.model_usd], ["Infrastructure", spend.infrastructure_usd]])}
       note={spend.model_usd_per_action === null ? "No priced attempt recorded its actions." : `Model spend per committed action ${money(spend.model_usd_per_action)}, over ${spend.actions} actions`} />

@@ -90,7 +90,7 @@ test("each condition sits under its model and level, with the report's spend cha
   const arm = group.getByRole("region", { name: "Condition guide" });
   await expect(arm).toContainText("Measured attempt spend (includes surplus; excludes unmeasured)$1.25 · 2 of 3 attempts priced");
   await expect(arm).not.toContainText("over 2 attempts");
-  const perGame = arm.getByRole("figure").filter({ hasText: "Spend per game, 2 of 3 attempts priced" });
+  const perGame = arm.getByRole("figure").filter({ hasText: "Spend per priced attempt, 2 of 3 attempts priced" });
   for (const row of ["Min$0.40", "Median$0.625", "Mean$0.625", "Max$0.85", "Spread (standard deviation) $0.225"]) await expect(perGame).toContainText(row);
   const split = arm.getByRole("figure").filter({ hasText: "Model and infrastructure spend" });
   for (const row of ["Model$0.95", "Infrastructure$0.30", "Model spend per committed action $0.011875, over 80 actions"]) await expect(split).toContainText(row);

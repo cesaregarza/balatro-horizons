@@ -130,12 +130,16 @@ writes it again.
 
 The page groups the conditions under the model the plan names for them and the
 reasoning effort their config proves at its harness commit, as the report reads
-it; a config that can't prove it reads `unknown`. Each group and each condition
-charts its spend over every attempt, surplus included: of the measured
-attempts, the minimum, median, mean and maximum cost a game, the spread as a
-standard deviation, the model and infrastructure parts, and model spend per
-committed action over the measured attempts that recorded their actions.
-Unmeasured attempts are counted beside the priced ones and never priced. The
+it; a config that can't prove it reads `unknown`, and the model and effort show
+as the config writes them. Each group and each condition charts the spend of
+the attempts matched to it, surplus included; this is not all of the study's
+operating spend. Of the measured attempts it shows the minimum, median, mean
+and maximum spend per priced attempt, the spread as a standard deviation, the
+model and infrastructure parts, and model spend per committed action over the
+measured attempts that recorded their actions. A priced attempt need not be a
+played game: one that settled without starting is priced too. A group's
+figures are over all its conditions' attempts pooled. Unmeasured attempts are
+counted beside the priced ones and never priced. The
 measured attempt spend is labeled for what it sums, never beside the ordinary
 attempt count. Envelopes from before these charts read as another version until
 the writer's next run replaces them.
