@@ -254,6 +254,43 @@ export type CloudStatus = {
   budget_usd: { total: number; remaining: number; worst_case_per_run: number };
   runs: CloudRun[];
 };
+export type StudyListed = { plan_id: string; computed_at?: string; age_seconds?: number; stale?: boolean; error?: string };
+export type StudyLive = {
+  available: boolean;
+  run_state: string | null;
+  worker: { stage: string; state: string; actions: number; beats: number; started_at: string | null } | null;
+  model_spend_usd: number | null;
+  model_exposure_usd: number | null;
+  model_cap_usd: number | null;
+  infrastructure_usd: number | null;
+};
+export type StudyAttempt = {
+  attempt: number; category: string; ante: number | null; rounds: number | null;
+  cost_usd: number | null; cost_status: string; closed: boolean; surplus: boolean; live: StudyLive;
+};
+export type StudySlot = {
+  label: string; deck: string | null; role: string | null; condition: string; replicate: number;
+  state: string; outcome: string; attempts: StudyAttempt[];
+};
+export type StudyCondition = {
+  name: string; planned: number; attempts: number; covered: number; wins: number;
+  slots: Record<string, number>;
+  win_count_range: { low: number; high: number; planned: number };
+  covered_games_win_rate: number | null;
+  cost_per_valid_game_usd: { mean: number | null; median: number | null; max: number | null; games: number };
+  measured_attempt_cost_usd: number | null;
+  surplus_attempts: number;
+  categories: Record<string, number>;
+  ante_reached: Record<string, number>;
+  rounds_reached: Record<string, number>;
+  max_episode_cost_usd: number | null;
+  max_batch_cost_usd: number | null;
+};
+export type Study = {
+  plan_id: string; computed_at: string; every_seconds: number; age_seconds: number; stale: boolean;
+  live_read_at: string; study_policy: string; conditions: StudyCondition[]; slots: StudySlot[];
+  unassignable_attempts: number;
+};
 export type LaunchPreset = { name: string; agent: string; paid: boolean; per_game_cap_usd: number | null };
 export type LaunchCount = { count: number; refusals: string[]; shortfall_usd: number };
 export type LaunchTerms = {
@@ -377,6 +414,8 @@ async function request<T>(path: string, method = "GET", body?: unknown, reviewTo
 
 export const bootstrap = () => request<Bootstrap>("/bootstrap");
 export const cloudStatus = () => request<CloudStatus>("/cloud/status");
+export const studyPlans = () => request<StudyListed[]>("/study");
+export const studyPlan = (planId: string) => request<Study>("/study/" + planId);
 export const launchPreview = (preset: string | null, count: number | null) => {
   const query = new URLSearchParams();
   if (preset !== null) query.set("preset", preset);

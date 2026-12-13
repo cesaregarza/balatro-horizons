@@ -1,0 +1,8 @@
+.slot-covered { background: #1f4d36; }
+.slot-uncovered { background: #4d4420; }
+.slot-stopped { background: #4d2a20; }
+.slot-incomplete { background: #3d2f4d; }
+.slot-unresolved { background: #4d2036; }
+.slot-open { background: #26303d; }
+.study-histogram .bar-row { display: grid; grid-template-columns: 2.5em 1fr 2.5em; gap: 6px; }
+.study-histogram .bar { height: 10px; background: #92a5bd; }
