@@ -265,17 +265,32 @@ def owned(roots, uid, gid):
         device = os.lstat(root).st_dev
         pending = [root]
         while pending:
-            with os.scandir(pending.pop()) as entries:
-                for entry in entries:
-                    status = entry.stat(follow_symlinks=False)
-                    if status.st_dev != device:
-                        if owns(status, uid, gid):
-                            mount_points.add(entry.path)
-                    elif owns(status, uid, gid):
-                        found.add(entry.path)
-                    elif stat.S_ISDIR(status.st_mode):
-                        pending.append(entry.path)
+            for status, path in entries_of(pending.pop()):
+                if status.st_dev != device:
+                    if owns(status, uid, gid):
+                        mount_points.add(path)
+                elif owns(status, uid, gid):
+                    found.add(path)
+                elif stat.S_ISDIR(status.st_mode):
+                    pending.append(path)
     return sorted(found), sorted(mount_points)
+
+
+def entries_of(directory):
+    """Each entry in a directory, with its own status, never a link's target's. A directory
+    or entry that goes while it is read is skipped: what is gone is not left."""
+    try:
+        with os.scandir(directory) as entries:
+            listed = list(entries)
+    except FileNotFoundError:
+        return []
+    found = []
+    for entry in listed:
+        try:
+            found.append((entry.stat(follow_symlinks=False), entry.path))
+        except FileNotFoundError:
+            continue
+    return found
 
 
 def remove(path):

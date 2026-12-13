@@ -36,7 +36,7 @@ from pathlib import Path
 RUN_USER = "player"
 # The game user's UID and GID: the number a fresh worker's useradd gives, so the runtime
 # matches the certified one. The reset finds what an earlier game left by this number.
-RUN_ID = 1000
+RUN_USER_NUMBER = 1000
 APT_SECONDS = 900
 COMMAND_SECONDS = 120
 DISPLAY_SECONDS = 15
@@ -127,7 +127,7 @@ class Layout:
         self.cgroup_root = cgroup_root
         # The user the worker runs as, which owns its files and a model run's socket.
         self.owner = owner
-        self.run_uid = self.run_gid = RUN_ID
+        self.run_uid = self.run_gid = RUN_USER_NUMBER
         # What the reset reads: the mounts it sweeps by owner, the SysV IPC objects and the
         # kernel's per-user key counts.
         self.mounts = Path("/proc/self/mountinfo")

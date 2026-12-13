@@ -19,6 +19,7 @@ directories, and in its SysV IPC and key tables, which are the test's own files.
 import hashlib
 import json
 import stat
+from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
 
@@ -381,3 +382,42 @@ def test_the_sweep_covers_every_mount_but_the_kernels_views(machine, layout):
     code, _, _ = next_game(machine, layout, "g2", deadline=DEADLINE)
     assert code == 0 and not lingering(swept) and lingering([view]) == [view]
     assert not (under / "data" / "srv").exists()
+
+
+def test_the_game_user_is_made_at_the_pinned_number_unless_a_test_moves_it(machine, layout):
+    pinned = worker.Layout()
+    assert (type(pinned.run_uid), pinned.run_uid, type(pinned.run_gid), pinned.run_gid) == (
+        int, 1000, int, 1000)
+    # The layout's own numbers, not the test's: what a worker's user stage runs.
+    layout.run_uid, layout.run_gid = pinned.run_uid, pinned.run_gid
+    run(machine, layout, deadline=DEADLINE)
+    assert [c for c in machine.commands if c[0] in ("groupadd", "useradd")] == [
+        ["groupadd", "--gid", "1000", "player"],
+        ["useradd", "--uid", "1000", "--gid", "1000", "--home-dir", str(layout.home),
+         "--create-home", "--shell", "/bin/bash", "player"]]
+
+
+def test_an_entry_that_goes_while_the_sweep_reads_it_is_skipped(tmp_path, monkeypatch):
+    # A live machine's /run or /tmp changes under the walk: what went is not left, and
+    # never fails the reset.
+    assert reset.entries_of(tmp_path / "never-there") == []
+    (tmp_path / "stays").write_text("x")
+    real = reset.os.scandir
+
+    @contextmanager
+    def scandir(path):
+        with real(path) as entries:
+            yield [*entries, Gone(str(tmp_path / "goes"))]
+
+    monkeypatch.setattr(reset.os, "scandir", scandir)
+    assert [Path(path).name for _, path in reset.entries_of(tmp_path)] == ["stays"]
+
+
+class Gone:
+    """An entry listed, then deleted before its status is read."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def stat(self, *, follow_symlinks=True):
+        raise FileNotFoundError(self.path)
