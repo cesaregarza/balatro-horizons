@@ -42,9 +42,8 @@ from balatro_horizons.cloud.install import (
     TOKEN_NAME,
     WORKER_DIR,
     WORKER_FILES,
-    game_identity,
 )
-from balatro_horizons.cloud.ledger import IDENTITY, Ledger
+from balatro_horizons.cloud.ledger import Ledger
 from balatro_horizons.cloud.reconcile import reconcile
 from balatro_horizons.cloud.results import EVIDENCE_NAME, RECEIPT_NAME
 from balatro_horizons.cloud.settings import CloudSettings, run_tag
@@ -75,7 +74,14 @@ OPERATOR_FILES = tempfile.TemporaryDirectory(prefix="bh-operator-")
 play_only = pytest.mark.parametrize("job_kind", ["play"])
 # The real seconds a held call waits for its release before it goes on regardless.
 HOLD_SECONDS = 5
-IDENTITY_KEYS = set(IDENTITY)
+# Whose status or archive it is. One game per worker: the game and the worker are both
+# named for the run, and its one assignment is the first. The tests state this contract
+# themselves rather than read it from the controller.
+IDENTITY_KEYS = {"game_id", "assignment", "worker_id"}
+
+
+def game_identity(run_id):
+    return {"game_id": run_id, "assignment": 1, "worker_id": run_id}
 
 
 def packed(files):
@@ -403,6 +409,7 @@ def worker_invocations(command):
     """The controller's start command's outer words, and the worker's two invocations in
     it, setup's and the game's, each as the argv after the worker's path."""
     outer = shlex.split(command)
+    assert "-c" in outer, "the start runs no setup-then-game script"
     script = shlex.split(outer[outer.index("-c") + 1])
     found = []
     for at, word in enumerate(script):

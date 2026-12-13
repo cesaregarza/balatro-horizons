@@ -12,14 +12,21 @@ in the shape earlier releases read.
 import json
 
 import pytest
-from cloud_support import EPISODE_ARCHIVE, Cloud, described, worker_status
+from cloud_support import (
+    EPISODE_ARCHIVE,
+    IDENTITY_KEYS,
+    Cloud,
+    described,
+    game_identity,
+    worker_status,
+)
 from test_cloud_play import running
 
-from balatro_horizons.cloud import results
-from balatro_horizons.cloud.install import game_identity, status_command
-from balatro_horizons.cloud.ledger import IDENTITY, Archive
+from balatro_horizons.cloud import install, results
+from balatro_horizons.cloud.ledger import Archive
 
 OWN = game_identity("r1")
+IDENTITY = sorted(IDENTITY_KEYS)
 
 
 @pytest.fixture
@@ -101,6 +108,8 @@ def test_a_failed_reset_retires_the_worker_under_its_own_name(cloud):
 
 
 def test_the_status_read_is_the_games_own_then_setups():
-    command = status_command("r1")
+    # The identity these tests state is the controller's own.
+    assert install.game_identity("r1") == OWN
+    command = install.status_command("r1")
     assert command.index("/var/lib/bh-worker/games/r1/status.json") < command.index(
         "/var/lib/bh-worker/setup.json")
