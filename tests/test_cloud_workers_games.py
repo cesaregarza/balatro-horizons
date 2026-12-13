@@ -15,13 +15,16 @@ from types import SimpleNamespace
 import pytest
 from cloud_support import Cloud, cloud_settings, worker_invocations
 from pydantic import ValidationError
+from seeded_support import private_record
 from test_cloud_alert import AlertTimer
 from test_cloud_clear_unmatched import clear, gone_by_hand, watched, watched_owner_only
 from test_cloud_play import finishes
-from test_cloud_seeded_played import spend_of, status
+from test_cloud_seeded_played import CLEAN, attempt, reads, running, spend_of, status
 from worker_support import START
 
-from balatro_horizons.cloud import games, install
+from balatro_horizons.cloud import games, install, teardown
+from balatro_horizons.cloud import played as played_module
+from balatro_horizons.cloud import reconcile as reconcile_module
 from balatro_horizons.cloud.access import Bundle
 from balatro_horizons.cloud.ledger import (
     GAME_FIELDS,
@@ -496,3 +499,84 @@ def test_the_start_names_the_worker_for_its_unit_and_the_game_for_its_game():
     assert worker.parse_setup(setup[1:]).worker_id == "w1"
     parsed = worker.parse_job(played[1:])
     assert (parsed.game_id, parsed.worker_id) == ("g7", "w1")
+
+
+# A settled worker's judgment
+
+
+UNMARKED = ("unplayed", "worker_mark_absent")
+
+
+def fenced(cloud, controller):
+    """The seeded worker reports a failure before its mark, and its teardown follows."""
+    reads(cloud, controller, status("failed", "seed_not_applied", cleanup=CLEAN))
+    cloud.assert_torn_down("r1", "seed_not_applied")
+
+
+def judged_by_recovery(cloud, root, expected=UNMARKED):
+    """A restart judges the attempt, and a second leaves the judgment as it was."""
+    cloud.restarted(channel=None).recover()
+    assert attempt(root) == expected if expected else attempt(root)[0] is not None
+    first = private_record(root, "r1").model_dump()
+    cloud.restarted(channel=None).recover()
+    assert private_record(root, "r1").model_dump() == first
+
+
+def test_a_crash_after_the_worker_settles_and_before_its_judgment_is_judged_on_restart(
+        tmp_path, monkeypatch):
+    cloud, root, controller = running(tmp_path)
+    monkeypatch.setattr(teardown, "judge_attempt", lambda *arguments: None)
+    fenced(cloud, controller)
+    assert cloud.game().ended and attempt(root) == (None, None)
+    monkeypatch.undo()
+    judged_by_recovery(cloud, root)
+
+
+def test_a_crash_after_recovery_ends_the_game_and_before_its_judgment_is_judged_next_time(
+        tmp_path, monkeypatch):
+    cloud, root, _ = running(tmp_path)
+    # The reconciler tears the cancelled worker down, which settles; the game's end and its
+    # judgment are both left out, as by a crash.
+    worker_ = cloud.ledger.get("r1")
+    worker_.cancel_requested = True
+    cloud.ledger.save(worker_)
+    for module in (teardown, reconcile_module):
+        for name in ("end_unended", "judge_attempt", "settle_games"):
+            if hasattr(module, name):
+                monkeypatch.setattr(module, name, lambda *arguments: None)
+    cloud.reconcile()
+    monkeypatch.undo()
+    assert cloud.ledger.get("r1").state == "torn_down" and not cloud.game().ended
+
+    def crash(*arguments):
+        raise RuntimeError("crashed before the judgment")
+
+    monkeypatch.setattr(games, "judge_attempt", crash)
+    with pytest.raises(RuntimeError, match="crashed before the judgment"):
+        cloud.restarted(channel=None).recover()
+    monkeypatch.undo()
+    assert cloud.game().result == "cancelled" and attempt(root) == (None, None)
+    judged_by_recovery(cloud, root, expected=None)
+
+
+def test_a_judgment_whose_write_failed_is_judged_on_the_next_pass(tmp_path, monkeypatch):
+    cloud, root, controller = running(tmp_path)
+
+    def unwritable(*arguments):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(played_module, "save_run", unwritable)
+    fenced(cloud, controller)
+    monkeypatch.undo()
+    assert attempt(root) == (None, None)
+    judged_by_recovery(cloud, root)
+
+
+def test_an_ordinary_game_is_never_judged(cloud, monkeypatch):
+    calls = []
+    monkeypatch.setattr(played_module, "judgment", lambda *arguments: calls.append(arguments))
+    cloud.launched()
+    cloud.restarted().cancel("r1", now=True)
+    cloud.restarted().recover()
+    cloud.assert_torn_down("r1", "cancelled")
+    assert calls == []

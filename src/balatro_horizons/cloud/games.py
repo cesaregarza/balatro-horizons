@@ -17,7 +17,7 @@ what a reader makes of a crash between the two writes:
 
 from datetime import timedelta
 
-from .ledger import REFUSED, GameRecord, never_admitted
+from .ledger import REFUSED, GameRecord, LedgerDamaged, never_admitted
 from .played import judge_attempt
 
 
@@ -87,3 +87,18 @@ def settle_games(ledger, settings, now):
             end(ledger, game, worker.teardown_reason, now)
             # Once only: a judged attempt is never judged again.
             judge_attempt(ledger.root, settings, game)
+
+
+def judge_settled(ledger, settings):
+    """Judge every seeded game of a torn-down worker that is still unjudged, as a crash, or
+    a judgment write that failed, after the worker settled leaves it. A judged attempt is
+    never judged again, and nothing here sends anything. A torn-down worker whose game file
+    is gone holds nothing, so it is passed over."""
+    for worker in ledger.runs():
+        if worker.state != "torn_down":
+            continue
+        try:
+            game = ledger.game_of(worker)
+        except LedgerDamaged:
+            continue
+        judge_attempt(ledger.root, settings, game)

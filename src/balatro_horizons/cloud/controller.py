@@ -707,7 +707,8 @@ class Controller:
 
     def recover(self):
         """Re-evaluate every live run after a controller restart, seal the spend of every
-        model run that left supervision, then import what is pending."""
+        model run that left supervision, judge every settled seeded game left unjudged, then
+        import what is pending."""
         # The tag samples of its teardowns are written once the ledger lock is let go.
         with self.teardown.held_samples(), self.ledger.lock(LOCK_WAIT_SECONDS):
             # A live worker whose game can't be read stops recovery before anything ends.
@@ -727,6 +728,9 @@ class Controller:
                                 self.clock)
             games.settle_games(self.ledger, self.settings, self.clock())
             seal_spend(self.ledger, self.ledger.runs(), self.models)
+            # Once every spend is final and no proxy is alive: a judgment a crash or a
+            # failed write left out after a worker settled.
+            games.judge_settled(self.ledger, self.settings)
         self.home.import_stores()
 
     def abandon_provisioning(self, record):
