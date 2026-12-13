@@ -10,6 +10,7 @@ import threading
 from concurrent.futures import wait
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from cloud_support import Cloud, cloud_settings, worker_invocations
@@ -235,7 +236,27 @@ def test_a_game_with_no_worker_is_not_admitted_ends_refused_and_holds_nothing(cl
     game = cloud.ledger.get_game("r2")
     assert (game.state, game.result) == ("ended", "refused")
     assert cloud.provider.deleted() == [] and cloud.ledger.get("r2") is None
+    assert status_report(cloud.ledger, cloud.settings, cloud.clock())["not_admitted"] == ["r2"]
     assert controller.launch("r3")["outcome"] == "launched"
+
+
+@pytest.mark.parametrize("state", ["started", "playing"])
+def test_a_game_past_its_admission_with_no_worker_is_held_by_every_pass(cloud, state):
+    game = games.assign(cloud.ledger, "g9", "w9", cloud.clock())
+    games.start(cloud.ledger, cloud.settings,
+                SimpleNamespace(deadline=cloud.clock() + timedelta(hours=4)), game, cloud.clock())
+    if state == "playing":
+        games.playing(cloud.ledger, game, cloud.clock())
+    written = raw(cloud, "games", "g9.json")
+    passes = {"reconcile": cloud.reconcile, "recover": lambda: cloud.restarted().recover(),
+              "status": lambda: status_report(cloud.ledger, cloud.settings, cloud.clock()),
+              "launch": lambda: cloud.restarted().launch("r2")}
+    for name, run in passes.items():
+        with pytest.raises(LedgerDamaged, match="LEDGER_DAMAGED"):
+            run()
+        assert raw(cloud, "games", "g9.json") == written, name
+    assert cloud.provider.deleted() == [] and cloud.creates() == []
+    assert cloud.ledger.get_game("g9").state == state
 
 
 def test_clear_unmatched_still_clears_a_watch_beside_a_worker_and_its_game(cloud):

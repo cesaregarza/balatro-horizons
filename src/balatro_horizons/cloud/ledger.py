@@ -524,6 +524,19 @@ def legacy_game(record: RunRecord):
         **{name: getattr(record, name) for name in GAME_FIELDS})
 
 
+# A game ended because its worker record was never written.
+REFUSED = "refused"
+
+
+def never_admitted(game: GameRecord, worker: RunRecord | None):
+    """Whether the game's admission never finished: it has no worker record, and it is
+    still assigned with no start marked, or ended as refused for that. Only a crash between
+    admission's two writes leaves such a game. A game that got further and has no worker
+    record is damage: its worker may be out there playing it."""
+    return worker is None and game.start_sent_at is None and (
+        game.state == "assigned" or (game.ended and game.result == REFUSED))
+
+
 class UnmatchedDroplet(BaseModel):
     """An owner-tagged Droplet without one usable run tag: never deleted, only watched."""
 
@@ -597,15 +610,23 @@ class Ledger:
         return self.get_game(game.game_id) or legacy_game(self.get(game.worker_id))
 
     def check_games(self, runs=None, games=None):
-        """Raise LedgerDamaged when a live worker's game can't be read: a worker may then be
-        playing a game no reader can see, so every pass that would end it stops, and
-        nothing is deleted. Checks `runs` against `games` when a read already holds both."""
+        """Raise LedgerDamaged when a live worker's game can't be read, or an unended game
+        that got past its admission has no worker record: a worker may then be playing a
+        game no reader can see, so every pass that would end it stops, and nothing is
+        deleted. Checks `runs` against `games` when a read already holds both."""
         runs = self.runs() if runs is None else runs
         found = {game.game_id: game for game in (self.games(runs) if games is None else games)}
         for worker in runs:
             named = found.get(worker.games[-1]) if worker.live and worker.games else None
             if worker.live and worker.games and (named is None
                                                  or named.worker_id != worker.run_id):
+                raise LedgerDamaged("LEDGER_DAMAGED")
+        workers = {worker.run_id for worker in runs}
+        for game in found.values():
+            # Read again before it counts: a worker recorded after `runs` was read may
+            # have started its game by the time the games were.
+            if (not game.ended and game.worker_id not in workers
+                    and not never_admitted(game, None) and self.get(game.worker_id) is None):
                 raise LedgerDamaged("LEDGER_DAMAGED")
 
     def games(self, runs=None):

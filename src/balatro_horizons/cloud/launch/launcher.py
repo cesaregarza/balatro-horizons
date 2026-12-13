@@ -24,7 +24,7 @@ import yaml
 from balatro_horizons.storage.journal import digest
 
 from ..access import AccessError
-from ..ledger import Ledger, LedgerBusy, exclusive
+from ..ledger import Ledger, LedgerBusy, exclusive, never_admitted
 from ..model_run import EpisodeChoice
 from ..settings import read_settings
 from .identity import IDENTITY_NAME, identity_refusal
@@ -234,14 +234,17 @@ class Launcher:
 
     def finish(self, record):
         """Make the record final once its batch is resolved, read from the ledger: none of
-        its games' workers was recorded, or every one is torn down. A game whose worker was
-        never recorded counts as refused. Unresolved, it is left as it is."""
+        its games' workers was recorded, or every one is torn down. A game whose admission
+        never finished counts as refused. Unresolved, as while any other game has no worker
+        record, which is damage, it is left as it is."""
         found = {}
         for run_id in record.run_ids:
             game = self.ledger.get_game(run_id)
             worker = self.ledger.get(run_id if game is None else game.worker_id)
             if worker is not None:
                 found[run_id] = worker
+            elif game is not None and not never_admitted(game, worker):
+                return False
         if not all(run.state == "torn_down" for run in found.values()):
             return False
         known = {outcome.run_id for outcome in record.runs}

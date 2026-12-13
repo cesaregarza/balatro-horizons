@@ -4,8 +4,9 @@ The worker's record owns the machine and the money; its game's record owns what 
 plays and what came home. Each is written on its own, so each step names its order and
 what a reader makes of a crash between the two writes:
 
-- admission writes the game, then the worker, then sends the create: a game whose worker
-  record never came has no Droplet, and ends refused;
+- admission writes the game, then the worker, then sends the create: a game still
+  assigned whose worker record never came has no Droplet, and ends refused; any later
+  game with no worker record is damage, and held;
 - the start writes start_sent_at, under the worker's run lock, before the start is sent:
   from then on the game counts as started, sent or not;
 - a game's end is written before its worker's teardown begins: a live worker whose game
@@ -16,11 +17,8 @@ what a reader makes of a crash between the two writes:
 
 from datetime import timedelta
 
-from .ledger import GameRecord
+from .ledger import REFUSED, GameRecord, never_admitted
 from .played import judge_attempt
-
-# A game whose worker record was never written: it had no Droplet and never started.
-REFUSED = "refused"
 
 
 def assign(ledger, game_id, worker_id, now, **launch):
@@ -72,15 +70,19 @@ def ids(worker):
 
 def settle_games(ledger, settings, now):
     """End every game left unended by a crash: one whose worker is torn down, by its
-    worker's reason, then judged as its settlement would have, and one whose worker record
-    was never written, as refused. The caller holds the ledger lock, which every admission
-    holds from a game's write to its worker's, so a game is never caught between the two."""
+    worker's reason, then judged as its settlement would have, and one whose admission
+    never finished, as refused. The caller holds the ledger lock, which every admission
+    holds from a game's write to its worker's, so a game is never caught between the two.
+    Any other game with no worker record is damage, which check_games holds: it is left as
+    it is, for the operator."""
     for game in ledger.games():
         if game.ended:
             continue
         worker = ledger.get(game.worker_id)
-        if worker is None:
+        if never_admitted(game, worker):
             end(ledger, game, REFUSED, now)
+        elif worker is None:
+            continue
         elif worker.state == "torn_down" and game.game_id in ids(worker):
             end(ledger, game, worker.teardown_reason, now)
             # Once only: a judged attempt is never judged again.

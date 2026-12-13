@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict
 from .games import ids
 from .gate import blockers, exposure_usd, launch_refusals, remaining_budget_usd
 from .launch.identity import ledger_view
-from .ledger import GameRecord, Ledger, SeededSummary
+from .ledger import GameRecord, Ledger, SeededSummary, never_admitted
 from .model_spend import read_spend, spend_path, totals
 from .settings import load_settings
 
@@ -106,7 +106,7 @@ def status_report(ledger, settings, now):
     # Each kind of record is read once, and every field built from it uses that one read.
     records = ledger.read()
     runs, inventory, found = records.runs, records.inventory, records.games
-    workers = {record.run_id for record in runs}
+    workers = {record.run_id: record for record in runs}
     refusals = launch_refusals(records, settings, now)
     return {
         "read_at": now.isoformat(),
@@ -127,9 +127,9 @@ def status_report(ledger, settings, now):
         },
         "runs": [run_row(ledger.root, record, game, settings, now)
                  for record, game in by_batch(joined(runs, found))],
-        # Games whose worker record was never written: their admission did not finish, so
-        # they had no Droplet and never started.
-        "not_admitted": sorted(game.game_id for game in found if game.worker_id not in workers),
+        # Games whose admission did not finish, so they had no Droplet and never started.
+        "not_admitted": sorted(game.game_id for game in found
+                               if never_admitted(game, workers.get(game.worker_id))),
     }
 
 

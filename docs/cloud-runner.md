@@ -92,9 +92,13 @@ Each step that writes both records has an order, and a crash between the two wri
 reads one way:
 
 - **Admission** writes the game, `assigned`, then the worker, then sends the create. A
-  game whose worker record never came had no Droplet: status lists it under
-  `not_admitted`, the launch request counts it refused, and the next reconcile or
-  restart ends it as `refused`. It holds and deletes nothing.
+  game still `assigned`, with no `start_sent_at`, whose worker record never came had no
+  Droplet: status lists it under `not_admitted`, the launch request counts it refused,
+  and the next reconcile or restart ends it as `refused`. It holds and deletes nothing.
+  Only that crash leaves a game with no worker record. Any other unended game with none
+  is damage, held as `LEDGER_DAMAGED` like a live worker whose game can't be read, below:
+  it keeps its state, unended and unjudged, nothing is ended, deleted or made
+  launchable, and its cleanup is the operator's.
 - **The start** writes the game's `start_sent_at` and its limit under the worker's run
   lock, then sends the start. A stop takes the same lock: if it comes first, no start
   is sent; once `start_sent_at` is written, the game counts as started, sent or not.
@@ -790,7 +794,7 @@ the table says otherwise. The run deadline below is the game's limit.
 | The game's limit passes, as the controller sees it. Until the game's start, its limit is its worker's deadline | `deadline` |
 | The worker's deadline passes, as the reconciler sees it, which also ends a game still on it | `worker_deadline` |
 | A live worker's game ended before its teardown began, as after a crash between the two. The game keeps its own result | `game_ended` |
-| A game whose worker record was never written; the game's result only, as it had no worker | `refused` |
+| A game still assigned, with no start marked, whose worker record was never written; the game's result only, as it had no worker | `refused` |
 | A cancel request | `cancelled` |
 | No higher heartbeat count, or committed-move count in a status kept from the scripted driver, within `heartbeat_grace_seconds`, whether or not the reads succeed | `heartbeat_lost` |
 | An error in the run's own step; or any error or interrupt in the supervising loop, which ends every supervised run | `controller_error` |
