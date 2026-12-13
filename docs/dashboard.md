@@ -13,8 +13,8 @@ dashboard always mounts the run library, live status, decision exploration,
 cost/model-budget settings, batches, reports, and cheap append-only
 retrospective annotations under the `/api/explore...` and core namespaces.
 These surfaces remain usable when the flag is off; workbench-only routes are
-registered separately, including budget-continuation and restore admission. There are 27
-mounted routes flag-off, 48 flag-on, and 21 workbench-only routes. Twelve of the
+registered separately, including budget-continuation and restore admission. There are 29
+mounted routes flag-off, 50 flag-on, and 21 workbench-only routes. Twelve of the
 flag-off routes are not GET routes.
 
 The workbench owns staged reveal/review, branching and comparison, human
@@ -106,6 +106,52 @@ price and run hours belong to no particular controller. A record that cannot be 
 answers 503 with `CLOUD_LEDGER_UNREADABLE`, and a missing or invalid settings file
 answers 503 with `CLOUD_SETTINGS_INVALID`. The screen shows the code in place of the
 report; it never shows an empty list.
+
+## Study
+
+The Study tab shows a study plan's progress as the official reporter counts it.
+`bh results view PLAN_ID --every SECONDS --cloud-config FILE` builds the same
+report `bh results report` builds, from the controller's settings and private
+root, and publishes one envelope, `results/PLAN_ID/study.json` in the data
+directory, mode 0600. The writer and the dashboard run as the same user, so the
+dashboard can read it and no other account can. A timer runs it every SECONDS; the number is recorded so
+the page can say when the view is stale. The envelope holds a typed projection
+(each condition's covered, wins, win range, slot-state counts, costs, categories
+and the ante and rounds histograms, each copied from the report's own condition
+object; each slot by label, deck, replicate and state, with its attempts by
+ordinal, category, ante, rounds and cost) and a crosswalk from each attempt's slot
+key, condition, label, replicate and ordinal, to its run ID. Only a plan with a
+study policy has a view. Attempts that can't be placed count once for the plan,
+under no condition. The envelope is replaced by one rename. A write that fails
+before the rename leaves the old envelope whole. If the folder sync after the
+rename fails, the new envelope is in place and whole but a power loss may undo
+it; the command refuses with `RESULTS_VIEW_NOT_SYNCED`, and the next run
+writes it again.
+
+`GET /api/study` lists the plans with a view, newest first, and
+`GET /api/study/{plan_id}` returns one. Both need the operator token, so anyone
+the tailnet dashboard admits can read them: the bootstrap route hands out the
+token, and the tab promises no operator-only privacy. Each response is built from
+typed models naming every field it may hold: no run, game or worker ID, no reason,
+evidence or status text and no path, on success or error. The dashboard never
+opens the private root; the crosswalk's run IDs only join each attempt to its
+ledger record for live fields: the run's state, the worker's stage, state,
+actions, beats and stage start, model spend against the per-game cap, and the
+infrastructure estimate. Live fields never add a row or change a count, and a
+placed run the ledger no longer holds shows live status as unavailable. A missing
+envelope answers 404 `STUDY_VIEW_MISSING`; a malformed, other-version, other-plan,
+linked or non-file one answers 503 with its own code, and the screen shows the
+code in place of the page. The screen refreshes every ten seconds.
+
+Limits:
+
+- The tab shows the reporter's base count. A replay is never promoted over the
+  attempt it replays; a signed-off supplement may differ.
+- Slot states and counts lag by up to the timer's cadence. The page shows when
+  they were computed and, separately, when live fields were read, and marks the
+  view stale past twice the cadence.
+- Outcome, ante and rounds appear only after a game's import, and imports wait
+  until no run is live. There is no live ante: the worker's status carries none.
 
 ## Start games
 

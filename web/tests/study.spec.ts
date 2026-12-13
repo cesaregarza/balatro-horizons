@@ -1,0 +1,119 @@
+import { expect, test, type Page } from "@playwright/test";
+
+const PLAN = "a".repeat(32);
+// Planted where a leaking server would put them: the page must render only the fields it names.
+const SENTINELS = ["ZZSEEDSENTINEL", "run-sentinel-0001", "worker-sentinel", "evidence-sentinel-text"];
+const live = { available: true, run_state: "running", worker: { stage: "play", state: "running", actions: 41, beats: 9, started_at: "2030-01-01T11:50:00Z", worker_id: SENTINELS[2] }, model_spend_usd: 0.42, model_exposure_usd: 0.01, model_cap_usd: 1, infrastructure_usd: 0.12, run_id: SENTINELS[1] };
+const attempt = (fields: object) => ({ attempt: 1, category: "win", ante: 8, rounds: 24, cost_usd: 0.5, cost_status: "measured", closed: true, surplus: false, live, reason: SENTINELS[3], ...fields });
+const slot = (label: string, state: string, attempts: object[], fields: object = {}) => ({ label, deck: "RED", role: "primary", condition: "guide", replicate: 1, state, outcome: state, attempts, ...fields });
+const condition = {
+  name: "guide", planned: 4, attempts: 3, covered: 1, wins: 1,
+  slots: { covered: 1, uncovered: 1, stopped: 0, incomplete: 0, unresolved: 0, open: 2 },
+  win_count_range: { low: 1, high: 4, planned: 4 }, covered_games_win_rate: 1,
+  cost_per_valid_game_usd: { mean: 0.5, median: 0.5, max: 0.5, games: 1 }, measured_attempt_cost_usd: 1.25,
+  surplus_attempts: 1, categories: { win: 2, game_loss: 0 }, ante_reached: { "8": 1 }, rounds_reached: { "24": 1 },
+  max_episode_cost_usd: 1, max_batch_cost_usd: 2, seed: SENTINELS[0],
+};
+const study = {
+  plan_id: PLAN, computed_at: "2030-01-01T12:00:00Z", every_seconds: 300, age_seconds: 60, stale: false,
+  live_read_at: "2030-01-01T12:01:00Z", study_policy: "no-soul-v1", unassignable_attempts: 1,
+  conditions: [condition],
+  slots: [
+    slot("S01", "covered", [attempt({}), attempt({ attempt: 2, closed: false, surplus: true, live: { ...live, available: false, run_state: null, worker: null } })], { seed: SENTINELS[0] }),
+    slot("S02", "uncovered", [attempt({ category: "win" })]),
+    slot("S03", "open", []),
+    slot("S04", "open", []),
+  ],
+  crosswalk: { links: [{ run_id: SENTINELS[1] }] },
+};
+
+type Answer = { status?: number; body: unknown; delay?: number };
+const listed = (plan_id: string) => ({ plan_id, computed_at: study.computed_at, age_seconds: 60, stale: false });
+
+async function mockStudy(page: Page, answer: (plan: string) => Answer, listing: () => object[] = () => [listed(PLAN)]) {
+  await page.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/bootstrap") return route.fulfill({ json: { operator_token: "mock", config: { workbench: false, models: {}, model_capabilities: {}, budgets: {} }, workbench: false, view_only: true, paid_credentials: {} } });
+    if (path === "/api/study") return route.fulfill({ json: listing() });
+    if (path.startsWith("/api/study/")) {
+      const { status = 200, body, delay = 0 } = answer(path.slice("/api/study/".length));
+      await new Promise((done) => setTimeout(done, delay));
+      return route.fulfill({ status, json: body }).catch(() => undefined);
+    }
+    if (["/api/episodes", "/api/panels", "/api/batches"].includes(path)) return route.fulfill({ json: [] });
+    if (path === "/api/operator/status") return route.fulfill({ json: { running: false, active_episode: null, episodes: [], error: null } });
+    return route.fulfill({ json: {} });
+  });
+}
+
+test("phone study tab shows the headline, the slot grid and each attempt, and nothing else", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockStudy(page, () => ({ body: study }));
+  await page.goto("/");
+  await page.getByRole("navigation").getByRole("button", { name: "Study", exact: true }).click();
+  await expect(page).toHaveURL(/#study$/);
+  await expect(page.getByRole("heading", { name: "Study", level: 1 })).toBeVisible();
+  await expect(page.getByText(/base count/)).toBeVisible();
+  const arm = page.getByRole("region", { name: "Condition guide" });
+  await expect(arm).toContainText("1 of 4");
+  await expect(arm).toContainText("1–4 of 4");
+  await expect(arm).toContainText("$1.00 a game · $2.00 a batch");
+  await expect(page.getByRole("region", { name: "Times" })).toContainText(/01 Jan 2030, 12:00:00 UTC, every 300 seconds/);
+  await expect(page.getByRole("region", { name: "Times" })).toContainText(/12:01:00 UTC/);
+  await expect(page.getByText("1 attempt can't be placed in any slot.")).toBeVisible();
+  const slots = page.getByRole("list", { name: "Slots for guide" }).getByRole("listitem");
+  await expect(slots).toHaveCount(4);
+  await slots.first().locator("summary").click();
+  await expect(slots.first()).toContainText("closed the slot");
+  await expect(slots.first()).toContainText("play (running), 41 actions");
+  await expect(slots.first()).toContainText("$0.42 of $1.00");
+  await expect(slots.first()).toContainText("surplus");
+  await expect(slots.first()).toContainText("Live status unavailable.");
+  await expect(arm.getByRole("figure").first()).toContainText("Ante reached");
+  const text = await page.locator("body").innerText();
+  for (const sentinel of SENTINELS) expect(text).not.toContain(sentinel);
+  expect(await page.locator("html").innerHTML()).not.toContain(SENTINELS[0]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("a stale view says so", async ({ page }) => {
+  await mockStudy(page, () => ({ body: { ...study, age_seconds: 900, stale: true } }));
+  await page.goto("/#study");
+  await expect(page.getByText(/Stale: the view is 15 minutes old/)).toBeVisible();
+});
+
+for (const code of ["STUDY_VIEW_MALFORMED", "CLOUD_LEDGER_UNREADABLE"]) {
+  test(`${code} replaces the page with its code, never old data`, async ({ page }) => {
+    let reads = 0;
+    await mockStudy(page, () => (++reads === 1 ? { body: study } : { status: 503, body: { error: code } }));
+    await page.goto("/#study");
+    await expect(page.getByRole("region", { name: "Condition guide" })).toBeVisible();
+    await expect(page.getByRole("alert")).toContainText(code, { timeout: 15000 });
+    await expect(page.getByRole("region", { name: "Condition guide" })).toHaveCount(0);
+  });
+}
+
+test("a plan on screen that the listing marks damaged shows its code, not the old study", async ({ page }) => {
+  let lists = 0;
+  await mockStudy(page, () => ({ body: study }), () => (++lists === 1 ? [listed(PLAN)] : [{ plan_id: PLAN, error: "STUDY_VIEW_MALFORMED" }]));
+  await page.goto("/#study");
+  await expect(page.getByRole("region", { name: "Condition guide" })).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText("STUDY_VIEW_MALFORMED", { timeout: 15000 });
+  await expect(page.getByRole("region", { name: "Condition guide" })).toHaveCount(0);
+});
+
+const OTHER = "b".repeat(32);
+const other = { ...study, plan_id: OTHER, conditions: [{ ...condition, name: "rules-only" }], slots: [] };
+for (const late of [{ body: study }, { status: 503, body: { error: "STUDY_VIEW_MALFORMED" } }]) {
+  test(`a late ${late.status ? "failure" : "answer"} for the last plan never shows under the next`, async ({ page }) => {
+    await mockStudy(page, (plan) => (plan === OTHER ? { body: other } : { ...late, delay: 3000 }), () => [listed(PLAN), listed(OTHER)]);
+    await page.goto("/#study");
+    await page.getByLabel("Plan").selectOption(OTHER);
+    // Promptly, not after the ten-second interval.
+    await expect(page.getByRole("region", { name: "Condition rules-only" })).toBeVisible({ timeout: 2000 });
+    await page.waitForTimeout(3500);
+    await expect(page.getByRole("region", { name: "Condition rules-only" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Condition guide" })).toHaveCount(0);
+    await expect(page.getByRole("alert")).toHaveCount(0);
+  });
+}

@@ -26,6 +26,13 @@ def configure_parser(parser):
                         help="default: reports/generated/results/<plan_id>/")
     report.add_argument("--cloud-config", type=Path, default=DEFAULT_PATH)
     report.set_defaults(operation_handler=run_report)
+    view = operations.add_parser(
+        "view", help="Replace a plan's study view, which the dashboard's Study tab reads")
+    view.add_argument("plan_id")
+    view.add_argument("--every", type=int, required=True, metavar="SECONDS",
+                      help="how often the timer runs this; past twice that the tab says stale")
+    view.add_argument("--cloud-config", type=Path, default=DEFAULT_PATH)
+    view.set_defaults(operation_handler=run_view)
 
 
 def refusal(error, fallback):
@@ -60,4 +67,25 @@ def run_report(args):
     except (OSError, ValueError) as error:
         return refusal(error, "RESULTS_REPORT_FAILED")
     print(json.dumps({"plan_id": plan_id, "output": str(written)}))
+    return 0
+
+
+def run_view(args):
+    from datetime import UTC, datetime
+
+    from balatro_horizons.cloud.durable import ReplacedNotSynced
+    from balatro_horizons.results.report import view
+    from balatro_horizons.storage.journal import identifier
+
+    try:
+        plan_id = identifier(args.plan_id)
+        written = view(args.data_dir, load_settings(args.cloud_config), plan_id,
+                       datetime.now(UTC), args.every)
+    except ReplacedNotSynced:
+        # The new view is in place and whole; only its durability is unconfirmed.
+        print(json.dumps({"error": "RESULTS_VIEW_NOT_SYNCED"}))
+        return 2
+    except (OSError, ValueError) as error:
+        return refusal(error, "RESULTS_VIEW_FAILED")
+    print(json.dumps({"plan_id": plan_id, "view": str(written)}))
     return 0

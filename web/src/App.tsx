@@ -4,6 +4,7 @@ import { readRoute, routeHash, routeKey, type DashboardRoute, type DashboardTab 
 import { DecisionExplorer } from "./screens/DecisionExplorer";
 import { BatchesAndReports } from "./screens/BatchesAndReports";
 import { CloudRuns } from "./screens/CloudRuns";
+import { StudyTab } from "./screens/Study";
 import { ModelsAndBudgets } from "./screens/ModelsAndBudgets";
 import { RunLibrary } from "./screens/RunLibrary";
 import { Comparison } from "./workbench/Comparison";
@@ -206,7 +207,7 @@ export default function App() {
   const workbench = Boolean(config.workbench);
   const explorerSelected = Boolean(explorer && currentRoute.current.episodeId === explorer.episodeId);
   const reviewSelected = Boolean(review && currentRoute.current.episodeId === review.view.episode_id);
-  const nav: [DashboardTab, string][] = [["runs", "Runs"], ["explore", "Decision explorer"], ["batches", "Batches & reports"], ...(viewOnly ? [] : [["models", "Models & budgets"]] as [DashboardTab, string][]), ["cloud", "Cloud runs"], ...(workbench ? [["review", "Horizon review"], ["human", "Human control"]] as [DashboardTab, string][] : [])];
+  const nav: [DashboardTab, string][] = [["runs", "Runs"], ["explore", "Decision explorer"], ["batches", "Batches & reports"], ...(viewOnly ? [] : [["models", "Models & budgets"]] as [DashboardTab, string][]), ["cloud", "Cloud runs"], ["study", "Study"], ...(workbench ? [["review", "Horizon review"], ["human", "Human control"]] as [DashboardTab, string][] : [])];
   return <div className="shell">
     <aside><div className="brand"><span className="mark">♠</span><div><strong>BALATRO</strong><span>HORIZONS</span></div></div><p className="sidebar-label">{workbench ? "YOUR WORKBENCH" : "DASHBOARD"}</p><nav ref={tabRow}>{nav.map(([id, label]) => <button key={id} className={tab === id ? "active" : ""} onClick={() => selectTab(id)}>{label}</button>)}</nav><div className="sidebar-bottom"><span className="dot" /> LOCAL WORKSPACE<p>Native decisions.<br />Inspectable continuations.</p><small>Public run evidence</small></div></aside>
     <main><header><span>{tab === "review" ? "EXPERT ANALYSIS" : "RUN WORKBENCH"}</span><div className="header-right">{viewOnly && <span className="badge">View only</span>}<span className="badge">{!watch ? "Worker status hidden" : !status ? "Checking worker…" : status.running ? "Worker running" : "Worker idle"}</span><button title="Shows model identity and progress; records operator exposure" onClick={() => setWatch(!watch)}>{watch ? "Hide worker status" : "Show worker status"}</button>{watch && status?.active_episode && <button onClick={() => openRun(status.active_episode, true)}>Open active run</button>}{!viewOnly && <button disabled={busy} title="Stopping while idle is harmless; it records no exposure" onClick={() => run(async () => { await stopRun(); setNotice("Stop requested. Any in-flight action will be recorded."); })}>Stop worker</button>}<button onClick={() => run(refresh)}>Refresh</button></div></header>
@@ -219,6 +220,7 @@ export default function App() {
       <section hidden={tab !== "batches"}><BatchesAndReports viewOnly={viewOnly} config={config} setConfig={setConfig} panels={panels} setPanels={setPanels} batches={batches} setBatches={setBatches} report={report} setReport={setReport} offline={true} busy={busy} run={run} /></section>
       {!viewOnly && <section hidden={tab !== "models"}><ModelsAndBudgets config={config} setConfig={setConfig} run={run} setNotice={setNotice} credentials={credentials} busy={busy} /></section>}
       {tab === "cloud" && <section aria-label="Cloud workspace"><CloudRuns launches={cloudLaunch} /></section>}
+      {tab === "study" && <section aria-label="Study workspace"><StudyTab /></section>}
       {tab === "comparison" && !opening && (comparison && sessions.current.comparisonId === currentRoute.current.episodeId ? <Comparison data={comparison} onExplore={(id: string) => openRun(id, true)} onBack={() => selectTab("runs")} /> : <ChooseRun onChoose={() => selectTab("runs")} title="Choose runs to compare" />)}
       <footer>Balatro Horizons · Original runs remain immutable. Assisted branches are separate diagnostic evidence.</footer>
     </main>

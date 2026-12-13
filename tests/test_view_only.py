@@ -76,15 +76,16 @@ def test_view_only_mounts_exactly_the_routes_that_do_not_act(store, served):
     view_only = routes_of(view_only_app(store, served))
     assert view_only == flag_off - ABSENT
     assert ("/api/cloud/status", "get") in view_only
+    assert {("/api/study", "get"), ("/api/study/{plan_id}", "get")} <= view_only
     assert {route for route in view_only if route[1] != "get"} == BOOKKEEPING
-    assert len(view_only) == 19
+    assert len(view_only) == 21
 
 
 def test_launches_add_exactly_their_four_routes(store, served):
     plain = routes_of(view_only_app(store, served))
     served.clear()
     launches = routes_of(view_only_app(store, served, *LAUNCH_FLAGS))
-    assert launches == plain | LAUNCH and len(launches) == 23
+    assert launches == plain | LAUNCH and len(launches) == 25
     assert {route for route in launches if route[1] != "get"} == BOOKKEEPING | {
         ("/api/cloud/launch/start", "post"), ("/api/cloud/launch/confirm", "post")}
 
