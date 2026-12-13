@@ -45,7 +45,7 @@ CLOSED_REASONS = tuple(re.compile(pattern) for pattern in (
     r"download failed|larger than pinned|unreadable)",
     r"pins unreadable", r"unexpected [A-Za-z_][A-Za-z0-9_]{0,63}",
     r"reset unproved: [a-z_]{1,40}", r"reset drain failed: processes",
-    r"reset boundary: (owned mount|display not a file|"
+    r"reset boundary: (owned mount|display not a file|earlier game not a plain directory|"
     r"mount under (home|harness|staging|owned|earlier))",
     r"game user mismatch: (passwd|group) [a-z0-9_]{1,32}",
     r"evidence not packed: [A-Za-z0-9_]{1,40}"))

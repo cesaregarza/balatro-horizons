@@ -292,6 +292,11 @@ deletion whole that is a mount point or has one beneath it, as
 by whole components, so `/srv/player2` is not beneath `/srv/player`. The display's
 socket and lock are unlinked, never deleted as trees: a directory at either path refuses
 the reset, again before anything is deleted, as `reset boundary: display not a file`.
+Before it lists what an earlier game's directory holds, it checks the games directory,
+`/var/lib/bh-worker/games`, and each entry in it but this game's own, by its own status
+and following no link: each must be a directory, not a link and not a mount point in
+the table. Anything else refuses the reset before anything is deleted, as
+`reset boundary: earlier game not a plain directory`.
 The record keeps
 the planned counts and the refusal. With the plan cleared, it deletes the account,
 without `userdel --remove`, since the home goes by path, and its group, then what was
@@ -332,8 +337,9 @@ pinned UID and GID, each lookup's outcome (`found`, `absent`, `exit <code>` or
 mounts, owned entries, owned mount points and earlier games' entries; a refusal, if
 any; what it removed; and each proof. A drain that leaves a process fails the stage as
 `reset drain failed: processes`, a plan that a mount point refuses fails it as
-`reset boundary: owned mount`, `reset boundary: mount under <target>` or
-`reset boundary: display not a file`, and a proof
+`reset boundary: owned mount`, `reset boundary: mount under <target>`,
+`reset boundary: display not a file` or
+`reset boundary: earlier game not a plain directory`, and a proof
 that fails fails it as `reset unproved: <proof>`; each keeps its name in a check run's
 closed status. A check that fails, such as `pgrep`'s, fails it by its own reason.
 Either way the run ends `worker_reset_failed`: the worker is retired, never given

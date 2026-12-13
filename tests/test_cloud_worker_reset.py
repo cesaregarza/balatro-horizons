@@ -514,6 +514,42 @@ def test_a_directory_at_the_display_socket_refuses_the_reset_before_any_delete(m
     assert record_of(layout)["refused"] == "reset boundary: display not a file"
 
 
+def earlier_mounted(layout, tmp_path):
+    write_table(layout, {**mounted(layout), layout.games / "g1": "ext4"})
+
+
+def earlier_linked(layout, tmp_path):
+    (layout.games / "g1").rename(tmp_path / "g1-target")
+    (layout.games / "g1").symlink_to(tmp_path / "g1-target", target_is_directory=True)
+
+
+def games_mounted(layout, tmp_path):
+    write_table(layout, {**mounted(layout), layout.games: "ext4"})
+
+
+@pytest.mark.parametrize("break_it", [
+    earlier_mounted, earlier_linked,
+    lambda layout, tmp_path: (layout.games / "stray.txt").write_text("stray"),
+    games_mounted,
+], ids=["earlier-game-is-a-mount", "earlier-game-is-a-link", "stray-file", "games-mounted"])
+def test_an_earlier_game_that_is_not_a_plain_directory_refuses_before_any_delete(
+        machine, layout, tmp_path, break_it):
+    run(machine, layout, deadline=DEADLINE)
+    kept = layout.games / "g1" / "kept" / "x.txt"
+    kept.parent.mkdir()
+    kept.write_text("left by the last game")
+    planted = leave_what_a_game_user_could_write(machine, layout)
+    break_it(layout, tmp_path)
+    # The link's target holds the earlier game's files once it is linked.
+    planted.append((layout.games / "g1").resolve() / "kept" / "x.txt")
+    del machine.commands[:], machine.stages[:]
+    code, status, _ = next_game(machine, layout, "g2", deadline=DEADLINE)
+    assert_no_delete_started(machine, planted)
+    assert (code, status["stage"], status["reason"]) == (
+        1, "reset", "reset boundary: earlier game not a plain directory")
+    assert record_of(layout)["refused"] == status["reason"]
+
+
 def test_a_mount_that_only_shares_a_prefix_with_the_home_is_not_beneath_it(machine,
                                                                           layout):
     assert not reset.beneath("/srv/player2", "/srv/player")
@@ -561,6 +597,7 @@ def test_a_process_that_appears_after_the_drain_fails_the_processes_proof(machin
     "reset drain failed: processes", "reset boundary: owned mount",
     "reset boundary: mount under home", "reset boundary: mount under earlier",
     "reset boundary: display not a file",
+    "reset boundary: earlier game not a plain directory",
     "reset unproved: kernel_keys", "game user mismatch: passwd player",
     "game user mismatch: group 2000"])
 def test_a_reset_failure_keeps_its_name_in_a_closed_status(reason):

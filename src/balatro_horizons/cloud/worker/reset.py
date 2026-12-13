@@ -162,6 +162,11 @@ class Reset:
         targets = {"home": layout.home, "harness": layout.harness, "staging": layout.staging}
         entries, mount_points = owned(swept(table), layout.run_uid, layout.run_gid, points,
                                       pruned={str(path) for path in targets.values()})
+        # Each earlier game's container is checked before its children are listed: a link
+        # or a mount there would hide everything listed beneath it from the check below.
+        if not self.earlier_plain(points):
+            record["refused"] = "reset boundary: earlier game not a plain directory"
+            raise self.base.StageFailed(record["refused"])
         earlier = self.earlier_entries()
         record["planned"] = {"mounts": len(table), "owned_entries": len(entries),
                              "owned_mounts": len(mount_points),
@@ -251,6 +256,17 @@ class Reset:
         return [game for game in sorted(games.iterdir()) if game != self.layout.game_dir
                 ] if games.is_dir() else []
 
+    def earlier_plain(self, points):
+        """Whether the games root, if there, and each entry in it but this game's own are
+        directories, by their own status, never a link's, and none is a mount point."""
+        games = self.layout.games
+        if not os.path.lexists(games):
+            return True
+        if not plain(games, points):
+            return False
+        return all(plain(entry, points) for entry in games.iterdir()
+                   if entry != self.layout.game_dir)
+
     def earlier_entries(self):
         """What every other game's directory holds but what it keeps."""
         return [entry for game in self.earlier_games()
@@ -308,6 +324,11 @@ def beneath(point, path):
     """Whether a mount point is `path` or lies under it, compared by whole components."""
     point, path = Path(point), Path(path)
     return point == path or path in point.parents
+
+
+def plain(path, points):
+    """Whether `path` is a directory, not a link, and no mount point in `points`."""
+    return stat.S_ISDIR(os.lstat(path).st_mode) and str(path) not in points
 
 
 def owns(status, uid, gid):
