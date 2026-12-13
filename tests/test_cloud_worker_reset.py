@@ -111,6 +111,10 @@ def test_a_second_game_on_the_same_machine_starts_clean_and_runs(machine, layout
     assert [c for c in machine.commands if c[:2] == ["cloud-init", "status"]] == [
         ["cloud-init", "status", "--wait"], ["cloud-init", "status", "--long"]]
     assert second["started_at"]["reset"] and first["started_at"]["reset"]
+    # Nothing the last game's user could write survived to this game: the paths it left
+    # are gone, or made anew by this game's own stages.
+    assert not lingering(left) and ipc_keys(layout) == []
+    assert machine.processes is False
     record = record_of(layout)
     assert record["result"] == "clean" and all(record["proofs"].values())
     uid, gid = str(layout.run_uid), str(layout.run_gid)
@@ -122,10 +126,6 @@ def test_a_second_game_on_the_same_machine_starts_clean_and_runs(machine, layout
     first_record = json.loads((first_dir / reset.RECORD_NAME).read_text())
     assert first_record["game_user"]["machine"] == "fresh"
     assert set(first_record["game_user"]["lookups"].values()) == {"absent"}
-    # Nothing the last game's user could write survived to this game: the paths it left
-    # are gone, or made anew by this game's own stages.
-    assert not lingering(left) and ipc_keys(layout) == []
-    assert machine.processes is False
     # This game's user has the pinned numbers again.
     assert machine.passwd["player"][2:4] == [uid, gid] and machine.group["player"][2] == gid
     assert any(c[:2] == ["pkill", "--signal"] for c in machine.commands)
@@ -344,12 +344,12 @@ def test_a_missing_account_still_has_what_its_uid_left_removed(machine, layout):
     del machine.commands[:], machine.stages[:]
     code, status, _ = next_game(machine, layout, "g2", deadline=DEADLINE)
     assert (code, status["state"]) == (0, "finished")
+    assert not lingering(left) and ipc_keys(layout) == [] and machine.processes is False
+    assert ["pkill", "--signal", "KILL", "--uid", str(layout.run_uid)] in machine.commands
     record = record_of(layout)
     assert record["result"] == "clean"
     assert set(record["game_user"]["lookups"].values()) == {"absent"}
     assert record["game_user"]["machine"] == "reused"
-    assert not lingering(left) and ipc_keys(layout) == [] and machine.processes is False
-    assert ["pkill", "--signal", "KILL", "--uid", str(layout.run_uid)] in machine.commands
     assert not any(c[0] in ("userdel", "groupdel") for c in machine.commands)
 
 
