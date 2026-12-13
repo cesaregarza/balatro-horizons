@@ -28,13 +28,18 @@ RUN_ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,62}$"
 SHA256_PATTERN = r"^[0-9a-f]{64}$"
 # A code a terminal summary may keep, as the harness keeps one.
 TERMINAL_PATTERN = rf"^{TERMINAL_CODE.pattern}$"
-# The worker's stages. Both jobs run packages, dependencies, bundle, harness, user, display
-# and lock; a play job then runs certificate, model_link for a model run, and episode, a
-# check job certificate and check, and a certify job battery. Records kept from the scripted
-# driver's play job also name game, ready and play.
-Stage = Literal["packages", "dependencies", "bundle", "harness", "user", "display", "lock",
-                "certificate", "model_link", "episode", "check", "battery", "game", "ready",
-                "play"]
+# The worker's stages. Setup runs packages and dependencies; every game runs reset, bundle,
+# harness, user, display and lock; a play job then runs certificate, model_link for a model
+# run, and episode, a check job certificate and check, and a certify job battery. Records
+# kept from the scripted driver's play job also name game, ready and play.
+Stage = Literal["packages", "dependencies", "reset", "bundle", "harness", "user", "display",
+                "lock", "certificate", "model_link", "episode", "check", "battery", "game",
+                "ready", "play"]
+# What binds a worker's status, and its archive, to one invocation: a game's ID, its
+# assignment and its worker, or setup's worker alone. Only the live read checks them; the
+# ledger keeps none.
+IDENTITY = ("game_id", "assignment", "worker_id")
+GameId = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")]
 Cleanup = Literal["deleted", "absent", "failed"]
 # Text the worker reports is capped, so a run record stays small.
 Bounded = Annotated[str, Field(max_length=4000)]
@@ -101,13 +106,17 @@ class LaterFields(BaseModel):
         return data
 
 
-class Archive(BaseModel):
-    """An archive's size and SHA256."""
+class Archive(LaterFields):
+    """An archive's size and SHA256, and as the worker reports it, the game it belongs to."""
 
     model_config = ConfigDict(extra="forbid")
+    LATER = IDENTITY
 
     bytes: int = Field(ge=0)
     sha256: str = Field(pattern=SHA256_PATTERN)
+    game_id: GameId | None = None
+    assignment: int | None = Field(default=None, ge=1)
+    worker_id: GameId | None = None
 
 
 class Harness(Archive):
@@ -221,11 +230,14 @@ class WorkerStatus(LaterFields):
     moves and how its play ended; nothing writes those now."""
 
     model_config = ConfigDict(extra="forbid")
-    LATER = ("beats", "evidence_archive", "receipt", "boundary")
+    LATER = ("beats", "evidence_archive", "receipt", "boundary", *IDENTITY)
 
     stage: Stage
     # Only records kept from before play existed carry "ready".
     state: Literal["running", "finished", "failed", "ready"]
+    game_id: GameId | None = None
+    assignment: int | None = Field(default=None, ge=1)
+    worker_id: GameId | None = None
     reason: str | None = Field(default=None, max_length=200)
     actions: int = Field(default=0, ge=0)
     # While a battery command or the episode runs, a count that only grows.
@@ -284,6 +296,9 @@ class CheckStatus(BaseModel):
 
     stage: Stage
     state: Literal["running", "finished", "failed"]
+    game_id: GameId | None = None
+    assignment: int | None = Field(default=None, ge=1)
+    worker_id: GameId | None = None
     reason: str | None = Field(default=None, max_length=200)
     beats: int = Field(default=0, ge=0)
     started_at: dict[Stage, AwareDatetime] = {}

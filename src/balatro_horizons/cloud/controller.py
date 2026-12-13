@@ -34,7 +34,7 @@ from .hostkey import (
     pin_host_key,
     user_data,
 )
-from .install import CALL_SECONDS, Install, WorkerLink, boot_deadline, stop_reason
+from .install import CALL_SECONDS, Install, WorkerLink, boot_deadline, stop_reason, unbound
 from .ledger import RUN_ID_PATTERN, LaunchPair, LedgerBusy, ModelRun, RunRecord
 from .model_run import (
     DEFAULT_CONFIG,
@@ -577,8 +577,10 @@ class Controller:
         return failure
 
     def keep_status(self, record, status):
-        """The worker's status as the ledger keeps it: a seeded run's without its archive's
-        size and SHA256, which only its private record keeps."""
+        """The worker's status as the ledger keeps it, without the identity its read was
+        checked by: a seeded run's also without its archive's size and SHA256, which only its
+        private record keeps."""
+        status = unbound(status)
         if record.classification == "seeded":
             status = status.model_copy(update={"evidence_archive": None})
         record.worker_status = status

@@ -11,7 +11,6 @@ import hashlib
 import io
 import json
 import os
-import shlex
 import stat
 import sys
 import time
@@ -20,19 +19,23 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from cloud_support import worker_invocations
 from worker_support import (
     BUILD,
     BUNDLE,
     CERTIFICATE,
+    GAME_ID,
     HARNESS,
     PACKAGE,
     START,
     Clock,
     FakeMachine,
+    during_episode,
     harness_leaves,
     job_arguments,
     layout_in,
     run,
+    set_up,
 )
 
 from balatro_horizons.cloud import install
@@ -90,7 +93,8 @@ def test_the_final_report_observes_what_the_run_got(machine, layout):
                                          (PACKAGE[::-1], "umu.deb sha256 mismatch")])
 def test_every_download_is_checked_before_anything_is_installed(machine, layout, data, reason):
     machine.files["https://downloads.invalid/umu.deb"] = data
-    code, status, _ = run(machine, layout)
+    code = set_up(machine, layout)
+    status = json.loads(layout.setup_status.read_text())
     assert (code, status["state"], status["stage"], status["reason"]) == (
         1, "failed", "dependencies", reason)
     installs = [c for c in machine.commands if c[0] == "apt-get" and "install" in c]
@@ -149,7 +153,7 @@ def test_a_bundle_without_the_game_or_its_mods_fails_its_stage(machine, layout, 
 
 def test_the_display_runs_in_a_unit_that_ends_by_the_run_deadline(machine, layout):
     run(machine, layout, deadline=START + timedelta(seconds=1000, microseconds=5))
-    display = machine.started("bh-display")
+    display = machine.started(f"bh-display-{GAME_ID}")
     assert "--property=RuntimeMaxSec=1000" in display
     assert display[-7:] == ["Xvfb", ":99", "-screen", "0", "1280x720x24", "-nolisten", "tcp"]
     # The worker starts no game unit of its own: the episode's games are the bridge's.
@@ -176,7 +180,7 @@ def test_an_early_display_exit_is_caught(machine, layout):
 
     def exits(argv):
         original(argv)
-        machine.units["bh-display"] = False
+        machine.units[f"bh-display-{GAME_ID}"] = False
 
     machine.start = exits
     code, status, _ = run(machine, layout)
@@ -188,7 +192,7 @@ def bridge_game(machine, *records, running=False):
     """A game unit the bridge started for the episode, with its records in the journal."""
     machine.journals[f"{GAME}.service"] = [{"UNIT": f"{GAME}.service", **record}
                                            for record in records]
-    machine.units[GAME] = running
+    during_episode(machine, lambda: machine.units.update({GAME: running}))
 
 
 def game_cgroup(layout, files, unit=f"{GAME}.service"):
@@ -230,9 +234,9 @@ def test_a_game_still_running_at_a_failure_reports_its_memory(machine, layout):
         "unit 1: running=yes memory.peak=5134123008 memory.current=4831838208 oom=1 "
         "oom_kill=1 max=2 journal_oom=yes stop=none")
     # Every read is bounded, and the journal is asked for the parsed fields alone.
-    reads = [(command, timeout) for command, timeout in zip(machine.commands, machine.timeouts,
-                                                            strict=True)
-             if command[0] in ("journalctl", "systemctl")]
+    reads = [(command, timeout) for command, timeout, (_, stage)
+             in zip(machine.commands, machine.timeouts, machine.stages, strict=True)
+             if command[0] in ("journalctl", "systemctl") and stage == "episode"]
     assert [command[:2] for command, _ in reads] == [
         ["journalctl", "--unit=bh-game-*.service"], ["systemctl", "show"],
         ["journalctl", f"_SYSTEMD_UNIT={GAME}.service"]]
@@ -244,12 +248,12 @@ def test_a_game_still_running_at_a_failure_reports_its_memory(machine, layout):
 
 def unreadable_everywhere(machine, layout):
     bridge_game(machine, {"MESSAGE_ID": OOM_KILLED})
-    machine.unreadable = {"systemctl", "journalctl"}
+    during_episode(machine, lambda: machine.unreadable.update({"systemctl", "journalctl"}))
 
 
 def running_check_unread(machine, layout):
     bridge_game(machine, {"MESSAGE_ID": OOM_KILLED})
-    machine.unreadable = {"systemctl"}
+    during_episode(machine, lambda: machine.unreadable.add("systemctl"))
 
 
 def garbled_journal(machine, layout):
@@ -301,7 +305,7 @@ def breaks_at(stage, machine, layout):
     elif stage == "lock":
         machine.exits = {"bh": 1}
     elif stage == "certificate":
-        (layout.worker / "certificate.json").write_bytes(b"{}")
+        (layout.game_dir / "certificate.json").write_bytes(b"{}")
     elif stage == "episode":
         machine.episode_exit = 1
     else:
@@ -621,10 +625,11 @@ def test_the_controller_reads_a_status_with_or_without_the_new_diagnostics():
     assert not reads({**earlier, "observed": {"game_output": "x"}})
 
 
-def test_an_existing_account_is_reused(machine, layout):
+def test_an_existing_account_is_removed_and_made_again(machine, layout):
     machine.user_exists = True
     code, _, _ = run(machine, layout)
-    assert code == 0 and not [c for c in machine.commands if c[0] == "useradd"]
+    made = [c[0] for c in machine.commands if c[0] in ("userdel", "useradd")]
+    assert code == 0 and made == ["userdel", "useradd"]
     assert stat.S_IMODE(layout.evidence.stat().st_mode) == 0o700
 
 
@@ -635,8 +640,8 @@ def test_an_unexpected_error_is_reported_as_a_failed_stage(machine, layout):
 
 
 def arguments_with(**changes):
-    """A play job's arguments with each named option's value changed, or dropped for None."""
-    argv = job_arguments()
+    """A play game's arguments with each named option's value changed, or dropped for None."""
+    argv = ["game", *job_arguments()]
     for name, value in changes.items():
         option = argv.index(f"--{name.replace('_', '-')}")
         if value is None:
@@ -649,6 +654,12 @@ def arguments_with(**changes):
 @pytest.mark.parametrize("argv", [
     [],
     ["--help"],
+    job_arguments(),
+    ["setup"],
+    ["setup", "--worker-id", "../escape"],
+    arguments_with(game_id="../escape"),
+    arguments_with(assignment="0"),
+    arguments_with(worker_id=None),
     arguments_with(bundle_name="../escape"),
     arguments_with(deadline="2026-11-24T14:00:00"),
     arguments_with(kind="inspect"),
@@ -659,7 +670,8 @@ def arguments_with(**changes):
     arguments_with(kind="certify"),
     arguments_with(kind="certify", harness_bytes=None, harness_sha256=None,
                    certificate_bytes=None, certificate_sha256=None),
-], ids=["none", "help", "bundle-name", "naive-deadline", "kind", "no-harness", "half-harness",
+], ids=["none", "help", "no-mode", "setup-without-worker", "setup-worker-id", "game-id",
+        "assignment", "no-worker-id", "bundle-name", "naive-deadline", "kind", "no-harness", "half-harness",
         "play-without-certificate", "half-certificate", "certify-with-certificate",
         "certify-without-harness"])
 def test_bad_arguments_are_reported_in_the_status_file_not_by_a_bare_exit(machine, layout,
@@ -686,15 +698,12 @@ def test_the_worker_and_its_stages_import_only_the_standard_library(name):
     assert imported and imported <= sys.stdlib_module_names
 
 
-# The files the worker loads beside itself: its failure diagnostics and the stages.
-STAGE_FILES = ("diagnostics", "harness_setup", "episode", "certify")
+# The files the worker loads beside itself: its failure diagnostics, its reset and the stages.
+STAGE_FILES = ("diagnostics", "harness_setup", "reset", "episode", "certify")
 
 
-@pytest.mark.parametrize(("kind", "missing"), [("play", "diagnostics"), ("play", "harness_setup"),
-                                               ("play", "episode"), ("certify", "certify")])
-def test_a_missing_stages_file_fails_at_packages_before_any_install(machine, layout, tmp_path,
-                                                                    monkeypatch, kind,
-                                                                    missing):
+def without(tmp_path, monkeypatch, missing):
+    """The worker's files elsewhere, but `missing`."""
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     for name in STAGE_FILES:
@@ -702,9 +711,29 @@ def test_a_missing_stages_file_fails_at_packages_before_any_install(machine, lay
             source = Path(worker.__file__).with_name(f"{name}.py")
             (elsewhere / f"{name}.py").write_text(source.read_text())
     monkeypatch.setattr(worker, "__file__", str(elsewhere / "worker.py"))
-    code, status, _ = run(machine, layout, kind=kind)
+
+
+@pytest.mark.parametrize("missing", ["diagnostics", "harness_setup"])
+def test_a_missing_shared_file_fails_setup_at_packages_before_any_install(
+        machine, layout, tmp_path, monkeypatch, missing):
+    without(tmp_path, monkeypatch, missing)
+    code = set_up(machine, layout)
+    status = json.loads(layout.setup_status.read_text())
     assert (code, status["state"], status["stage"], status["reason"]) == (
         1, "failed", "packages", f"{missing} unreadable")
+    assert [c[0] for c in machine.commands] == ["dpkg-query"]
+
+
+@pytest.mark.parametrize(("kind", "missing"), [("play", "diagnostics"), ("play", "reset"),
+                                               ("play", "episode"), ("certify", "certify")])
+def test_a_missing_file_fails_a_game_at_its_reset_before_anything_changes(
+        machine, layout, tmp_path, monkeypatch, kind, missing):
+    assert set_up(machine, layout) == 0
+    del machine.commands[:]
+    without(tmp_path, monkeypatch, missing)
+    code, status, _ = run(machine, layout, setup=False, kind=kind)
+    assert (code, status["state"], status["stage"], status["reason"]) == (
+        1, "failed", "reset", f"{missing} unreadable")
     assert [c[0] for c in machine.commands] == ["dpkg-query"]
 
 
@@ -739,9 +768,13 @@ def test_the_shipped_pins_are_the_public_pilot_downloads():
 def test_the_controller_starts_the_worker_where_the_worker_expects_to_be():
     layout = worker.Layout()
     assert (install.WORKER_DIR, install.WORKER_FILES) == (
-        str(layout.worker), ("worker.py", "diagnostics.py", "harness_setup.py", "pins.toml"))
+        str(layout.worker), ("worker.py", "reset.py", "diagnostics.py", "harness_setup.py",
+                             "pins.toml"))
     assert install.KIND_FILES == {kind: f"{name}.py" for kind, name in worker.KIND_FILES.items()}
-    assert str(layout.status) in install.STATUS_COMMAND
+    reads = install.status_command(GAME_ID)
+    layout.bind(GAME_ID)
+    # The game's status first, then setup's.
+    assert reads.index(str(layout.status)) < reads.index(str(layout.setup_status))
     deadline = START + timedelta(hours=2)
     bundle = Bundle(path=Path("/stand-in") / "bundle.tar", name="bundle.tar",
                     bytes=len(BUNDLE), sha256=sha256(BUNDLE))
@@ -749,10 +782,13 @@ def test_the_controller_starts_the_worker_where_the_worker_expects_to_be():
                       native_fingerprint="0" * 64)
     certificate = CertificateUsed(generation="r0.stored00", bytes=len(CERTIFICATE),
                                   sha256=sha256(CERTIFICATE))
-    command = shlex.split(install.start_command(bundle, deadline, "play", harness, certificate))
-    script = command.index(f"{layout.worker}/worker.py")
-    assert command[script - 2:script] == ["/usr/bin/python3", "-I"]
-    parsed = worker.parse_job(command[script + 1:])
+    command = install.start_command(bundle, deadline, "play", harness, certificate,
+                                    run_id=GAME_ID, seconds=7200)
+    _, setup, game = worker_invocations(command)
+    assert setup[0] == "setup" and worker.parse_setup(setup[1:]).worker_id == GAME_ID
+    assert game[0] == "game"
+    parsed = worker.parse_job(game[1:])
+    assert (parsed.game_id, parsed.assignment, parsed.worker_id) == (GAME_ID, 1, GAME_ID)
     assert (parsed.kind, parsed.bundle_name, parsed.bundle_bytes, parsed.deadline) == (
         "play", "bundle.tar", len(BUNDLE), deadline)
     assert (parsed.harness_bytes, parsed.harness_sha256) == (len(HARNESS), sha256(HARNESS))

@@ -17,6 +17,7 @@ from cloud_support import (
     Cloud,
     certificate_files,
     cloud_settings,
+    game_arguments,
     packed,
     seed_certificate,
     worker_status,
@@ -211,9 +212,9 @@ def test_the_install_pushes_the_one_seed_on_stdin_after_the_certificate(cloud, t
                      "push_harness", "push_certificate", "push_seed", "start"]
     (push,) = calls_for(cloud, "push_seed")
     assert push[2] == json.dumps({"seeds": [SENTINEL]}).encode()
-    assert shlex.split(push[1][-1])[-1] == "/var/lib/bh-worker/seed.json"
+    assert shlex.split(push[1][-1])[-1] == "/var/lib/bh-worker/games/r1/seed.json"
     assert [call[0] for call in cloud.transport.calls if SENTINEL in json.dumps(call[1])] == []
-    start = shlex.split(calls_for(cloud, "start")[0][1][-1])
+    start = game_arguments(calls_for(cloud, "start")[0][1][-1])
     assert start[start.index("--kind") + 1] == "check"
     assert start[start.index("--config") + 1] == CONFIG and "--certificate-sha256" in start
     assert not [part for part in start if part.startswith("--agent")]
@@ -226,7 +227,7 @@ def test_a_receipt_is_copied_checked_again_and_kept_privately_with_its_outcome(c
     assert record.receipt == "reached_shop"
     (copy,) = calls_for(cloud, "receipt")
     assert shlex.split(copy[1][-1])[:4] == ["head", "-c", str(64 * 1024 + 1),
-                                            "/var/lib/bh-worker/receipt.json"]
+                                            "/var/lib/bh-worker/games/r1/receipt.json"]
     kept = cloud.root.parent / "seed-checks" / "receipts" / "r1.json"
     assert json.loads(kept.read_text()) == receipt() and stat.S_IMODE(kept.stat().st_mode) == 0o600
     # The record holds the outcome code alone, and nothing is imported or archived.

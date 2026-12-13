@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 
 from .durable import ensure_directory, sync_directory, sync_file
-from .install import CALL_SECONDS, WORKER_DIR
+from .install import CALL_SECONDS, game_directory, game_identity, identity_of
 
 EVIDENCE_BYTES = 1 << 30
 EVIDENCE_SECONDS = 900
@@ -32,10 +32,11 @@ def evidence_path(ledger_root, run_id):
     return Path(ledger_root) / "results" / f"{run_id}.tar.gz"
 
 
-def evidence_command():
-    """One byte past the cap shows the archive is too large without reading the rest. A
-    missing file reads as nothing."""
-    return f"head -c {EVIDENCE_BYTES + 1} {WORKER_DIR}/{EVIDENCE_NAME} 2>/dev/null || true"
+def evidence_command(run_id):
+    """The game's own archive. One byte past the cap shows the archive is too large without
+    reading the rest. A missing file reads as nothing."""
+    path = f"{game_directory(run_id)}/{EVIDENCE_NAME}"
+    return f"head -c {EVIDENCE_BYTES + 1} {path} 2>/dev/null || true"
 
 
 def copy_receipt(link, record, clock):
@@ -44,7 +45,8 @@ def copy_receipt(link, record, clock):
     left = (record.deadline - clock()).total_seconds()
     if left <= 0:
         return None
-    command = f"head -c {RECEIPT_BYTES + 1} {WORKER_DIR}/{RECEIPT_NAME} 2>/dev/null || true"
+    path = f"{game_directory(record.run_id)}/{RECEIPT_NAME}"
+    command = f"head -c {RECEIPT_BYTES + 1} {path} 2>/dev/null || true"
     reply = link.call(record, command, timeout=min(CALL_SECONDS, left))
     return reply.stdout if reply.ok and reply.stdout else None
 
@@ -52,7 +54,10 @@ def copy_receipt(link, record, clock):
 def copy_evidence(link, record, archive, ledger_root, clock):
     """Stream the run's archive to a file and check it against `archive`, the size and
     SHA256 the worker reported, keeping it owner-only; "copied" once it is durable, or the
-    name of what went wrong."""
+    name of what went wrong. An archive packed for another game, assignment or worker is
+    never copied as this one's."""
+    if identity_of(archive) != game_identity(record.run_id):
+        return "evidence_identity_mismatch"
     left = (record.deadline - clock()).total_seconds()
     if left <= 0:
         return "no_time_left"
@@ -67,7 +72,7 @@ def copy_evidence(link, record, archive, ledger_root, clock):
         return "evidence_unwritable"
     outcome = "evidence_unwritable"
     try:
-        reply = link.call(record, evidence_command(), stdout=partial,
+        reply = link.call(record, evidence_command(record.run_id), stdout=partial,
                           timeout=min(EVIDENCE_SECONDS, left))
         outcome = checked_copy(reply, partial, archive, record, clock)
         if outcome == "copied":

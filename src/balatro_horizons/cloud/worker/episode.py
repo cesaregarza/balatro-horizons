@@ -69,12 +69,14 @@ class KindStages:
         # The worker's module: its failure, its checks and its launch recipe.
         self.base = base
         self.setup = setup
-        self.certificate = worker.layout.worker / CERTIFICATE_NAME
-        self.store = worker.layout.worker / "store"
-        self.token_file = worker.layout.worker / TOKEN_NAME
-        self.socket = worker.layout.worker / SOCKET_NAME
-        self.seed = worker.layout.worker / SEED_NAME
-        self.boundary = worker.layout.worker / base.BOUNDARY_NAME
+        # Each in the game's own directory, as the controller names them.
+        game = worker.layout.game_dir
+        self.certificate = game / CERTIFICATE_NAME
+        self.store = game / "store"
+        self.token_file = game / TOKEN_NAME
+        self.socket = game / SOCKET_NAME
+        self.seed = game / SEED_NAME
+        self.boundary = game / base.BOUNDARY_NAME
         self.token = None
 
     def stages(self):

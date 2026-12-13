@@ -18,6 +18,8 @@ class SshChannel:
         read = self.link.read_status(record, timeout=timeout)
         if read.malformed:
             return WorkerReport(failure="worker_status_malformed")
+        if read.mismatched:
+            return WorkerReport(failure="worker_status_mismatch")
         status = read.status
         if status is None:
             return WorkerReport()

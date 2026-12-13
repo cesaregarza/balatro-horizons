@@ -8,7 +8,6 @@ heartbeat and the evidence archive. The fake machine lives in `worker_support`.
 import hashlib
 import io
 import json
-import shlex
 import stat
 import tarfile
 import time
@@ -18,17 +17,21 @@ from pathlib import Path
 
 import pytest
 import yaml
+from cloud_support import game_arguments
 from test_fixture_failure_record import Game, failed_collection, lost_reply
 from worker_support import (
     BUNDLE,
     CERTIFICATE_ID,
+    GAME_ID,
     HARNESS,
     START,
     UV,
+    WORKER_ID,
     Clock,
     FakeMachine,
     layout_in,
     run,
+    set_up,
 )
 
 from balatro_horizons.cloud import install, results
@@ -78,7 +81,7 @@ def by_stage(machine, stage):
 
 
 def archived(layout):
-    with tarfile.open(layout.worker / "evidence.tar.gz") as archive:
+    with tarfile.open(layout.game_dir / "evidence.tar.gz") as archive:
         return archive.getmembers()
 
 
@@ -91,10 +94,11 @@ def test_the_certify_stages_run_in_order_each_written_before_its_commands(machin
         first.setdefault(stage, command)
     # Each stage's first command, in the order the stages ran.
     assert list(first.items()) == [
-        ("packages", "cloud-init"), ("dependencies", "apt-get"), ("bundle", "tar"),
-        ("harness", "tar"), ("user", "id"), ("display", "systemd-run"), ("lock", "chown"),
-        ("battery", "bh")]
-    assert set(status["started_at"]) == set(first)
+        ("packages", "cloud-init"), ("dependencies", "apt-get"), ("reset", "getent"),
+        ("bundle", "tar"), ("harness", "tar"), ("user", "groupadd"), ("display", "systemd-run"),
+        ("lock", "chown"), ("battery", "bh")]
+    # The game's status names its own stages; setup's are in setup's.
+    assert set(status["started_at"]) == set(first) - {"packages", "dependencies"}
     # No game unit of the worker's own starts: the battery's games are the bridge's.
     assert [c for c in machine.commands if "--unit=bh-game" in c] == []
     assert "outcome" not in status and machine.watched[0][0][1:] == ["evidence", "collect"]
@@ -104,7 +108,8 @@ def test_the_certify_stages_run_in_order_each_written_before_its_commands(machin
 def test_uv_is_downloaded_and_checked_with_the_pinned_files_before_any_is_used(machine,
                                                                                layout):
     machine.files["https://downloads.invalid/uv.tar.gz"] = UV[::-1]
-    code, status, _ = certified(machine, layout)
+    code = set_up(machine, layout)
+    status = json.loads(layout.setup_status.read_text())
     assert (code, status["stage"], status["reason"]) == (1, "dependencies",
                                                          "uv.tar.gz sha256 mismatch")
     assert [c for c in machine.commands if c[0] == "apt-get" and "install" in c] == [
@@ -228,21 +233,24 @@ def test_the_evidence_archive_holds_exactly_the_evidence_and_follows_no_link(mac
     assert code == 0 and [member.name for member in members] == EVIDENCE
     assert all(member.isfile() for member in members)
     # Nothing from the runtime, the worker's files or the rest of private/.
-    archive = layout.worker / "evidence.tar.gz"
+    archive = layout.game_dir / "evidence.tar.gz"
+    # The archive names the game it is from, as the status does.
     assert status["evidence_archive"] == {
-        "bytes": archive.stat().st_size, "sha256": hashlib.sha256(archive.read_bytes()).hexdigest()}
+        "bytes": archive.stat().st_size, "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+        "game_id": GAME_ID, "assignment": 1, "worker_id": WORKER_ID}
     assert stat.S_IMODE(archive.stat().st_mode) == 0o600
     WorkerStatus.model_validate(status)
 
 
 def test_a_failed_battery_packs_its_evidence_before_its_final_status(machine, layout,
                                                                      monkeypatch):
-    archive = layout.worker / "evidence.tar.gz"
+    archive = layout.game_dir / "evidence.tar.gz"
     seen = []
     write = worker.write_private
+    game_status = layout.status
 
     def recording(path, text):
-        if path == layout.status and json.loads(text)["state"] != "running":
+        if path == game_status and json.loads(text)["state"] != "running":
             seen.append((json.loads(text)["state"], archive.exists()))
         write(path, text)
 
@@ -307,7 +315,7 @@ def test_a_failed_battery_brings_back_its_fixture_failure_record(machine, layout
     assert (code, status["reason"]) == (1, "bh evidence collect exit 1")
     listed = [name for name in runner.kind_stages.evidence_files() if name.endswith("failure.json")]
     assert len(listed) == 1
-    mode, data = members((layout.worker / "evidence.tar.gz").read_bytes())[listed[0]]
+    mode, data = members((layout.game_dir / "evidence.tar.gz").read_bytes())[listed[0]]
     record = json.loads(data)
     assert mode == 0o600
     assert listed[0] == f"data/private_runs/{record['episode_id']}/failure.json"
@@ -320,11 +328,11 @@ def test_no_evidence_is_packed_before_the_battery_begins(machine, layout):
     code, status, _ = certified(machine, layout)
     assert (code, status["stage"], status["reason"]) == (1, "lock", "bh exit 1")
     assert "evidence_archive" not in status
-    assert not (layout.worker / "evidence.tar.gz").exists()
+    assert not (layout.game_dir / "evidence.tar.gz").exists()
 
 
 def test_evidence_that_cannot_be_packed_fails_a_finished_battery(machine, layout):
-    (layout.worker / "evidence.tar.gz.part").mkdir()
+    (layout.game_dir / "evidence.tar.gz.part").mkdir()
     code, status, _ = certified(machine, layout)
     assert (code, status["state"], status["stage"], status["reason"]) == (
         1, "failed", "battery", "evidence not packed: EISDIR")
@@ -388,9 +396,10 @@ def test_the_controller_starts_a_certify_worker_where_the_worker_expects_its_fil
                     bytes=len(BUNDLE), sha256=hashlib.sha256(BUNDLE).hexdigest())
     harness = Harness(commit="5eed" * 10, bytes=len(HARNESS),
                       sha256=hashlib.sha256(HARNESS).hexdigest(), native_fingerprint="0" * 64)
-    command = shlex.split(install.start_command(bundle, deadline, "certify", harness))
-    script = command.index(f"{layout.worker}/worker.py")
-    parsed = worker.parse_job(command[script + 1:])
+    command = install.start_command(bundle, deadline, "certify", harness, run_id="r1",
+                                    seconds=7200)
+    assert f"{layout.worker}/worker.py" in command
+    parsed = worker.parse_job(game_arguments(command))
     assert (parsed.kind, parsed.harness_bytes, parsed.harness_sha256, parsed.deadline) == (
         "certify", len(HARNESS), hashlib.sha256(HARNESS).hexdigest(), deadline)
     assert (parsed.certificate_bytes, parsed.certificate_sha256) == (None, None)

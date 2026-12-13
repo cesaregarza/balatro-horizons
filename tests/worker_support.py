@@ -11,6 +11,7 @@ also leaves the runtime umu fetches for them.
 import fnmatch
 import hashlib
 import json
+import os
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -30,6 +31,9 @@ CERTIFICATE = b'{"certificate_id": "stand-in", "status": "passed"}\n'
 BUILD = "4.0.20260101.100000"
 CERTIFICATE_ID = "c3" * 16
 EPISODE_ID = "e9" * 16
+# One game per worker: the game and the worker are both named for the run.
+GAME_ID = "run-1"
+WORKER_ID = GAME_ID
 
 
 def pin(name, data, use=None):
@@ -93,7 +97,24 @@ class FakeMachine:
         self.files = {p["url"]: data for p, data in zip(PINS["downloads"],
                                                         (RUNNER, PACKAGE, PACKAGE), strict=True)}
         self.files[PINS["uv"]["url"]] = UV
-        self.user_exists = False
+        # The accounts and groups `getent` finds, by name, as their fields; the game user's
+        # exist from groupadd and useradd to userdel and groupdel. The layout pins the game
+        # user to the test's own IDs, so the reset's sweep finds what the test leaves in the
+        # mounts its table lists, which are the test's own directories; the fake refuses a
+        # layout that reads the real tables or roots.
+        default = worker.Layout()
+        if any(getattr(layout, name, None) == getattr(default, name, False) for name in
+               ("mounts", "sysvipc", "key_users", "display_lock")):
+            raise AssertionError("the fake machine needs the test's own tables and roots")
+        self.passwd, self.group = {}, {}
+        self.set_up = False
+        # Whether the game user has a process; a stubborn one survives every kill.
+        self.processes = False
+        self.stubborn = False
+        # What `systemctl list-units` lists after the reset's stop: no unit unless one sticks,
+        # and each failed unit, which a stop leaves listed until `systemctl reset-failed`.
+        self.listed_units = ""
+        self.failed_units = set()
         self.display_up = True
         self.units = {}
         self.broken = None
@@ -131,8 +152,31 @@ class FakeMachine:
             raise worker.StageFailed(f"{argv[0]} timed out")
         name = Path(argv[0]).name
         code = self.exits.get(name, 0)
-        if argv[0] == "id":
-            code = 0 if self.user_exists else 1
+        if argv[0] == "getent":
+            code = self.exits.get(name, 0 if self.entry(argv[1], argv[2]) else 2)
+        elif argv[0] == "groupadd" and not code:
+            self.group[argv[-1]] = [argv[-1], "x", argv[argv.index("--gid") + 1], ""]
+        elif argv[0] == "useradd" and not code:
+            self.passwd[argv[-1]] = [argv[-1], "x", argv[argv.index("--uid") + 1],
+                                     argv[argv.index("--gid") + 1], "", "", ""]
+        elif argv[0] == "userdel" and not code:
+            self.passwd.pop(argv[-1], None)
+            self.group.pop(argv[-1], None)
+        elif argv[0] == "groupdel":
+            code = 0 if self.group.pop(argv[-1], None) else 6
+        elif argv[0] == "ipcrm" and not code:
+            self.remove_ipc(argv[1], argv[2])
+        elif argv[0] == "pgrep":
+            code = self.exits.get(name, 0 if self.processes else 1)
+        elif argv[0] == "pkill":
+            self.processes = self.processes and self.stubborn
+        elif argv[:2] == ["systemctl", "reset-failed"]:
+            self.failed_units = {unit for unit in self.failed_units
+                                 if not any(fnmatch.fnmatchcase(unit, p) for p in argv[2:])}
+        elif argv[:2] == ["systemctl", "stop"]:
+            for unit in self.units:
+                if any(fnmatch.fnmatchcase(unit, p.removesuffix(".service")) for p in argv[2:]):
+                    self.units[unit] = False
         elif argv[0] == "tar":
             self.extract(argv)
         elif argv[0] == "systemd-run":
@@ -188,6 +232,11 @@ class FakeMachine:
             return b"status: done\nerrors: []\n"
         if argv[-2:] == ["glxinfo", "-B"]:
             return b"OpenGL renderer string: llvmpipe (LLVM 17.0.6, 256 bits)\n"
+        if argv[0] == "getent":
+            return (":".join(self.entry(argv[1], argv[2])) + "\n").encode()
+        if argv[:2] == ["systemctl", "list-units"]:
+            return (self.listed_units + "".join(f"{unit} loaded failed failed\n"
+                                                for unit in sorted(self.failed_units))).encode()
         if argv[0] == "dpkg-query":
             return b"xvfb=2:21.1.12\npython3=3.12.3\n"
         if argv[0] == "journalctl":
@@ -199,6 +248,37 @@ class FakeMachine:
         if argv[:2] == ["systemctl", "show"]:
             return f"{self.control_groups.get(argv[-1], '')}\n".encode()
         return b""
+
+    @property
+    def user_exists(self):
+        return worker.RUN_USER in self.passwd
+
+    @user_exists.setter
+    def user_exists(self, exists):
+        """The game user and its group, at the layout's pinned IDs, or neither."""
+        self.passwd.pop(worker.RUN_USER, None)
+        self.group.pop(worker.RUN_USER, None)
+        if exists:
+            self.add_account(worker.RUN_USER, self.layout.run_uid, self.layout.run_gid)
+
+    def add_account(self, name, uid, gid, group=True):
+        self.passwd[name] = [name, "x", str(uid), str(gid), "", "", ""]
+        if group:
+            self.group[name] = [name, "x", str(gid), ""]
+
+    def entry(self, database, key):
+        """What `getent` finds by name or by number, the first in its database; or None. Both
+        databases' entries give the number third."""
+        return next((fields for fields in getattr(self, database).values()
+                     if key in (fields[0], fields[2])), None)
+
+    def remove_ipc(self, option, key):
+        """`ipcrm` deletes the object's row from its kind's table."""
+        kind = {"--shmem-id": "shm", "--semaphore-id": "sem", "--queue-id": "msg"}[option]
+        table = self.layout.sysvipc / kind
+        header, *rows = table.read_text().split("\n")
+        kept = [row for row in rows if row.strip() and row.split()[1] != key]
+        table.write_text("\n".join([header, *kept]) + "\n")
 
     def extract(self, argv):
         destination = Path(next(a for a in argv if a.startswith("--directory=")).split("=", 1)[1])
@@ -257,15 +337,91 @@ def harness_leaves(machine, layout, harness=(), game=()):
     machine.watch = leaving
 
 
-def layout_in(directory):
+def during_episode(machine, change):
+    """Apply `change` to the machine once the harness command starts, after the reset: a
+    game unit the Linux bridge starts, or a systemd that stops answering, comes then."""
+    watch = machine.watch
+
+    def changed(argv, **arguments):
+        change()
+        return watch(argv, **arguments)
+
+    machine.watch = changed
+
+
+# Each SysV IPC table's header, as Linux 6.8's /proc/sysvipc gives it.
+IPC_HEADERS = {
+    "shm": "       key      shmid perms                  size  cpid  lpid nattch   uid   gid"
+           "  cuid  cgid      atime      dtime      ctime                   rss"
+           "                  swap",
+    "sem": "       key      semid perms      nsems   uid   gid  cuid  cgid      otime      ctime",
+    "msg": "       key      msqid perms      cbytes       qnum lspid lrpid   uid   gid  cuid"
+           "  cgid      stime      rtime      ctime",
+}
+
+
+def plant_ipc(layout, kind, key, owner=None, creator=None):
+    """A SysV IPC object in its kind's table, owned by `owner` and made by `creator`, each
+    a UID and GID pair; the game user's for either not given. Its other fields are zero."""
+    owner = owner or (layout.run_uid, layout.run_gid)
+    creator = creator or (layout.run_uid, layout.run_gid)
+    names = IPC_HEADERS[kind].split()
+    values = {"uid": owner[0], "gid": owner[1], "cuid": creator[0], "cgid": creator[1],
+              names[1]: key}
+    with (layout.sysvipc / kind).open("a") as table:
+        table.write(" ".join(str(values.get(name, 0)) for name in names) + "\n")
+
+
+def mounted(layout):
+    """The roots the layout's mount table lists for the reset to sweep, each a directory of
+    the test's own, by its filesystem type; the pseudo filesystem's is one it leaves out."""
+    under = layout.worker.parent
+    return {under / "tmp": "tmpfs", under / "var-tmp": "ext4", under / "shm": "tmpfs",
+            under / "run": "tmpfs", under / "mqueue": "mqueue", under / "data": "ext4",
+            under / "kernel-view": "proc"}
+
+
+def write_table(layout, entries):
+    """The layout's mount table, in mountinfo's shape, listing each root by its type."""
+    layout.mounts.write_text("".join(
+        f"{n} 1 0:{n} / {root} rw,relatime shared:{n} - {kind} {kind} rw\n"
+        for n, (root, kind) in enumerate(entries.items(), start=30)))
+
+
+def layout_in(directory, game_id=GAME_ID):
+    """The worker's layout under `directory`, bound to `game_id` with what the controller
+    pushes in place. The game user is pinned to the test's own IDs. Its mount table, SysV
+    IPC tables and key counts are the test's own files, the mounts it lists the test's own
+    directories, and the display's socket and lock are among them."""
+    tmp = directory / "tmp"
     layout = worker.Layout(worker=directory / "worker", home=directory / "player",
-                           display_socket=directory / "X99")
+                           display_socket=tmp / ".X11-unix" / "X99",
+                           display_lock=tmp / ".X99-lock")
+    layout.run_uid, layout.run_gid = os.getuid(), os.getgid()
+    tables = directory / "tables"
+    layout.mounts, layout.sysvipc = tables / "mountinfo", tables / "sysvipc"
+    layout.key_users = tables / "key-users"
+    layout.sysvipc.mkdir(parents=True)
+    for kind, header in IPC_HEADERS.items():
+        (layout.sysvipc / kind).write_text(header + "\n")
+    layout.key_users.write_text("    0:    10 9/9 3/1000000 36/25000000\n")
+    roots = mounted(layout)
+    write_table(layout, roots)
     # The cgroup tree a game's unit is read from.
     layout.cgroup_root = directory / "cgroup"
     layout.worker.mkdir(parents=True)
+    for root in roots:
+        root.mkdir()
     (layout.worker / "bundle.tar").write_bytes(BUNDLE)
     (layout.worker / "harness.tar.gz").write_bytes(HARNESS)
-    (layout.worker / "certificate.json").write_bytes(CERTIFICATE)
+    return bind(layout, game_id)
+
+
+def bind(layout, game_id):
+    """Bind the layout to the game and push its certificate, as the controller does."""
+    layout.bind(game_id)
+    layout.game_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (layout.game_dir / "certificate.json").write_bytes(CERTIFICATE)
     return layout
 
 
@@ -273,10 +429,14 @@ def described(name, data):
     return [f"--{name}-bytes", str(len(data)), f"--{name}-sha256", hashlib.sha256(data).hexdigest()]
 
 
-def job_arguments(deadline=START + timedelta(hours=2), kind="play", episode=()):
-    """The arguments the controller passes: the harness archive's descriptor for either job,
-    and a play job's certificate's, then `episode`, a play job's config, agent and caps."""
-    return ["--kind", kind, *described("harness", HARNESS),
+def job_arguments(deadline=START + timedelta(hours=2), kind="play", episode=(),
+                  game_id=GAME_ID, assignment=1, worker_id=None):
+    """The arguments the controller passes: the game's identity, its worker named for the
+    game unless given, the harness archive's descriptor for either job, and a play job's
+    certificate's, then `episode`, a play job's config, agent and caps."""
+    return ["--game-id", game_id, "--assignment", str(assignment),
+            "--worker-id", worker_id or game_id,
+            "--kind", kind, *described("harness", HARNESS),
             *(described("certificate", CERTIFICATE) if kind in ("play", "check") else []),
             *episode, "--bundle-name", "bundle.tar", *described("bundle", BUNDLE),
             "--deadline", deadline.isoformat()]
@@ -287,8 +447,27 @@ def job(**arguments):
     return worker.parse_job(job_arguments(**arguments))
 
 
-def run(machine, layout, **arguments):
-    """Run every stage and return the exit status, the status file and the worker."""
+def set_up(machine, layout, worker_id=None):
+    """Run setup, as the machine's first invocation, in setup's status and log; its exit
+    status. The worker is named for the game the layout is bound to unless given, and the
+    layout stays bound to it."""
+    bound = layout.status, layout.log
+    layout.status, layout.log = layout.setup_status, layout.worker / "setup.log"
+    try:
+        return worker.Worker(machine, layout, machine.clock).run(
+            worker.parse_setup(["--worker-id", worker_id or layout.game_dir.name]), PINS)
+    finally:
+        layout.status, layout.log = bound
+
+
+def run(machine, layout, setup=True, **arguments):
+    """Run setup unless the machine already ran it, then every stage of the game the layout
+    is bound to; the game's exit status, its status file and the worker."""
+    if setup and not machine.set_up:
+        if set_up(machine, layout):
+            raise AssertionError("the fake machine's setup failed")
+        machine.set_up = True
+    arguments.setdefault("game_id", layout.game_dir.name)
     runner = worker.Worker(machine, layout, machine.clock)
     code = runner.run(job(**arguments), PINS)
     return code, json.loads(layout.status.read_text()), runner

@@ -5,7 +5,6 @@ anywhere but a unix socket under the test's directory."""
 
 import json
 import os
-import shlex
 import socket
 import socketserver
 import threading
@@ -14,6 +13,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler
 
 import httpx
+from cloud_support import game_arguments
 from provider_transport import model_choice
 from test_boundary import project
 from worker_support import PINS
@@ -312,8 +312,6 @@ def wait_for(condition, seconds=5):
     return condition()
 
 
-# Where the install starts the worker, as its start command names it.
-WORKER_SCRIPT = "/var/lib/bh-worker/worker.py"
 # The catalog of decks and stakes inside a harness.
 CATALOG = "src/balatro_horizons/run_options.json"
 
@@ -325,22 +323,23 @@ class Droplet:
 
     def __init__(self, root, play, monkeypatch):
         (start,) = [call for call in play.transport.calls if call[0] == "start"]
-        command = shlex.split(start[1][-1])
         self.layout = worker.Layout(worker=root / "worker", home=root / "player",
                                     display_socket=root / "X99", owner=os.getuid())
-        self.layout.worker.mkdir(parents=True, mode=0o700)
+        self.layout.bind("r1")
+        game = self.layout.game_dir
+        game.mkdir(parents=True, mode=0o700)
         (push,) = [call for call in play.transport.calls if call[0] == "push_token"]
-        token_file = self.layout.worker / episode.TOKEN_NAME
+        token_file = game / episode.TOKEN_NAME
         token_file.write_bytes(push[2])
         token_file.chmod(0o600)
-        os.link(socket_path(play.root, "r1"), self.layout.worker / episode.SOCKET_NAME)
+        os.link(socket_path(play.root, "r1"), game / episode.SOCKET_NAME)
         # A seeded run's seed, as its install pushed it.
         for call in [call for call in play.transport.calls if call[0] == "push_seed"][-1:]:
-            seed_file = self.layout.worker / episode.SEED_NAME
+            seed_file = game / episode.SEED_NAME
             seed_file.write_bytes(call[2])
             seed_file.chmod(0o600)
         self.runner = worker.Worker(self, self.layout)
-        self.runner.job = worker.parse_job(command[command.index(WORKER_SCRIPT) + 1:])
+        self.runner.job = worker.parse_job(game_arguments(start[1][-1]))
         self.runner.pins = PINS
         self.stages = episode.KindStages(self.runner, worker,
                                          harness_setup.HarnessSetup(self.runner, worker))
@@ -371,7 +370,7 @@ class Droplet:
         except worker.StageFailed as failed:
             failure = str(failed)
         assert self.stages.pack() is None
-        return failure, (self.layout.worker / harness_setup.EVIDENCE_NAME).read_bytes()
+        return failure, (self.layout.game_dir / harness_setup.EVIDENCE_NAME).read_bytes()
 
     def run_episode_only(self):
         """The model link's check and the episode, for an episode that may leave no store

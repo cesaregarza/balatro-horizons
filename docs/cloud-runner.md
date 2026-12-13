@@ -85,11 +85,12 @@ unknown field, with `CLOUD_ACCESS_INVALID`.
    key, and user data that installs the run's host key. See
    [SSH and the host key](#ssh-and-the-host-key).
 5. **Install.** Once the Droplet is `active` and has a public IPv4 address, the
-   controller connects over SSH. It pushes the worker program, the stages both jobs
-   share, the job's own stages and the pins, then the bundle, the harness, a play
-   run's certificate and a model run's token. It opens a model run's link to its
-   proxy, then starts the worker detached with `systemd-run`, so no tick waits on
-   the install. Each call starts only while time is left before the boot and run
+   controller connects over SSH. It pushes the worker program, its reset, the stages
+   both jobs share, the job's own stages and the pins, then the bundle, the harness,
+   and into the game's directory a play run's certificate and a model run's token. It
+   opens a model run's link to its proxy, then starts the worker detached with
+   `systemd-run`, setup then the game in one unit that ends at the run's deadline, so
+   no tick waits on the install. Each call starts only while time is left before the boot and run
    deadlines, so a call that returns after one has passed is followed by the
    teardown alone. Each later tick reads the worker's status file over SSH.
 6. **Start.** The run stays `provisioning` until the worker reports that the
@@ -173,46 +174,67 @@ the start passes its size and SHA256.
 ### The worker's stages
 
 The worker is a standard-library Python program in `cloud/worker/`. It is copied to
-the Droplet with `diagnostics.py`, which reads what a failure leaves; `harness_setup.py`,
-the stages both jobs share; the job's own
+the Droplet with `reset.py`, the reset before each game; `diagnostics.py`, which reads
+what a failure leaves; `harness_setup.py`, the stages both jobs share; the job's own
 stages, `episode.py` for play or `certify.py` for certify; and `pins.toml`, which
 pins each download by URL, size and SHA256. It runs under `python3 -I`, which keeps
 its own directory off the import path, so it loads each of these files by its path, as
-it reads the pins. A file that cannot load fails the `packages` stage as
-`<name> unreadable` before anything is installed. Before each stage starts, the
-worker writes the stage to its status file, renamed into place so a reader never
-sees half of it. A failure writes `failed` with the stage, a short reason, and capped
+it reads the pins.
+
+It runs as two invocations, which the controller's one detached unit,
+`bh-worker-<run_id>`, starts in turn: `worker.py setup --worker-id <id>` once, then,
+only once setup exits 0, `worker.py game` with the game's ID, its assignment and the
+worker's ID, then the job's arguments. One game runs on each worker: the game and the
+worker are both named for the run, and its one assignment is the first. Setup writes
+`setup.json` and `setup.log` in the worker's directory. Each game writes its own status
+and log in a root-only directory of its own, `/var/lib/bh-worker/games/<game_id>/`,
+beside everything else the game alone reads or reports: its certificate, a seeded or
+check run's seed, a model run's token and socket, the boundary marker, a check run's
+receipt and scratch store, the episode's store, the archive and the reset's record.
+Each status, and its archive's descriptor, names the identity its invocation was given.
+The unit ends at the run's deadline. A file that cannot load fails setup's `packages`
+stage, or a game's `reset` stage, as `<name> unreadable` before anything changes; a
+game whose arguments do not parse has no directory yet, so it reports `bad arguments`
+in setup's status. Before each stage starts, the worker writes the stage to its status
+file, renamed into place so a reader never sees half of it. A failure writes `failed` with the stage, a short reason, and capped
 tails of the worker's log and of the display's stderr, and after a failure in the
 episode or the battery, what the game left: see `observed` below. Each of these is
 collected on its own, and one that cannot be collected reads `unavailable` without
 changing the failure, the archive or the status write. The worker then exits.
 
-Both jobs run these stages, then their own: `certificate`, `model_link` for a model
-run, and `episode` for play (see [The episode](#the-episode)), or `battery` for
-certify (see [Certification job](#certification-job)).
+Setup runs the first two stages. Each game runs the rest, then its job's own:
+`certificate`, `model_link` for a model run, and `episode` for play (see
+[The episode](#the-episode)), or `battery` for certify (see
+[Certification job](#certification-job)).
 
 1. `packages`: wait for cloud-init and record its final status, which shows
-   whether the user data's command failed. Then add the i386 architecture and
-   install the apt package list in `pins.toml`.
+   whether the user data's command failed; each game's status repeats it. Then add
+   the i386 architecture and install the apt package list in `pins.toml`.
 2. `dependencies`: download GE-Proton, the two UMU packages and uv, which is also
    pinned by version, and check each one's size and SHA256. Only then install the
-   packages and unpack the runner and uv.
-3. `bundle`: check the pushed bundle's size and SHA256 against the descriptor
+   packages and unpack uv. Only these and the downloads outlast a game.
+3. `reset`: see [The reset](#the-reset). It fails the game, under its own name, unless
+   it proves the machine clean.
+4. `bundle`: check the pushed bundle's size and SHA256 against the descriptor
    values the controller passes, then unpack it. The bundle is a tar archive whose
    top level holds the game's executable and its mod directory. A bundle that
    nests them in a directory, such as `game/`, fails this stage.
-4. `harness`: check the harness archive's size and SHA256, unpack it root-only
+5. `harness`: check the harness archive's size and SHA256, unpack it root-only
    under the worker's directory, then run `uv sync --frozen --no-dev` there, within
    15 minutes. That installs the Python version the archive names and its locked
    dependencies. The package runs from there, so its root and both fingerprints
    read the archive's files. A failure is named by its program, such as
    `uv exit 2`. For `uv sync`, the Droplet must reach the package index and the
    host uv downloads Python from.
-5. `user`: create the unprivileged account if it does not exist yet, and move the
-   game and the runner into its home.
-6. `display`: start Xvfb in its own transient unit, check within a bound that
-   display `:99` answers while Xvfb is still running, and record `glxinfo -B`.
-7. `lock`: write `private/machine.yaml` with the platform `linux`, the game's
+6. `user`: create the unprivileged account `player` and its group, both at UID and GID
+   2000, and its home, which the reset left none of, check the runner's download again
+   and unpack it there, and move the game in.
+7. `display`: start Xvfb in its own transient unit, `bh-display-<game_id>`, and a
+   timer, `bh-deadline-<game_id>`, that stops every `bh-game-*` unit at the game's
+   deadline, since the Linux bridge starts its games with none. Both end by the
+   deadline, as the worker's own unit does. Then check within a bound that display
+   `:99` answers while Xvfb is still running, and record `glxinfo -B`.
+8. `lock`: write `private/machine.yaml` with the platform `linux`, the game's
    directory as the runtime and the worker's 180-second startup cap as the launch
    timeout. Write the runtime's token file afresh, owner-only, and its checkpoint
    folder for the run user. Then run `bh native lock` with the pushed bundle's
@@ -231,6 +253,103 @@ command line. On the way out the worker records what it observed, because the ap
 packages and steamrt4 are not pinned: the kernel, a digest of the installed package
 list, the steamrt4 build, cloud-init's final status and the renderer. Each is capped
 in size.
+
+### The reset
+
+Before each game, its first stage removes whatever the game's user could have
+written, and what an earlier game left as root. The game user is always `player` at
+UID and GID 2000, so the reset finds what an earlier game left by that number, even
+when the account itself is gone. No image's default account takes 2000: cloud-init may
+add one at 1000, as it can on DigitalOcean's Ubuntu image, and the reset never touches
+it.
+Nothing certified records the number.
+
+It first looks the account and its group up with `getent`, each by name and by number.
+`getent` exits 0 when it finds the key and 2 when there is none. Any other exit fails the
+stage as `getent exit <code>` before anything is removed, so a lookup that fails never
+reads as no account. An entry found must be `player` at UID and GID 2000. A `player` at
+another number, or the number under another name, fails the stage as
+`game user mismatch: <database> <key>`, again before anything is removed, so the sweep
+below never deletes another account's files.
+
+It then stops every game, display and deadline unit, clears the failed state of any
+such unit, which would keep it listed, and kills UID 2000's processes until none is
+left, within 30 seconds. If any is left, the stage fails as
+`reset drain failed: processes`, and nothing is deleted.
+
+Only after that clean drain does it read `/proc/self/mountinfo`, once, and plan what it
+deletes. The home, which holds the Wine prefix, the game and the runner, the harness
+with its native lock and the bundle's staging go by path, whole, so the walk below never
+enters them. The walk finds every entry that UID 2000 or GID 2000 owns on every mounted
+filesystem, at any depth and following no link, the POSIX message queues' mount
+(`mqueue`) among them; what it finds goes whole. Every mount point in the table, swept
+or not, is a boundary, known by its place in the table, never by its device, so a bind
+mount on the same filesystem is one too: the walk never takes or enters one, and walks
+each swept mount as a root of its own. Before anything is deleted, the reset refuses
+one UID or GID 2000 owns, as `reset boundary: owned mount`, and anything planned for
+deletion whole that is a mount point or has one beneath it, as
+`reset boundary: mount under <home|harness|staging|owned|earlier>`. Paths are compared
+by whole components, so `/srv/player2` is not beneath `/srv/player`. The display's
+socket and lock are unlinked, never deleted as trees: a directory at either path refuses
+the reset, again before anything is deleted, as `reset boundary: display not a file`.
+Before it lists what an earlier game's directory holds, it checks the games directory,
+`/var/lib/bh-worker/games`, and each entry in it but this game's own, by its own status
+and following no link: each must be a directory, not a link and not a mount point in
+the table. Anything else refuses the reset before anything is deleted, as
+`reset boundary: earlier game not a plain directory`.
+The record keeps
+the planned counts and the refusal. With the plan cleared, it deletes the account,
+without `userdel --remove`, since the home goes by path, and its group, then what was
+planned and the display's socket and lock. The walk leaves out these types, for these
+reasons:
+
+| Type | Why it is left out |
+|---|---|
+| `proc` | A view of the processes; the processes proof covers them. |
+| `sysfs`, `securityfs`, `debugfs`, `tracefs`, `configfs`, `efivarfs`, `fusectl`, `binfmt_misc` | Kernel interfaces only root writes. |
+| `pstore` | The kernel's crash records. |
+| `bpf` | Pinned BPF objects, which only root may pin. |
+| `cgroup`, `cgroup2` | The units' control groups; the units proof covers them. |
+| `devpts` | The processes' terminals, which end with them. |
+| `autofs` | A mount trigger; what it mounts is listed and swept on its own. |
+| `squashfs` | A read-only image. |
+
+It removes every SysV IPC object, shared memory, semaphore set or message queue, whose
+owner or creator has UID or GID 2000, as `/proc/sysvipc` lists them, with `ipcrm`. Each
+earlier game's directory is emptied but for its status and its reset's record. The
+game's own stages then rebuild the home, the runtime, the runner and the harness from their checked archives, at the paths they had, so the
+certificate's runtime contract and the native lock name the same paths for every game.
+
+It then proves each is gone: no such unit listed; no process of UID 2000; no account
+and no group found by name or number; no home, harness or staging; no entry of UID or
+GID 2000's on a swept mount; no mount point that UID or GID 2000 owns, which the sweep
+can't delete, such as a login's runtime directory; a message-queue mount in a table read
+again for the proofs, so the queues were swept; no SysV IPC object of theirs; no kernel key of UID
+2000's, as `/proc/key-users` counts them; no display socket or lock; and no earlier
+game's files. The kernel collects the keys of ended processes a little after they end,
+so the key count is read again every half second until UID 2000's row goes, for up to
+15 seconds. Kernel keys are proved, not removed: a key left after that fails the reset.
+
+It writes `reset.json`, root-only in the game's directory, with the game's identity; the
+pinned UID and GID, each lookup's outcome (`found`, `absent`, `exit <code>` or
+`mismatch`), and whether the machine is `fresh`, with no earlier game's directory, or
+`reused`; the drain's outcome (`clean` or `processes remain`); the planned counts of
+mounts, owned entries, owned mount points and earlier games' entries; a refusal, if
+any; what it removed; and each proof. A drain that leaves a process fails the stage as
+`reset drain failed: processes`, a plan that a mount point refuses fails it as
+`reset boundary: owned mount`, `reset boundary: mount under <target>`,
+`reset boundary: display not a file` or
+`reset boundary: earlier game not a plain directory`, and a proof
+that fails fails it as `reset unproved: <proof>`; each keeps its name in a check run's
+closed status. A check that fails, such as `pgrep`'s, fails it by its own reason.
+Either way the run ends `worker_reset_failed`: the worker is retired, never given
+another game.
+
+Not proved: what the left-out filesystem types hold, for the reasons in the table;
+abstract Unix sockets and file locks, which end with the processes that hold them, as
+the processes proof shows; a mount root makes between the table's read and the deletion
+(the game user, with no process left, cannot make one); and anything the game user could leave
+outside the classes above. Nothing else is swept or proved.
 
 ### The bundle's mod tree
 
@@ -326,7 +445,7 @@ A play run's own stages come from `cloud/worker/episode.py`:
   `bh --data-dir <store> run --config <harness>/<config> --agent <agent>`, with the
   job's config, `configs/smoke.yaml` unless the launch named another, and its agent,
   `heuristic` unless it named a model. `<store>` is a fresh root-only directory
-  beside the worker, made by this stage, so everything in it came from this
+  in the game's directory, made by this stage, so everything in it came from this
   command. The command has no `--calibration` and no seed file, so the run gate
   holds and the seed is fresh, and only a model run's has `--allow-paid`, with its
   two caps. The run gate checks the installed certificate against the lock the
@@ -338,7 +457,7 @@ A play run's own stages come from `cloud/worker/episode.py`:
 
 Once `episode` has begun, the worker packs the store's one episode before its final
 status, whether the stage finished or failed. The archive, `evidence.tar.gz` in the
-worker's directory, is written owner-only and renamed into place, and the final
+game's directory, is written owner-only and renamed into place, and the final
 status carries its size and SHA256 as `evidence_archive`, as a certify run's
 evidence does. It holds every file of `public_runs/<episode>/` and
 `private_runs/<episode>/` but the writer's lock, `.writer.lock`, and
@@ -361,7 +480,8 @@ keeps its own reason.
 
 | Field | Meaning |
 | --- | --- |
-| `stage` | The current stage, from `packages` to `episode`, or to `battery` in a certify run. Records kept from the scripted driver also name `game`, `ready` and `play`. |
+| `stage` | The current stage: setup's `packages` or `dependencies`, or a game's, from `reset` to `episode`, or to `battery` in a certify run. Records kept from the scripted driver also name `game`, `ready` and `play`. |
+| `game_id`, `assignment`, `worker_id` | Whose status it is: setup's names its worker alone, and a game's all three. The controller reads a status only when they name the run's game, its first assignment and the run's worker; it keeps none of them. |
 | `state` | `running` until the worker ends, then `finished` once the episode's command, or every battery command, exited 0 and the archive was packed, or `failed`. Only records kept from before play existed carry `ready`. |
 | `reason` | A failure's short reason. |
 | `beats` | A count raised every 30 seconds while the episode or a battery command runs. |
@@ -376,7 +496,13 @@ keeps its own reason.
 | `receipt` | A check run only: `bytes`, the size of the receipt it wrote, at most 64 KiB. |
 | `observed.check_cleanup` | A check run or a seeded play run only, closed: `seed`, `scratch` (a seeded play run's store, once packed), `ledger`, `lovely_log` and `saves`, each `deleted`, `absent` or `failed`. |
 | `boundary` | A seeded play run only: `crossed` once its game crossed the boundary, in every status written after it; see [Seeded play runs](#seeded-play-runs). |
-| `evidence_archive` | Once the worker ends, if its last stage began: the packed archive's `bytes` and `sha256`. |
+| `evidence_archive` | Once the worker ends, if its last stage began: the packed archive's `bytes` and `sha256`, and the game's identity, as the status names it. |
+
+The controller reads the game's status, or while it has none, setup's. Setup's is news
+only once it failed, which ends the run `worker_failed:<stage>`. A status, or a status's
+archive, that names another game, assignment or worker, or none, is refused: the run
+ends `worker_status_mismatch`, and nothing is copied. A stale file left by an earlier
+game can therefore never pass for the run's.
 
 ### Progress and the heartbeat
 
@@ -435,6 +561,7 @@ record's `results_copy`, which `bh cloud status` shows, names how it went:
 | `evidence_mismatch` | Its size or SHA256 is not the one the status gives. |
 | `evidence_unwritable` | The controller could not write the copy, as on a full disk. |
 | `evidence_unsynced` | The copy checked out, but the sync of the file, its rename or the sync of `cloud/results/` failed. The file stays where it got to, and nothing imports or stores it. |
+| `evidence_identity_mismatch` | The archive names another game, assignment or worker, so nothing was read. The status read refuses such an archive first, so this is a second check. |
 | `no_time_left` | The run deadline cut the copy short. |
 
 Records kept from the scripted driver may also hold `results_missing`,
@@ -586,6 +713,8 @@ with no outcome.
 | A model run's proxy or tunnel cannot start just before the worker's start, a controller process other than the launch's reaches that start, or an error on the shared loop fenced every link before it | `model_link_unavailable` |
 | During boot, an SSH call fails, or it times out with time still left before the boot and run deadlines. The step is `probe`, `push_worker`, `push_bundle`, `push_harness`, `push_certificate`, `push_token`, `start` or `status`. A call that times out with no time left is named by the deadline instead: `deadline`, `boot_failed` or `host_key_mismatch`. The bundle and harness pushes may take all the time left, so neither gets `ssh_timed_out` | `ssh_failed:<step>` or `ssh_timed_out:<step>` |
 | The worker's status file does not parse, during boot or once the run runs | `worker_status_malformed` |
+| The worker's status, or its archive, names another game, assignment or worker, or none | `worker_status_mismatch` |
+| The game's reset failed, or proved less than a clean machine. The worker is retired | `worker_reset_failed` |
 | The create call is rejected with a 4xx, or an ambiguous create resolves | `create_failed` |
 | A batch's later create is known to have made nothing: the check right before its send refused it, or it ran out of its 30 seconds before any attempt the API may have acted on | `create_not_sent` |
 | The absolute deadline passes | `deadline` |
@@ -888,10 +1017,10 @@ recorded.
 The launch's process reads the key from `OPENAI_API_KEY` and makes the run's token,
 32 random bytes in hex. Neither is written down, put in an argument list, printed or
 logged. After the certificate, the install pushes the token on stdin to the
-root-only `model-token` beside the worker. Just before the start, the process starts
-the run's proxy on its socket, owner-only in an owner-only directory, then the
+root-only `model-token` in the game's directory. Just before the start, the process
+starts the run's proxy on its socket, owner-only in an owner-only directory, then the
 tunnel: `ssh -N` with the run's pinned options, `-o ExitOnForwardFailure=yes` and
-`-R /var/lib/bh-worker/model.sock:<proxy socket>`, which forwards a socket on the
+`-R /var/lib/bh-worker/games/<run_id>/model.sock:<proxy socket>`, which forwards a socket on the
 Droplet to the proxy's. A proxy or tunnel that cannot start stops the run with
 `model_link_unavailable`, before the worker starts. So does a start reached by any
 process but the launch's, which alone holds the key and the token.
@@ -1617,6 +1746,22 @@ the same deploy precondition as `classification`. Both kinds' status adds the `h
 these, and one from before the harness episode rejects a play run's new fields and
 the `certificate` and `episode` stages. Update every controller, reconciler and
 dashboard that shares the ledger before the first play launch.
+
+A worker's status adds the `reset` stage and the game's identity, and its archive's
+descriptor the identity too. The controller strips the identity before it keeps a
+status, so a run record holds none of it. Any run on this release may keep a status at
+the `reset` stage, since the boot keeps every status it reads and a read may land
+during the reset, and a release from before it rejects that stage. Update every
+controller, reconciler and dashboard that shares the ledger before the first launch
+on this release.
+
+Deploy it only while no run is live. A worker from an earlier release writes its status
+at `/var/lib/bh-worker/status.json`, which this release never reads: it reads the
+game's directory, then `setup.json`, and finds neither, which is no news. The deploy's
+restart tears a provisioning run down as `restart_while_provisioning`, as any restart
+does. A running run is adopted with its grace started afresh, but no read ever reaches
+its status, so it ends `heartbeat_lost` unless its deadline or a cancel comes first, and
+its archive is never copied.
 
 Records kept from the scripted driver still load and show: its stages, `actions`,
 `outcome`, the game's version, seed and unit, the game's stderr tail, and the

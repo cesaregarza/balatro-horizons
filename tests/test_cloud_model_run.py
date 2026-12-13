@@ -29,6 +29,7 @@ from cloud_support import (
     FakeTransport,
     admit_preflight,
     cloud_settings,
+    game_arguments,
     packed,
     seed_certificate,
     step_of,
@@ -38,7 +39,6 @@ from model_support import (
     FAKE_KEY,
     FAKE_TOKEN,
     LUNA,
-    WORKER_SCRIPT,
     Droplet,
     Provider,
     allow_unix_sockets,
@@ -366,10 +366,10 @@ def test_a_heuristic_run_may_name_its_config_and_its_start_carries_it(play):
         "configs/smoke.yaml"]})
     controller = started(play, play.controller(), EpisodeChoice(config="configs/other.yaml"))
     (start,) = calls_for(play, "start")
-    command = shlex.split(start[1][-1])
+    command = game_arguments(start[1][-1])
     assert command[command.index("--certificate-sha256") + 2:command.index("--bundle-name")] == [
         "--config", "configs/other.yaml"]
-    job = worker.parse_job(command[command.index(WORKER_SCRIPT) + 1:])
+    job = worker.parse_job(command)
     assert (job.config, job.agent, job.max_episode_cost_usd) == (
         "configs/other.yaml", "heuristic", None)
     record = play.ledger.get("r1")
@@ -389,7 +389,7 @@ def test_a_model_runs_install_pushes_its_token_on_stdin_then_opens_its_tunnel_an
     (push,) = calls_for(play, "push_token")
     token = push[2]
     assert re.fullmatch(rb"[0-9a-f]{64}", token) and token.decode() == links.token("r1")
-    assert shlex.split(push[1][-1])[-1] == "/var/lib/bh-worker/model-token"
+    assert shlex.split(push[1][-1])[-1] == "/var/lib/bh-worker/games/r1/model-token"
     # The token is only ever on that push's stdin.
     assert [call[0] for call in play.transport.calls
             if token.decode() in json.dumps(call[1])] == []
@@ -400,7 +400,8 @@ def test_a_model_runs_install_pushes_its_token_on_stdin_then_opens_its_tunnel_an
     proxy_socket = socket_path(play.root, "r1")
     assert [tunnel.argv for tunnel in play.transport.tunnels] == [[
         "ssh", *probe[1:split], "-N", "-o", "ExitOnForwardFailure=yes",
-        "-R", f"/var/lib/bh-worker/model.sock:{proxy_socket}", "--", probe[split + 1]]]
+        "-R", f"/var/lib/bh-worker/games/r1/model.sock:{proxy_socket}", "--",
+        probe[split + 1]]]
     # The proxy listens there, owner-only, over its fresh spend file.
     assert stat.S_ISSOCK(proxy_socket.lstat().st_mode)
     assert stat.S_IMODE(proxy_socket.lstat().st_mode) == 0o600
@@ -410,11 +411,11 @@ def test_a_model_runs_install_pushes_its_token_on_stdin_then_opens_its_tunnel_an
         "r1", "gpt-6-luna", 1_000_000, {}, False)
     assert upstream.requests == []
     (start,) = calls_for(play, "start")
-    command = shlex.split(start[1][-1])
+    command = game_arguments(start[1][-1])
     assert command[command.index("--certificate-sha256") + 2:command.index("--bundle-name")] == [
         "--config", LUNA, "--agent", "luna6", "--max-episode-cost-usd", "1.0",
         "--max-batch-cost-usd", "5.0"]
-    job = worker.parse_job(command[command.index(WORKER_SCRIPT) + 1:])
+    job = worker.parse_job(command)
     assert (job.config, job.agent, job.max_episode_cost_usd, job.max_batch_cost_usd) == (
         LUNA, "luna6", 1.0, 5.0)
 

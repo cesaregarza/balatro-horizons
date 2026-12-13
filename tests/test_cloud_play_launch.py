@@ -18,6 +18,7 @@ from cloud_support import (
     Cloud,
     certificate_files,
     described,
+    game_arguments,
     seed_certificate,
     snapshot,
 )
@@ -158,20 +159,20 @@ def test_the_install_pushes_the_certificate_after_the_harness_and_starts_with_bo
     pushes = calls_for(cloud, "push_worker")
     names = [shlex.split(call[1][-1])[-1].rsplit("/", 1)[-1] for call in pushes]
     assert names == [*WORKER_FILES, KIND_FILES["play"]] == [
-        "worker.py", "diagnostics.py", "harness_setup.py", "pins.toml", "episode.py"]
+        "worker.py", "reset.py", "diagnostics.py", "harness_setup.py", "pins.toml",
+        "episode.py"]
     for name, (_, _, stdin, _) in zip(names, pushes, strict=True):
         assert stdin == (WORKER_SOURCE / name).read_bytes()
     (push,) = calls_for(cloud, "push_certificate")
     assert push[2] == folder(cloud) / "generations" / GENERATION / CERTIFICATE
-    assert shlex.split(push[1][-1])[-1] == "/var/lib/bh-worker/certificate.json"
+    assert shlex.split(push[1][-1])[-1] == "/var/lib/bh-worker/games/r1/certificate.json"
     (start,) = calls_for(cloud, "start")
-    command = shlex.split(start[1][-1])
-    script = command.index("/var/lib/bh-worker/worker.py")
+    command = game_arguments(start[1][-1])
     sha256 = hashlib.sha256(CERTIFIED).hexdigest()
-    assert command[script + 1:command.index("--bundle-name")] == [
-        "--kind", "play", "--harness-bytes", str(len(HEAD_ARCHIVE)),
+    assert command[:command.index("--bundle-name")] == [
+        "--game-id", "r1", "--assignment", "1", "--worker-id", "r1", "--kind", "play", "--harness-bytes", str(len(HEAD_ARCHIVE)),
         "--harness-sha256", hashlib.sha256(HEAD_ARCHIVE).hexdigest(),
         "--certificate-bytes", str(len(CERTIFIED)), "--certificate-sha256", sha256]
-    job = worker.parse_job(command[script + 1:])
+    job = worker.parse_job(command)
     assert (job.kind, job.certificate_bytes, job.certificate_sha256) == (
         "play", len(CERTIFIED), sha256)
