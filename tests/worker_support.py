@@ -111,8 +111,10 @@ class FakeMachine:
         # Whether the game user has a process; a stubborn one survives every kill.
         self.processes = False
         self.stubborn = False
-        # What `systemctl list-units` lists after the reset's stop: no unit unless one sticks.
+        # What `systemctl list-units` lists after the reset's stop: no unit unless one sticks,
+        # and each failed unit, which a stop leaves listed until `systemctl reset-failed`.
         self.listed_units = ""
+        self.failed_units = set()
         self.display_up = True
         self.units = {}
         self.broken = None
@@ -168,6 +170,9 @@ class FakeMachine:
             code = self.exits.get(name, 0 if self.processes else 1)
         elif argv[0] == "pkill":
             self.processes = self.processes and self.stubborn
+        elif argv[:2] == ["systemctl", "reset-failed"]:
+            self.failed_units = {unit for unit in self.failed_units
+                                 if not any(fnmatch.fnmatchcase(unit, p) for p in argv[2:])}
         elif argv[:2] == ["systemctl", "stop"]:
             for unit in self.units:
                 if any(fnmatch.fnmatchcase(unit, p.removesuffix(".service")) for p in argv[2:]):
@@ -230,7 +235,8 @@ class FakeMachine:
         if argv[0] == "getent":
             return (":".join(self.entry(argv[1], argv[2])) + "\n").encode()
         if argv[:2] == ["systemctl", "list-units"]:
-            return self.listed_units.encode()
+            return (self.listed_units + "".join(f"{unit} loaded failed failed\n"
+                                                for unit in sorted(self.failed_units))).encode()
         if argv[0] == "dpkg-query":
             return b"xvfb=2:21.1.12\npython3=3.12.3\n"
         if argv[0] == "journalctl":

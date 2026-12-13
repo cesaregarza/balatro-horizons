@@ -34,6 +34,8 @@ UNITS = ("bh-game-*.service", "bh-display-*.service", "bh-deadline-*.timer",
          "bh-deadline-*.service")
 # How long the game user's processes may take to end once killed.
 PROCESS_SECONDS = 30
+# How long the kernel may take to collect the keys of the processes that ended.
+KEY_SECONDS = 15
 RECORD_NAME = "reset.json"
 # What an earlier game's directory keeps: what it reported and how its reset went.
 KEPT = ("status.json", RECORD_NAME)
@@ -88,24 +90,29 @@ class Reset:
         try:
             found = self.accounts(lookups)
             self.machine.run(["systemctl", "stop", *UNITS], check=False)
+            # A unit that failed stays listed after its stop until its failure is cleared.
+            self.machine.run(["systemctl", "reset-failed", *UNITS], check=False)
             self.end_processes(uid)
             if found["passwd"]:
                 self.machine.run(["userdel", "--remove", self.base.RUN_USER], check=False)
             # userdel deletes the user's own group with it; a group left alone goes here.
             if found["group"]:
                 self.machine.run(["groupdel", self.base.RUN_USER], check=False)
-            table = mounts(layout.mounts)
-            entries, _ = owned(swept(table), uid, gid)
-            objects = self.sysv_objects()
-            for option, key in objects:
-                self.machine.run(["ipcrm", option, key], check=False)
-            record["removed"] = {
+            # What goes by path goes first, so the owner walk never enters the harness's
+            # environment or the home.
+            removed = record["removed"] = {
                 "home": remove(layout.home), "harness": remove(layout.harness),
                 "staging": remove(layout.staging),
                 # By name as well as by owner: a display killed hard leaves both, and its
                 # lock would stop the next display.
                 "display_socket": remove(layout.display_socket),
-                "display_lock": remove(layout.display_lock),
+                "display_lock": remove(layout.display_lock)}
+            table = mounts(layout.mounts)
+            entries, _ = owned(swept(table), uid, gid)
+            objects = self.sysv_objects()
+            for option, key in objects:
+                self.machine.run(["ipcrm", option, key], check=False)
+            removed |= {
                 "owned_entries": [remove(path) for path in entries].count("deleted"),
                 "sysv_objects": len(objects),
                 "earlier_game_entries": self.clear_earlier_games()}
@@ -184,8 +191,17 @@ class Reset:
         return found
 
     def kernel_keys(self):
-        """Whether the pinned UID holds any kernel key, as the kernel's per-user key count
-        shows it."""
+        """Whether the pinned UID still holds a kernel key once the kernel has had time to
+        collect what its ended processes held, which it does a little after they end: the
+        count is read again until the UID's row goes, for up to KEY_SECONDS."""
+        for _ in range(KEY_SECONDS * 2):
+            if not self.keys_counted():
+                return False
+            self.machine.sleep(0.5)
+        return self.keys_counted()
+
+    def keys_counted(self):
+        """Whether the kernel's per-user key count lists the pinned UID."""
         rows = self.layout.key_users.read_text().split("\n")
         return any(row.split(":")[0].strip() == str(self.layout.run_uid)
                    for row in rows if row.strip())

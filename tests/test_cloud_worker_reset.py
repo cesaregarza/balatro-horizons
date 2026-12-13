@@ -18,6 +18,7 @@ directories, and in its SysV IPC and key tables, which are the test's own files.
 
 import hashlib
 import json
+import os
 import stat
 from contextlib import contextmanager
 from datetime import timedelta
@@ -421,3 +422,60 @@ class Gone:
 
     def stat(self, *, follow_symlinks=True):
         raise FileNotFoundError(self.path)
+
+
+def test_a_failed_unit_is_cleared_so_the_next_reset_proves_none_listed(machine, layout):
+    # A game unit that failed stays listed after its stop until its failure is cleared.
+    run(machine, layout, deadline=DEADLINE)
+    machine.failed_units = {"bh-game-1a.service", "bh-display-g1.service"}
+    code, status, _ = next_game(machine, layout, "g2", deadline=DEADLINE)
+    assert (code, status["state"]) == (0, "finished")
+    assert record_of(layout)["proofs"]["units"] is True and machine.failed_units == set()
+    assert ["systemctl", "reset-failed", *reset.UNITS] in machine.commands
+
+
+def test_the_harness_staging_and_home_are_gone_before_the_owner_walk(machine, layout,
+                                                                     monkeypatch):
+    # The walk never enters the harness's environment: what goes by path goes first.
+    run(machine, layout, deadline=DEADLINE)
+    (layout.staging / "bundle").mkdir(parents=True, exist_ok=True)
+    roots = {str(root) for root, kind in mounted(layout).items() if kind != "proc"}
+    seen, scandir = [], os.scandir
+
+    def watched(path):
+        if str(path) in roots:
+            seen.append([p.exists() for p in (layout.harness, layout.staging, layout.home)])
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", watched)
+    code, _, _ = next_game(machine, layout, "g2", deadline=DEADLINE)
+    monkeypatch.undo()
+    # Each swept root is walked twice, to remove and then to prove; neither walk saw them.
+    assert code == 0 and len(seen) == 2 * len(roots) and not any(map(any, seen))
+
+
+@pytest.mark.parametrize(("polls", "held"), [(3, False), (None, True)],
+                         ids=["collected-after-polls", "never-collected"])
+def test_the_key_count_is_read_again_until_the_kernel_collects_it(machine, layout, polls,
+                                                                  held):
+    # The kernel drops an ended process's keys a little after it ends: the proof waits for
+    # the UID's row to go, up to 15 seconds, then fails closed.
+    run(machine, layout, deadline=DEADLINE)
+    counted = layout.key_users.read_text()
+    layout.key_users.write_text(counted + f"{layout.run_uid:>5}:     1 1/1 1/200 9/20000\n")
+    sleeps, sleep = [], machine.sleep
+
+    def counting(seconds):
+        sleeps.append(seconds)
+        if polls is not None and len(sleeps) == polls:
+            layout.key_users.write_text(counted)
+        sleep(seconds)
+
+    machine.sleep = counting
+    code, status, _ = next_game(machine, layout, "g2", deadline=DEADLINE)
+    assert record_of(layout)["proofs"]["kernel_keys"] is not held
+    if held:
+        assert (code, status["reason"]) == (1, "reset unproved: kernel_keys")
+        assert sum(sleeps) >= 15
+    else:
+        assert (code, status["state"]) == (0, "finished") and len(sleeps) >= polls

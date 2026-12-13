@@ -268,9 +268,12 @@ another number, or the number under another name, fails the stage as
 `game user mismatch: <database> <key>`, again before anything is removed, so the sweep
 below never deletes another account's files.
 
-It then stops every game, display and deadline unit and kills UID 1000's processes
-until none is left, within 30 seconds. It deletes the account with its home, which holds
-the Wine prefix, the game and the runner, and its group. It deletes every entry that UID
+It then stops every game, display and deadline unit, clears the failed state of any
+such unit, which would keep it listed, and kills UID 1000's processes until none is
+left, within 30 seconds. It deletes the account with its home, which holds the Wine
+prefix, the game and the runner, and its group. It deletes the home, the harness with
+its native lock, the bundle's staging and the display's socket and lock by path, so the
+walk below never enters them. Then it deletes every entry that UID
 1000 or GID 1000 owns on every mounted filesystem, at any depth and following no link,
 the POSIX message queues' mount (`mqueue`) among them. Each mount is walked on its own
 filesystem: no mount point beneath it is taken or entered. The sweep reads the mounts
@@ -288,10 +291,8 @@ from `/proc/self/mountinfo` and leaves out these types, for these reasons:
 | `squashfs` | A read-only image. |
 
 It removes every SysV IPC object, shared memory, semaphore set or message queue, whose
-owner or creator has UID or GID 1000, as `/proc/sysvipc` lists them, with `ipcrm`. It
-also deletes the display's socket and lock by name, the harness with its native lock,
-and the bundle's staging. Each earlier game's directory is emptied but for its status
-and its reset's record. The game's own stages then rebuild the home, the runtime, the
+owner or creator has UID or GID 1000, as `/proc/sysvipc` lists them, with `ipcrm`. Each
+earlier game's directory is emptied but for its status and its reset's record. The game's own stages then rebuild the home, the runtime, the
 runner and the harness from their checked archives, at the paths they had, so the
 certificate's runtime contract and the native lock name the same paths for every game.
 
@@ -301,7 +302,9 @@ GID 1000's on a swept mount; no mount point beneath one that UID or GID 1000 own
 the sweep can't delete, such as a login's runtime directory; a message-queue mount in
 the table, so the queues were swept; no SysV IPC object of theirs; no kernel key of UID
 1000's, as `/proc/key-users` counts them; no display socket or lock; and no earlier
-game's files. Kernel keys are proved, not removed: a key left fails the reset.
+game's files. The kernel collects the keys of ended processes a little after they end,
+so the key count is read again every half second until UID 1000's row goes, for up to
+15 seconds. Kernel keys are proved, not removed: a key left after that fails the reset.
 
 It writes `reset.json`, root-only in the game's directory, with the game's identity; the
 pinned UID and GID, each lookup's outcome (`found`, `absent`, `exit <code>` or
