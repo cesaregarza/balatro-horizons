@@ -36,7 +36,7 @@ from worker_support import (
 
 from balatro_horizons.cloud import install, results
 from balatro_horizons.cloud.access import Bundle
-from balatro_horizons.cloud.ledger import Harness, WorkerStatus
+from balatro_horizons.cloud.ledger import GameRecord, Harness, WorkerStatus
 from balatro_horizons.cloud.worker import harness_setup, worker
 from balatro_horizons.config import load_config
 from balatro_horizons.game.linux_bridge import MACHINE_VARIABLES
@@ -396,8 +396,9 @@ def test_the_controller_starts_a_certify_worker_where_the_worker_expects_its_fil
                     bytes=len(BUNDLE), sha256=hashlib.sha256(BUNDLE).hexdigest())
     harness = Harness(commit="5eed" * 10, bytes=len(HARNESS),
                       sha256=hashlib.sha256(HARNESS).hexdigest(), native_fingerprint="0" * 64)
-    command = install.start_command(bundle, deadline, "certify", harness, run_id="r1",
-                                    seconds=7200)
+    command = install.start_command(
+        bundle, deadline, "certify", harness,
+        game=GameRecord(game_id="r1", worker_id="r1", state="assigned"), seconds=7200)
     assert f"{layout.worker}/worker.py" in command
     parsed = worker.parse_job(game_arguments(command))
     assert (parsed.kind, parsed.harness_bytes, parsed.harness_sha256, parsed.deadline) == (

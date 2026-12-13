@@ -65,9 +65,8 @@ def test_an_active_droplet_stays_provisioning_until_the_episode_starts(cloud):
 @play_only
 def test_the_episode_runs_and_the_run_keeps_the_worker_report(cloud):
     launched_and_ticked(cloud, 2)
-    record = cloud.ledger.get("r1")
-    report = record.worker_status
-    assert record.state == "running"
+    report = cloud.game().worker_status
+    assert cloud.ledger.get("r1").state == "running"
     assert report is not None and (report.state, report.stage) == ("running", "episode")
     assert report.observed["kernel"] == "6.8.0-test"
     assert cloud.transport.steps() == [*cloud.install_steps(), "status"]
@@ -82,7 +81,8 @@ def test_an_episode_that_finished_by_the_first_read_runs_then_succeeds(cloud):
     controller.tick()
     cloud.assert_torn_down("r1", "import_pending")
     controller.supervise()
-    record = cloud.assert_torn_down("r1", "succeeded")
+    cloud.assert_torn_down("r1", "succeeded")
+    record = cloud.game()
     assert (record.results_copy, record.store_import) == ("copied", "imported")
     assert cloud.transport.steps() == [*cloud.install_steps(), "status", "status", "evidence"]
 
@@ -133,8 +133,8 @@ def test_a_failed_stage_tears_down_with_the_stage_as_the_reason(cloud):
     failed = worker_status("failed", "dependencies", "umu.deb sha256 mismatch")
     cloud.transport.statuses = [failed]
     launched_and_ticked(cloud, 2)
-    record = cloud.assert_torn_down("r1", "worker_failed:dependencies")
-    assert record.worker_status.reason == "umu.deb sha256 mismatch"
+    cloud.assert_torn_down("r1", "worker_failed:dependencies")
+    assert cloud.game().worker_status.reason == "umu.deb sha256 mismatch"
 
 
 def test_while_a_run_boots_only_a_failed_episode_has_its_store_copied(tmp_path):
@@ -147,7 +147,8 @@ def test_while_a_run_boots_only_a_failed_episode_has_its_store_copied(tmp_path):
         cloud.transport.statuses = [worker_status("failed", stage, "a failure",
                                                   evidence=packed)]
         launched_and_ticked(cloud, 2).supervise()
-        record = cloud.assert_torn_down("r1", f"worker_failed:{stage}")
+        cloud.assert_torn_down("r1", f"worker_failed:{stage}")
+        record = cloud.game()
         seen[stage] = (record.results_copy, record.store_import,
                        cloud.transport.steps()[len(cloud.install_steps()):])
     assert seen == {"display": (None, None, ["status"]), "lock": (None, None, ["status"]),
@@ -187,7 +188,9 @@ def test_a_droplet_without_a_public_ipv4_address_fails_at_once(cloud):
 
 # The fields of a run file as the earlier release wrote them. Its reconciler rejects any other
 # key, and reads every run before it expires one or sweeps, so a new field in the run file
-# needs a compatibility decision first.
+# needs a compatibility decision first. The decision for workers that outlive a game: a worker
+# file now holds `games`, the one key this release adds to every worker, which the earlier
+# release cannot read, so the deploy only goes forward.
 EARLIER_RUN_FIELDS = (
     "run_id", "state", "created_at", "deadline", "reserved_usd", "resources", "released",
     "create_attempted_at", "create_rejected", "address", "last_ssh_failure",
@@ -207,6 +210,7 @@ LATER_RUN_FIELDS = {"certify": ("kind", "harness", "beats_seen", "certificate",
                                 "classification"),
                     "play": ("harness", "certificate_used", "beats_seen", "store_import",
                              "episode_summary", "classification")}
+WORKER_RUN_FIELDS = {"games"}
 # The fake's networks object has one public IPv4 entry and no IPv6 entry, or no IPv4 entry.
 FAKE_NETWORKS_SHAPE = {"v4": [{"ip_address": "string", "netmask": "string",
                                "gateway": "string", "type": "string"}], "v6": []}
@@ -232,7 +236,8 @@ def stored_shape(cloud, run_id="r1"):
 def assert_the_run_file_adds_only_its_kinds_fields(cloud, run_id="r1"):
     """The file holds the earlier release's fields and those decided for its kind alone."""
     saved = json.loads((cloud.root / "runs" / f"{run_id}.json").read_text())
-    assert set(saved) <= set(EARLIER_RUN_FIELDS) | set(LATER_RUN_FIELDS[cloud.kind])
+    assert set(saved) <= (set(EARLIER_RUN_FIELDS) | set(LATER_RUN_FIELDS[cloud.kind])
+                          | WORKER_RUN_FIELDS)
     assert "network_shape" not in saved
 
 
@@ -319,8 +324,9 @@ def test_the_reconciler_takes_a_run_with_a_shape_file_through_expiry(cloud):
     kept = stored_file(cloud).read_bytes()
     cloud.clock.advance(3 * 3600)
     cloud.reconcile()
-    record = cloud.assert_torn_down("r1", "deadline")
-    assert [move.reason for move in record.history if move.state == "tearing_down"] == ["deadline"]
+    record = cloud.assert_torn_down("r1", "worker_deadline")
+    assert [move.reason for move in record.history if move.state == "tearing_down"] == [
+        "worker_deadline"]
     assert stored_file(cloud).read_bytes() == kept
     assert_the_run_file_adds_only_its_kinds_fields(cloud)
 
@@ -405,6 +411,8 @@ def test_an_earlier_run_deadline_stops_the_install_in_the_tick(tmp_path, job_kin
     ticked_at(cloud, 890)
     assert cloud.transport.steps() == ["probe", "push_worker"]
     assert timeouts(cloud) == [10, 5]
+    # No game was started, so its limit is its worker's deadline, and the controller names it
+    # as it always did.
     record = cloud.assert_torn_down("r1", "deadline")
     assert record.worker_started_at is None and "running" not in states(record)
 
@@ -442,7 +450,7 @@ def test_a_play_report_read_in_time_runs_from_when_the_read_returns(tmp_path, jo
     controller.tick()
     record = cloud.ledger.get("r1")
     returned = record.created_at + timedelta(seconds=1195)
-    assert (record.state, record.grace_from, record.history[-1].at) == (
+    assert (record.state, cloud.game().grace_from, record.history[-1].at) == (
         "running", returned, returned)
 
 
@@ -656,7 +664,8 @@ def test_through_the_ssh_channel_a_finished_report_read_by_the_run_deadline_does
     cloud.clock.advance(7199)
     controller.tick()
     assert cloud.transport.steps() == [*cloud.install_steps(), "status", "status"]
-    record = cloud.assert_torn_down("r1", "deadline")
+    cloud.assert_torn_down("r1", "deadline")
+    record = cloud.game()
     assert (record.results_copy, record.store_import) == (None, None)
 
 

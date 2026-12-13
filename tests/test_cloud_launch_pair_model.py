@@ -106,7 +106,7 @@ def test_the_imported_store_holds_the_pair_the_launch_chose(launch, capsys, seed
     assert argv[argv.index("--deck"):argv.index("--deck") + 4] == [
         "--deck", "PLASMA", "--stake", "GOLD"]
     record = ends(cloud, controller, droplet, failure, archive)
-    assert (record.state, record.store_import) == ("torn_down", "imported")
+    assert (record.state, cloud.game("r1").store_import) == ("torn_down", "imported")
     store = (root if seeded else cloud.root) / "stores" / "r1"
     assert frozen_pair(store) == PLASMA_GOLD
     if seeded:
@@ -167,6 +167,7 @@ def test_a_pair_lost_before_play_sends_nothing_upstream_and_names_the_run(
     assert actions == [] and upstream.requests == []
     assert (droplet.layout.worker / "boundary").exists() is False
     record = ends(cloud, controller, droplet, failure, archive)
+    assert cloud.game("r1").result == "configuration_not_applied"
     assert record.teardown_reason == "configuration_not_applied"
     if seeded:
         assert private_record(root, "r1").attempt == "unplayed"

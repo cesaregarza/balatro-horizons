@@ -111,7 +111,9 @@ The worker settles once, and its seeded game is then judged once. A live worker 
 game file is missing or does not read is held as `LEDGER_DAMAGED`: the controller's
 step, a restart's recovery, the reconciler and the gate all stop on it, and nothing is
 deleted on a guess. The one exception is the shared stop after an error on the
-supervising loop, which still tears every supervised worker down as `controller_error`.
+supervising loop, which still tears every supervised worker down as `controller_error`,
+held workers included: a held worker stays supervised, though its step no longer runs.
+Status refuses to build its report, so `bh cloud alert` posts `CLOUD_LEDGER_UNREADABLE`.
 
 With the controller down, a worker whose game has ended stays up until its worker
 deadline, when the reconciler tears it down: that deadline is the backstop. While a
@@ -786,8 +788,8 @@ the table says otherwise. The run deadline below is the game's limit.
 | The game's reset failed, or proved less than a clean machine. The worker is retired | `worker_reset_failed` |
 | The create call is rejected with a 4xx, or an ambiguous create resolves | `create_failed` |
 | A batch's later create is known to have made nothing: the check right before its send refused it, or it ran out of its 30 seconds before any attempt the API may have acted on | `create_not_sent` |
-| The game's limit passes | `deadline` |
-| The worker's deadline passes, which also ends a game still on it | `worker_deadline` |
+| The game's limit passes, as the controller sees it. Until the game's start, its limit is its worker's deadline | `deadline` |
+| The worker's deadline passes, as the reconciler sees it, which also ends a game still on it | `worker_deadline` |
 | A live worker's game ended before its teardown began, as after a crash between the two. The game keeps its own result | `game_ended` |
 | A game whose worker record was never written; the game's result only, as it had no worker | `refused` |
 | A cancel request | `cancelled` |

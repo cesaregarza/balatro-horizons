@@ -74,7 +74,7 @@ def test_reconcile_after_the_deadline_holds_an_unseen_create(cloud):
     cloud.clock.advance(cloud.settings.max_run_hours * HOUR + 1)
     cloud.reconcile()
     assert_held(cloud)
-    assert_recovers_only_on_sight(cloud, "deadline")
+    assert_recovers_only_on_sight(cloud, "worker_deadline")
 
 
 def test_cancel_request_then_reconcile_holds_an_unseen_create(cloud):

@@ -40,8 +40,8 @@ def test_six_seeded_runs_are_admitted_with_the_setting_at_six_each_with_its_own_
     assert [private_record(root, run_id).slot for run_id in runs] == list(range(6))
     # The shared ledger keeps that each run is seeded, and nothing that names its seed.
     for run_id in runs:
-        record = cloud.ledger.get(run_id)
-        assert (record.classification, record.seed_ref) == ("seeded", None)
+        game = cloud.game(run_id)
+        assert (game.classification, game.seed_ref) == ("seeded", None)
 
 
 def test_with_the_setting_at_three_a_batch_of_three_is_admitted_and_four_refused_unread(

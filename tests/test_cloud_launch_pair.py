@@ -30,7 +30,7 @@ from balatro_horizons.cli import main
 from balatro_horizons.cloud import controller as controller_module
 from balatro_horizons.cloud import install
 from balatro_horizons.cloud.access import Bundle
-from balatro_horizons.cloud.ledger import CertificateUsed, Harness, Ledger
+from balatro_horizons.cloud.ledger import CertificateUsed, GameRecord, Harness, Ledger
 from balatro_horizons.cloud.model_run import EpisodeChoice
 from balatro_horizons.cloud.status import status_report
 from balatro_horizons.cloud.worker import worker
@@ -79,7 +79,12 @@ def certified_for(monkeypatch):
 
 
 def raw_record(cloud, run_id):
-    return json.loads((cloud.root / "runs" / f"{run_id}.json").read_text())
+    """The run's game as its file holds it: the game keeps the pair and the policy."""
+    return json.loads((cloud.root / "games" / f"{run_id}.json").read_text())
+
+
+def assigned_game(run_id="r1"):
+    return GameRecord(game_id=run_id, worker_id=run_id, state="assigned")
 
 
 @pytest.mark.parametrize(("flags", "pair"), PAIRS, ids=PAIR_IDS)
@@ -105,7 +110,7 @@ def test_with_neither_flag_nothing_changes(tmp_path, certified_for):
     assert controller.launch("r1")["outcome"] == "launched"
     controller.tick()
     assert certified_for == [("RED", "WHITE")]
-    assert "configuration" not in raw_record(cloud, "r1")
+    assert raw_record(cloud, "r1").get("configuration") is None
     (arguments,) = started_with(cloud)
     assert flags_of(arguments) == {}
     (row,) = status_report(Ledger(cloud.root), cloud.settings, cloud.clock())["runs"]
@@ -144,7 +149,7 @@ def test_a_seeded_batch_keeps_its_pair_privately_and_starts_every_run_with_it(tm
     controller.tick()
     for run_id in run_ids:
         assert private_record(root, run_id).configuration.model_dump() == PLASMA_GOLD
-        assert "configuration" not in raw_record(cloud, run_id)
+        assert raw_record(cloud, run_id).get("configuration") is None
     assert [flags_of(arguments) for arguments in started_with(cloud)] == [PLASMA_GOLD] * 2
     for row in status_report(Ledger(cloud.root), cloud.settings, cloud.clock())["runs"]:
         assert "configuration" not in row and "PLASMA" not in json.dumps(row)
@@ -277,7 +282,7 @@ def test_the_launch_command_passes_its_soul_check_policy_to_the_choice(tmp_path,
 def test_a_seeded_launch_under_the_policy_records_it_and_starts_with_it(tmp_path):
     cloud, root, controller, _ = seeded_batch(tmp_path, count=1, soul_check=POLICY)
     controller.tick()
-    assert cloud.ledger.get("r1").soul_check == POLICY
+    assert cloud.game("r1").soul_check == POLICY
     assert raw_record(cloud, "r1")["soul_check"] == POLICY
     (arguments,) = started_with(cloud)
     job = worker.parse_job(arguments)
@@ -287,7 +292,7 @@ def test_a_seeded_launch_under_the_policy_records_it_and_starts_with_it(tmp_path
 def test_a_seeded_launch_without_the_policy_writes_a_record_with_no_soul_check_key(tmp_path):
     cloud, root, controller, _ = seeded_batch(tmp_path, count=1)
     controller.tick()
-    assert "soul_check" not in raw_record(cloud, "r1")
+    assert raw_record(cloud, "r1").get("soul_check") is None
     (arguments,) = started_with(cloud)
     assert "--soul-check" not in arguments and "--run-id" not in arguments
 
@@ -326,7 +331,7 @@ def start_arguments():
 def test_the_start_command_names_the_policy_and_run_id_when_the_record_carries_them():
     arguments = start_arguments()
     command = game_arguments(start_command(*arguments, seeded=True, soul_check=POLICY,
-                                           run_id="r1", seconds=7200))
+                                           game=assigned_game(), seconds=7200))
     index = command.index("--soul-check")
     assert command[index:index + 4] == ["--soul-check", POLICY, "--run-id", "r1"]
 
@@ -334,7 +339,8 @@ def test_the_start_command_names_the_policy_and_run_id_when_the_record_carries_t
 @pytest.mark.parametrize("seeded", [False, True], ids=["ordinary", "seeded"])
 def test_the_start_command_without_a_policy_is_byte_identical_to_the_earlier_one(seeded):
     arguments = start_arguments()
-    earlier = install.start_command(*arguments, seeded=seeded, run_id="r1", seconds=7200)
+    earlier = install.start_command(*arguments, seeded=seeded, game=assigned_game(),
+                                    seconds=7200)
     assert start_command(*arguments, seeded=seeded, soul_check=None,
-                         run_id="r1", seconds=7200) == earlier
+                         game=assigned_game(), seconds=7200) == earlier
     assert "--soul-check" not in earlier and "--run-id" not in earlier

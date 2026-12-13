@@ -102,7 +102,8 @@ def test_three_paid_games_launch_with_a_batch_cap_of_exactly_three_caps(
     assert [(run["outcome"], run["state"]) for run in record["runs"]] == [
         ("launched", "torn_down")] * 3
     assert len(launch.creates()) == 3
-    runs = [launch.ledger.get(run_id(request_id, index)) for index in (1, 2, 3)]
+    runs = [launch.ledger.game_of(launch.ledger.get(run_id(request_id, index)))
+            for index in (1, 2, 3)]
     assert {(run.model_run.max_episode_cost_usd, run.model_run.max_batch_cost_usd)
             for run in runs} == {(0.3, 0.9)}
     _, (status,) = launch.cloud("status", "--data-dir", str(launch.data),

@@ -106,7 +106,7 @@ def served_snapshot(requested, served):
 def resolved(condition, attempts, effort):
     """The condition's settings as the comparison reads them: the plan's, the effort its
     config proves, and what its counted runs recorded."""
-    records = [item.record for item in attempts]
+    records = [item.game for item in attempts]
     return {
         **{axis: condition[axis] for axis in AXES},
         "model_snapshot": served_snapshot(condition["model"],

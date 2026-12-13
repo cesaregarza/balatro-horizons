@@ -42,11 +42,12 @@ def finished_with(identity, archive_identity=None):
 
 
 def read_once(cloud, status):
+    """Read `status` once in a tick; the run's game, as the ledger then holds it."""
     controller = running(cloud)
     cloud.transport.statuses = [status]
     cloud.clock.advance(10)
     controller.tick()
-    return cloud.ledger.get("r1")
+    return cloud.game()
 
 
 @pytest.mark.parametrize("identity", [
@@ -56,9 +57,9 @@ def read_once(cloud, status):
     dict.fromkeys(IDENTITY),
 ], ids=["another-game", "another-assignment", "another-worker", "none"])
 def test_a_stale_status_is_refused_and_nothing_is_copied(cloud, identity):
-    record = read_once(cloud, finished_with(identity))
+    game = read_once(cloud, finished_with(identity))
     cloud.assert_torn_down("r1", "worker_status_mismatch")
-    assert record.worker_status is None and record.results_copy is None
+    assert game.worker_status is None and game.results_copy is None
     assert "evidence" not in cloud.transport.steps()
     assert not (cloud.root / "results").exists()
 
@@ -66,32 +67,33 @@ def test_a_stale_status_is_refused_and_nothing_is_copied(cloud, identity):
 @pytest.mark.parametrize("archive", [OWN | {"game_id": "r0"}, dict.fromkeys(IDENTITY)],
                          ids=["another-game", "none"])
 def test_a_status_whose_archive_is_another_games_is_refused(cloud, archive):
-    record = read_once(cloud, finished_with(OWN, archive))
+    game = read_once(cloud, finished_with(OWN, archive))
     cloud.assert_torn_down("r1", "worker_status_mismatch")
-    assert record.results_copy is None and "evidence" not in cloud.transport.steps()
+    assert game.results_copy is None and "evidence" not in cloud.transport.steps()
 
 
 def test_the_copy_itself_refuses_an_archive_packed_for_another_game(cloud, tmp_path):
-    record = read_once(cloud, worker_status(beats=1) | OWN)
+    game = read_once(cloud, worker_status(beats=1) | OWN)
     archive = finished_with(OWN | {"game_id": "r0"})["evidence_archive"]
-    outcome = results.copy_evidence(None, record, Archive.model_validate(archive),
-                                    tmp_path / "ledger", cloud.clock)
+    outcome = results.copy_evidence(None, cloud.ledger.get("r1"), game,
+                                    Archive.model_validate(archive), tmp_path / "ledger",
+                                    cloud.clock)
     assert outcome == "evidence_identity_mismatch"
     assert not (tmp_path / "ledger").exists()
 
 
 def test_the_runs_own_status_and_archive_are_kept_without_their_identity(cloud):
-    record = read_once(cloud, finished_with(OWN))
-    assert record.results_copy == "copied"
-    kept = json.loads((cloud.root / "runs" / "r1.json").read_text())["worker_status"]
+    game = read_once(cloud, finished_with(OWN))
+    assert game.results_copy == "copied"
+    kept = json.loads((cloud.root / "games" / "r1.json").read_text())["worker_status"]
     assert not set(IDENTITY) & (kept.keys() | kept["evidence_archive"].keys())
     assert kept["evidence_archive"] == described(EPISODE_ARCHIVE)
 
 
 def test_setup_is_news_only_once_it_failed_and_only_from_the_runs_worker(cloud, tmp_path):
     setup = {"worker_id": "r1"}
-    record = read_once(cloud, worker_status("running", "dependencies") | setup)
-    assert record.state == "running" and record.worker_status is None
+    game = read_once(cloud, worker_status("running", "dependencies") | setup)
+    assert cloud.ledger.get("r1").state == "running" and game.worker_status is None
     other = Cloud(tmp_path / "other")
     read_once(other, worker_status("running", "dependencies") | {"worker_id": "r0"})
     other.assert_torn_down("r1", "worker_status_mismatch")
@@ -103,13 +105,15 @@ def test_setup_is_news_only_once_it_failed_and_only_from_the_runs_worker(cloud, 
 
 def test_a_failed_reset_retires_the_worker_under_its_own_name(cloud):
     read_once(cloud, worker_status("failed", "reset", "reset unproved: processes") | OWN)
-    record = cloud.assert_torn_down("r1", "worker_reset_failed")
-    assert record.worker_status.reason == "reset unproved: processes"
+    cloud.assert_torn_down("r1", "worker_reset_failed")
+    assert cloud.game().worker_status.reason == "reset unproved: processes"
 
 
-def test_the_status_read_is_the_games_own_then_setups():
+def test_the_status_read_is_the_games_own_then_setups(cloud):
     # The identity these tests state is the controller's own.
-    assert install.game_identity("r1") == OWN
+    controller = cloud.controller()
+    assert controller.launch("r1")["outcome"] == "launched"
+    assert install.game_identity(cloud.game()) == OWN
     command = install.status_command("r1")
     assert command.index("/var/lib/bh-worker/games/r1/status.json") < command.index(
         "/var/lib/bh-worker/setup.json")

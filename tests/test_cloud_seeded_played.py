@@ -87,11 +87,12 @@ def test_a_heuristic_run_that_fails_after_its_first_action_is_played_and_not_run
 def test_a_fenced_worker_whose_final_status_lacks_the_mark_is_unplayed(tmp_path):
     cloud, root, controller = running(tmp_path)
     reads(cloud, controller, status("failed", "seed_not_applied", cleanup=CLEAN))
-    record = cloud.assert_torn_down("r1", "seed_not_applied")
+    cloud.assert_torn_down("r1", "seed_not_applied")
     assert attempt(root) == ("unplayed", "worker_mark_absent")
     # The judgment and the evidence stay private.
     assert "unplayed" not in (cloud.root / "runs" / "r1.json").read_text()
-    assert record.worker_status.boundary is None
+    assert "unplayed" not in (cloud.root / "games" / "r1.json").read_text()
+    assert cloud.game("r1").worker_status.boundary is None
 
 
 @pytest.mark.parametrize("reason", ["seed_not_applied", "boundary_unwritable"])
@@ -262,7 +263,7 @@ def test_an_unverified_teardown_settles_neither_the_files_nor_the_attempt(tmp_pa
 
 def judged(record_changes=(), spend=None, start_sent=True):
     """The judgment of a model run's attempt on a final status without the mark."""
-    from balatro_horizons.cloud.ledger import ModelRun, RunRecord
+    from balatro_horizons.cloud.ledger import GameRecord, ModelRun
 
     try:
         from balatro_horizons.cloud.played import judgment
@@ -270,9 +271,9 @@ def judged(record_changes=(), spend=None, start_sent=True):
     except ImportError as error:
         raise AssertionError(f"no attempt judgment: {error}") from None
 
-    record = RunRecord.model_construct(
-        run_id="r1", model_run=ModelRun(agent="luna6", model="gpt-6-luna",
-                                        max_episode_cost_usd=1.0, max_batch_cost_usd=5.0),
+    record = GameRecord.model_construct(
+        game_id="r1", model_run=ModelRun(agent="luna6", model="gpt-6-luna",
+                                         max_episode_cost_usd=1.0, max_batch_cost_usd=5.0),
         worker_status=WorkerStatus.model_validate(status("failed", "bh run exit 1")))
     for name, value in dict(record_changes).items():
         setattr(record, name, value)
@@ -310,7 +311,7 @@ def test_an_unreadable_spend_file_reads_as_none_and_so_as_played(tmp_path):
     except ImportError as error:
         raise AssertionError(f"no attempt judgment: {error}") from None
 
-    record = type("Record", (), {"run_id": "r1", "model_run": object()})()
+    record = type("Record", (), {"game_id": "r1", "model_run": object()})()
     path = spend_path(tmp_path, "r1")
     path.parent.mkdir(parents=True)
     path.write_text("{not json")

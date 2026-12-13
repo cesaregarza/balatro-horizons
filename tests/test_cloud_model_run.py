@@ -161,13 +161,14 @@ def test_a_model_launch_records_its_agent_model_caps_and_config_and_never_its_ke
         play, links, upstream):
     controller = play.controller(models=links)
     assert controller.launch("r1", choice=MODEL)["outcome"] == "launched"
-    record = play.ledger.get("r1")
-    assert (record.config, record.model_run) == (LUNA, MODEL_RUN)
+    game = play.game("r1")
+    assert (game.config, game.model_run) == (LUNA, MODEL_RUN)
     # Only this process holds the key and the run's token. Nothing went upstream, and the
     # proxy's spend file waits for the install.
     assert links.holds("r1") and upstream.requests == []
-    saved = (play.root / "runs" / "r1.json").read_text()
-    assert FAKE_KEY not in saved and links.token("r1") not in saved
+    for name in ("runs", "games"):
+        saved = (play.root / name / "r1.json").read_text()
+        assert FAKE_KEY not in saved and links.token("r1") not in saved
     assert not spend_path(play.root, "r1").exists()
 
 
@@ -356,9 +357,9 @@ def test_an_episode_cap_at_the_ceiling_or_reasoning_off_without_one_is_launched(
     play.git.archive = packed(HEAD_FILES | files)
     controller = play.controller(models=links)
     assert controller.launch("r1", choice=choice)["outcome"] == "launched"
-    record = play.ledger.get("r1")
-    assert record.config == choice.config
-    assert record.model_run.max_episode_cost_usd == choice.max_episode_cost_usd
+    game = play.game("r1")
+    assert game.config == choice.config
+    assert game.model_run.max_episode_cost_usd == choice.max_episode_cost_usd
 
 
 def test_a_heuristic_run_may_name_its_config_and_its_start_carries_it(play):
@@ -372,8 +373,8 @@ def test_a_heuristic_run_may_name_its_config_and_its_start_carries_it(play):
     job = worker.parse_job(command)
     assert (job.config, job.agent, job.max_episode_cost_usd) == (
         "configs/other.yaml", "heuristic", None)
-    record = play.ledger.get("r1")
-    assert (record.config, record.model_run) == ("configs/other.yaml", None)
+    game = play.game("r1")
+    assert (game.config, game.model_run) == ("configs/other.yaml", None)
     assert "push_token" not in play.transport.steps() and play.transport.tunnels == []
     assert "model" not in run_status(play)
     controller.cancel("r1", now=True)
@@ -463,14 +464,14 @@ def test_a_tunnel_that_exits_is_noted_and_the_run_ends_as_its_worker_reports(pla
     (tunnel,) = play.transport.tunnels
     tunnel.returncode = 255
     controller.tick()
-    record = play.ledger.get("r1")
-    assert (record.state, record.model_link) == ("running", "lost")
+    assert (play.ledger.get("r1").state, play.game("r1").model_link) == ("running", "lost")
     assert run_status(play)["model"]["link"] == "lost"
     # Its next model request fails, so its worker reports the episode failed.
     play.channel.reports["r1"] = WorkerReport(failure="worker_failed:episode")
     controller.tick()
-    record = play.assert_torn_down("r1", "worker_failed:episode")
-    assert record.model_link == "lost" and tunnel.signals == [] and record.model_spend.final
+    play.assert_torn_down("r1", "worker_failed:episode")
+    game = play.game("r1")
+    assert game.model_link == "lost" and tunnel.signals == [] and game.model_spend.final
 
 
 def finished(play, controller):
@@ -550,11 +551,11 @@ TEARDOWNS = [finished, worker_failed, heartbeat_lost, deadline, cancelled, cance
 def test_every_teardown_path_stops_the_proxy_then_the_tunnel_and_keeps_the_final_spend(
         play, links, path):
     reason = path(play, play.controller(models=links))
-    record = play.assert_torn_down("r1", reason)
+    play.assert_torn_down("r1", reason)
     assert [tunnel.signals for tunnel in play.transport.tunnels] == [["terminate"]]
     assert not links.holds("r1") and not socket_path(play.root, "r1").exists()
     spend = read_spend(spend_path(play.root, "r1"))
-    assert spend.final and record.model_spend == totals(spend)
+    assert spend.final and play.game("r1").model_spend == totals(spend)
 
 
 def create_failed(play, controller):
@@ -576,11 +577,12 @@ def boot_failed(play, controller):
                          ids=["create-failed", "boot-failed"])
 def test_a_run_that_ends_before_its_link_opens_drops_its_key_and_token(play, links, path):
     reason = path(play, play.controller(models=links))
-    record = play.assert_torn_down("r1", reason)
+    play.assert_torn_down("r1", reason)
+    game = play.game("r1")
     # The run keeps its model, though it never ran.
-    assert record.model_run == MODEL_RUN
+    assert game.model_run == MODEL_RUN
     assert not links.holds("r1") and play.transport.tunnels == []
-    assert record.model_spend is None and not spend_path(play.root, "r1").exists()
+    assert game.model_spend is None and not spend_path(play.root, "r1").exists()
 
 
 def crashed(links):
@@ -602,7 +604,7 @@ def died_with_an_attempt_open(play, links):
     """r1's launch's process records an attempt as dispatched, then dies without closing its
     links: the spend file stays as the dead proxy left it, open, with no proxy running."""
     started(play, play.controller(models=links))
-    assert play.ledger.get("r1").model_run == MODEL_RUN
+    assert play.game("r1").model_run == MODEL_RUN
     book = links.links["r1"].proxy.book
     book.admit("a" * 32, 16_397)
     book.dispatched("a" * 32)
@@ -616,7 +618,7 @@ def assert_sealed(play):
     and the record and the status hold the file's totals."""
     spend = read_spend(spend_path(play.root, "r1"))
     assert spend.final and spend.attempts["a" * 32].state == "exposure"
-    assert play.ledger.get("r1").model_spend == totals(spend) == SEALED
+    assert play.game("r1").model_spend == totals(spend) == SEALED
     assert run_status(play)["model"]["spend"] == SEALED.model_dump(mode="json")
 
 
@@ -626,7 +628,7 @@ def test_after_a_restart_the_teardown_finalizes_the_spend_file_and_keeps_it_on_t
     restarted = play.restarted(models=make_links())
     restarted.recover()
     # The restarted process never starts the run's proxy or tunnel again.
-    assert play.ledger.get("r1").model_link == "lost" and len(play.transport.tunnels) == 1
+    assert play.game("r1").model_link == "lost" and len(play.transport.tunnels) == 1
     restarted.cancel("r1", now=True)
     play.assert_torn_down("r1", "cancelled")
     assert_sealed(play)
@@ -660,7 +662,7 @@ def elsewhere(play, monkeypatch, capsys, command):
     return status, json.loads(capsys.readouterr().out), ledger
 
 
-@pytest.mark.parametrize(("command", "reason"), [("reconcile", "deadline"),
+@pytest.mark.parametrize(("command", "reason"), [("reconcile", "worker_deadline"),
                                                  ("cancel", "cancelled")])
 def test_a_command_that_tears_down_a_dead_launchs_run_then_seals_its_spend(
         play, links, upstream, monkeypatch, capsys, command, reason):
@@ -682,11 +684,12 @@ def test_a_new_controllers_recovery_seals_a_torn_down_runs_open_spend_once(
     play.clock.advance(2 * 3600)
     # The reconciler's own pass, which seals nothing, tears the run down.
     play.reconcile()
-    play.assert_torn_down("r1", "deadline")
+    play.assert_torn_down("r1", "worker_deadline")
     restarted = play.restarted(models=make_links())
     restarted.recover()
     assert_sealed(play)
-    files = (spend_path(play.root, "r1"), play.root / "runs" / "r1.json")
+    files = (spend_path(play.root, "r1"), play.root / "runs" / "r1.json",
+             play.root / "games" / "r1.json")
     sealed = [(os.stat(path).st_ino, os.stat(path).st_mtime_ns, path.read_bytes())
               for path in files]
     restarted.recover()
@@ -705,8 +708,8 @@ def test_a_command_that_finds_a_controller_skips_the_seal_and_that_controllers_t
     with play.ledger.controller_lock():
         status, result, _ = elsewhere(play, monkeypatch, capsys, "reconcile")
         assert status == 0 and result.get("model_spend") == {"skipped": "CONTROLLER_BUSY"}
-        play.assert_torn_down("r1", "deadline")
-        assert path.read_bytes() == written and play.ledger.get("r1").model_spend is None
+        play.assert_torn_down("r1", "worker_deadline")
+        assert path.read_bytes() == written and play.game("r1").model_spend is None
         holder.tick()
     assert_sealed(play)
 
@@ -718,8 +721,7 @@ def test_a_supervised_run_with_no_link_in_this_process_is_never_sealed(
     written = path.read_bytes()
     play.restarted(models=make_links()).tick()
     elsewhere(play, monkeypatch, capsys, "reconcile")
-    record = play.ledger.get("r1")
-    assert (record.state, record.model_spend) == ("running", None)
+    assert (play.ledger.get("r1").state, play.game("r1").model_spend) == ("running", None)
     assert path.read_bytes() == written
 
 
@@ -750,11 +752,11 @@ def test_a_spend_write_that_fails_during_the_fence_stops_neither_the_fence_nor_t
     # The tunnel stopped and the teardown went on. The teardown's hook kept no spend on
     # the record, since the proxy's stop raised the write's error.
     assert [tunnel.signals for tunnel in play.transport.tunnels] == [["terminate"]]
-    record = play.assert_torn_down("r1", "cancelled")
-    assert not links.holds("r1") and record.model_spend is None
+    play.assert_torn_down("r1", "cancelled")
+    assert not links.holds("r1") and play.game("r1").model_spend is None
     # The next tick seals the run, and nothing went upstream.
     controller.tick()
-    assert play.ledger.get("r1").model_spend == totals(spend)
+    assert play.game("r1").model_spend == totals(spend)
     assert upstream.requests == []
 
 
@@ -781,7 +783,7 @@ def test_the_status_shows_measured_spend_and_exposure_apart_from_the_file_then_t
                                              "cap_usd": 1.0, "link": None, "spend": spend}
     controller.cancel("r1", now=True)
     assert run_status(play)["model"]["spend"] == spend | {"final": True}
-    assert play.ledger.get("r1").model_spend.final
+    assert play.game("r1").model_spend.final
 
 
 @pytest.mark.parametrize(("code", "status", "outcome"), [
@@ -828,16 +830,18 @@ def test_a_model_run_whose_proxy_cap_trips_ends_episode_incomplete_after_its_imp
     play.transport.statuses = [worker_status("finished", beats=2, evidence=archive)]
     controller.tick()
     # The teardown comes before the import, and the spend is final by then.
-    torn = play.assert_torn_down("r1", "import_pending")
+    play.assert_torn_down("r1", "import_pending")
+    torn = play.game("r1")
     assert torn.store_import is None
     assert torn.model_spend.final and torn.model_spend.measured_usd == 5 * 3_100 / 1e6
     controller.supervise()
-    record = play.assert_torn_down("r1", "episode_incomplete")
-    assert (record.store_import, record.episode_summary.outcome) == (
+    play.assert_torn_down("r1", "episode_incomplete")
+    game = play.game("r1")
+    assert (game.store_import, game.episode_summary.outcome) == (
         "imported", "BUDGET_EXHAUSTED")
-    assert [(entry.state, entry.reason) for entry in record.history[-2:]] == [
-        ("torn_down", "import_pending"), ("torn_down", "episode_incomplete")]
-    assert record.model_spend == torn.model_spend
+    assert [(entry.state, entry.reason) for entry in game.history[-2:]] == [
+        ("ended", "import_pending"), ("ended", "episode_incomplete")]
+    assert game.model_spend == torn.model_spend
 
 
 def test_a_model_run_whose_proxy_closed_admission_ends_worker_failed_at_its_episode(
@@ -863,14 +867,17 @@ def test_a_model_run_whose_proxy_closed_admission_ends_worker_failed_at_its_epis
                                              evidence=archive)]
     controller.tick()
     # The teardown comes before the import, and the spend is final by then.
-    torn = play.assert_torn_down("r1", "worker_failed:episode")
+    play.assert_torn_down("r1", "worker_failed:episode")
+    torn = play.game("r1")
     assert torn.store_import is None and torn.model_spend.final
     controller.supervise()
     # The reason was final at the teardown: the import keeps it and adds no history.
-    record = play.assert_torn_down("r1", "worker_failed:episode")
-    assert (record.store_import, record.episode_summary.outcome) == (
+    play.assert_torn_down("r1", "worker_failed:episode")
+    game = play.game("r1")
+    assert (game.store_import, game.episode_summary.outcome) == (
         "imported", "INFRASTRUCTURE_FAILURE")
-    assert record.history == torn.history and record.model_spend == torn.model_spend
+    assert game.history == torn.history and game.model_spend == torn.model_spend
+    assert play.ledger.get("r1").history[-1].reason == "worker_failed:episode"
 
 
 class WorkerBeside(FakeTransport):
@@ -949,10 +956,10 @@ def test_the_key_and_token_appear_nowhere_a_model_launch_writes_pushes_or_prints
         "reservation_exceeded": False, "final": True}
     # The launch tears the run down with its import pending, then imports its store: the
     # run ends as its import finds the episode.
-    record = ledger.get("r1")
-    assert record.teardown_reason == "succeeded"
-    assert [(entry.state, entry.reason) for entry in record.history[-2:]] == [
-        ("torn_down", "import_pending"), ("torn_down", "succeeded")]
+    game = ledger.game_of(ledger.get("r1"))
+    assert game.result == "succeeded"
+    assert [(entry.state, entry.reason) for entry in game.history[-2:]] == [
+        ("ended", "import_pending"), ("ended", "succeeded")]
     (push,) = [call for call in transport.calls if call[0] == "push_token"]
     token = push[2]
     # The key went upstream, in place of the token, and nowhere else.

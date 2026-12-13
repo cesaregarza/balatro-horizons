@@ -12,8 +12,9 @@ const report = {
   inventory: { complete: false, checked_at: "2026-11-24T18:29:00+00:00" },
   budget_usd: { total: 10, remaining: 9.3, worst_case_per_run: 0.252 },
   runs: [
-    { run_id: longRunId, state: "cleanup_unverified", created_at: "2026-11-24T13:00:00+00:00", deadline: "2026-11-24T17:00:00+00:00", teardown_reason: "deadline", cost_usd: 0.252, reserved_usd: 0.252, settled_usd: null },
-    { run_id: "r1", state: "torn_down", created_at: "2026-11-23T10:00:00+00:00", deadline: "2026-11-23T14:00:00+00:00", teardown_reason: "succeeded", cost_usd: 0.0505, reserved_usd: 0.252, settled_usd: 0.0505 },
+    { run_id: longRunId, state: "cleanup_unverified", created_at: "2026-11-24T13:00:00+00:00", deadline: "2026-11-24T17:00:00+00:00", teardown_reason: "deadline", result: "deadline", cost_usd: 0.252, reserved_usd: 0.252, settled_usd: null },
+    // The worker went down pending its game's import; the game's own result is what shows.
+    { run_id: "r1", state: "torn_down", created_at: "2026-11-23T10:00:00+00:00", deadline: "2026-11-23T14:00:00+00:00", teardown_reason: "import_pending", result: "succeeded", cost_usd: 0.0505, reserved_usd: 0.252, settled_usd: 0.0505 },
   ],
 };
 const quiet = { ...report, launches: "ALLOWED", refusals: [], alerts: [], inventory: null, runs: [] };
@@ -57,6 +58,7 @@ test("phone cloud screen shows alerts first, absolute times and no sideways scro
   const finished = page.getByRole("row", { name: /^r1 / });
   await expect(finished).toContainText("torn_down");
   await expect(finished).toContainText("succeeded");
+  await expect(finished).not.toContainText("import_pending");
   await expect(finished).toContainText("$0.0505");
   await expect(finished).toContainText(/23 Nov 2026, 14:00:00 UTC/);
   await expect(page.getByText(/Read by the server at 24 Nov 2026, 18:30:05 UTC/)).toBeVisible();

@@ -16,7 +16,7 @@ from balatro_horizons.config import Config
 
 ROUTE = "/api/cloud/status"
 RUN_FIELDS = {"run_id", "batch_id", "state", "created_at", "deadline", "teardown_reason",
-              "results_copy", "store_import", "episode", "cost_usd", "reserved_usd",
+              "result", "results_copy", "store_import", "episode", "cost_usd", "reserved_usd",
               "settled_usd"}
 
 

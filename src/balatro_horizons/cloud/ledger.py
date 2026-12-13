@@ -729,8 +729,12 @@ def read_record(path: Path):
 
 def read_game(path: Path):
     """Parse a game record, then check what every writer guarantees: it is moved before it
-    is saved, and an ended game names its result."""
-    game = GameRecord.model_validate_json(path.read_text())
+    is saved, and an ended game names its result. A file that doesn't parse is damage too,
+    so a worker whose game can't be read is held, never torn down on a guess."""
+    try:
+        game = GameRecord.model_validate_json(path.read_text())
+    except ValueError:
+        raise LedgerDamaged("LEDGER_DAMAGED") from None
     if not game.history or game.history[-1].state != game.state:
         raise LedgerDamaged("LEDGER_DAMAGED")
     if game.ended and game.result is None:

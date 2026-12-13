@@ -154,9 +154,11 @@ def stop_reason(record, settings, now):
 
 def game_stop_reason(worker, game, settings, now):
     """Why the worker's game must stop at `now`: a cancel, the game's own limit, then its
-    worker's reasons. A limit that falls with its worker's deadline, as when the two hours
-    are the same, names the game's."""
-    if not worker.cancel_requested and game.deadline is not None and now >= game.deadline:
+    worker's reasons. Until its start the game's limit is its worker's deadline, and a limit
+    that falls with its worker's deadline, as when the two hours are the same, names the
+    game's: the controller says `deadline` as it always did, and only the reconciler, which
+    reads no game, says `worker_deadline`."""
+    if not worker.cancel_requested and now >= ends(worker, game):
         return "deadline"
     return stop_reason(worker, settings, now)
 

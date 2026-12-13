@@ -148,7 +148,7 @@ def test_reconcile_ends_an_overdue_run_and_its_alert_clears(cloud, state):
     left_behind(cloud, state)
     assert cloud.alert_codes() == ["RUN_OVERDUE"]
     cloud.reconcile()
-    cloud.assert_torn_down("r1", "deadline")
+    cloud.assert_torn_down("r1", "deadline" if state == "tearing_down" else "worker_deadline")
     assert cloud.alert_codes() == []
     assert "RUN_OVERDUE" not in cloud.controller().admission_refusals(1)
 
@@ -164,5 +164,5 @@ def test_a_run_whose_step_holds_its_lock_stays_overdue_until_reconcile_can_end_i
         assert cloud.alert_codes() == ["RUN_OVERDUE"]
         assert cloud.ledger.get("r1").state == "running"
     cloud.reconcile()
-    cloud.assert_torn_down("r1", "deadline")
+    cloud.assert_torn_down("r1", "worker_deadline")
     assert cloud.alert_codes() == []

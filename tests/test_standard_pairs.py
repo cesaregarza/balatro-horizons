@@ -248,14 +248,14 @@ def archive(tmp_path, members):
     return path
 
 
-RECORD = SimpleNamespace(run_id="r0", harness=SimpleNamespace(native_fingerprint=NATIVE_FINGERPRINT))
+GAME = SimpleNamespace(game_id="r0", harness=SimpleNamespace(native_fingerprint=NATIVE_FINGERPRINT))
 
 
 def store(tmp_path, members):
     ledger = tmp_path / "ledger"
     seed_certificate(ledger)
     before = snapshot(ledger / "certified")
-    outcome = certificates.store_certificate(archive(tmp_path, members), RECORD, BUNDLE_SHA256,
+    outcome = certificates.store_certificate(archive(tmp_path, members), GAME, BUNDLE_SHA256,
                                              ledger)
     return outcome, before, snapshot(ledger / "certified")
 

@@ -39,4 +39,4 @@ def test_a_seeded_launch_records_the_config_a_study_condition_names(
         links.close_all()
 
     assert launch["outcome"] == "launched", launch
-    assert (cloud.ledger.get("r1").config or DEFAULT_CONFIG) == condition.config
+    assert (cloud.game("r1").config or DEFAULT_CONFIG) == condition.config

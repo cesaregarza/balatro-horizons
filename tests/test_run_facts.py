@@ -69,13 +69,13 @@ def imported(tmp_path, data, requested=REQUESTED):
     ref = private_record(root, "r1").seed_ref
     data, requested = (value(ref) if callable(value) else value for value in (data, requested))
     if requested is not None:
-        record = cloud.ledger.get("r1")
-        record.model_run = ModelRun(agent="luna6", model=requested, max_episode_cost_usd=1.0,
-                                    max_batch_cost_usd=5.0)
-        cloud.ledger.save(record)
+        game = cloud.game("r1")
+        game.model_run = ModelRun(agent="luna6", model=requested, max_episode_cost_usd=1.0,
+                                  max_batch_cost_usd=5.0)
+        cloud.ledger.save_game(game)
     finish(cloud, controller, data)
     controller.supervise()
-    return cloud, root, cloud.ledger.get("r1")
+    return cloud, root, cloud.game("r1")
 
 
 def test_a_seeded_import_writes_the_run_s_facts_beside_the_ledger(tmp_path):
@@ -90,8 +90,8 @@ def test_a_seeded_import_writes_the_run_s_facts_beside_the_ledger(tmp_path):
     text = path.read_text()
     for private in (SEEDS[0], private_record(root, "r1").seed_ref, EPISODE, str(root)):
         assert private not in text
-    # The ledger's row keeps the fields an earlier release reads, and no more.
-    row = json.loads((cloud.root / "runs" / "r1.json").read_text())["seeded_summary"]
+    # The game's record keeps the typed summary's fields, and no more.
+    row = json.loads((cloud.root / "games" / "r1.json").read_text())["seeded_summary"]
     assert set(row) == {"outcome", "ante", "rounds", "actions"}
     assert sorted(os.listdir(path.parent)) == ["r1.json"]
 
@@ -277,24 +277,25 @@ def test_an_ordinary_import_writes_no_facts(tmp_path):
     controller = cloud.controller(channel=None)
     assert controller.launch("r1")["outcome"] == "launched"
     controller.tick()
-    record = cloud.ledger.get("r1")
-    record.grace_from = cloud.clock()
-    record.move("running", record.grace_from)
+    record, game = cloud.ledger.get("r1"), cloud.game("r1")
+    game.grace_from = cloud.clock()
+    cloud.ledger.save_game(game)
+    record.move("running", game.grace_from)
     cloud.ledger.save(record)
     finish(cloud, controller, EPISODE_ARCHIVE)
     controller.supervise()
-    assert cloud.ledger.get("r1").store_import == "imported"
+    assert cloud.game("r1").store_import == "imported"
     assert not (cloud.root / "facts").exists()
 
 
 def launched_under(cloud, policy):
-    """Give r1's record the study policy, as its launch would have."""
-    record = cloud.ledger.get("r1")
+    """Give r1's game the study policy, as its launch would have."""
+    game = cloud.game("r1")
     try:
-        record.soul_check = policy
+        game.soul_check = policy
     except ValueError:
-        raise AssertionError("a run's record takes no study policy") from None
-    cloud.ledger.save(record)
+        raise AssertionError("a game's record takes no study policy") from None
+    cloud.ledger.save_game(game)
 
 
 @pytest.mark.parametrize(("policy", "outcome", "count", "marked"), [

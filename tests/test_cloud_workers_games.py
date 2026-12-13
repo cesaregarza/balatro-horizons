@@ -1,0 +1,374 @@
+"""Workers and games. A worker's record owns the machine and the money; its game's record owns
+what the game plays and how it ended. These tests pin each record's deadline, the order of
+their writes, what a crash between two writes leaves, the hold on a worker whose game can't
+be read, and records in the shape before workers."""
+
+import hashlib
+import json
+import threading
+from concurrent.futures import wait
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+from cloud_support import Cloud, cloud_settings, worker_invocations
+from pydantic import ValidationError
+from test_cloud_alert import AlertTimer
+from test_cloud_play import finishes
+from worker_support import START
+
+from balatro_horizons.cloud import games, install
+from balatro_horizons.cloud.access import Bundle
+from balatro_horizons.cloud.ledger import (
+    GAME_FIELDS,
+    GameRecord,
+    Harness,
+    LedgerBusy,
+    LedgerDamaged,
+    RunRecord,
+)
+from balatro_horizons.cloud.status import status_report
+from balatro_horizons.cloud.worker import worker
+
+HOURS = 3600
+GAME_HOURS = timedelta(hours=2)
+
+
+@pytest.fixture
+def long_lived(tmp_path):
+    """A cloud whose workers live four hours, twice a game's two."""
+    return Cloud(tmp_path / "long", settings=cloud_settings(max_worker_hours=4))
+
+
+def settled_tick(controller):
+    controller.tick()
+    wait(list(controller.steps.values()))
+    controller.collect()
+
+
+def until_live_ends(cloud, controller, run_id="r1"):
+    for _ in range(5):
+        settled_tick(controller)
+        if not cloud.ledger.get(run_id).live:
+            return
+
+
+def raw(cloud, *parts):
+    return cloud.root.joinpath(*parts).read_bytes()
+
+
+def worker_record(cloud, run_id="r1", state="running", games_=None, **fields):
+    """A worker as some process left it, created two hours ago and due now."""
+    now = cloud.clock()
+    record = RunRecord(run_id=run_id, state=state, games=games_,
+                       created_at=now - timedelta(hours=2), deadline=now,
+                       reserved_usd=cloud.settings.worst_case_usd, **fields)
+    record.move(state, now)
+    cloud.ledger.save(record)
+    return record
+
+
+# Settings
+
+
+def test_settings_without_worker_hours_reserve_and_end_a_worker_as_a_run_did(cloud):
+    settings = cloud_settings()
+    assert settings.max_worker_hours is None
+    assert settings.worker_hours == settings.max_run_hours == 2
+    assert settings.worst_case_usd == pytest.approx(2 * settings.hourly_price_usd)
+    cloud.launched()
+    worker_, game = cloud.ledger.get("r1"), cloud.game()
+    assert worker_.reserved_usd == pytest.approx(settings.worst_case_usd)
+    assert worker_.deadline == worker_.created_at + GAME_HOURS
+    # The game's two hours from its start would pass its worker's deadline.
+    assert game.deadline == worker_.deadline
+
+
+def test_worker_hours_set_the_reservation_and_the_worker_deadline_and_a_game_keeps_its_own(
+        long_lived):
+    assert long_lived.settings.worst_case_usd == pytest.approx(
+        4 * long_lived.settings.hourly_price_usd)
+    long_lived.launched()
+    worker_, game = long_lived.ledger.get("r1"), long_lived.game()
+    assert worker_.reserved_usd == pytest.approx(long_lived.settings.worst_case_usd)
+    assert worker_.deadline == worker_.created_at + timedelta(hours=4)
+    assert game.deadline == game.start_sent_at + GAME_HOURS < worker_.deadline
+
+
+def test_worker_hours_below_a_games_hours_are_refused():
+    with pytest.raises(ValidationError, match="WORKER_HOURS_BELOW_RUN_HOURS"):
+        cloud_settings(max_worker_hours=1)
+
+
+# A worker the controller no longer supervises
+
+
+def test_reconcile_leaves_a_worker_whose_game_ended_until_its_own_deadline(long_lived):
+    cloud = long_lived
+    cloud.launched()
+    # The game ended; the controller stopped before its worker's teardown began.
+    games.end(cloud.ledger, cloud.game(), "store_not_imported", cloud.clock())
+    worker_ = cloud.ledger.get("r1")
+    cloud.clock.advance((cloud.game().deadline - cloud.clock()).total_seconds() + 1)
+    assert cloud.reconcile()["runs"] == []
+    assert cloud.ledger.get("r1").state == "running" and cloud.owned_ids("r1")
+    cloud.clock.advance((worker_.deadline - cloud.clock()).total_seconds())
+    cloud.reconcile()
+    torn = cloud.ledger.get("r1")
+    assert (torn.state, torn.teardown_reason) == ("torn_down", "worker_deadline")
+    assert torn.settled_usd is not None and cloud.owned_ids("r1") == []
+    assert cloud.game().result == "store_not_imported"
+    settled = raw(cloud, "runs", "r1.json"), raw(cloud, "games", "r1.json")
+    cloud.reconcile()
+    assert (raw(cloud, "runs", "r1.json"), raw(cloud, "games", "r1.json")) == settled
+
+
+def test_reconcile_ends_a_cancelled_workers_unended_game_as_cancelled(cloud):
+    cloud.launched()
+    worker_ = cloud.ledger.get("r1")
+    worker_.cancel_requested = True
+    cloud.ledger.save(worker_)
+    cloud.reconcile()
+    cloud.assert_torn_down("r1", "cancelled")
+
+
+# The start and a stop
+
+
+def test_the_start_is_recorded_under_the_run_lock_before_it_is_sent(long_lived):
+    cloud, seen = long_lived, []
+
+    def at_start(run_id, step):
+        if step == "start":
+            game = cloud.game(run_id)
+            try:
+                with cloud.ledger.run_lock(run_id):
+                    held = False
+            except LedgerBusy:
+                held = True
+            seen.append((game.state, game.start_sent_at is not None, held))
+
+    cloud.transport.on_call = at_start
+    cloud.launched()
+    assert seen == [("started", True, True)]
+
+
+def test_a_stop_that_takes_the_run_first_sends_no_start(cloud):
+    controller = cloud.controller()
+    assert controller.launch("r1")["outcome"] == "launched"
+    controller.cancel("r1")
+    until_live_ends(cloud, controller)
+    assert "start" not in cloud.transport.steps()
+    assert cloud.game().start_sent_at is None
+    cloud.assert_torn_down("r1", "cancelled")
+
+
+def test_a_stop_that_waits_on_the_start_ends_a_started_game(cloud):
+    stops = []
+
+    def at_start(run_id, step):
+        if step == "start" and not stops:
+            stop = threading.Thread(target=cloud.restarted().cancel, args=(run_id,))
+            stop.start()
+            stops.append(stop)
+
+    cloud.transport.on_call = at_start
+    controller = cloud.controller()
+    assert controller.launch("r1")["outcome"] == "launched"
+    settled_tick(controller)
+    stops[0].join(30)
+    assert not stops[0].is_alive()
+    sent = cloud.game().start_sent_at
+    assert sent is not None and cloud.ledger.get("r1").cancel_requested
+    until_live_ends(cloud, controller)
+    cloud.assert_torn_down("r1", "cancelled")
+    assert cloud.game().start_sent_at == sent
+    assert [entry.state for entry in cloud.game().history] == ["assigned", "started", "ended"]
+
+
+# A crash between two writes
+
+
+def test_a_game_with_no_worker_is_not_admitted_ends_refused_and_holds_nothing(cloud):
+    games.assign(cloud.ledger, "r2", "r2", cloud.clock())
+    report = status_report(cloud.ledger, cloud.settings, cloud.clock())
+    assert (report["runs"], report["not_admitted"], report["launches"]) == (
+        [], ["r2"], "ALLOWED")
+    controller = cloud.controller()
+    assert controller.launch("r2")["outcome"] == "refused"
+    cloud.reconcile()
+    game = cloud.ledger.get_game("r2")
+    assert (game.state, game.result) == ("ended", "refused")
+    assert cloud.provider.deleted() == [] and cloud.ledger.get("r2") is None
+    assert controller.launch("r3")["outcome"] == "launched"
+
+
+def test_a_live_worker_whose_game_ended_is_torn_down_as_game_ended(cloud):
+    cloud.launched()
+    games.end(cloud.ledger, cloud.game(), "store_not_imported", cloud.clock())
+    settled_tick(cloud.restarted())
+    torn = cloud.ledger.get("r1")
+    assert (torn.state, torn.teardown_reason) == ("torn_down", "game_ended")
+    assert cloud.game().result == "store_not_imported" and cloud.owned_ids("r1") == []
+
+
+def test_reconcile_ends_and_judges_once_a_game_its_torn_down_worker_left_unended(
+        cloud, monkeypatch):
+    judged = []
+    monkeypatch.setattr(games, "judge_attempt",
+                        lambda root, settings, game: judged.append(game.game_id))
+    game = games.assign(cloud.ledger, "r1", "r1", cloud.clock())
+    games.start(cloud.ledger, cloud.settings, worker_record(cloud, state="provisioning",
+                                                            games_=["r1"]),
+                game, cloud.clock())
+    games.playing(cloud.ledger, game, cloud.clock())
+    worker_record(cloud, state="torn_down", games_=["r1"], teardown_reason="worker_deadline",
+                  verified_at=cloud.clock(), settled_usd=0.0)
+    cloud.reconcile()
+    cloud.reconcile()
+    assert (cloud.game().state, cloud.game().result) == ("ended", "worker_deadline")
+    assert judged == ["r1"]
+
+
+# A live worker whose game can't be read
+
+
+def missing(cloud):
+    cloud.root.joinpath("games", "r1.json").rename(cloud.root.parent / "set-aside.json")
+
+
+def damaged(cloud):
+    cloud.root.joinpath("games", "r1.json").write_text("{not json")
+
+
+DAMAGE = {"missing": missing, "damaged": damaged}
+
+
+@pytest.fixture(params=sorted(DAMAGE))
+def unreadable(cloud, request):
+    """A running worker whose game file is gone or can't be parsed."""
+    cloud.launched()
+    DAMAGE[request.param](cloud)
+    return cloud
+
+
+def test_reconcile_and_status_stop_on_an_unreadable_game_and_delete_nothing(unreadable):
+    cloud = unreadable
+    with pytest.raises(LedgerDamaged, match="LEDGER_DAMAGED"):
+        cloud.reconcile()
+    with pytest.raises(LedgerDamaged, match="LEDGER_DAMAGED"):
+        status_report(cloud.ledger, cloud.settings, cloud.clock())
+    assert cloud.provider.deleted() == [] and cloud.ledger.get("r1").state == "running"
+
+
+def test_the_controller_holds_the_worker_and_its_shared_stop_still_tears_it_down(unreadable):
+    cloud = unreadable
+    controller = cloud.restarted()
+    with pytest.raises(LedgerDamaged, match="LEDGER_DAMAGED"):
+        controller.supervise()
+    assert cloud.provider.deleted() == [] and cloud.ledger.get("r1").state == "running"
+    # The last resort ends every supervised worker, held ones too.
+    controller.abandon()
+    torn = cloud.ledger.get("r1")
+    assert (torn.state, torn.teardown_reason) == ("torn_down", "controller_error")
+    assert cloud.owned_ids("r1") == []
+
+
+def test_the_alert_posts_an_unreadable_game_as_an_unreadable_ledger(tmp_path, monkeypatch,
+                                                                     capsys):
+    timer = AlertTimer(tmp_path, monkeypatch, capsys)
+    worker_record(timer.cloud, games_=["r1"])
+    assert timer.run() == (0, {"alert": "SENT", "keys": ["CLOUD_LEDGER_UNREADABLE"]})
+    assert timer.phone.bodies() == ["Balatro cloud: 1 alert\nCLOUD_LEDGER_UNREADABLE"]
+
+
+# Records in the shape before workers
+
+
+def legacy(cloud, state="running", **fields):
+    return worker_record(cloud, state=state, worker_started_at=cloud.clock(), config="a.yaml",
+                         **fields)
+
+
+def test_a_legacy_record_saves_back_byte_for_byte_and_reads_as_its_own_game(cloud):
+    record = legacy(cloud)
+    written = raw(cloud, "runs", "r1.json")
+    assert "games" not in json.loads(written)
+    cloud.ledger.save(cloud.ledger.get("r1"))
+    assert raw(cloud, "runs", "r1.json") == written
+    game = cloud.ledger.game_of(record)
+    assert (game.game_id, game.worker_id, game.state, game.deadline, game.config) == (
+        "r1", "r1", "playing", record.deadline, "a.yaml")
+    assert not cloud.root.joinpath("games").exists()
+
+
+def test_a_saved_game_wins_over_a_legacy_records_view(cloud):
+    record = legacy(cloud)
+    saved = GameRecord(game_id="r1", worker_id="r1", state="ended", result="succeeded")
+    saved.move("ended", cloud.clock(), "succeeded")
+    cloud.ledger.save_game(saved)
+    assert cloud.ledger.game_of(record) == saved
+    assert cloud.ledger.games() == [saved]
+
+
+@pytest.mark.parametrize("state", ["running", "tearing_down"])
+def test_a_legacy_teardown_keeps_the_game_fields_as_written(cloud, state):
+    fields = {"teardown_reason": "worker_deadline"} if state == "tearing_down" else {}
+    legacy(cloud, state=state, **fields)
+    before = json.loads(raw(cloud, "runs", "r1.json"))
+    cloud.reconcile()
+    after = json.loads(raw(cloud, "runs", "r1.json"))
+    assert after["state"] == "torn_down"
+    assert {name: after.get(name) for name in GAME_FIELDS} == {
+        name: before.get(name) for name in GAME_FIELDS}
+    assert not cloud.root.joinpath("games").exists()
+
+
+@pytest.mark.parametrize("job_kind", ["play"])
+def test_a_legacy_import_writes_the_game_file_and_leaves_the_run_file(cloud):
+    controller = finishes(cloud)
+    cloud.assert_torn_down("r1", "import_pending")
+    # The same run, as a release before workers would have left it.
+    record, game = cloud.ledger.get("r1"), cloud.game()
+    for name in GAME_FIELDS:
+        setattr(record, name, getattr(game, name))
+    record.games = None
+    cloud.ledger.save(record)
+    cloud.root.joinpath("games", "r1.json").rename(cloud.root.parent / "set-aside.json")
+    written = raw(cloud, "runs", "r1.json")
+    controller.home.import_stores()
+    assert raw(cloud, "runs", "r1.json") == written
+    imported = cloud.ledger.get_game("r1")
+    assert (imported.store_import, imported.result) == ("imported", "succeeded")
+    report = status_report(cloud.ledger, cloud.settings, cloud.clock())
+    assert [(row["run_id"], row["result"]) for row in report["runs"]] == [("r1", "succeeded")]
+    assert report["not_admitted"] == []
+
+
+# A game whose ID is not its worker's
+
+
+def test_status_joins_a_worker_to_a_game_of_another_id(cloud):
+    worker_record(cloud, games_=["g7"])
+    game = games.assign(cloud.ledger, "g7", "r1", cloud.clock())
+    games.end(cloud.ledger, game, "cancelled", cloud.clock())
+    report = status_report(cloud.ledger, cloud.settings, cloud.clock())
+    assert [(row["run_id"], row["result"]) for row in report["runs"]] == [("r1", "cancelled")]
+    assert report["not_admitted"] == []
+
+
+def test_the_start_names_the_worker_for_its_unit_and_the_game_for_its_game():
+    data = b"stand-in"
+    digest = hashlib.sha256(data).hexdigest()
+    bundle = Bundle(path=Path("/stand-in") / "bundle.tar", name="bundle.tar", bytes=len(data),
+                    sha256=digest)
+    harness = Harness(commit="5eed" * 10, bytes=len(data), sha256=digest,
+                      native_fingerprint="0" * 64)
+    game = GameRecord(game_id="g7", worker_id="w1", state="assigned")
+    command = install.start_command(bundle, START + GAME_HOURS, "certify", harness, game=game,
+                                    seconds=2 * HOURS)
+    outer, setup, played = worker_invocations(command)
+    assert any("bh-worker-w1" in word for word in outer)
+    assert worker.parse_setup(setup[1:]).worker_id == "w1"
+    parsed = worker.parse_job(played[1:])
+    assert (parsed.game_id, parsed.worker_id) == ("g7", "w1")

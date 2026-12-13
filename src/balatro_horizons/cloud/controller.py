@@ -19,6 +19,7 @@ import yaml
 
 from balatro_horizons.harness.opening_check import require_gold
 
+from . import games
 from .certificates import CertificateRefused, selected_certificate
 from .channel import SshChannel
 from .creation import CreateResolver, definite_rejection, never_acted
@@ -34,7 +35,6 @@ from .hostkey import (
     pin_host_key,
     user_data,
 )
-from . import games
 from .install import (
     CALL_SECONDS,
     Install,
