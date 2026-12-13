@@ -5,6 +5,7 @@ be read, and records in the shape before workers."""
 
 import hashlib
 import json
+import math
 import threading
 from concurrent.futures import wait
 from datetime import timedelta
@@ -14,7 +15,9 @@ import pytest
 from cloud_support import Cloud, cloud_settings, worker_invocations
 from pydantic import ValidationError
 from test_cloud_alert import AlertTimer
+from test_cloud_clear_unmatched import clear, gone_by_hand, watched, watched_owner_only
 from test_cloud_play import finishes
+from test_cloud_seeded_played import spend_of, status
 from worker_support import START
 
 from balatro_horizons.cloud import games, install
@@ -25,8 +28,12 @@ from balatro_horizons.cloud.ledger import (
     Harness,
     LedgerBusy,
     LedgerDamaged,
+    ModelRun,
     RunRecord,
+    WorkerStatus,
 )
+from balatro_horizons.cloud.played import judgment
+from balatro_horizons.cloud.seeded import SeededRun
 from balatro_horizons.cloud.status import status_report
 from balatro_horizons.cloud.worker import worker
 
@@ -153,6 +160,33 @@ def test_the_start_is_recorded_under_the_run_lock_before_it_is_sent(long_lived):
     assert seen == [("started", True, True)]
 
 
+def test_the_start_runs_the_game_to_its_limit_and_its_unit_to_the_worker_deadline(long_lived):
+    cloud, sent_at = long_lived, []
+
+    def at_start(run_id, step):
+        if step == "start":
+            sent_at.append(cloud.clock())
+
+    cloud.transport.on_call = at_start
+    cloud.launched()
+    worker_, game = cloud.ledger.get("r1"), cloud.game()
+    [command] = [call[1][-1] for call in cloud.transport.calls if call[0] == "start"]
+    outer, _, played = worker_invocations(command)
+    assert worker.parse_job(played[1:]).deadline == game.deadline
+    seconds = math.floor((worker_.deadline - sent_at[0]).total_seconds())
+    assert f"--property=RuntimeMaxSec={seconds}" in outer
+    assert seconds > (game.deadline - sent_at[0]).total_seconds()
+
+
+def test_the_controller_ends_a_game_at_its_limit_before_its_worker_deadline(long_lived):
+    cloud = long_lived
+    controller = cloud.launched()
+    cloud.clock.advance((cloud.game().deadline - cloud.clock()).total_seconds())
+    settled_tick(controller)
+    assert cloud.clock() < cloud.ledger.get("r1").deadline
+    cloud.assert_torn_down("r1", "deadline")
+
+
 def test_a_stop_that_takes_the_run_first_sends_no_start(cloud):
     controller = cloud.controller()
     assert controller.launch("r1")["outcome"] == "launched"
@@ -195,12 +229,24 @@ def test_a_game_with_no_worker_is_not_admitted_ends_refused_and_holds_nothing(cl
     assert (report["runs"], report["not_admitted"], report["launches"]) == (
         [], ["r2"], "ALLOWED")
     controller = cloud.controller()
-    assert controller.launch("r2")["outcome"] == "refused"
+    refusal = controller.launch("r2")
+    assert (refusal["outcome"], refusal["reasons"]) == ("refused", ["RUN_ID_EXISTS"])
     cloud.reconcile()
     game = cloud.ledger.get_game("r2")
     assert (game.state, game.result) == ("ended", "refused")
     assert cloud.provider.deleted() == [] and cloud.ledger.get("r2") is None
     assert controller.launch("r3")["outcome"] == "launched"
+
+
+def test_clear_unmatched_still_clears_a_watch_beside_a_worker_and_its_game(cloud):
+    cloud.launched()
+    droplet = watched_owner_only(cloud)
+    cloud.clock.advance(30)
+    gone_by_hand(cloud, droplet)
+    deletes = list(cloud.provider.deleted())
+    assert clear(cloud, droplet.id)["evidence"]["by_id"]["status"] == 404
+    assert watched(cloud) == [] and cloud.provider.deleted() == deletes
+    assert cloud.ledger.get("r1").state == "running" and cloud.game().state == "playing"
 
 
 def test_a_live_worker_whose_game_ended_is_torn_down_as_game_ended(cloud):
@@ -261,14 +307,56 @@ def test_reconcile_and_status_stop_on_an_unreadable_game_and_delete_nothing(unre
     assert cloud.provider.deleted() == [] and cloud.ledger.get("r1").state == "running"
 
 
-def test_the_controller_holds_the_worker_and_its_shared_stop_still_tears_it_down(unreadable):
+def test_the_controller_a_restart_and_a_launch_hold_the_worker(unreadable):
+    cloud = unreadable
+    with pytest.raises(LedgerDamaged, match="LEDGER_DAMAGED"):
+        cloud.restarted().supervise()
+    with pytest.raises(LedgerDamaged, match="LEDGER_DAMAGED"):
+        cloud.restarted().recover()
+    creates = cloud.creates()
+    # Another process's live worker refuses a launch before the games are read.
+    launch = cloud.restarted().launch("r2")
+    assert (launch["outcome"], launch["reasons"]) == ("refused", ["RECOVERED_RUN_LIVE"])
+    assert cloud.creates() == creates
+    assert cloud.provider.deleted() == [] and cloud.ledger.get("r1").state == "running"
+
+
+def ended_then(cloud, damage):
+    cloud.launched()
+    cloud.restarted().cancel("r1", now=True)
+    cloud.assert_torn_down("r1", "cancelled")
+    damage(cloud)
+
+
+def test_a_launch_beside_a_game_file_that_wont_parse_stops_and_creates_nothing(cloud):
+    ended_then(cloud, damaged)
+    creates = cloud.creates()
+    with pytest.raises(LedgerDamaged, match="LEDGER_DAMAGED"):
+        cloud.restarted().launch("r2")
+    assert cloud.creates() == creates
+
+
+def test_a_torn_down_worker_whose_game_file_is_gone_holds_nothing(cloud):
+    # Only a live worker's game is checked for: a worker torn down has nothing left to end.
+    ended_then(cloud, missing)
+    assert cloud.restarted().launch("r2")["outcome"] == "launched"
+    report = status_report(cloud.ledger, cloud.settings, cloud.clock())
+    assert [(row["run_id"], row["result"]) for row in report["runs"]] == [
+        ("r1", None), ("r2", None)]
+
+
+def test_an_error_on_the_shared_loop_still_tears_a_held_worker_down(unreadable, monkeypatch):
     cloud = unreadable
     controller = cloud.restarted()
-    with pytest.raises(LedgerDamaged, match="LEDGER_DAMAGED"):
+
+    def broken():
+        raise RuntimeError("the loop broke")
+
+    # The held worker's step returns its damage; the loop's own error comes after it.
+    monkeypatch.setattr(controller, "seal_idle", broken)
+    with pytest.raises(RuntimeError, match="the loop broke"):
         controller.supervise()
-    assert cloud.provider.deleted() == [] and cloud.ledger.get("r1").state == "running"
     # The last resort ends every supervised worker, held ones too.
-    controller.abandon()
     torn = cloud.ledger.get("r1")
     assert (torn.state, torn.teardown_reason) == ("torn_down", "controller_error")
     assert cloud.owned_ids("r1") == []
@@ -343,6 +431,9 @@ def test_a_legacy_import_writes_the_game_file_and_leaves_the_run_file(cloud):
     report = status_report(cloud.ledger, cloud.settings, cloud.clock())
     assert [(row["run_id"], row["result"]) for row in report["runs"]] == [("r1", "succeeded")]
     assert report["not_admitted"] == []
+    # The gate counts the settled worker once, though its game is now a file of its own.
+    assert report["budget_usd"]["remaining"] == pytest.approx(
+        cloud.settings.infrastructure_budget_usd - cloud.ledger.get("r1").settled_usd)
 
 
 # A game whose ID is not its worker's
@@ -355,6 +446,18 @@ def test_status_joins_a_worker_to_a_game_of_another_id(cloud):
     report = status_report(cloud.ledger, cloud.settings, cloud.clock())
     assert [(row["run_id"], row["result"]) for row in report["runs"]] == [("r1", "cancelled")]
     assert report["not_admitted"] == []
+
+
+def test_a_seeded_attempt_is_judged_on_its_games_own_spend():
+    game = GameRecord.model_construct(
+        game_id="g7", worker_id="r1",
+        model_run=ModelRun(agent="luna6", model="gpt-6-luna", max_episode_cost_usd=1.0,
+                           max_batch_cost_usd=5.0),
+        worker_status=WorkerStatus.model_validate(status("failed", "bh run exit 1")))
+    run = SeededRun(run_id="g7", seed_ref="0" * 32, slot=0, start_sent=True)
+    assert judgment(game, run, spend_of(run_id="g7")) == ("unplayed", "both_marks_absent")
+    # A spend file of the worker's ID is another game's.
+    assert judgment(game, run, spend_of(run_id="r1")) == ("played", "spend_not_final")
 
 
 def test_the_start_names_the_worker_for_its_unit_and_the_game_for_its_game():

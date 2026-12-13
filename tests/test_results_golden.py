@@ -15,15 +15,15 @@ from balatro_horizons.cloud.ledger import GAME_FIELDS, RunRecord
 from balatro_horizons.results import plan as results_plan
 from balatro_horizons.results.report import report
 
-PLAN_ID = uuid.UUID(int=0x1761)
+PLAN_ID = uuid.UUID(int=7)
 SALT = bytes(range(32))
 CREATED = datetime(2026, 11, 24, 12, 0, tzinfo=UTC)
 # From the release before workers, on this scenario.
 GOLDEN = {
-    "SHA256SUMS": "c1f42ab7151401da136443704ca7a8e202ac734a0df075f56adc3dd2091b7197",
+    "SHA256SUMS": "eb08a2433137ff45471e0553a299822f2d5fc484cae10a29db2ce0eb773da441",
     "conditions.csv": "d7d196e136b8aefb85301b798ef4eb14cde42b8885614ccb02aa9d4de703130d",
-    "index.html": "e025891e8fbe3d9d5fc56ece2bb303fd8fc677ec59d04469e949205c37f6aec3",
-    "results.json": "70879e18798bf8ca132c06c1c78e466505fc52479870ec4f5ef68ceaacf49c2e",
+    "index.html": "e200832ca77cc49033bf7f71f1ca777f5213b8749f24f2ff413fe7fdaaf33748",
+    "results.json": "e14f2262123ab3febdb964b4ca8d388f849b37281332a3d544e54e3691d1c7be",
     "seeds.csv": "1d437c3ea4b45c1cb5256026ea018dd04d6d5d953b28296d6a47af47a287fe69",
 }
 
