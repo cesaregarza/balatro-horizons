@@ -18,6 +18,7 @@ import json
 import os
 import stat
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from worker_support import (
@@ -31,7 +32,7 @@ from worker_support import (
     run,
 )
 
-from balatro_horizons.cloud.worker import reset, worker
+from balatro_horizons.cloud.worker import harness_setup, reset, worker
 from balatro_horizons.game.linux_bridge import MACHINE_VARIABLES
 
 DEADLINE = START + timedelta(seconds=3000, microseconds=5)
@@ -178,6 +179,48 @@ def test_the_reset_never_follows_a_link_out_of_a_temporary_root(machine, layout,
     (layout.temporary[1] / "link").symlink_to(outside, target_is_directory=True)
     code, _, _ = next_game(machine, layout, "g2", deadline=DEADLINE)
     assert code == 0 and (outside / "keep.txt").read_text() == "not the game user's to lose"
+
+
+def test_the_paths_a_certificate_and_its_lock_name_are_the_ones_before_games_had_their_own():
+    # The lock binds the game's executable, its injector and mod tree under the runtime, and
+    # the harness's private lock; the runtime contract names the home, the runner and the
+    # prefix. Each keeps its path, rebuilt in place, as these literals pin.
+    layout = worker.Layout()
+    assert (layout.worker, layout.harness, layout.home, layout.game, layout.runners,
+            layout.prefix, layout.evidence) == (
+        Path("/var/lib/bh-worker"), Path("/var/lib/bh-worker/harness"), Path("/srv/player"),
+        Path("/srv/player/game"), Path("/srv/player/runners"), Path("/srv/player/prefix"),
+        Path("/srv/player/evidence"))
+    setup = harness_setup.HarnessSetup(worker.Worker(None, layout), worker)
+    assert (setup.harness, setup.bh, setup.uv, setup.archive) == (
+        layout.harness, layout.harness / ".venv/bin/bh", Path("/var/lib/bh-worker/uv/uv"),
+        Path("/var/lib/bh-worker/harness.tar.gz"))
+    # Only what a game reports, and the files it alone reads, moved to its own directory.
+    layout.bind("g1")
+    assert (layout.status, layout.log, setup.evidence) == (
+        Path("/var/lib/bh-worker/games/g1/status.json"),
+        Path("/var/lib/bh-worker/games/g1/worker.log"),
+        Path("/var/lib/bh-worker/games/g1/evidence.tar.gz"))
+
+
+@pytest.mark.parametrize(("argv", "stage"), [
+    (["game", "--game-id", "../g1"], "packages"),
+    (["setup"], "packages"),
+], ids=["bad-game", "bad-setup"])
+def test_arguments_that_do_not_parse_are_reported_in_setups_status(tmp_path, argv, stage):
+    # Before its arguments parse a game has no directory of its own, so its failure is
+    # written where setup's is, with no identity: the controller then refuses it as no
+    # status of the run's.
+    layout = layout_in(tmp_path)
+    layout.status, layout.log, layout.game_dir = layout.setup_status, layout.worker / "x", None
+    machine = FakeMachine(layout, Clock())
+    assert worker.main(argv, machine=machine, layout=layout) == 1
+    status = json.loads(layout.setup_status.read_text())
+    assert (status["state"], status["stage"], status["reason"]) == ("failed", stage,
+                                                                    "bad arguments")
+    # No game directory was made: only the one the layout was made with is there.
+    assert "worker_id" not in status
+    assert [path.name for path in layout.games.iterdir()] == ["run-1"]
 
 
 def test_the_fake_machine_refuses_the_real_temporary_roots(tmp_path):

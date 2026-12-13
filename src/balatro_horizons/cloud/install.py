@@ -325,7 +325,9 @@ class Install:
             yield ("push_token", push_command(TOKEN_NAME, game),
                    self.models.token(record.run_id).encode(), CALL_SECONDS)
         # Read as the start is built, just before it is sent: the unit ends by the deadline.
-        seconds = math.floor((record.deadline - self.clock()).total_seconds())
+        # Never 0, which several systemd timeouts read as no limit: under a second left still
+        # ends in one.
+        seconds = max(1, math.floor((record.deadline - self.clock()).total_seconds()))
         command = start_command(bundle, record.deadline, record.kind, record.harness,
                                 certificate, record.config, record.model_run, seeded,
                                 configuration, record.soul_check, run_id=record.run_id,

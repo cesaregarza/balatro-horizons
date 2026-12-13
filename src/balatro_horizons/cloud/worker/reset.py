@@ -56,8 +56,8 @@ class Reset:
             record["removed"] = {
                 "home": remove(layout.home), "harness": remove(layout.harness),
                 "staging": remove(layout.staging),
-                # Root's, so the user's sweep misses them; a display killed hard leaves both,
-                # and its lock would stop the next display.
+                # By name as well as by owner: a display killed hard leaves both, and its
+                # lock would stop the next display, even when no game user is left to sweep.
                 "display_socket": remove(layout.display_socket),
                 "display_lock": remove(layout.display_lock),
                 "temporary_entries": self.clear_temporary(uid),
