@@ -34,9 +34,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 RUN_USER = "player"
-# The game user's UID and GID: the number a fresh worker's useradd gives, so the runtime
-# matches the certified one. The reset finds what an earlier game left by this number.
-RUN_USER_NUMBER = 1000
+# The game user's UID and GID: a number no image's default account takes, since cloud-init
+# may give one 1000, and nothing certified records the number. The reset finds what an
+# earlier game left by it.
+RUN_USER_NUMBER = 2000
 APT_SECONDS = 900
 COMMAND_SECONDS = 120
 DISPLAY_SECONDS = 15

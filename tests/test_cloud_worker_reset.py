@@ -386,16 +386,35 @@ def test_the_sweep_covers_every_mount_but_the_kernels_views(machine, layout):
 
 
 def test_the_game_user_is_made_at_the_pinned_number_unless_a_test_moves_it(machine, layout):
+    # 2000, not 1000, which cloud-init may give an image's default account.
     pinned = worker.Layout()
     assert (type(pinned.run_uid), pinned.run_uid, type(pinned.run_gid), pinned.run_gid) == (
-        int, 1000, int, 1000)
+        int, 2000, int, 2000)
     # The layout's own numbers, not the test's: what a worker's user stage runs.
     layout.run_uid, layout.run_gid = pinned.run_uid, pinned.run_gid
     run(machine, layout, deadline=DEADLINE)
     assert [c for c in machine.commands if c[0] in ("groupadd", "useradd")] == [
-        ["groupadd", "--gid", "1000", "player"],
-        ["useradd", "--uid", "1000", "--gid", "1000", "--home-dir", str(layout.home),
+        ["groupadd", "--gid", "2000", "player"],
+        ["useradd", "--uid", "2000", "--gid", "2000", "--home-dir", str(layout.home),
          "--create-home", "--shell", "/bin/bash", "player"]]
+
+
+def test_an_image_account_at_1000_is_neither_a_mismatch_nor_swept(machine, layout):
+    # An image's default account, such as cloud-init's `ubuntu` at 1000, is no concern of
+    # the reset's: it looks up only `player` and the pinned number. The test's own files
+    # stand for that account's, at a number the layout no longer pins.
+    machine.add_account("ubuntu", layout.run_uid, layout.run_gid)
+    kept = layout.worker.parent / "tmp" / "ubuntu-file"
+    kept.write_text("the image account's")
+    layout.run_uid, layout.run_gid = worker.Layout().run_uid, worker.Layout().run_gid
+    run(machine, layout, deadline=DEADLINE)
+    del machine.commands[:], machine.stages[:]
+    code, status, _ = next_game(machine, layout, "g2", deadline=DEADLINE)
+    assert (code, status["state"]) == (0, "finished")
+    assert record_of(layout)["result"] == "clean"
+    assert kept.read_text() == "the image account's" and "ubuntu" in machine.passwd
+    assert not [c for c in machine.commands if c[:2] == ["getent", "passwd"]
+                and c[2] not in ("player", "2000")]
 
 
 def test_an_entry_that_goes_while_the_sweep_reads_it_is_skipped(tmp_path, monkeypatch):
