@@ -274,14 +274,26 @@ below never deletes another account's files.
 
 It then stops every game, display and deadline unit, clears the failed state of any
 such unit, which would keep it listed, and kills UID 2000's processes until none is
-left, within 30 seconds. It deletes the account with its home, which holds the Wine
-prefix, the game and the runner, and its group. It deletes the home, the harness with
-its native lock, the bundle's staging and the display's socket and lock by path, so the
-walk below never enters them. Then it deletes every entry that UID 2000 or GID 2000
-owns on every mounted filesystem, at any depth and following no link,
-the POSIX message queues' mount (`mqueue`) among them. Each mount is walked on its own
-filesystem: no mount point beneath it is taken or entered. The sweep reads the mounts
-from `/proc/self/mountinfo` and leaves out these types, for these reasons:
+left, within 30 seconds. If any is left, the stage fails as
+`reset drain failed: processes`, and nothing is deleted.
+
+Only after that clean drain does it read `/proc/self/mountinfo`, once, and plan what it
+deletes. The home, which holds the Wine prefix, the game and the runner, the harness
+with its native lock and the bundle's staging go by path, whole, so the walk below never
+enters them. The walk finds every entry that UID 2000 or GID 2000 owns on every mounted
+filesystem, at any depth and following no link, the POSIX message queues' mount
+(`mqueue`) among them; what it finds goes whole. Every mount point in the table, swept
+or not, is a boundary, known by its place in the table, never by its device, so a bind
+mount on the same filesystem is one too: the walk never takes or enters one, and walks
+each swept mount as a root of its own. Before anything is deleted, the reset refuses
+one UID or GID 2000 owns, as `reset boundary: owned mount`, and anything planned for
+deletion whole that is a mount point or has one beneath it, as
+`reset boundary: mount under <home|harness|staging|owned|earlier>`. Paths are compared
+by whole components, so `/srv/player2` is not beneath `/srv/player`. The record keeps
+the planned counts and the refusal. With the plan cleared, it deletes the account,
+without `userdel --remove`, since the home goes by path, and its group, then what was
+planned and the display's socket and lock. The walk leaves out these types, for these
+reasons:
 
 | Type | Why it is left out |
 |---|---|
@@ -302,9 +314,9 @@ certificate's runtime contract and the native lock name the same paths for every
 
 It then proves each is gone: no such unit listed; no process of UID 2000; no account
 and no group found by name or number; no home, harness or staging; no entry of UID or
-GID 2000's on a swept mount; no mount point beneath one that UID or GID 2000 owns, which
-the sweep can't delete, such as a login's runtime directory; a message-queue mount in
-the table, so the queues were swept; no SysV IPC object of theirs; no kernel key of UID
+GID 2000's on a swept mount; no mount point that UID or GID 2000 owns, which the sweep
+can't delete, such as a login's runtime directory; a message-queue mount in a table read
+again for the proofs, so the queues were swept; no SysV IPC object of theirs; no kernel key of UID
 2000's, as `/proc/key-users` counts them; no display socket or lock; and no earlier
 game's files. The kernel collects the keys of ended processes a little after they end,
 so the key count is read again every half second until UID 2000's row goes, for up to
@@ -320,8 +332,9 @@ another game.
 
 Not proved: what the left-out filesystem types hold, for the reasons in the table;
 abstract Unix sockets and file locks, which end with the processes that hold them, as
-the processes proof shows; and anything the game user could leave outside the classes
-above. Nothing else is swept or proved.
+the processes proof shows; a mount root makes between the table's read and the deletion
+(the game user, with no process left, cannot make one); and anything the game user could leave
+outside the classes above. Nothing else is swept or proved.
 
 ### The bundle's mod tree
 

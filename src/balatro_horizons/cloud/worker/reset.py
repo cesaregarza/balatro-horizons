@@ -7,12 +7,15 @@ always has the layout's pinned UID and GID, so the reset finds what an earlier g
 that number, whether or not the account is still there. It first looks the user and its
 group up by name and by number: an account found must be the game user at the pinned
 numbers, and a lookup that neither finds nor rules out an account fails the reset. It then
-stops every game, display and deadline unit, ends every process of the pinned UID, deletes
-the account with its home and its group, and deletes every entry the pinned UID or GID owns
-on every mounted filesystem but the kernel's views, every SysV IPC object either made or
-owns, the harness, which holds the native lock, the display's socket and lock and the
-bundle's staging, and empties each earlier game's directory but its status and its own
-reset record. It then proves each is gone, and that the pinned UID holds no kernel key,
+stops every game, display and deadline unit and ends every process of the pinned UID; if
+any is left, it stops there. It then reads the mount table once and plans what it deletes:
+the home, the harness, which holds the native lock, and the bundle's staging by path, and
+every entry the pinned UID or GID owns on every mounted filesystem but the kernel's views.
+Every mount point is a boundary: one the user owns, or one at or under anything planned for
+deletion, refuses the reset before a thing is deleted. It then deletes the account and its
+group, everything planned, the display's socket and lock and every SysV IPC object either
+made or owns, and empties each earlier game's directory but its status and its own reset
+record. It then proves each is gone, and that the pinned UID holds no kernel key,
 and writes its record, root-only in this game's directory: the lookups, what it removed
 and what it proved. A reset that fails, or proves anything less than all of it, fails the
 game's first stage, and the controller retires the worker.
@@ -27,6 +30,7 @@ import os
 import re
 import shutil
 import stat
+from pathlib import Path
 
 # A game's units: the Linux bridge's game units, its display, and its deadline's timer and
 # the stop that timer starts.
@@ -78,8 +82,8 @@ class Reset:
         self.machine = worker.machine
 
     def run(self):
-        """Look up, remove, then prove; the record is written either way, and a failed or
-        partial proof fails the stage under the first proof it lacks."""
+        """Look up, drain, plan, remove, then prove; the record is written either way, and a
+        failed or partial proof fails the stage under the first proof it lacks."""
         layout = self.layout
         uid, gid = layout.run_uid, layout.run_gid
         lookups = {}
@@ -92,31 +96,20 @@ class Reset:
             self.machine.run(["systemctl", "stop", *UNITS], check=False)
             # A unit that failed stays listed after its stop until its failure is cleared.
             self.machine.run(["systemctl", "reset-failed", *UNITS], check=False)
-            self.end_processes(uid)
+            # Nothing is deleted while the game user could still write or mount.
+            drained = self.end_processes(uid)
+            record["drain"] = "clean" if drained else "processes remain"
+            if not drained:
+                raise self.base.StageFailed("reset drain failed: processes")
+            plan = self.plan(record)
+            # The home goes by path below, after the plan cleared it, never by userdel.
             if found["passwd"]:
-                self.machine.run(["userdel", "--remove", self.base.RUN_USER], check=False)
+                self.machine.run(["userdel", self.base.RUN_USER], check=False)
             # userdel deletes the user's own group with it; a group left alone goes here.
             if found["group"]:
                 self.machine.run(["groupdel", self.base.RUN_USER], check=False)
-            # What goes by path goes first, so the owner walk never enters the harness's
-            # environment or the home.
-            removed = record["removed"] = {
-                "home": remove(layout.home), "harness": remove(layout.harness),
-                "staging": remove(layout.staging),
-                # By name as well as by owner: a display killed hard leaves both, and its
-                # lock would stop the next display.
-                "display_socket": remove(layout.display_socket),
-                "display_lock": remove(layout.display_lock)}
-            table = mounts(layout.mounts)
-            entries, _ = owned(swept(table), uid, gid)
-            objects = self.sysv_objects()
-            for option, key in objects:
-                self.machine.run(["ipcrm", option, key], check=False)
-            removed |= {
-                "owned_entries": [remove(path) for path in entries].count("deleted"),
-                "sysv_objects": len(objects),
-                "earlier_game_entries": self.clear_earlier_games()}
-            proofs = record["proofs"] = self.proofs(table)
+            record["removed"] = self.delete(*plan)
+            proofs = record["proofs"] = self.proofs()
             unproved = [name for name, held in proofs.items() if not held]
             record["result"] = "unproved" if unproved else "clean"
         finally:
@@ -159,14 +152,57 @@ class Reset:
             raise self.base.StageFailed(f"getent exit {code}")
         return found.stdout.decode().split("\n")[0].split(":")
 
+    def plan(self, record):
+        """What the reset will delete, read from one mount table after the drain, and the
+        refusal of any of it that is a mount point or holds one, before a thing is deleted.
+        Every mount point in the table is a boundary, by its place in the table alone."""
+        layout = self.layout
+        table = mounts(layout.mounts)
+        points = {point for _, _, point, _ in table}
+        targets = {"home": layout.home, "harness": layout.harness, "staging": layout.staging}
+        entries, mount_points = owned(swept(table), layout.run_uid, layout.run_gid, points,
+                                      pruned={str(path) for path in targets.values()})
+        earlier = self.earlier_entries()
+        record["planned"] = {"mounts": len(table), "owned_entries": len(entries),
+                             "owned_mounts": len(mount_points),
+                             "earlier_game_entries": len(earlier)}
+        groups = [*((name, [path]) for name, path in targets.items()),
+                  ("owned", entries), ("earlier", earlier)]
+        refusal = "reset boundary: owned mount" if mount_points else next(
+            (f"reset boundary: mount under {name}" for name, paths in groups
+             for path in paths if any(beneath(point, path) for point in points)), None)
+        if refusal:
+            record["refused"] = refusal
+            raise self.base.StageFailed(refusal)
+        return entries, earlier
+
+    def delete(self, entries, earlier):
+        """Delete what the plan cleared; what went, by kind."""
+        layout = self.layout
+        removed = {
+            "home": remove(layout.home), "harness": remove(layout.harness),
+            "staging": remove(layout.staging),
+            # By name as well as by owner: a display killed hard leaves both, and its lock
+            # would stop the next display.
+            "display_socket": remove(layout.display_socket),
+            "display_lock": remove(layout.display_lock),
+            "owned_entries": [remove(path) for path in entries].count("deleted")}
+        objects = self.sysv_objects()
+        for option, key in objects:
+            self.machine.run(["ipcrm", option, key], check=False)
+        return removed | {"sysv_objects": len(objects),
+                          "earlier_game_entries": [remove(path) for path in earlier
+                                                   ].count("deleted")}
+
     def end_processes(self, uid):
         """Kill every process of the game's user until none is left or the time runs out;
-        the proof reads them again either way."""
+        whether none is left."""
         for _ in range(PROCESS_SECONDS * 2):
             if not self.processes(uid):
-                return
+                return True
             self.machine.run(["pkill", "--signal", "KILL", "--uid", str(uid)], check=False)
             self.machine.sleep(0.5)
+        return not self.processes(uid)
 
     def processes(self, uid):
         """Whether the user has any process. A check that fails raises, so it never reads as
@@ -211,26 +247,22 @@ class Reset:
         return [game for game in sorted(games.iterdir()) if game != self.layout.game_dir
                 ] if games.is_dir() else []
 
-    def clear_earlier_games(self):
-        """Empty every other game's directory but what it keeps; how many entries went."""
-        removed = 0
-        for path in self.earlier_entries():
-            remove(path)
-            removed += 1
-        return removed
-
     def earlier_entries(self):
+        """What every other game's directory holds but what it keeps."""
         return [entry for game in self.earlier_games()
                 for entry in sorted(game.iterdir()) if entry.name not in KEPT]
 
-    def proofs(self, table):
-        """Each thing the next game must not inherit, read again after the removal."""
+    def proofs(self):
+        """Each thing the next game must not inherit, read again after the removal, against
+        a mount table read again too."""
         layout = self.layout
         uid, gid = layout.run_uid, layout.run_gid
         listed = self.machine.run(["systemctl", "list-units", "--all", "--plain",
                                    "--no-legend", *UNITS]).stdout.decode()
         account = self.accounts({})
-        entries, mount_points = owned(swept(mounts(layout.mounts)), uid, gid)
+        table = mounts(layout.mounts)
+        entries, mount_points = owned(swept(table), uid, gid,
+                                      {point for _, _, point, _ in table})
         return {
             "units": not listed.strip(),
             "processes": not self.processes(uid),
@@ -243,7 +275,7 @@ class Reset:
             # A mount the user owns, such as a login's runtime directory, can't be deleted
             # by the sweep: it fails the reset.
             "owned_mounts": not mount_points,
-            "message_queues": any(kind == "mqueue" for _, kind in table),
+            "message_queues": any(kind == "mqueue" for *_, kind in table),
             "sysv_objects": not self.sysv_objects(),
             "kernel_keys": not self.kernel_keys(),
             "display_socket": not os.path.lexists(layout.display_socket),
@@ -253,38 +285,47 @@ class Reset:
 
 
 def mounts(path):
-    """Each mount in a mountinfo table, as its mount point and filesystem type."""
+    """Each mount in a mountinfo table, as its mount ID, its parent's ID, its mount point
+    and its filesystem type."""
     table = []
     for line in filter(str.strip, path.read_text().split("\n")):
         fields = line.split()
         point = ESCAPED.sub(lambda found: chr(int(found[1], 8)), fields[4])
-        table.append((point, fields[fields.index("-") + 1]))
+        table.append((fields[0], fields[1], point, fields[fields.index("-") + 1]))
     return table
 
 
 def swept(table):
     """The mount points the owner sweep walks: every mount whose type it doesn't leave out."""
-    return sorted({point for point, kind in table if kind not in NOT_SWEPT})
+    return sorted({point for _, _, point, kind in table if kind not in NOT_SWEPT})
+
+
+def beneath(point, path):
+    """Whether a mount point is `path` or lies under it, compared by whole components."""
+    point, path = Path(point), Path(path)
+    return point == path or path in point.parents
 
 
 def owns(status, uid, gid):
     return status.st_uid == uid or status.st_gid == gid
 
 
-def owned(roots, uid, gid):
-    """The entries under `roots` that `uid` or `gid` owns, each on its root's own
-    filesystem, the shallowest of each branch only: what the user owns goes whole; and,
-    apart, each mount point beneath a root that they own. No link is followed, and no mount
-    point is taken or entered: each mount is walked as a root of its own, or left out."""
+def owned(roots, uid, gid, points, pruned=()):
+    """The entries under `roots` that `uid` or `gid` owns, the shallowest of each branch
+    only: what the user owns goes whole; and, apart, each mount point beneath a root that
+    they own. Whatever `points` lists is a mount point, whatever its device: none is taken
+    or entered, and each is walked as a root of its own, or left out. No link is followed,
+    and the `pruned` paths, which go by path, are neither taken nor entered."""
     found, mount_points = set(), set()
     for root in roots:
-        device = os.lstat(root).st_dev
         pending = [root]
         while pending:
             for status, path in entries_of(pending.pop()):
-                if status.st_dev != device:
+                if path in points:
                     if owns(status, uid, gid):
                         mount_points.add(path)
+                elif path in pruned:
+                    continue
                 elif owns(status, uid, gid):
                     found.add(path)
                 elif stat.S_ISDIR(status.st_mode):

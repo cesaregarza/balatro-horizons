@@ -3,7 +3,9 @@ machine.
 
 Setup runs once; each game then starts with its reset. The reset looks the game user up by
 name and by its pinned number, fails closed on a lookup it can't read or an account that
-isn't the game user, ends the pinned UID's processes, deletes the account and its group,
+isn't the game user, ends the pinned UID's processes and stops if any is left, refuses a
+mount point at or under anything it plans to delete whole before deleting anything, then
+deletes the account and its group, the home, harness and staging by path,
 every entry the pinned UID or GID owns on the mounts it sweeps, its SysV IPC objects, the
 display's socket and lock, the harness and the bundle's staging, and empties each earlier
 game's directory but its status and its reset record; the game's own stages rebuild the
@@ -155,7 +157,9 @@ def test_the_reset_ends_every_unit_and_rebuilds_the_user_and_harness(machine, la
         ["getent", "passwd", "player"], ["getent", "passwd", uid],
         ["getent", "group", "player"], ["getent", "group", gid],
         ["systemctl", "stop", *reset.UNITS]]
-    assert ["userdel", "--remove", worker.RUN_USER] in reset_commands
+    # The home goes by path, after the plan cleared it, never by `userdel --remove`.
+    assert ["userdel", worker.RUN_USER] in reset_commands
+    assert not [c for c in reset_commands if "--remove" in c]
     # The user, the runner and the harness are made again from their checked archives, the
     # user and its group at the pinned numbers.
     made = [c for c in machine.commands if c[0] in ("groupadd", "useradd", "tar")]
@@ -167,7 +171,6 @@ def test_the_reset_ends_every_unit_and_rebuilds_the_user_and_harness(machine, la
 
 
 @pytest.mark.parametrize(("break_it", "unproved"), [
-    (lambda machine, layout: setattr(machine, "stubborn", True), "processes"),
     (lambda machine, layout: setattr(machine, "listed_units", "bh-game-1a.service\n"), "units"),
     (lambda machine, layout: machine.exits.update({"userdel": 1}), "user"),
     (lambda machine, layout: machine.exits.update({"ipcrm": 1}), "sysv_objects"),
@@ -176,7 +179,7 @@ def test_the_reset_ends_every_unit_and_rebuilds_the_user_and_harness(machine, la
     (lambda machine, layout: write_table(layout, {
         root: kind for root, kind in mounted(layout).items() if kind != "mqueue"}),
      "message_queues"),
-], ids=["process-survives", "unit-survives", "user-survives", "ipc-survives",
+], ids=["unit-survives", "user-survives", "ipc-survives",
         "key-held", "no-queue-mount"])
 def test_a_reset_that_proves_less_fails_the_game_at_its_first_stage(machine, layout,
                                                                     break_it, unproved):
@@ -453,24 +456,113 @@ def test_a_failed_unit_is_cleared_so_the_next_reset_proves_none_listed(machine, 
     assert ["systemctl", "reset-failed", *reset.UNITS] in machine.commands
 
 
-def test_the_harness_staging_and_home_are_gone_before_the_owner_walk(machine, layout,
-                                                                     monkeypatch):
-    # The walk never enters the harness's environment: what goes by path goes first.
+def assert_no_delete_started(machine, planted):
+    """Every planted file is still there, and no account, group or IPC object went."""
+    assert lingering(planted) == planted
+    assert not [c for c in machine.commands if c[0] in ("userdel", "groupdel", "ipcrm")]
+
+
+@pytest.mark.parametrize(("where", "refusal"), [
+    (lambda layout: layout.home, "mount under home"),
+    (lambda layout: layout.home / "m", "mount under home"),
+    (lambda layout: layout.harness / "m", "mount under harness"),
+    (lambda layout: layout.staging / "m", "mount under staging"),
+    (lambda layout: layout.worker.parent / "data" / "left" / "m", "mount under owned"),
+    (lambda layout: layout.games / "g1" / "kept" / "m", "mount under earlier"),
+    (lambda layout: layout.worker.parent / "data" / "m", "owned mount"),
+], ids=["home-is-one", "under-home", "under-harness", "under-staging", "under-owned",
+        "under-earlier", "owned-mount"])
+def test_a_mount_at_or_under_anything_planned_refuses_the_reset_before_any_delete(
+        machine, layout, where, refusal):
+    # Each mount point here is a plain directory on the test's own filesystem: one the table
+    # lists is a boundary all the same, as a bind mount on the same device would be.
     run(machine, layout, deadline=DEADLINE)
-    (layout.staging / "bundle").mkdir(parents=True, exist_ok=True)
-    roots = {str(root) for root, kind in mounted(layout).items() if kind != "proc"}
+    point = where(layout)
+    planted = [*leave_what_a_game_user_could_write(machine, layout), point / "inside.txt",
+               point.parent / "beside.txt"]
+    for path in planted[-2:]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("left by the last game")
+    write_table(layout, {**mounted(layout), point: "ext4"})
+    del machine.commands[:], machine.stages[:]
+    code, status, _ = next_game(machine, layout, "g2", deadline=DEADLINE)
+    assert (code, status["stage"], status["reason"]) == (
+        1, "reset", f"reset boundary: {refusal}")
+    record = record_of(layout)
+    assert (record["result"], record["drain"], record["refused"]) == (
+        "failed", "clean", f"reset boundary: {refusal}")
+    assert record["planned"]["mounts"] == len(mounted(layout)) + 1
+    assert "removed" not in record
+    assert_no_delete_started(machine, planted)
+
+
+def test_a_mount_that_only_shares_a_prefix_with_the_home_is_not_beneath_it(machine,
+                                                                          layout):
+    assert not reset.beneath("/srv/player2", "/srv/player")
+    assert reset.beneath("/srv/player/m", "/srv/player") and reset.beneath("/srv", "/srv")
+    run(machine, layout, deadline=DEADLINE)
+    beside = layout.home.parent / (layout.home.name + "2")
+    beside.mkdir()
+    write_table(layout, {**mounted(layout), beside: "ext4"})
+    code, status, _ = next_game(machine, layout, "g2", deadline=DEADLINE)
+    assert (code, status["state"]) == (0, "finished")
+    assert record_of(layout)["result"] == "clean" and beside.is_dir()
+
+
+def test_a_drain_that_never_empties_stops_the_reset_before_any_delete(machine, layout):
+    run(machine, layout, deadline=DEADLINE)
+    planted = leave_what_a_game_user_could_write(machine, layout)
+    machine.stubborn = True
+    del machine.commands[:], machine.stages[:]
+    code, status, _ = next_game(machine, layout, "g2", deadline=DEADLINE)
+    assert (code, status["stage"], status["reason"]) == (
+        1, "reset", "reset drain failed: processes")
+    record = record_of(layout)
+    assert (record["result"], record["drain"]) == ("failed", "processes remain")
+    assert not {"planned", "removed", "proofs"} & set(record)
+    assert_no_delete_started(machine, planted)
+    assert ipc_keys(layout) != [] and machine.processes
+
+
+def test_the_message_queue_proof_reads_the_table_again(machine, layout):
+    # The queues' mount is in the table the plan reads, and gone from the one read for the
+    # proofs: the proof must fail.
+    run(machine, layout, deadline=DEADLINE)
+    plant_ipc(layout, "msg", 21)
+    real = machine.run
+
+    def unmounting(argv, **arguments):
+        if argv[0] == "ipcrm":
+            write_table(layout, {root: kind for root, kind in mounted(layout).items()
+                                 if kind != "mqueue"})
+        return real(argv, **arguments)
+
+    machine.run = unmounting
+    code, status, _ = next_game(machine, layout, "g2", deadline=DEADLINE)
+    assert (code, status["reason"]) == (1, "reset unproved: message_queues")
+    assert record_of(layout)["proofs"]["message_queues"] is False
+
+
+def test_the_walk_neither_takes_nor_enters_a_listed_mount_point_or_a_pruned_path(
+        tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    for path in (root / "home" / "deep", root / "mnt" / "inner", root / "other" / "deep"):
+        path.mkdir(parents=True)
     seen, scandir = [], os.scandir
 
     def watched(path):
-        if str(path) in roots:
-            seen.append([p.exists() for p in (layout.harness, layout.staging, layout.home)])
+        seen.append(str(path))
         return scandir(path)
 
     monkeypatch.setattr(os, "scandir", watched)
-    code, _, _ = next_game(machine, layout, "g2", deadline=DEADLINE)
+    entries, mount_points = reset.owned(
+        [str(root)], os.getuid(), os.getgid(), {str(root), str(root / "mnt")},
+        pruned={str(root / "home")})
     monkeypatch.undo()
-    # Each swept root is walked twice, to remove and then to prove; neither walk saw them.
-    assert code == 0 and len(seen) == 2 * len(roots) and not any(map(any, seen))
+    # The owned directory goes whole; the mount point is held apart; neither the mount point
+    # nor the pruned home is entered.
+    assert (entries, mount_points) == ([str(root / "other")], [str(root / "mnt")])
+    assert seen == [str(root)]
 
 
 @pytest.mark.parametrize(("polls", "held"), [(3, False), (None, True)],
