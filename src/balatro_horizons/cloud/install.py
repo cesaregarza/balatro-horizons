@@ -243,7 +243,10 @@ class Install:
         self.models = models
 
     def step(self, worker, game):
-        if game.start_sent_at is not None or worker.worker_started_at is not None:
+        # An opening check can retry with its original binding. A lost SSH reply
+        # for a game must never dispatch that game a second time.
+        if worker.worker_started_at is not None or (
+                game.kind != "check" and game.start_sent_at is not None):
             return self.check_worker(worker, game)
         droplet, gone = self.read_droplet(worker, game)
         if gone:

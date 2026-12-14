@@ -163,7 +163,7 @@ class KindStages:
                           "--max-batch-cost-usd", repr(job.max_batch_cost_usd)]
             if getattr(job, "reasoning_effort", None):
                 arguments += ["--reasoning-effort", job.reasoning_effort]
-            key = KEY_VARIABLES[job.model_provider or "openai"]
+            key = KEY_VARIABLES[getattr(job, "model_provider", None) or "openai"]
             env = {key: self.token, SOCKET_VARIABLE: str(self.socket)}
         if self.worker.seeded:
             if not self.base.regular(self.seed):

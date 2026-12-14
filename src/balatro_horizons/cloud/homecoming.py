@@ -249,10 +249,16 @@ class Homecoming:
         try:
             run.episode = episode
             save_run(root, run)
-            secrets = (bound_seed(root, run.seed_ref), run.seed_ref)
-            worker = self.ledger.get(game.worker_id)
-            summary = typed_summary(stores_path(root) / name, episode.episode_id, secrets=secrets,
-                                    benchmark_game=game if worker and worker.pool_id else None)
+            try:
+                secrets = (bound_seed(root, run.seed_ref), run.seed_ref)
+            except ValueError:
+                # The private import succeeded. Publish no values we cannot screen.
+                secrets, summary = None, SeededSummary()
+            else:
+                worker = self.ledger.get(game.worker_id)
+                summary = typed_summary(
+                    stores_path(root) / name, episode.episode_id, secrets=secrets,
+                    benchmark_game=game if worker and worker.pool_id else None)
         except Unclassified:
             return {"store_import": UNCLASSIFIED}
         except Exception:

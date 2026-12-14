@@ -70,6 +70,20 @@ def test_free_worker_pulls_without_peer_barrier(tmp_path):
         assert round(sum(charges), 6) == worker.settled_usd
 
 
+def test_lost_start_reply_does_not_resend_a_benchmark_game(tmp_path):
+    cloud, ctl, order = setup(tmp_path, 1, 2)
+    worker, = pool.read(cloud.ledger, order[0]).workers
+    cloud.transport.failures = {"start": "unreachable"}
+    ctl.step(worker)
+    assert cloud.ledger.get_game(order[0]).start_sent_at is not None
+    assert cloud.ledger.get(worker).worker_started_at is None
+    cloud.transport.failures = {}
+    ctl.supervise()
+    assert len(cloud.transport.starts) == len(order)
+    assert cloud.transport.steps().count("push_seed") == len(order)
+    assert pool.read(cloud.ledger, order[0]).state == "complete"
+
+
 def test_reset_failure_never_pushes_the_next_seed(tmp_path):
     cloud, ctl, order = setup(tmp_path, 1, 3)
     cloud.transport.fail_reset = True

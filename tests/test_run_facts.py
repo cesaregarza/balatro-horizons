@@ -255,6 +255,7 @@ def test_an_unreadable_seed_binding_writes_no_facts_and_logs_neither_seed_nor_re
     with caplog.at_level(logging.DEBUG):
         cloud, root, record = imported(tmp_path, archive())
     assert record.store_import == "imported" and record.seeded_summary is not None
+    assert record.seeded_summary.model_dump(exclude_none=True) == {}
     assert load_facts(cloud.root, "r1") is None
     assert "RUN_FACTS_UNWRITTEN r1" in caplog.text
     ref = private_record(root, "r1").seed_ref
