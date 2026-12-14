@@ -29,6 +29,7 @@ class Benchmark(BaseModel):
     generate: bool = Field(default=False, strict=True)
     sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     max_model_cost_usd: Decimal = Field(ge=0, allow_inf_nan=False)
+    allow_run_cap: bool = Field(default=False, strict=True)
     games: int = Field(strict=True, ge=1)
 
     @model_validator(mode="after")

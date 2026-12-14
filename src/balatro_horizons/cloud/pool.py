@@ -43,6 +43,7 @@ class Pool(BaseModel):
     state: Literal["binding", "running", "draining", "stopped", "complete"] = "binding"
     history: list[Event] = []
     model_cap_usd: float | None
+    cap_scope: Literal["game", "run"] = "game"
     worker_reserve_usd: float
     queue: PresetName | None = None
     variants: list[Agent] = []
@@ -149,6 +150,7 @@ class Queue:
         self.controller = controller
         self.key = order[0]
         self.panel = panel
+        self.budget = panel.budget if panel is not None else None
         self.choice = choice
         self.harness, self.certificate, self.model, pair = shared
         ledger, settings = controller.ledger, controller.settings
@@ -164,6 +166,7 @@ class Queue:
         else:
             variants = panel.variants
         pool = Pool(order=order, workers=workers, model_cap_usd=cap,
+                    cap_scope="run" if self.budget else "game",
                     request_id=None if panel is None else panel.request_id,
                     queue=None if panel is None else panel.queue_name,
                     variants=variants,
@@ -198,7 +201,7 @@ class Queue:
         if self.panel is not None:
             choice, model = self.panel.job(pool.order.index(name))
         if model is not None:
-            model_run = ctl.models.prepare(name, choice, *model)
+            model_run = ctl.models.prepare(name, choice, *model, budget=self.budget)
         pool.record(ctl.ledger, now, "claim", worker.run_id, name)
         game = games.assign(
             ctl.ledger, name, worker.run_id, now, batch_id=self.key, harness=self.harness,
@@ -216,6 +219,9 @@ class Queue:
         with ctl.ledger.lock(30):
             pool = read(ctl.ledger, self.key)
             pool.record(ctl.ledger, ctl.clock(), "end", worker.run_id, game.game_id, reason)
+            if self.budget and self.budget.reason:
+                pool.stop(ctl.ledger, ctl.clock(), self.budget.reason)
+                return False
             if reason != "import_pending" or (game.model_run and not cleared(game.model_spend)):
                 pool.stop(ctl.ledger, ctl.clock(), "GAME_FAILED")
                 return False

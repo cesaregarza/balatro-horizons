@@ -486,19 +486,27 @@ for (const width of [390, 1280]) {
     const agent = { preset: "sonnet", agent: "sonnet", model: "claude-sonnet-5-5", per_game_cap_usd: 1 };
     const luna = { preset: "luna", agent: "luna6", model: "gpt-6-luna", per_game_cap_usd: 1 };
     const variants = [{ ...agent, effort: "low" }, { ...agent, effort: "max" }, { ...luna, effort: "medium" }];
-    const benchmarks = { queues: [{ name: "full", games: 40, max_model_cost_usd: 120 },
+    const benchmarks = { queues: [{ name: "full", games: 40, max_model_cost_usd: 120, allow_run_cap: true },
       { name: "quick", games: 3, max_model_cost_usd: 30 }],
       agents: [{ ...agent, efforts: ["low", "medium", "high", "xhigh", "max"] },
         { ...luna, preset: "luna56", agent: "luna56", model: "gpt-5.6-luna", efforts: ["none"], tool_history: "calls" },
         { ...luna, efforts: ["medium"] }] };
     const selection = { ...terms(PAID, 120, hex(), 0.1), run_ids: [],
       benchmark: { workers: 3, games_per_agent: 40, variants, model_cap_usd: 120, model_reserve_usd: 120 } };
+    function quote(benchmark: Json) {
+      if (benchmark.cap_scope !== "run") return selection;
+      const cap = Number(benchmark.model_cap);
+      return { ...selection, benchmark: { ...selection.benchmark, cap_scope: "run",
+        model_cap_usd: cap, model_reserve_usd: cap, minimum_cap_usd: 0.5 } };
+    }
     await page.route("**/api/cloud/launch/preview*", (route) =>
       route.fulfill({ json: { ...server.preview(null, null), benchmarks } }));
     await page.route("**/api/cloud/launch/benchmark", (route) => {
       const { benchmark } = route.request().postDataJSON();
-      const refusals = Number(benchmark.model_cap) < 120 ? ["BENCHMARK_MODEL_CAP"] : [];
-      return route.fulfill({ json: { request_id: hex(), preview_hash: hex(32), terms: selection, refusals } });
+      const cap = Number(benchmark.model_cap);
+      const refused = benchmark.cap_scope === "run" ? cap < 0.5 || cap > 120 : cap < 120;
+      return route.fulfill({ json: { request_id: hex(), preview_hash: hex(32), terms: quote(benchmark),
+        refusals: refused ? ["BENCHMARK_MODEL_CAP"] : [] } });
     });
     await page.route("**/api/cloud/status", (route) => route.fulfill({ json: { ...STATUS, benchmarks: [{
       request_id: null, state: "complete", queue: "paired", created_at: STATUS.read_at, workers: 2, live: 0,
@@ -508,7 +516,7 @@ for (const width of [390, 1280]) {
         actions: 12, last_progress_at: null, model_usd: 0.5, paid_calls: 8, started_at: STATUS.read_at, model_pending: false, import: "imported" }],
     }] } }));
     server.startAnswer = (body) => {
-      const result = { ...server.issued({ ...body, preset: "luna" }), terms: selection };
+      const result = { ...server.issued({ ...body, preset: "luna" }), terms: quote(body.benchmark) };
       server.views.set(body.request_id, result);
       return { status: 202, json: result };
     };
@@ -552,6 +560,20 @@ for (const width of [390, 1280]) {
     await expect(start).toBeDisabled();
     await expect(picker.getByRole("alert")).toContainText("Your cap is $100.00");
     await picker.getByLabel("Model cap (USD)").fill("");
+    await picker.getByRole("button", { name: "Whole run" }).click();
+    const amount = picker.getByLabel("Run cap (USD)");
+    await expect(start).toBeDisabled();
+    await expect(picker.getByText(/\/ game/)).toHaveCount(0);
+    await amount.fill("121");
+    await expect(picker.getByRole("alert")).toContainText("queue limit of $120.00");
+    await expect(start).toBeDisabled();
+    await amount.fill("12.50");
+    await expect(start).toBeEnabled();
+    await expect(picker.getByText("Run cap $12.50")).toBeVisible();
+    await picker.getByRole("button", { name: "Per game", exact: true }).click();
+    await expect(picker.locator("summary")).toContainText("$120.00");
+    await picker.getByRole("button", { name: "Whole run" }).click();
+    await expect(amount).toHaveValue("12.50");
     const colors = await picker.locator(".bench-row").evaluateAll((items) => items.map((item) => getComputedStyle(item).borderLeftColor));
     expect(new Set(colors).size).toBe(3);
     await expect(page.locator(".bench-results > div").first()).toHaveCSS("border-left-color", colors[0]);
@@ -559,11 +581,12 @@ for (const width of [390, 1280]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await start.click();
     await expect(page.getByText(/40 seeds × 3 agents/)).toBeVisible();
+    await expect(page.getByText(/Run cap \$12.50 shared by all games and agents/)).toBeVisible();
     await page.getByRole("button", { name: "Confirm with your passkey" }).click();
     await expect.poll(() => server.confirms.length).toBe(1);
     expect(server.starts).toHaveLength(1);
     expect(server.starts[0]).toMatchObject({ preset: "full", count: 3, benchmark: {
-      model_cap: "120", variants: [{ preset: "sonnet", effort: "low" }, { preset: "sonnet", effort: "max" },
+      cap_scope: "run", model_cap: "12.50", variants: [{ preset: "sonnet", effort: "low" }, { preset: "sonnet", effort: "max" },
         { preset: "luna", effort: "medium" }],
     } });
   });

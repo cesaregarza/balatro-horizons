@@ -8,16 +8,19 @@ benchmarks:
   quick:
     generate: true
     games: 3
+    allow_run_cap: true
     max_model_cost_usd: 30
   paired:
     generate: true
     games: 10
+    allow_run_cap: true
     max_model_cost_usd: 30
   # Bind the actual 40 primary positions in the private deployment settings.
   # full:
   #   plan_id: "<existing study plan ID>"
   #   sha256: "<SHA256 of that plan.json>"
   #   games: 40
+  #   allow_run_cap: true
   #   max_model_cost_usd: 120
 launch_presets:
   baseline:

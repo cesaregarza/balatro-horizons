@@ -940,10 +940,30 @@ limits. Changing worker count affects the infrastructure estimate only.
 Each preset selects a config and agent in the same pinned harness checkout. A paid
 preset shows its configured reasoning level unless it lists alternatives. The
 launcher checks all configs, the certificate and each model's pricing and caps.
-Model reservation is the sum of all selected per-game caps times the seed count.
-It must fit both the entered cap and the queue limit. Infrastructure reserves
-one worker lifetime per requested machine. Set `max_worker_hours` to bound its
-total lifetime across games. An empty queue triggers immediate teardown.
+
+- **Per game** is the default for existing settings and requests. The sum of
+  all selected per-game caps times the seed count must fit the entered cap
+  and the queue limit.
+- **Whole run** requires `allow_run_cap: true` on the queue. Select
+  `cap_scope: run` and set `model_cap` to one decimal dollar amount for the
+  entire benchmark. It must cover at least one request for the most expensive
+  selected configuration and stay within `max_model_cost_usd`. This replaces
+  each preset's episode allocation. A single game can use the entire budget.
+  The passkey signs the scope, amount, workers and selected agents.
+
+Each paid game in a shared run receives the run cap as its local episode and
+batch ceiling. The controller serializes admission across their proxies. It
+counts measured charges, unresolved exposure and in-flight reservations in
+whole micro-dollars across all games, including those already finished.
+Workers can wait up to the provider timeout for another reservation to settle.
+Any unused portion becomes available to all workers. If the next reservation
+cannot fit or the wait expires, the controller refuses it with `MODEL_RUN_CAP`
+and closes the queue to new games. A failed spend write or exceeded reservation
+also closes shared admission. Each game's spend file remains the durable record.
+
+Infrastructure reserves one worker lifetime per requested machine separately.
+Set `max_worker_hours` to bound its total lifetime across games. An empty
+queue triggers immediate teardown.
 
 For a single agent on the CLI, add `--seed-file FILE --workers N` to
 `bh cloud launch` and supply one game ID per seed in order. The existing

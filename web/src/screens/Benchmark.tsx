@@ -13,10 +13,14 @@ function label(agent: AgentRun) {
 
 export function BenchmarkSummary({ terms }: { terms: LaunchTerms }) {
   const b = terms.benchmark!;
+  const shared = b.cap_scope === "run";
   return <div className="bench-quote">
     <strong>{terms.preset.name} · {b.games_per_agent} seeds × {b.variants.length} {b.variants.length === 1 ? "agent" : "agents"} · {b.workers} {b.workers === 1 ? "worker" : "workers"}</strong>
-    {b.variants.map((v) => <div key={label(v)} style={agentStyle(v)}>{label(v)} · {money(v.per_game_cap_usd)} per game</div>)}
-    <p>Model reservation {money(b.model_reserve_usd)} of {money(b.model_cap_usd)} · Infrastructure estimate {money(terms.infrastructure.batch_usd)}</p>
+    {b.variants.map((v) => <div key={label(v)} style={agentStyle(v)}>{label(v)}
+      {!shared && ` · ${money(v.per_game_cap_usd)} per game`}</div>)}
+    <p>{shared ? `Run cap ${money(b.model_cap_usd)} shared by all games and agents`
+      : `Model reservation ${money(b.model_reserve_usd)} of ${money(b.model_cap_usd)}`}
+      {" · Infrastructure estimate " + money(terms.infrastructure.batch_usd)}</p>
   </div>;
 }
 
@@ -79,10 +83,13 @@ export function BenchmarkHistory({ runs, launches }: { runs: BenchmarkRun[]; lau
         <progress aria-label="Games ended" value={done} max={run.games.length} />
         <p>{run.live} of {run.workers} workers live · {waiting} queued · Model {money(run.model_usd)}
           {run.model_cap_usd !== null && " of " + money(run.model_cap_usd)}
+          {run.cap_scope === "run" && " shared run cap"}
           {run.model_pending && " measured so far"}{run.exposure_usd > 0 && " · Held " + money(run.exposure_usd)}
           {" · Infrastructure " + money(run.infrastructure_usd)}</p>
         <AgentResults run={run} />
-        {run.reason && <p role="status">{run.reason.replace(/_/g, " ")}</p>}
+        {run.reason && <p role="status">{run.reason === "MODEL_RUN_CAP"
+          ? "The next model call would exceed the run cap. Remaining games were skipped."
+          : run.reason.replace(/_/g, " ")}</p>}
         {launches && run.request_id && run.state === "running" && <Stop id={run.request_id} />}
         <details><summary>Game records</summary>
           <div className="table-wrap"><table><thead><tr><th>Game</th><th>Seed #</th><th>Agent</th><th>Worker</th><th>Started</th><th>State</th><th>Result</th><th>Actions</th><th>Calls</th><th>Model cost</th><th>Import</th></tr></thead>

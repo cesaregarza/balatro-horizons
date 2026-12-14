@@ -118,7 +118,7 @@ def test_restart_between_claim_and_worker_write_never_replays(tmp_path):
     assert pool.read(cloud.ledger, order[0]).state == "stopped"
 
 
-def deployment(tmp_path, monkeypatch, capsys, extra_presets=""):
+def deployment(tmp_path, monkeypatch, capsys, extra_presets="", *, allow_run_cap=False):
     root = private_root(tmp_path)
     path = root / "queues" / "fixed.json"
     path.parent.mkdir()
@@ -127,7 +127,7 @@ def deployment(tmp_path, monkeypatch, capsys, extra_presets=""):
     allow_paid(monkeypatch)
     presets = BASELINE + paid_preset("1") + "    reasoning_efforts: [low, medium]\n"
     queue = {"games": 3, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-             "max_model_cost_usd": 6}
+             "max_model_cost_usd": 6, "allow_run_cap": allow_run_cap}
     launch = Launch(tmp_path, monkeypatch, capsys, presets + extra_presets,
                     max_concurrent_workers=4, max_run_hours=1,
                     seeded_root=root, benchmarks={"fixed": queue})
@@ -135,9 +135,9 @@ def deployment(tmp_path, monkeypatch, capsys, extra_presets=""):
     return launch, path
 
 
-def issue(launch, browser, variants, cap="6", workers=2):
+def issue(launch, browser, variants, cap="6", workers=2, **options):
     body = {"preset": "fixed", "count": workers,
-            "benchmark": {"variants": variants, "model_cap": cap}}
+            "benchmark": {"variants": variants, "model_cap": cap, **options}}
     preview = browser.post("/api/cloud/launch/benchmark", json=body)
     assert preview.status_code == 200, preview.text
     quote = preview.json()

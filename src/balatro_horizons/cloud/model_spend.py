@@ -23,6 +23,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from balatro_horizons.config import PROVIDER_TIMEOUT_SECONDS
 from balatro_horizons.harness.transport.openai import request_rates
 
 from .durable import durable_json
@@ -108,8 +109,8 @@ def read_spend(path):
     return Spend.model_validate_json(path.read_text()) if present(path, "file") else None
 
 
-def totals(spend):
-    """What the status and the record show: measured spend and held exposure apart."""
+def amounts(spend):
+    """Classify attempts in whole micro-dollars, including unresolved reservations."""
     states = {state: 0 for state in ("measured", "exposure", "open")}
     for attempt in spend.attempts.values():
         if attempt.state == "measured":
@@ -117,6 +118,12 @@ def totals(spend):
         elif attempt.state != "released":
             states["exposure" if attempt.state == "exposure" else "open"] += (
                 attempt.reserved_micro_usd)
+    return states
+
+
+def totals(spend):
+    """What the status and the record show: measured spend and held exposure apart."""
+    states = amounts(spend)
     return ModelSpend(
         cap_usd=spend.cap_micro_usd / 1e6, measured_usd=states["measured"] / 1e6,
         exposure_usd=states["exposure"] / 1e6, open_usd=states["open"] / 1e6,
@@ -129,6 +136,54 @@ def totals(spend):
 BOUNDARY_UNWRITABLE = "MODEL_BOUNDARY_UNWRITABLE"
 
 
+class RunBudget:
+    """One controller owns the queue. All its paid games share this admission lock.
+
+    The only durable charges are the existing per-game files. Keep their latest
+    totals here, including games whose proxies have closed. A controller restart
+    drains a queue and never resumes spending from a fresh budget.
+    """
+
+    def __init__(self, cap_micro_usd):
+        self.cap = cap_micro_usd
+        self.changed = threading.Condition()
+        self.games = {}
+        self.committed = self.pending = 0
+        self.reason = None
+
+    def stop(self, reason):
+        self.reason = self.reason or reason
+        self.changed.notify_all()
+
+    def record(self, spend):
+        values = amounts(spend)
+        charged = values["measured"] + values["exposure"]
+        held = values["open"]
+        prior_charge, prior_hold = self.games.get(spend.run_id, (0, 0))
+        self.committed += charged - prior_charge
+        self.pending += held - prior_hold
+        self.games[spend.run_id] = charged, held
+        if spend.reservation_exceeded:
+            self.stop("MODEL_RESERVATION_EXCEEDED")
+        elif self.committed >= self.cap:
+            self.stop("MODEL_RUN_CAP")
+        elif held < prior_hold:
+            self.changed.notify_all()
+
+    def admit(self, book, reservation):
+        # Wait for peers to settle without holding the lock over provider I/O.
+        ready = self.changed.wait_for(
+            lambda: book.closed or self.reason or self.committed + reservation > self.cap
+            or self.committed + self.pending + reservation <= self.cap,
+            timeout=PROVIDER_TIMEOUT_SECONDS)
+        if book.closed:
+            raise SpendRefused("MODEL_RUN_CLOSED")
+        if not ready or self.committed + reservation > self.cap:
+            self.stop("MODEL_RUN_CAP")
+        if self.reason:
+            raise SpendRefused(self.reason)
+
+
 class SpendBook:
     """One run's spend file, held by its proxy. Every change is written before the call that
     made it returns; once the book is final, a change is dropped and nothing is written.
@@ -138,11 +193,18 @@ class SpendBook:
     nothing is forwarded, and the book keeps that it failed in memory, where the final
     snapshot still finds it if no later write lands."""
 
-    def __init__(self, path, run_id, model, cap_micro_usd, seeded=False):
+    def __init__(self, path, run_id, model, cap_micro_usd, seeded=False, *, budget=None):
         self.path = Path(path)
         self.seeded = seeded
         self.boundary_unwritable = False
-        self._lock = threading.Lock()
+        self.budget = budget
+        if budget is not None and budget.cap != cap_micro_usd:
+            raise ValueError("MODEL_SPEND_MISMATCH")
+        self._lock = budget.changed if budget else threading.Lock()
+        with self._lock:
+            self._load(run_id, model, cap_micro_usd)
+
+    def _load(self, run_id, model, cap_micro_usd):
         found = read_spend(self.path)
         if found is None:
             self.spend = Spend(run_id=run_id, model=model, cap_micro_usd=cap_micro_usd)
@@ -152,6 +214,8 @@ class SpendBook:
         else:
             self.spend = found
             self._expose_open()
+            if self.budget:
+                self.budget.record(found)
         # Admission: closed for good by the teardown's fence, or by a final file.
         self.closed = self.spend.final
 
@@ -174,11 +238,10 @@ class SpendBook:
         reservation and this one fit under the cap."""
         with self._lock:
             self._gate(attempt_id)
-            held = sum(attempt.measured_micro_usd if attempt.state == "measured"
-                       else attempt.reserved_micro_usd
-                       for attempt in self.spend.attempts.values()
-                       if attempt.state != "released")
-            if held + reservation > self.spend.cap_micro_usd:
+            if self.budget:
+                self.budget.admit(self, reservation)
+                self._gate(attempt_id)
+            elif sum(amounts(self.spend).values()) + reservation > self.spend.cap_micro_usd:
                 raise SpendRefused("MODEL_RUN_CAP")
             self.spend.attempts[attempt_id] = Attempt(state="reserved",
                                                       reserved_micro_usd=reservation)
@@ -259,6 +322,8 @@ class SpendBook:
         closed and never sent."""
         with self._lock:
             self.closed = True
+            if self.budget:
+                self.budget.changed.notify_all()
             if self.spend.final:
                 return
             reserved = [attempt for attempt in self.spend.attempts.values()
@@ -273,6 +338,8 @@ class SpendBook:
         the file again."""
         with self._lock:
             self.closed = True
+            if self.budget:
+                self.budget.changed.notify_all()
             if self.spend.final:
                 return
             self._expose_open(write=False)
@@ -291,4 +358,11 @@ class SpendBook:
             self._write()
 
     def _write(self):
-        durable_json(self.path, self.spend.model_dump(mode="json"), private=True)
+        try:
+            durable_json(self.path, self.spend.model_dump(mode="json"), private=True)
+        except Exception:
+            if self.budget:
+                self.budget.stop("MODEL_SPEND_UNAVAILABLE")
+            raise
+        if self.budget:
+            self.budget.record(self.spend)
