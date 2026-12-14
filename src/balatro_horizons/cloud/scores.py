@@ -31,7 +31,34 @@ def scored(root, game, variant):
     return True
 
 
+def paired_cost(games, paired):
+    """Mean model cost on exactly the scored positions behind the paired win rate."""
+    if not paired:
+        return None
+    measured = 0
+    for index in paired:
+        game = games[index]
+        if game.model_run is None:  # Heuristic, with no model calls.
+            continue
+        if not cleared(game.model_spend):
+            return None
+        # Sum in the proxy's whole micro-dollars so equal costs tie in any order.
+        measured += round(game.model_spend.measured_usd * 1_000_000)
+    return measured / (1_000_000 * len(paired))
+
+
+def mark_frontier(rows):
+    """Cheapest first, best at a given price first. Keep exact ties together."""
+    priced = [row for row in rows if row["paired_model_usd_per_game"] is not None]
+    best = (-1, 0)
+    for row in sorted(priced, key=lambda r: (r["paired_model_usd_per_game"], -r["paired_wins"])):
+        score = (row["paired_wins"], -row["paired_model_usd_per_game"])
+        best = max(best, score)
+        row["on_frontier"] = score == best
+
+
 def column(variant, games, valid, paired):
+    paired_wins = sum(valid[index].outcome == "WIN" for index in paired)
     summaries = list(valid.values())
     wins = sum(s.outcome == "WIN" for s in summaries)
     losses = sum(s.outcome == "GAME_LOSS" for s in summaries)
@@ -51,7 +78,8 @@ def column(variant, games, valid, paired):
         "synthetic": sum(1 for g in games if g and g.seeded_summary
                          and g.seeded_summary.evidence == "synthetic"),
         "win_rate": wins / len(summaries) if summaries else None,
-        "paired_wins": sum(valid[index].outcome == "WIN" for index in paired),
+        "paired_wins": paired_wins, "paired_win_rate": paired_wins / len(paired) if paired else None,
+        "paired_model_usd_per_game": paired_cost(games, paired), "on_frontier": None,
         "mean_ante": mean("ante"), "mean_rounds": mean("rounds"), "mean_actions": mean("actions"),
         "model_usd": round(sum(measured), 6) if measured or not variant.model else None,
         "model_pending": any(not cleared(s) for s in spend),
@@ -72,6 +100,9 @@ def compare(ledger, pool, games, workers):
         valid.append({j: game.seeded_summary for j, game in enumerate(entries)
                       if scored(ledger.root, game, variant)})
     paired = set.intersection(*(set(v) for v in valid))
+    rows = [column(v, entries, results, paired)
+            for v, entries, results in zip(pool.variants, columns, valid, strict=True)]
+    mark_frontier(rows)
     costs = []
     for name in pool.workers:
         worker = workers.get(name)
@@ -84,8 +115,7 @@ def compare(ledger, pool, games, workers):
         "created_at": pool.history[0].at.isoformat(), "queue": pool.queue, "state": pool.state,
         "paired": len(paired),
         "infrastructure_usd": round(sum(costs), 6) if len(costs) == len(pool.workers) else None,
-        "rows": [column(v, entries, results, paired)
-                 for v, entries, results in zip(pool.variants, columns, valid, strict=True)],
+        "rows": rows,
     }
 
 

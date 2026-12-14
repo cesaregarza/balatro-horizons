@@ -146,18 +146,28 @@ for (const width of [390, 1280]) {
     const row = {
       agent: "player", preset: "guide", model: "example", effort: "low",
       planned: 5, valid: 3, wins: 2, game_losses: 1, other_endings: 0, synthetic: 1,
+      paired_model_usd_per_game: 0.25, paired_win_rate: 0.5, on_frontier: true,
       win_rate: 2 / 3, paired_wins: 1, mean_ante: 6.5, mean_rounds: 17, mean_actions: 42,
       model_usd: 1.25, model_pending: false, seed: SENTINELS[0],
     };
     const latest = { created_at: study.computed_at, queue: "paired", state: "complete", paired: 2,
-      infrastructure_usd: 0.09, rows: [row, { ...row, effort: "high", paired_wins: 2 }] };
+      infrastructure_usd: 0.09, rows: [row, { ...row, effort: "high", paired_wins: 2,
+        paired_win_rate: 1, paired_model_usd_per_game: 0.5 }] };
     const earlier = { ...latest, created_at: "2030-01-01T11:00:00Z", state: "stopped",
-      rows: [{ ...row, valid: 0, wins: 0, game_losses: 0, win_rate: null }] };
+      rows: [{ ...row, valid: 0, wins: 0, game_losses: 0, win_rate: null, paired_wins: 0,
+        paired_model_usd_per_game: null, paired_win_rate: null, on_frontier: null }] };
     await page.route("**/api/cloud/scores", (route) => route.fulfill({ json: [latest, earlier] }));
     await page.goto("/#study");
     const scores = page.getByRole("region", { name: "Benchmark scores" });
     await expect(scores).toContainText("Worker cost $0.09");
     const low = scores.getByRole("article").filter({ hasText: "example · low" });
+    const graph = scores.getByRole("figure", { name: "Pareto front" });
+    await expect(graph).toBeVisible();
+    await expect(graph.locator(".pareto-pin")).toHaveCount(2);
+    const agent = graph.locator(".pareto-agents button").first();
+    await expect(agent).toContainText("$0.25 per game · 50% wins");
+    await agent.click();
+    await expect(graph.locator(".pareto-pin").first()).toHaveAttribute("aria-pressed", "true");
     await expect(low).toContainText("66.7% win rate");
     await expect(low).toContainText("Wins on shared seeds1 / 2");
     await expect(low).toContainText("Mean ante6.5");
@@ -169,9 +179,42 @@ for (const width of [390, 1280]) {
     await scores.getByLabel("Benchmark launch").selectOption(earlier.created_at);
     await expect(scores).toContainText("— win rate");
     await expect(scores).not.toContainText("Wins on shared seeds");
+    await expect(graph).toHaveCount(0);
     await page.getByRole("button", { name: "Batches & reports", exact: true }).click();
     await expect(page).toHaveURL(/#batches$/);
     await expect(scores).toContainText("66.7% win rate");
     await expect(scores.getByRole("article")).toHaveCount(2);
+    await expect(graph).toBeVisible();
   });
 }
+
+test("Pareto front groups tied points and distinguishes pending and dominated agents", async ({ page }) => {
+  await mockStudy(page, () => ({ body: study }), () => []);
+  const row = {
+    agent: "player", preset: "guide", model: "example", effort: "low", planned: 2, valid: 2,
+    wins: 1, game_losses: 1, other_endings: 0, synthetic: 0, win_rate: 0.5, paired_wins: 1,
+    mean_ante: 5, mean_rounds: 12, mean_actions: 87, model_usd: 0, model_pending: false,
+    paired_model_usd_per_game: 0, paired_win_rate: 0.5, on_frontier: true,
+  };
+  const launch = { created_at: study.computed_at, queue: "paired", state: "stopped", paired: 2,
+    infrastructure_usd: 0.09, rows: [row, { ...row, effort: "medium" },
+      { ...row, effort: "high", paired_model_usd_per_game: 0.75, model_usd: 1.5, on_frontier: false },
+      { ...row, effort: "max", model_pending: true, paired_model_usd_per_game: null, on_frontier: null }] };
+  const free = { ...launch, created_at: "2030-01-01T11:00:00Z", rows: launch.rows.slice(0, 2) };
+  await page.route("**/api/cloud/scores", (route) => route.fulfill({ json: [launch, free] }));
+  await page.goto("/#study");
+  const graph = page.getByRole("figure", { name: "Pareto front" });
+  await expect(graph.locator(".pareto-pin")).toHaveCount(2);
+  await expect(graph.locator(".pareto-pin[data-front=true]")).toHaveCount(1);
+  await expect(graph).toContainText("example · low");
+  await expect(graph).toContainText("example · medium");
+  await expect(graph).not.toContainText("example · max");
+  await expect(graph).toContainText("unsettled costs");
+  await graph.locator(".pareto-pin[data-front=false]").press("Enter");
+  await expect(graph.locator(".pareto-agents button[aria-pressed=true]")).toContainText("example · high");
+  await page.getByLabel("Benchmark launch").selectOption(free.created_at);
+  await expect(graph).toContainText("zero model cost");
+  await expect(graph.locator(".pareto-pin")).toHaveCount(1);
+  await expect(graph.locator(".pareto-x")).toHaveText("$0.00");
+  await expect(graph.locator("svg")).toHaveCount(0);
+});

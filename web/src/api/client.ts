@@ -287,6 +287,8 @@ export type BenchmarkScore = {
   rows: (Pick<AgentRun, "preset" | "agent" | "model" | "effort"> & {
     planned: number; valid: number; wins: number; game_losses: number; other_endings: number;
     synthetic: number; win_rate: number | null; paired_wins: number;
+    paired_win_rate: number | null; paired_model_usd_per_game: number | null;
+    on_frontier: boolean | null;
     mean_ante: number | null; mean_rounds: number | null; mean_actions: number | null;
     model_usd: number | null; model_pending: boolean;
   })[];

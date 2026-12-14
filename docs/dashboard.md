@@ -126,7 +126,18 @@ count as non-wins. Pending games, missing or unverified evidence, assisted runs
 and synthetic tests do not enter the denominator. Each mean uses only scored
 games with that measurement. Imports wait for workers to shut down.
 
-Measured model spend includes unscored attempts. Worker cost counts each
+The **Pareto front** compares agents within the selected launch on those same
+shared seeds. Each point shows mean model cost per game and win rate. The
+steps show the best observed win rate within a given budget. An agent is
+dominated if another costs no more and wins at least as often, with a strict
+improvement in at least one measure. Exact ties share a marker. Select a
+marker or an agent in the key to highlight the match.
+
+The chart needs two agents with settled costs on all shared games. It omits
+agents with missing or unsettled costs. A heuristic incurs zero model cost.
+Shared worker charges stay separate.
+
+Measured model spend on the score cards includes unscored attempts. Worker cost counts each
 machine once and appears after settlement. `GET /api/cloud/scores` reads only
 the ledger and public facts. It returns aggregates without individual game,
 worker or seed identifiers.
