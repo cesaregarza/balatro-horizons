@@ -50,11 +50,11 @@ def test_a_play_launch_packs_the_harness_and_records_the_certificate_it_read(clo
     controller = cloud.controller()
     stored = snapshot(cloud.root / "certified")
     assert controller.launch("r1")["outcome"] == "launched"
-    record = cloud.ledger.get("r1")
-    assert (record.kind, record.harness) == ("play", Harness(
+    game = cloud.game("r1")
+    assert (game.kind, game.harness) == ("play", Harness(
         commit=COMMIT, **described(HEAD_ARCHIVE), native_fingerprint=NATIVE_FINGERPRINT))
-    assert record.certificate_used == CertificateUsed(generation=GENERATION,
-                                                      **described(CERTIFIED))
+    assert game.certificate_used == CertificateUsed(generation=GENERATION,
+                                                    **described(CERTIFIED))
     assert (cloud.root / "harness" / "r1.tar.gz").read_bytes() == HEAD_ARCHIVE
     assert cloud.git.commands == [["status", "--porcelain"],
                                   ["rev-parse", "--verify", "HEAD^{commit}"],
@@ -62,7 +62,9 @@ def test_a_play_launch_packs_the_harness_and_records_the_certificate_it_read(clo
     # The launch only reads the store.
     assert snapshot(cloud.root / "certified") == stored
     saved = json.loads((cloud.root / "runs" / "r1.json").read_text())
-    assert "kind" not in saved and saved["certificate_used"]["generation"] == GENERATION
+    kept = json.loads((cloud.root / "games" / "r1.json").read_text())
+    assert "kind" not in saved and "certificate_used" not in saved
+    assert kept["certificate_used"]["generation"] == GENERATION
 
 
 def test_a_dirty_checkout_refuses_a_play_launch_before_the_certificate_is_read(cloud):

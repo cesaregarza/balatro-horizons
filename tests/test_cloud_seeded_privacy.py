@@ -108,8 +108,9 @@ def test_a_seeded_run_is_copied_and_imported_only_under_the_private_root(tmp_pat
     cloud, root, controller = seeded_running(tmp_path)
     finish(cloud, controller)
     controller.supervise()
-    record = cloud.assert_torn_down("r1", "succeeded")
-    assert (record.results_copy, record.store_import) == ("copied", "imported")
+    cloud.assert_torn_down("r1", "succeeded")
+    game = cloud.game("r1")
+    assert (game.results_copy, game.store_import) == ("copied", "imported")
     assert (root / "results" / "r1.tar.gz").read_bytes() == EPISODE_ARCHIVE
     assert (root / "stores" / "r1" / STORE_MARKER).is_file()
     assert not (cloud.root / "results").exists() and not (cloud.root / "stores").exists()
@@ -125,7 +126,7 @@ def test_the_run_is_read_only_once_each_tick_s_steps_ended_however_short_the_pol
     finish(cloud, controller)
     assert not controller.steps
     controller.supervise()
-    assert cloud.ledger.get("r1").store_import == "imported"
+    assert cloud.game("r1").store_import == "imported"
 
 
 def unsafe_roots(tmp_path):
@@ -471,8 +472,8 @@ def test_an_ordinary_store_reads_as_before(tmp_path):
     cloud.ledger.save(record)
     finish(cloud, controller)
     controller.supervise()
-    record = cloud.assert_torn_down("r1", "succeeded")
-    assert getattr(record, "classification", None) == "ordinary"
+    cloud.assert_torn_down("r1", "succeeded")
+    assert cloud.game("r1").classification == "ordinary"
     (listed,) = Store(cloud.root / "stores" / "r1").list_episodes()
     assert listed["episode_id"] == EPISODE_ID
 
@@ -482,24 +483,23 @@ def test_a_seeded_run_whose_private_side_cant_be_read_copies_and_imports_nothing
         tmp_path, lost):
     cloud, root, controller = seeded_running(tmp_path)
     if lost == "classification":
-        record = cloud.ledger.get("r1")
-        record.classification = None
-        cloud.ledger.save(record)
+        game = cloud.game("r1")
+        game.classification = None
+        cloud.ledger.save_game(game)
     elif lost == "private-record":
         (root / "runs" / "r1.json").unlink()
     else:
         root.chmod(0o755)
     finish(cloud, controller)
     controller.supervise()
-    record = cloud.ledger.get("r1")
+    record, game = cloud.ledger.get("r1"), cloud.game("r1")
     if lost == "classification":
-        assert record.results_copy == "classification_unavailable"
+        assert game.results_copy == "classification_unavailable"
     else:
         # Its seed can't be read to check the status, so the status counts as showing it,
         # and the run ends before any copy is tried.
-        assert (record.teardown_reason, record.results_copy) == (
-            "worker_status_malformed", None)
-    assert record.state == "torn_down" and record.store_import is None
+        assert (game.result, game.results_copy) == ("worker_status_malformed", None)
+    assert record.state == "torn_down" and game.store_import is None
     assert not (cloud.root / "results").exists() and not (cloud.root / "stores").exists()
     root.chmod(0o700)
     assert not (root / "results").exists() or not list((root / "results").iterdir())
@@ -512,8 +512,8 @@ def test_the_status_row_of_a_seeded_run_is_typed_and_names_nothing_private(tmp_p
     report = status_report(Ledger(cloud.root), cloud.settings, cloud.clock())
     (row,) = report["runs"]
     assert set(row) == {"run_id", "batch_id", "classification", "state", "created_at",
-                        "deadline", "teardown_reason", "results_copy", "store_import",
-                        "summary", "cost_usd", "reserved_usd", "settled_usd"}
+                        "deadline", "teardown_reason", "result", "results_copy",
+                        "store_import", "summary", "cost_usd", "reserved_usd", "settled_usd"}
     assert (row["classification"], row["summary"]) == (
         "seeded", {"outcome": "WIN", "ante": None, "rounds": None, "actions": None})
     shown = json.dumps(report)
@@ -522,9 +522,10 @@ def test_the_status_row_of_a_seeded_run_is_typed_and_names_nothing_private(tmp_p
                     str(root)):
         assert private not in shown
     # Nor does the shared record keep any of them.
-    kept = (cloud.root / "runs" / "r1.json").read_text()
-    for private in (SEEDS[0], private_record(root, "r1").seed_ref, EPISODE_ID, archive):
-        assert private not in kept
+    for name in ("runs", "games"):
+        kept = (cloud.root / name / "r1.json").read_text()
+        for private in (SEEDS[0], private_record(root, "r1").seed_ref, EPISODE_ID, archive):
+            assert private not in kept
 
 
 SHOWN = {
@@ -548,8 +549,9 @@ def test_a_status_that_could_show_the_seed_is_malformed_and_kept_nowhere(tmp_pat
     cloud.transport.statuses = [data]
     cloud.clock.advance(10)
     controller.tick()
-    record = cloud.assert_torn_down("r1", "worker_status_malformed")
-    assert record.worker_status is None or SEEDS[0] not in record.worker_status.model_dump_json()
+    cloud.assert_torn_down("r1", "worker_status_malformed")
+    status = cloud.game("r1").worker_status
+    assert status is None or SEEDS[0] not in status.model_dump_json()
     assert SEEDS[0] not in text_under(tmp_path / "data")
 
 
@@ -625,5 +627,5 @@ def test_a_create_the_provider_refuses_still_leaves_a_record_in_the_new_format(
     choice = EpisodeChoice(seed_file=seed_file(tmp_path, SEEDS[:1])) if seeded else EpisodeChoice()
     (result,) = cloud.controller().launch_batch(["r1"], "play", choice)
     assert result["outcome"] == "create_failed"
-    kept = json.loads((cloud.root / "runs" / "r1.json").read_text())
+    kept = json.loads((cloud.root / "games" / "r1.json").read_text())
     assert kept["classification"] == ("seeded" if seeded else "ordinary")

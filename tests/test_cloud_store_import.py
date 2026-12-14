@@ -617,7 +617,8 @@ def test_a_real_offline_episode_packed_by_the_worker_is_imported_by_the_controll
     controller = cloud.launched(controller=cloud.controller(channel=None))
     controller.tick()
     controller.supervise()
-    record = cloud.assert_torn_down("r1", "succeeded")
+    cloud.assert_torn_down("r1", "succeeded")
+    record = cloud.game()
     assert (record.store_import, record.episode_summary) == ("imported", EpisodeSummary(
         episode_id=result["episode_id"], outcome=result["outcome"], reason=result["reason"]))
     (listed,) = Store(cloud.root / "stores" / "r1").list_episodes()

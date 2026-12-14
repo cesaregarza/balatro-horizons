@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 
 from .durable import ensure_directory, sync_directory, sync_file
-from .install import CALL_SECONDS, game_directory, game_identity, identity_of
+from .install import CALL_SECONDS, ends, game_directory, game_identity, identity_of
 
 EVIDENCE_BYTES = 1 << 30
 EVIDENCE_SECONDS = 900
@@ -39,29 +39,30 @@ def evidence_command(run_id):
     return f"head -c {EVIDENCE_BYTES + 1} {path} 2>/dev/null || true"
 
 
-def copy_receipt(link, record, clock):
-    """A check run's receipt, read capped, or None when it can't be read in the time left. It
-    is only read here, never kept: the caller checks it first."""
-    left = (record.deadline - clock()).total_seconds()
+def copy_receipt(link, worker, game, clock):
+    """A check game's receipt, read capped from its worker, or None when it can't be read in
+    the time left. It is only read here, never kept: the caller checks it first."""
+    left = (ends(worker, game) - clock()).total_seconds()
     if left <= 0:
         return None
-    path = f"{game_directory(record.run_id)}/{RECEIPT_NAME}"
+    path = f"{game_directory(game.game_id)}/{RECEIPT_NAME}"
     command = f"head -c {RECEIPT_BYTES + 1} {path} 2>/dev/null || true"
-    reply = link.call(record, command, timeout=min(CALL_SECONDS, left))
+    reply = link.call(worker, command, timeout=min(CALL_SECONDS, left))
     return reply.stdout if reply.ok and reply.stdout else None
 
 
-def copy_evidence(link, record, archive, ledger_root, clock):
-    """Stream the run's archive to a file and check it against `archive`, the size and
-    SHA256 the worker reported, keeping it owner-only; "copied" once it is durable, or the
-    name of what went wrong. An archive packed for another game, assignment or worker is
-    never copied as this one's."""
-    if identity_of(archive) != game_identity(record.run_id):
+def copy_evidence(link, worker, game, archive, ledger_root, clock):
+    """Stream the game's archive from its worker to a file and check it against `archive`,
+    the size and SHA256 the worker reported, keeping it owner-only; "copied" once it is
+    durable, or the name of what went wrong. An archive packed for another game, assignment
+    or worker is never copied as this one's."""
+    if identity_of(archive) != game_identity(game):
         return "evidence_identity_mismatch"
-    left = (record.deadline - clock()).total_seconds()
+    end = ends(worker, game)
+    left = (end - clock()).total_seconds()
     if left <= 0:
         return "no_time_left"
-    path = evidence_path(ledger_root, record.run_id)
+    path = evidence_path(ledger_root, game.game_id)
     partial = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
     try:
         ensure_directory(path.parent)
@@ -72,9 +73,9 @@ def copy_evidence(link, record, archive, ledger_root, clock):
         return "evidence_unwritable"
     outcome = "evidence_unwritable"
     try:
-        reply = link.call(record, evidence_command(record.run_id), stdout=partial,
+        reply = link.call(worker, evidence_command(game.game_id), stdout=partial,
                           timeout=min(EVIDENCE_SECONDS, left))
-        outcome = checked_copy(reply, partial, archive, record, clock)
+        outcome = checked_copy(reply, partial, archive, end, clock)
         if outcome == "copied":
             outcome = made_durable(partial, path)
     except OSError:
@@ -98,9 +99,9 @@ def made_durable(partial, path):
     return "copied"
 
 
-def checked_copy(reply, partial, archive, record, clock):
+def checked_copy(reply, partial, archive, end, clock):
     """How a streamed copy went: the cap, then the size, then the SHA256 read in chunks."""
-    if reply.outcome == "timed_out" and clock() >= record.deadline:
+    if reply.outcome == "timed_out" and clock() >= end:
         # Cut off by its cap, the copy is named by the deadline.
         return "no_time_left"
     if not reply.ok:

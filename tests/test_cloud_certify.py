@@ -62,9 +62,9 @@ def mode(path):
 
 def test_a_certify_launch_records_its_kind_and_the_harness_it_packed(cloud):
     assert cloud.controller().launch("r1")["outcome"] == "launched"
-    record = cloud.ledger.get("r1")
-    assert record.kind == "certify"
-    assert record.harness.model_dump() == {"commit": COMMIT, **described(HEAD_ARCHIVE),
+    game = cloud.game("r1")
+    assert game.kind == "certify"
+    assert game.harness.model_dump() == {"commit": COMMIT, **described(HEAD_ARCHIVE),
                                            "native_fingerprint": NATIVE_FINGERPRINT}
     archive = cloud.root / "harness" / "r1.tar.gz"
     assert archive.read_bytes() == HEAD_ARCHIVE and mode(archive) == 0o600
@@ -72,7 +72,7 @@ def test_a_certify_launch_records_its_kind_and_the_harness_it_packed(cloud):
     assert cloud.git.commands == [["status", "--porcelain"],
                                   ["rev-parse", "--verify", "HEAD^{commit}"],
                                   ["archive", "--format=tar.gz", COMMIT]]
-    saved = json.loads((cloud.root / "runs" / "r1.json").read_text())
+    saved = json.loads((cloud.root / "games" / "r1.json").read_text())
     assert (saved["kind"], saved["harness"]["commit"]) == ("certify", COMMIT)
 
 
@@ -114,7 +114,8 @@ def test_the_install_pushes_the_certify_stages_and_the_harness_and_passes_the_ki
     (start,) = calls_for(cloud, "start")
     command = game_arguments(start[1][-1])
     assert command[:command.index("--bundle-name")] == [
-        "--game-id", "r1", "--assignment", "1", "--worker-id", "r1", "--kind", "certify", "--harness-bytes", str(len(HEAD_ARCHIVE)),
+        "--game-id", "r1", "--assignment", "1", "--worker-id", "r1", "--kind", "certify",
+        "--harness-bytes", str(len(HEAD_ARCHIVE)),
         "--harness-sha256", hashlib.sha256(HEAD_ARCHIVE).hexdigest()]
     job = worker.parse_job(command)
     assert (job.kind, job.harness_bytes, job.harness_sha256) == (
@@ -134,8 +135,8 @@ def test_a_certify_run_runs_once_its_battery_starts(cloud):
         controller.tick()
         states.append(cloud.ledger.get("r1").state)
     assert states == ["provisioning"] * 4 + ["running"]
-    record = cloud.ledger.get("r1")
-    assert (record.worker_status.stage, record.beats_seen) == ("battery", 3)
+    game = cloud.game("r1")
+    assert (game.worker_status.stage, game.beats_seen) == ("battery", 3)
 
 
 def running(cloud, beats=1):
@@ -153,7 +154,7 @@ def test_a_growing_heartbeat_count_restarts_the_grace(cloud):
         cloud.clock.advance(100)
         controller.tick()
         assert cloud.ledger.get("r1").state == "running"
-    assert cloud.ledger.get("r1").beats_seen == 4
+    assert cloud.game("r1").beats_seen == 4
     cloud.clock.advance(100)
     controller.tick()
     assert cloud.ledger.get("r1").state == "running"
@@ -170,8 +171,9 @@ def test_a_battery_that_hangs_with_its_worker_alive_ends_at_the_run_deadline(clo
         cloud.transport.statuses = [worker_status("running", "battery", beats=beats)]
         cloud.clock.advance(100)
         controller.tick()
-    record = cloud.assert_torn_down("r1", "deadline")
-    assert (record.results_copy, record.certificate) == (None, None)
+    cloud.assert_torn_down("r1", "deadline")
+    game = cloud.game("r1")
+    assert (game.results_copy, game.certificate) == (None, None)
 
 
 def finishes(cloud, evidence=EVIDENCE_ARCHIVE, state="finished", reason=None):
@@ -228,8 +230,9 @@ def test_a_passed_battery_is_copied_checked_and_stored_before_its_verified_teard
 
     cloud.provider.delete_droplet = deleting
     finishes(cloud)
-    record = cloud.assert_torn_down("r1", "succeeded")
-    assert (record.results_copy, record.certificate) == ("copied", "stored")
+    cloud.assert_torn_down("r1", "succeeded")
+    game = cloud.game("r1")
+    assert (game.results_copy, game.certificate) == ("copied", "stored")
     copied = cloud.root / "results" / "r1.tar.gz"
     assert copied.read_bytes() == EVIDENCE_ARCHIVE and mode(copied) == 0o600
     assert [path.name for path in copied.parent.iterdir()] == ["r1.tar.gz"]
@@ -346,8 +349,9 @@ def test_a_recertification_that_fails_before_it_selects_leaves_the_last_selectio
     first = certified_once(cloud)
     failing_at(monkeypatch, write)
     recertifies(cloud)
-    record = cloud.assert_torn_down("r2", "certificate_not_stored")
-    assert (record.results_copy, record.certificate) == ("copied", "certificate_unwritable")
+    cloud.assert_torn_down("r2", "certificate_not_stored")
+    game = cloud.game("r2")
+    assert (game.results_copy, game.certificate) == ("copied", "certificate_unwritable")
     # The pointer still names the first generation, whose files are as they were.
     assert (selected(cloud), stored(cloud)) == first
     lock, certificate = (json.loads(stored(cloud)[name]) for name in
@@ -362,8 +366,9 @@ def test_a_pointer_replaced_but_not_synced_is_uncertain_and_both_generations_sta
     first_name, first_files = certified_once(cloud)
     failing_step(monkeypatch, "selected.json", "directory")
     recertifies(cloud)
-    record = cloud.assert_torn_down("r2", "certificate_selection_uncertain")
-    assert (record.results_copy, record.certificate) == ("copied", "selection_uncertain")
+    cloud.assert_torn_down("r2", "certificate_selection_uncertain")
+    game = cloud.game("r2")
+    assert (game.results_copy, game.certificate) == ("copied", "selection_uncertain")
     # The pointer names the second generation now, though a power loss may undo that.
     name = selected(cloud)
     assert name.startswith("r2.") and stored(cloud) == kept(RECERTIFIED)
@@ -378,7 +383,8 @@ def test_a_pointer_replaced_but_not_synced_is_uncertain_and_both_generations_sta
 def test_a_second_certification_selects_a_generation_of_its_own_and_keeps_the_first(cloud):
     first_name, first_files = certified_once(cloud)
     recertifies(cloud)
-    assert cloud.assert_torn_down("r2", "succeeded").certificate == "stored"
+    cloud.assert_torn_down("r2", "succeeded")
+    assert cloud.game("r2").certificate == "stored"
     name = selected(cloud)
     assert name.startswith("r2.") and stored(cloud) == kept(RECERTIFIED)
     # Two stores for one bundle leave two generations, the first unchanged.
@@ -390,8 +396,9 @@ def test_a_record_that_is_not_its_certificate_stores_nothing(cloud):
     pointer = (folder(cloud) / "selected.json").read_bytes()
     # The record has the certificate's file name, but one field differs.
     recertifies(cloud, evidence_files({"certificate_id": SECOND}, record={"status": "failed"}))
-    record = cloud.assert_torn_down("r2", "certificate_not_stored")
-    assert (record.results_copy, record.certificate) == ("copied", "record_mismatch")
+    cloud.assert_torn_down("r2", "certificate_not_stored")
+    game = cloud.game("r2")
+    assert (game.results_copy, game.certificate) == ("copied", "record_mismatch")
     assert (folder(cloud) / "selected.json").read_bytes() == pointer
     assert generations(cloud) == {first_name: first_files}
 
@@ -407,8 +414,9 @@ def test_a_record_that_is_not_its_certificate_stores_nothing(cloud):
 def test_each_check_that_fails_alone_stores_nothing_and_is_named(cloud, certificate, lock,
                                                                   record_fields, named):
     finishes(cloud, packed(evidence_files(certificate, lock, record_fields)))
-    record = cloud.assert_torn_down("r1", "certificate_not_stored")
-    assert (record.results_copy, record.certificate) == ("copied", named)
+    cloud.assert_torn_down("r1", "certificate_not_stored")
+    game = cloud.game("r1")
+    assert (game.results_copy, game.certificate) == ("copied", named)
     assert not (cloud.root / "certified").exists()
 
 
@@ -439,8 +447,9 @@ CERTIFICATE = "private/capability-certificate.json"
         "repeated", "bad_id"])
 def test_evidence_the_store_cannot_read_stores_nothing_and_is_named(cloud, evidence):
     finishes(cloud, evidence)
-    record = cloud.assert_torn_down("r1", "certificate_not_stored")
-    assert (record.results_copy, record.certificate) == ("copied", "evidence_unreadable")
+    cloud.assert_torn_down("r1", "certificate_not_stored")
+    game = cloud.game("r1")
+    assert (game.results_copy, game.certificate) == ("copied", "evidence_unreadable")
     assert not (cloud.root / "certified").exists()
 
 
@@ -467,8 +476,9 @@ def test_a_certificate_without_launch_profile_evidence_leaves_the_selection_whol
     first_name, first_files = certified_once(cloud)
     pointer = (folder(cloud) / "selected.json").read_bytes()
     recertifies(cloud, files)
-    record = cloud.assert_torn_down("r2", "certificate_not_stored")
-    assert (record.results_copy, record.certificate) == ("copied", named)
+    cloud.assert_torn_down("r2", "certificate_not_stored")
+    game = cloud.game("r2")
+    assert (game.results_copy, game.certificate) == ("copied", named)
     assert (folder(cloud) / "selected.json").read_bytes() == pointer
     assert generations(cloud) == {first_name: first_files}
 
@@ -476,8 +486,8 @@ def test_a_certificate_without_launch_profile_evidence_leaves_the_selection_whol
 def test_a_member_over_its_cap_is_never_read(cloud, monkeypatch):
     monkeypatch.setattr(certificates, "MEMBER_BYTES", 64)
     finishes(cloud)
-    record = cloud.assert_torn_down("r1", "certificate_not_stored")
-    assert record.certificate == "evidence_unreadable"
+    cloud.assert_torn_down("r1", "certificate_not_stored")
+    assert cloud.game("r1").certificate == "evidence_unreadable"
 
 
 def test_a_store_that_cannot_be_written_is_named_and_the_teardown_follows(cloud):
@@ -486,8 +496,9 @@ def test_a_store_that_cannot_be_written_is_named_and_the_teardown_follows(cloud)
     cloud.transport.statuses = [worker_status("finished", "battery", beats=2,
                                               evidence=EVIDENCE_ARCHIVE)]
     controller.tick()
-    record = cloud.assert_torn_down("r1", "certificate_not_stored")
-    assert (record.results_copy, record.certificate) == ("copied", "certificate_unwritable")
+    cloud.assert_torn_down("r1", "certificate_not_stored")
+    game = cloud.game("r1")
+    assert (game.results_copy, game.certificate) == ("copied", "certificate_unwritable")
 
 
 # How the battery ended: the worker's state and reason, and the run's teardown reason.
@@ -514,8 +525,9 @@ def test_each_failed_copy_is_named_and_the_teardown_follows(cloud, serve, failur
     cloud.transport.statuses = [worker_status(state, "battery", reason, beats=2,
                                               evidence=EVIDENCE_ARCHIVE)]
     controller.tick()
-    record = cloud.assert_torn_down("r1", ended)
-    assert (record.results_copy, record.certificate) == (named, None)
+    cloud.assert_torn_down("r1", ended)
+    game = cloud.game("r1")
+    assert (game.results_copy, game.certificate) == (named, None)
     assert not (cloud.root / "results").exists() or not list((cloud.root / "results").iterdir())
     assert not (cloud.root / "certified").exists()
 
@@ -525,8 +537,9 @@ def test_an_archive_over_its_cap_is_named_too_large(cloud, monkeypatch):
     finishes(cloud)
     (copy,) = calls_for(cloud, "evidence")
     assert shlex.split(copy[1][-1])[:3] == ["head", "-c", "101"]
-    record = cloud.assert_torn_down("r1", "certificate_not_stored")
-    assert (record.results_copy, record.certificate) == ("evidence_too_large", None)
+    cloud.assert_torn_down("r1", "certificate_not_stored")
+    game = cloud.game("r1")
+    assert (game.results_copy, game.certificate) == ("evidence_too_large", None)
 
 
 def test_a_copy_cut_off_by_the_run_deadline_is_named_for_it(cloud):
@@ -540,8 +553,9 @@ def test_a_copy_cut_off_by_the_run_deadline_is_named_for_it(cloud):
     controller.tick()
     (copy,) = calls_for(cloud, "evidence")
     assert copy[3] == 5
-    record = cloud.assert_torn_down("r1", "certificate_not_stored")
-    assert (record.results_copy, record.certificate) == ("no_time_left", None)
+    cloud.assert_torn_down("r1", "certificate_not_stored")
+    game = cloud.game("r1")
+    assert (game.results_copy, game.certificate) == ("no_time_left", None)
 
 
 def test_a_copy_the_controller_cannot_write_is_named_and_the_teardown_follows(cloud):
@@ -550,24 +564,27 @@ def test_a_copy_the_controller_cannot_write_is_named_and_the_teardown_follows(cl
     cloud.transport.statuses = [worker_status("finished", "battery", beats=2,
                                               evidence=EVIDENCE_ARCHIVE)]
     controller.tick()
-    record = cloud.assert_torn_down("r1", "certificate_not_stored")
-    assert (record.results_copy, record.certificate) == ("evidence_unwritable", None)
+    cloud.assert_torn_down("r1", "certificate_not_stored")
+    game = cloud.game("r1")
+    assert (game.results_copy, game.certificate) == ("evidence_unwritable", None)
 
 
 def test_a_finished_battery_with_no_archive_stores_nothing_and_the_teardown_follows(cloud):
     controller = running(cloud)
     cloud.transport.statuses = [worker_status("finished", "battery", beats=2)]
     controller.tick()
-    record = cloud.assert_torn_down("r1", "certificate_not_stored")
-    assert (record.results_copy, record.certificate) == (None, None)
+    cloud.assert_torn_down("r1", "certificate_not_stored")
+    game = cloud.game("r1")
+    assert (game.results_copy, game.certificate) == (None, None)
     assert calls_for(cloud, "evidence") == []
     assert not (cloud.root / "certified").exists()
 
 
 def test_a_failed_battery_brings_its_evidence_home_and_stores_no_certificate(cloud):
     finishes(cloud, state="failed", reason="bh evidence certify exit 1")
-    record = cloud.assert_torn_down("r1", "worker_failed:battery")
-    assert (record.results_copy, record.certificate) == ("copied", None)
+    cloud.assert_torn_down("r1", "worker_failed:battery")
+    game = cloud.game("r1")
+    assert (game.results_copy, game.certificate) == ("copied", None)
     assert (cloud.root / "results" / "r1.tar.gz").read_bytes() == EVIDENCE_ARCHIVE
     assert not (cloud.root / "certified").exists()
 
@@ -590,7 +607,7 @@ def test_a_failed_battery_hands_its_failure_record_home_before_the_teardown(
     delete = cloud.provider.delete_droplet
 
     def deleting(droplet_id):
-        seen.append((cloud.ledger.get("r1"), copied.read_bytes() if copied.exists() else b"",
+        seen.append((cloud.game("r1"), copied.read_bytes() if copied.exists() else b"",
                      (cloud.root / "certified").exists()))
         return delete(droplet_id)
 
@@ -606,8 +623,9 @@ def test_a_failed_battery_hands_its_failure_record_home_before_the_teardown(
     assert described(at_delete) == archive == described(evidence)
     assert members(at_delete)[name] == (0o600, files[name][1])
     assert (kept.results_copy, kept.certificate, certified) == ("copied", None, False)
-    torn_down = cloud.assert_torn_down("r1", "worker_failed:battery")
-    assert (torn_down.results_copy, torn_down.certificate) == ("copied", None)
+    cloud.assert_torn_down("r1", "worker_failed:battery")
+    ended = cloud.game("r1")
+    assert (ended.results_copy, ended.certificate) == ("copied", None)
     assert copied.read_bytes() == evidence and not (cloud.root / "certified").exists()
 
 
@@ -618,8 +636,9 @@ def test_a_worker_that_fails_before_its_battery_brings_nothing_home(cloud, stage
     controller.launch("r1")
     controller.tick()
     controller.tick()
-    record = cloud.assert_torn_down("r1", f"worker_failed:{stage}")
-    assert (record.results_copy, record.certificate) == (None, None)
+    cloud.assert_torn_down("r1", f"worker_failed:{stage}")
+    game = cloud.game("r1")
+    assert (game.results_copy, game.certificate) == (None, None)
     assert calls_for(cloud, "evidence") == []
 
 

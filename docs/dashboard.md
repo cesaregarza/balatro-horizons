@@ -90,7 +90,8 @@ The screen shows, from the top: each active alert with its message and the time 
 started; whether launches are allowed and every refusal code; the budget total,
 the remainder and the worst case per run; when the inventory was last read and
 whether that read was complete; and each run with its ID, state, creation time,
-original deadline, teardown reason, cost, reservation and settled amount. With
+worker deadline, result (its game's, or else its teardown reason), cost, reservation
+and settled amount. With
 launches on, the Start games panel follows the alerts. The Launches section shows the
 ledger's ID, its first 8 characters, or why it has none, in plain words; without
 launches it says that launches from the dashboard are off. A run's
@@ -187,7 +188,7 @@ refuses to start with `CLOUD_LAUNCH_NEEDS_VIEW_ONLY`,
    disabled, with the controller's reasons in plain words and, for money, the
    shortfall.
 2. **Preview.** Infrastructure and model spend, apart. Infrastructure covers the
-   region, size, hourly rate, maximum hours, the reservation per game and for the
+   region, size, hourly rate, maximum hours, worker hours, the reservation per game and for the
    batch, and the budget left after; model spend covers the agent and its cap per
    game and for the batch. Any refusal for the count is listed, and the panel says
    what only the launcher checks: the provider preflight, its checkout, the bundle,

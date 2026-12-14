@@ -14,8 +14,10 @@ class SshChannel:
         self.link = link
 
     def report(self, run_id, timeout):
-        record = self.ledger.get(run_id)
-        read = self.link.read_status(record, timeout=timeout)
+        """The status of the game on the worker `run_id`."""
+        worker = self.ledger.get(run_id)
+        game = self.ledger.game_of(worker)
+        read = self.link.read_status(worker, game, timeout=timeout)
         if read.malformed:
             return WorkerReport(failure="worker_status_malformed")
         if read.mismatched:
@@ -24,6 +26,6 @@ class SshChannel:
         if status is None:
             return WorkerReport()
         if status.state == "failed":
-            return WorkerReport(failure=worker_failure(record, status), status=status)
+            return WorkerReport(failure=worker_failure(game, status), status=status)
         return WorkerReport(actions=status.actions, beats=status.beats,
                             finished=status.state == "finished", status=status)

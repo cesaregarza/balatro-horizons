@@ -168,7 +168,7 @@ def test_launch_supervises_until_the_episode_is_imported_and_torn_down(paths, ac
     report = json.loads(rest)
     assert report["launches"] == "ALLOWED"
     record = ledger.get("r1")
-    assert (record.state, record.teardown_reason) == ("torn_down", "succeeded")
+    assert (record.state, ledger.game_of(record).result) == ("torn_down", "succeeded")
     assert provider.inventory == {}
     assert [(run["results_copy"], run["store_import"], run["episode"])
             for run in report["runs"]] == [
@@ -184,8 +184,9 @@ def test_a_launch_with_a_deck_and_stake_records_them_and_status_shows_them(
                     "--allow-provider-calls", *access_flags, *flags]) == 0
     _, _, rest = capsys.readouterr().out.partition("\n")
     pair = {"deck": "PLASMA", "stake": "GOLD"}
-    assert getattr(ledger.get("r1"), "configuration", None) is not None
-    assert ledger.get("r1").configuration.model_dump() == pair
+    game = ledger.game_of(ledger.get("r1"))
+    assert getattr(game, "configuration", None) is not None
+    assert game.configuration.model_dump() == pair
     (row,) = json.loads(rest)["runs"]
     assert row["configuration"] == pair
 
@@ -386,7 +387,7 @@ def test_a_batch_is_admitted_whole_and_the_launch_ends_once_both_runs_are_import
     assert [launch_lines(out) for out in printed] == [[launched_line("r1")],
                                                       [launched_line("r2")]]
     assert locked == [True, True]
-    assert [(run["run_id"], run["teardown_reason"], run["store_import"], run["episode"])
+    assert [(run["run_id"], run["result"], run["store_import"], run["episode"])
             for run in report["runs"]] == [
         (run_id, "succeeded", "imported", {"episode_id": EPISODE_ID, "outcome": "WIN"})
         for run_id in ("r1", "r2")]
@@ -539,7 +540,7 @@ def test_a_rejected_later_create_is_torn_down_on_its_own_step_and_stops_the_crea
     record = ledger.get("r2")
     assert (record.state, record.teardown_reason, record.create_rejected) == (
         "torn_down", "create_failed", True)
-    assert ledger.get("r1").teardown_reason == "succeeded"
+    assert ledger.game_of(ledger.get("r1")).result == "succeeded"
     assert creates(provider) == ["bh-r1", "bh-r2"] and ledger.get("r3") is None
 
 

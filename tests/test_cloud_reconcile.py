@@ -23,16 +23,23 @@ def test_orphan_for_a_finished_run_reopens_it_and_tears_it_down(cloud):
     controller.cancel("r1", now=True)
     stray = cloud.provider.seed(cloud.settings.owner_tag, run_tag("r1"))
     cloud.reconcile()
-    record = cloud.assert_torn_down("r1", "orphan")
+    # The reconciler reads workers only: the worker is reopened and ends as an orphan, and
+    # its game, already over, keeps the result it ended with.
+    record = cloud.ledger.get("r1")
+    assert (record.state, record.teardown_reason) == ("torn_down", "orphan")
+    assert cloud.game("r1").result == "cancelled"
     assert stray.id in record.resource_ids()
+    assert record.verified_at is not None and record.settled_usd is not None
+    assert cloud.owned_ids("r1") == []
+    cloud.assert_unrelated_survive()
 
 
 def test_expired_run_is_torn_down_while_the_controller_is_down(cloud):
     cloud.launched()
     cloud.clock.advance(2 * 3600)
     assert cloud.reconcile()["runs"] == [{"run_id": "r1", "state": "torn_down",
-                                          "reason": "deadline"}]
-    cloud.assert_torn_down("r1", "deadline")
+                                          "reason": "worker_deadline"}]
+    cloud.assert_torn_down("r1", "worker_deadline")
 
 
 def test_stuck_provisioning_run_is_torn_down_after_the_boot_timeout(cloud):

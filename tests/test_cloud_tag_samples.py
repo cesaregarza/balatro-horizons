@@ -222,11 +222,12 @@ def assert_written_after_the_lock(seen):
 def stale_running(cloud, run_id):
     """A running run on a Droplet of its own, which the controller then stopped watching."""
     droplet = cloud.provider.seed(cloud.settings.owner_tag, run_tag(run_id))
-    record = cloud.controller().persist_new(run_id, cloud.kind)
+    record, game = cloud.controller().persist_new(run_id, cloud.kind)
     record.remember(droplet.id)
-    record.worker_started_at = record.grace_from = cloud.clock()
+    record.worker_started_at = game.grace_from = cloud.clock()
     record.move("running", cloud.clock())
     cloud.ledger.save(record)
+    cloud.ledger.save_game(game)
 
 
 def reconcile_pass(cloud, monkeypatch, before=None):

@@ -126,13 +126,14 @@ def test_no_request_forwarded_upstream_names_the_seed_and_the_boundary_comes_fir
     # The spend file already held the proxy's mark when the first request arrived.
     assert upstream.on_disk[0] is not None and upstream.on_disk[0].boundary
     record = ends(cloud, controller, droplet, failure, archive)
-    assert record.state == "torn_down" and record.classification == "seeded"
+    assert record.state == "torn_down" and cloud.game("r1").classification == "seeded"
     assert private_record(root, "r1").attempt == "played"
     assert read_spend(spend_path(cloud.root, "r1")).boundary
     # Nothing of the seed in the shared ledger, the start, or any SSH argument list.
     shown = repr([call[1] for call in cloud.transport.calls]) + repr(cloud.provider.calls)
     assert SEEDS[0] not in shown
     assert SEEDS[0] not in (cloud.root / "runs" / "r1.json").read_text()
+    assert SEEDS[0] not in (cloud.root / "games" / "r1.json").read_text()
 
 
 def test_an_engine_that_starts_another_seed_ends_the_run_before_any_model_request(
@@ -145,8 +146,8 @@ def test_an_engine_that_starts_another_seed_ends_the_run_before_any_model_reques
     capsys.readouterr()
     assert failure == "seed_not_applied" and upstream.requests == []
     assert not (droplet.layout.worker / "boundary").exists()
-    record = ends(cloud, controller, droplet, failure, archive)
-    assert record.teardown_reason == "seed_not_applied"
+    ends(cloud, controller, droplet, failure, archive)
+    assert cloud.game("r1").result == "seed_not_applied"
     run = private_record(root, "r1")
     assert (run.attempt, run.attempt_evidence) == ("unplayed", "both_marks_absent")
 
@@ -171,14 +172,17 @@ def test_a_proxy_mark_that_cant_be_written_forwards_nothing_and_names_the_run(
     failure, archive = droplet.run()
     capsys.readouterr()
     assert upstream.requests == [] and book.boundary_unwritable
-    record = ends(cloud, controller, droplet, failure, archive)
+    ends(cloud, controller, droplet, failure, archive)
+    game = cloud.game("r1")
     # Ahead of the provider error the worker reports.
-    assert record.teardown_reason == "boundary_unwritable"
-    assert record.model_spend.refusals.get("MODEL_BOUNDARY_UNWRITABLE", 0) >= 1
+    assert game.result == "boundary_unwritable"
+    assert game.model_spend.refusals.get("MODEL_BOUNDARY_UNWRITABLE", 0) >= 1
     run = private_record(root, "r1")
     if every_write:
-        # The spend file on disk never became final, so the attempt can't be shown unplayed.
-        assert run.attempt == "played"
+        # The proxy never made its file final: settlement left the attempt pending, and the
+        # seal of a tick after the link stopped, in this process, judged it by the sealed file.
+        assert (run.attempt, run.attempt_evidence) == ("unplayed", "both_marks_absent")
+        assert read_spend(spend_path(cloud.root, "r1")).final
     else:
         assert (run.attempt, run.attempt_evidence) == ("unplayed", "both_marks_absent")
         assert not read_spend(spend_path(cloud.root, "r1")).boundary
@@ -215,8 +219,8 @@ def test_a_seeded_cloud_run_plays_on_past_a_soul_offer(
     # The model was asked to decide with The Soul on offer, and the game went on to the
     # ending the same run reaches without one.
     assert upstream.paid()
-    record = ends(cloud, controller, droplet, failure, archive)
-    assert record.seeded_summary.outcome == "AGENT_PROTOCOL_FAILURE"
+    ends(cloud, controller, droplet, failure, archive)
+    assert cloud.game("r1").seeded_summary.outcome == "AGENT_PROTOCOL_FAILURE"
     assert private_record(root, "r1").attempt == "played"
 
 

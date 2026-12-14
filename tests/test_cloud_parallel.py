@@ -24,13 +24,14 @@ from model_support import FAKE_KEY, LUNA
 from balatro_horizons.cli import cloud as cloud_cli
 from balatro_horizons.cli.parser import build_parser
 from balatro_horizons.cloud import controller as cloud_controller
+from balatro_horizons.cloud import games
 from balatro_horizons.cloud.access import AccessSettings
 from balatro_horizons.cloud.controller import Controller
 from balatro_horizons.cloud.digitalocean import REQUEST_SECONDS
 from balatro_horizons.cloud.fake import SimulatedCrash
 from balatro_horizons.cloud.hostkey import KEYGEN_SECONDS, known_hosts_path
 from balatro_horizons.cloud.install import boot_deadline
-from balatro_horizons.cloud.ledger import Ledger, LedgerBusy, ModelRun
+from balatro_horizons.cloud.ledger import Ledger, LedgerBusy, ModelRun, RunRecord
 from balatro_horizons.cloud.model_run import EpisodeChoice, ModelLinks
 from balatro_horizons.cloud.model_spend import SpendBook, read_spend, spend_path, totals
 from balatro_horizons.cloud.settings import run_tag, utc_now
@@ -57,14 +58,17 @@ def parallel(tmp_path, kind, workers=1, **settings):
 def seed_running(cloud, run_id, **fields):
     """A second run, running on a Droplet of its own, as the other run of a batch would be."""
     droplet = cloud.provider.seed(cloud.settings.owner_tag, run_tag(run_id))
-    record = cloud.controller().persist_new(run_id, cloud.kind)
+    record, game = cloud.controller().persist_new(run_id, cloud.kind)
     record.remember(droplet.id)
     record.address = "192.0.2.9"
-    record.worker_started_at = record.grace_from = cloud.clock()
+    record.worker_started_at = game.grace_from = cloud.clock()
     for name, value in fields.items():
-        setattr(record, name, value)
+        setattr(record if name in RunRecord.model_fields else game, name, value)
     record.move("running", cloud.clock())
     cloud.ledger.save(record)
+    # Its game is playing, with the limit its worker's deadline sets.
+    games.start(cloud.ledger, cloud.settings, record, game, cloud.clock())
+    games.playing(cloud.ledger, game, cloud.clock())
     return record
 
 
@@ -128,7 +132,7 @@ def test_a_held_push_stops_no_other_runs_reads_heartbeat_or_deadline(tmp_path, j
     assert at_release[0][-1] == "push_harness"
     assert free and all(free)
     record = cloud.assert_torn_down("r2", "deadline")
-    assert record.beats_seen >= 3
+    assert cloud.game("r2").beats_seen >= 3
     late = record.teardown_started_at - record.deadline
     assert timedelta(0) <= late <= timedelta(seconds=cloud.settings.poll_seconds)
     cloud.assert_torn_down("r1", cloud.finished_reason)
@@ -152,10 +156,11 @@ def test_a_held_archive_copy_stops_no_other_runs_heartbeat_judgment(tmp_path, jo
     controller.supervise()
     assert cloud.transport.held_out == []
     record = cloud.assert_torn_down("r2", "heartbeat_lost")
-    due = record.grace_from + timedelta(seconds=cloud.settings.heartbeat_grace_seconds)
+    due = cloud.game("r2").grace_from + timedelta(seconds=cloud.settings.heartbeat_grace_seconds)
     assert timedelta(0) <= record.teardown_started_at - due <= timedelta(
         seconds=cloud.settings.poll_seconds)
-    assert cloud.assert_torn_down("r1", "succeeded").results_copy == "copied"
+    cloud.assert_torn_down("r1", "succeeded")
+    assert cloud.game("r1").results_copy == "copied"
 
 
 def finishes_once(cloud, run_id, ready):
@@ -215,9 +220,9 @@ def test_an_error_in_a_model_runs_step_stops_its_link_at_once_and_seals_its_spen
     with pytest.raises(RuntimeError, match="REPORT_FAILED"):
         controller.supervise()
     assert seen == [(False, [["terminate"]], "running")]
-    record = cloud.assert_torn_down("r1", "controller_error")
+    cloud.assert_torn_down("r1", "controller_error")
     spend = read_spend(spend_path(cloud.root, "r1"))
-    assert spend.final and record.model_spend == totals(spend)
+    assert spend.final and cloud.game("r1").model_spend == totals(spend)
     cloud.assert_torn_down("r2", cloud.finished_reason)
 
 
@@ -240,6 +245,7 @@ def test_a_call_that_returns_after_its_runs_deadline_is_followed_by_the_teardown
     assert cloud.transport.held_out == []
     # The held call succeeded after the deadline, and nothing but the teardown followed it.
     assert calls_of(cloud, "r1")[-1] == held
+    # Until its start, the game's limit is its worker's deadline; the controller names either.
     cloud.assert_torn_down("r1", "deadline")
 
 
@@ -370,9 +376,9 @@ def test_a_shared_stop_fences_every_link_and_ends_each_idle_run_before_a_held_st
     else:
         assert seen == [("running", held, [["terminate"], ["terminate"]], [True], [])]
     assert cloud.transport.held_out == []
-    record = cloud.assert_torn_down("r2", "controller_error")
+    cloud.assert_torn_down("r2", "controller_error")
     spend = read_spend(spend_path(cloud.root, "r2"))
-    assert spend.final and record.model_spend == totals(spend)
+    assert spend.final and cloud.game("r2").model_spend == totals(spend)
     if installing:
         # Once let go, r1's install found its link refused, and its worker never started.
         assert ("start" not in calls_of(cloud, "r1"), len(cloud.transport.tunnels)) == (True, 1)
@@ -590,7 +596,7 @@ def test_the_reconciler_leaves_a_run_alone_while_a_step_holds_its_lock(cloud):
         cloud.reconcile()
         assert cloud.ledger.get("r1").state == "running"
     cloud.reconcile()
-    cloud.assert_torn_down("r1", "deadline")
+    cloud.assert_torn_down("r1", "worker_deadline")
 
 
 def wired(cloud, monkeypatch, sleep=None, settled=()):

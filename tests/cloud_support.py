@@ -639,9 +639,20 @@ class Cloud:
             assert self.provider.inventory.get(droplet.id) == droplet
         assert not {d.id for d in self.unrelated} & set(self.provider.deleted())
 
+    def game(self, run_id="r1"):
+        """The game on the worker `run_id`, as the ledger holds it now."""
+        return self.ledger.game_of(self.ledger.get(run_id))
+
     def assert_torn_down(self, run_id, reason):
+        """The worker is torn down, verified and settled, and its game, if it has one, ended
+        with `reason`. The worker's own reason is the same, except after an import, which
+        moves only its game's result on from `import_pending`."""
         record = self.ledger.get(run_id)
-        assert (record.state, record.teardown_reason) == ("torn_down", reason)
+        game = self.ledger.game_of(record)
+        result = record.teardown_reason if game is None else game.result
+        assert (record.state, result) == ("torn_down", reason)
+        assert game is None or game.ended
+        assert record.teardown_reason in (reason, "import_pending")
         assert record.verified_at is not None and record.settled_usd is not None
         assert self.owned_ids(run_id) == []
         self.assert_unrelated_survive()

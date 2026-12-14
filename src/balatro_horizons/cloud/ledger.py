@@ -311,15 +311,34 @@ class CheckStatus(BaseModel):
         return WorkerStatus.model_validate(self.model_dump(mode="json", exclude_none=True))
 
 
+# What a game record holds that a run record written before workers outlived a game held
+# itself: what the game plays, how it went and what came home.
+GAME_FIELDS = ("batch_id", "kind", "seed_ref", "classification", "receipt", "config",
+               "configuration", "soul_check", "model_run", "model_link", "model_spend",
+               "harness", "certificate_used", "worker_status", "actions_seen", "beats_seen",
+               "grace_from", "results_copy", "certificate", "store_import", "episode_summary",
+               "seeded_summary")
+
+
 class RunRecord(LaterFields):
+    """A worker: its Droplet, its deadline, its reservation, its teardown and settlement.
+    The run tag and every ownership path name it by its run ID. A record written before
+    workers outlived a game has `games` unset and holds its one game's fields itself. Those
+    are never rewritten: a game's writes go to its own record. Its machine fields are still
+    saved, in the old shape with no `games` key. A worker written since holds no game
+    fields: its games are records of their own."""
+
     # Times must carry a zone and amounts must be finite: the gate subtracts and sums them.
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     LATER = ("kind", "harness", "beats_seen", "certificate", "certificate_used",
              "store_import", "episode_summary", "config", "model_run", "model_link",
              "model_spend", "batch_id", "seed_ref", "receipt", "classification",
-             "seeded_summary", "configuration", "soul_check")
+             "seeded_summary", "configuration", "soul_check", "games")
 
     run_id: str
+    # The worker's games, in the order it was given them. Unset on a record in the shape
+    # before workers; empty on one that has had none, as an adopted orphan.
+    games: list[GameId] | None = None
     # The batch launched with the run, named by its first run, for a batch of two or more.
     # Unset, as on a run launched alone or recorded before batches, the run is its own.
     batch_id: str | None = Field(default=None, pattern=RUN_ID_PATTERN)
@@ -401,22 +420,6 @@ class RunRecord(LaterFields):
     def live(self):
         return self.state in LIVE_STATES
 
-    @property
-    def batch(self):
-        return self.batch_id or self.run_id
-
-    @property
-    def import_pending(self):
-        """A play run's copied archive awaits its import: the record keeps the archive's
-        descriptor, or for a seeded run its private record does, and its import has not
-        ended, or ended with the sync of its rename failed. A certify run, or a record kept
-        from the scripted driver, never has one."""
-        status = self.worker_status
-        described = self.classification == "seeded" or (
-            status is not None and status.evidence_archive is not None)
-        return (self.kind == "play" and self.results_copy == "copied" and described
-                and self.store_import in (None, "directory_sync_failed"))
-
     def resource_ids(self):
         return {resource.id for resource in self.resources}
 
@@ -434,6 +437,104 @@ class RunRecord(LaterFields):
     def move(self, state, at, reason=None):
         self.state = state
         self.history.append(Transition(at=at, state=state, reason=reason))
+
+
+class GameRecord(BaseModel):
+    """One game: what it plays, how it went and what came home. Its worker's record holds
+    the machine and the money; a game holds neither, and no create field, so nothing reads
+    a game as a create to resolve."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    game_id: GameId
+    worker_id: GameId
+    assignment: int = Field(default=1, ge=1)
+    # assigned to its worker; started once its start may have been sent; playing once the
+    # worker reported play begun; ended with its result.
+    state: Literal["assigned", "started", "playing", "ended"]
+    # Written before the start is sent: from then on the game counts as started.
+    start_sent_at: AwareDatetime | None = None
+    # The game's limit, from its start, never past its worker's deadline.
+    deadline: AwareDatetime | None = None
+    # How the game ended: a run record's teardown reason, as the game's own.
+    result: str | None = None
+    batch_id: str | None = Field(default=None, pattern=RUN_ID_PATTERN)
+    kind: Literal["play", "certify", "check"] = "play"
+    seed_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    classification: Literal["ordinary", "seeded"] | None = None
+    receipt: str | None = None
+    config: str | None = None
+    configuration: LaunchPair | None = None
+    soul_check: Literal[NO_SOUL] | None = None
+    model_run: ModelRun | None = None
+    model_link: Literal["lost"] | None = None
+    model_spend: ModelSpend | None = None
+    harness: Harness | None = None
+    certificate_used: CertificateUsed | None = None
+    worker_status: WorkerStatus | None = None
+    actions_seen: int = Field(default=0, ge=0)
+    beats_seen: int = Field(default=0, ge=0)
+    grace_from: AwareDatetime | None = None
+    results_copy: str | None = None
+    certificate: str | None = None
+    store_import: str | None = None
+    episode_summary: EpisodeSummary | None = None
+    seeded_summary: SeededSummary | None = None
+    history: list[Transition] = []
+
+    @property
+    def ended(self):
+        return self.state == "ended"
+
+    @property
+    def batch(self):
+        return self.batch_id or self.game_id
+
+    @property
+    def import_pending(self):
+        """A play game's copied archive awaits its import: the record keeps the archive's
+        descriptor, or for a seeded game its private record does, and its import has not
+        ended, or ended with the sync of its rename failed. A certify game, or a record kept
+        from the scripted driver, never has one."""
+        status = self.worker_status
+        described = self.classification == "seeded" or (
+            status is not None and status.evidence_archive is not None)
+        return (self.kind == "play" and self.results_copy == "copied" and described
+                and self.store_import in (None, "directory_sync_failed"))
+
+    def move(self, state, at, reason=None):
+        self.state = state
+        self.history.append(Transition(at=at, state=state, reason=reason))
+
+
+def legacy_game(record: RunRecord):
+    """The one game of a record in the shape before workers, as a game record. A view only:
+    it is never saved over the run record, and a game file saved for the run wins over it."""
+    if not record.live:
+        state = "ended"
+    elif record.state == "running":
+        state = "playing"
+    else:
+        state = "started" if record.worker_started_at is not None else "assigned"
+    return GameRecord(
+        game_id=record.run_id, worker_id=record.run_id, state=state,
+        deadline=record.deadline,
+        result=record.teardown_reason if state == "ended" else None,
+        history=[Transition(at=record.history[-1].at, state=state)],
+        **{name: getattr(record, name) for name in GAME_FIELDS})
+
+
+# A game ended because its worker record was never written.
+REFUSED = "refused"
+
+
+def never_admitted(game: GameRecord, worker: RunRecord | None):
+    """Whether the game's admission never finished: it has no worker record, and it is
+    still assigned with no start marked, or ended as refused for that. Only a crash between
+    admission's two writes leaves such a game. A game that got further and has no worker
+    record is damage: its worker may be out there playing it."""
+    return worker is None and game.start_sent_at is None and (
+        game.state == "assigned" or (game.ended and game.result == REFUSED))
 
 
 class UnmatchedDroplet(BaseModel):
@@ -460,12 +561,15 @@ class Records(BaseModel):
     runs: list[RunRecord]
     unmatched: list[UnmatchedDroplet]
     inventory: InventoryCheck | None
+    # Read after the runs, so a game an admission wrote before its worker is never missed.
+    games: list[GameRecord] = []
 
 
 class Ledger:
     def __init__(self, root: Path):
         self.root = Path(root)
         self.runs_dir = self.root / "runs"
+        self.games_dir = self.root / "games"
         self.unmatched_dir = self.root / "unmatched"
         self.inventory_path = self.root / "inventory.json"
 
@@ -478,6 +582,60 @@ class Ledger:
 
     def save(self, record: RunRecord):
         durable_json(self.runs_dir / f"{record.run_id}.json", record.model_dump(mode="json"))
+
+    def save_game(self, game: GameRecord):
+        durable_json(self.games_dir / f"{game.game_id}.json", game.model_dump(mode="json"))
+
+    def get_game(self, game_id):
+        path = self.games_dir / f"{game_id}.json"
+        return read_game(path) if present(path, "file") else None
+
+    def game_of(self, worker: RunRecord):
+        """The worker's game, the one a worker holds while it plays one game: its saved
+        record, or for a run in the shape before workers, the view of the game it holds
+        itself, unless a game file was since saved for it. None for a worker given none. A
+        game the worker names but no file holds is damage: it was written before the worker."""
+        if worker.games is None:
+            return self.get_game(worker.run_id) or legacy_game(worker)
+        if not worker.games:
+            return None
+        game = self.get_game(worker.games[-1])
+        if game is None or game.worker_id != worker.run_id:
+            raise LedgerDamaged("LEDGER_DAMAGED")
+        return game
+
+    def reread(self, game: GameRecord):
+        """The game as the ledger holds it now: its saved file, or for the view of a run in
+        the shape before workers, a fresh view of that run."""
+        return self.get_game(game.game_id) or legacy_game(self.get(game.worker_id))
+
+    def check_games(self, runs=None, games=None):
+        """Raise LedgerDamaged when a live worker's game can't be read, or an unended game
+        that got past its admission has no worker record: a worker may then be playing a
+        game no reader can see, so every pass that would end it stops, and nothing is
+        deleted. Checks `runs` against `games` when a read already holds both."""
+        runs = self.runs() if runs is None else runs
+        found = {game.game_id: game for game in (self.games(runs) if games is None else games)}
+        for worker in runs:
+            named = found.get(worker.games[-1]) if worker.live and worker.games else None
+            if worker.live and worker.games and (named is None
+                                                 or named.worker_id != worker.run_id):
+                raise LedgerDamaged("LEDGER_DAMAGED")
+        workers = {worker.run_id for worker in runs}
+        for game in found.values():
+            # Read again before it counts: a worker recorded after `runs` was read may
+            # have started its game by the time the games were.
+            if (not game.ended and game.worker_id not in workers
+                    and not never_admitted(game, None) and self.get(game.worker_id) is None):
+                raise LedgerDamaged("LEDGER_DAMAGED")
+
+    def games(self, runs=None):
+        """Every game: each saved, then each run's in the shape before workers that has no
+        game file of its own, from `runs` when a read already holds them."""
+        saved = [read_game(path) for path in json_files(self.games_dir)]
+        named = {game.game_id for game in saved}
+        return saved + [legacy_game(record) for record in (self.runs() if runs is None else runs)
+                        if record.games is None and record.run_id not in named]
 
     def unmatched(self):
         return [UnmatchedDroplet.model_validate_json(path.read_text())
@@ -509,7 +667,9 @@ class Ledger:
         inventory = self.inventory()
         unmatched = self.unmatched()
         runs = self.runs()
-        return Records(runs=runs, unmatched=unmatched, inventory=inventory)
+        games = self.games(runs)
+        self.check_games(runs, games)
+        return Records(runs=runs, unmatched=unmatched, inventory=inventory, games=games)
 
     @contextmanager
     def lock(self, wait_seconds=0.0):
@@ -587,6 +747,21 @@ def read_record(path: Path):
     if record.state == "torn_down" and record.settled_usd is None:
         raise LedgerDamaged("LEDGER_DAMAGED")
     return record
+
+
+def read_game(path: Path):
+    """Parse a game record, then check what every writer guarantees: it is moved before it
+    is saved, and an ended game names its result. A file that doesn't parse is damage too,
+    so a worker whose game can't be read is held, never torn down on a guess."""
+    try:
+        game = GameRecord.model_validate_json(path.read_text())
+    except ValueError:
+        raise LedgerDamaged("LEDGER_DAMAGED") from None
+    if not game.history or game.history[-1].state != game.state:
+        raise LedgerDamaged("LEDGER_DAMAGED")
+    if game.ended and game.result is None:
+        raise LedgerDamaged("LEDGER_DAMAGED")
+    return game
 
 
 @contextmanager

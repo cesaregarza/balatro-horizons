@@ -21,7 +21,14 @@ from test_launch_pair_run import bh
 
 from balatro_horizons.api import create_app, routes_study
 from balatro_horizons.cloud import durable
-from balatro_horizons.cloud.ledger import ModelSpend, WorkerStatus
+from balatro_horizons.cloud.ledger import (
+    GAME_FIELDS,
+    GameRecord,
+    ModelSpend,
+    RunRecord,
+    WorkerStatus,
+    legacy_game,
+)
 from balatro_horizons.config import ROOT, Config
 from balatro_horizons.results.plan import Condition, make_plan
 from balatro_horizons.results.report import HEADLINE_KEYS, Report, report, view
@@ -133,6 +140,21 @@ def test_spend_prices_measured_attempts_surplus_included_and_groups_by_model(
     assert (together.spend.priced, together.spend.mean_usd, together.spend.stdev_usd) == (
         len(pooled), pytest.approx(statistics.fmean(pooled), abs=1e-6),
         pytest.approx(statistics.pstdev(pooled), abs=1e-6))
+
+
+def test_spend_takes_the_workers_settled_cost_and_the_games_model_spend(
+        tmp_path, monkeypatch):
+    world = studied(tmp_path, monkeypatch)
+    world.run(SEEDS[0], "guide", "WIN", marker=True, settled=0.1, spend=0.3)
+    split(world, "r001", "w-sentinel")
+    worker = world.ledger.get("w-sentinel")
+    worker.settled_usd = 0.25
+    world.ledger.save(worker)
+    written(world)
+    guide = next(item for item in envelope(world).projection.conditions if item.name == "guide")
+    assert (guide.spend.priced, guide.spend.infrastructure_usd, guide.spend.model_usd,
+            guide.spend.total_usd, guide.spend.actions) == (
+        1, pytest.approx(0.25), pytest.approx(0.3), pytest.approx(0.55), 40)
 
 
 @pytest.mark.parametrize(("model", "effort"), [
@@ -437,6 +459,72 @@ def test_live_fields_enrich_placed_rows_and_never_change_a_count(
         "available": False, "run_state": None, "worker": None, "model_spend_usd": None,
         "model_exposure_usd": None, "model_cap_usd": None, "infrastructure_usd": None}
     assert after["conditions"] == before["conditions"]
+
+
+def split(world, run_id, worker_id):
+    """The run rewritten in the shape workers record: a worker of its own ID holding one
+    game, the game keeping the run's ID, as its private record and facts are keyed."""
+    record = world.ledger.get(run_id)
+    game = legacy_game(record).model_copy(update={"worker_id": worker_id,
+                                                  "result": "succeeded"})
+    world.ledger.save_game(game)
+    world.ledger.save(record.model_copy(update={"run_id": worker_id, "games": [run_id]} | {
+        name: RunRecord.model_fields[name].default for name in GAME_FIELDS}))
+    (world.ledger.root / "runs" / f"{run_id}.json").unlink()
+    return game
+
+
+def test_a_worker_and_its_game_join_beside_a_run_in_the_shape_before_workers(
+        world, tmp_path, monkeypatch):
+    game = split(world, "r001", "w-sentinel")
+    game.worker_status = WorkerStatus(stage="play", state="running", actions=12, beats=7,
+                                      started_at={"play": NOW})
+    game.model_spend = ModelSpend(cap_usd=1.0, measured_usd=0.4, exposure_usd=0.1,
+                                  open_usd=0.05, paid_calls=3, count_calls=0, final=False)
+    world.ledger.save_game(game)
+    worker = world.ledger.get("w-sentinel")
+    worker.settled_usd = 0.3
+    world.ledger.save(worker)
+    written(world)
+    # The crosswalk names the game, never the worker.
+    links = {link.key: link.run_id for link in envelope(world).crosswalk.links}
+    assert links[("guide", "S01", 1, 1)] == "r001" and "w-sentinel" not in links.values()
+    body = served(world, tmp_path, monkeypatch)
+    # Game fields from the game, the machine's state and cost from its worker.
+    assert slot_of(body, "guide", "S01")["attempts"][0]["live"] == {
+        "available": True, "run_state": "torn_down",
+        "worker": {"stage": "play", "state": "running", "actions": 12, "beats": 7,
+                   "started_at": "2030-01-01T12:00:00Z"},
+        "model_spend_usd": 0.4, "model_exposure_usd": pytest.approx(0.15),
+        "model_cap_usd": 1.0, "infrastructure_usd": 0.3}
+    # A run in the shape before workers still joins as its own game.
+    assert world.ledger.get("r003").games is None
+    live = slot_of(body, "guide", "S02")["attempts"][0]["live"]
+    assert (live["available"], live["run_state"], live["model_spend_usd"],
+            live["infrastructure_usd"]) == (True, "torn_down", 0.05, 0.1)
+    text = json.dumps(body)
+    for secret in ("w-sentinel", *run_ids(world)):
+        assert secret not in text, secret
+
+
+@pytest.mark.parametrize("damage", ["workerless", "unparsed"])
+def test_a_damaged_ledger_is_refused_whole_and_names_nothing(
+        world, tmp_path, monkeypatch, damage):
+    written(world)
+    path = world.ledger.root / "games" / "g-sentinel.json"
+    if damage == "workerless":
+        # Past its admission with no worker record: its worker may be out there playing it.
+        world.ledger.save_game(GameRecord(game_id="g-sentinel", worker_id="w-sentinel",
+                                          state="playing", start_sent_at=NOW))
+    else:
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps({"game_id": "g-sentinel", "worker_id": SENTINEL}))
+    monkeypatch.setattr(routes_study, "utc_now", lambda: NOW)
+    with dashboard(world, tmp_path) as client:
+        response = get(client, f"/api/study/{world.plan['plan_id']}")
+    assert (response.status_code, response.json()) == (503, {"error": "CLOUD_LEDGER_UNREADABLE"})
+    for secret in ("g-sentinel", "w-sentinel", SENTINEL, str(tmp_path), *run_ids(world)):
+        assert secret not in response.text, secret
 
 
 def test_the_same_label_and_ordinal_under_two_conditions_and_replicates_land_apart(

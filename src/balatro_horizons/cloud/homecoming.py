@@ -88,62 +88,61 @@ class Homecoming:
         self.settings = settings
         self.clock = clock
 
-    def destination(self, record):
-        """The root the run's archive and store go under, and a seeded run's private record.
-        Raises Unclassified when the run has no classification, or its private side can't
-        be read."""
-        if record.classification == "ordinary":
+    def destination(self, game):
+        """The root the game's archive and store go under, and a seeded game's private
+        record. Raises Unclassified when the game has no classification, or its private side
+        can't be read."""
+        if game.classification == "ordinary":
             return self.ledger.root, None
-        if record.classification != "seeded":
+        if game.classification != "seeded":
             raise Unclassified
         try:
             root = private_root(self.settings, self.ledger.root)
-            run = seeded_run(root, record.run_id)
+            run = seeded_run(root, game.game_id)
         except (OSError, ValueError):
             raise Unclassified from None
         if run is None:
             raise Unclassified
         return root, run
 
-    def copy(self, record, status):
-        """Before the teardown, a run brings its archive home once the worker packed it: a
-        certify run's evidence, once its battery began, or a play run's episode, once it
-        began. A passed battery's certificate is then stored. A copied episode is imported
-        after the teardown, whether the worker finished or failed, once it matches the size
-        and SHA256 the copy checked, which an ordinary run's record keeps in the worker's
-        status and a seeded run's private record keeps. A check run has no archive: it
-        brings home its receipt alone, whose outcome the record keeps."""
-        if status is not None and record.kind == "check":
-            return self.bring_receipt(record, status)
+    def copy(self, worker, game, status):
+        """Before its end, a game brings its archive home from its worker once the worker
+        packed it: a certify game's evidence, once its battery began, or a play game's
+        episode, once it began. A passed battery's certificate is then stored. A copied
+        episode is imported after the worker's teardown, whether the game finished or
+        failed, once it matches the size and SHA256 the copy checked, which an ordinary
+        game's record keeps in the worker's status and a seeded game's private record keeps.
+        A check game has no archive: it brings home its receipt alone, whose outcome the
+        game keeps."""
+        if status is not None and game.kind == "check":
+            return self.bring_receipt(worker, game, status)
         if status is None or status.evidence_archive is None:
             return
         try:
-            root, run = self.destination(record)
+            root, run = self.destination(game)
             if run is not None:
                 # Before the copy, so the private record names what any partial copy is.
                 run.archive = unbound(status).evidence_archive
                 save_run(root, run)
         except (Unclassified, OSError):
-            record.results_copy = UNCLASSIFIED
+            game.results_copy = UNCLASSIFIED
             return
-        record.results_copy = copy_evidence(self.link, record, status.evidence_archive, root,
-                                            self.clock)
-        if record.results_copy != "copied" or record.kind == "play":
+        game.results_copy = copy_evidence(self.link, worker, game, status.evidence_archive,
+                                          root, self.clock)
+        if game.results_copy != "copied" or game.kind == "play":
             return
-        archive = evidence_path(self.ledger.root, record.run_id)
+        archive = evidence_path(self.ledger.root, game.game_id)
         if status.state == "finished":
-            record.certificate = store_certificate(archive, record,
-                                                   self.link.access.bundle.sha256,
-                                                   self.ledger.root)
+            game.certificate = store_certificate(archive, game, self.link.access.bundle.sha256,
+                                                 self.ledger.root)
 
-    def bring_receipt(self, record, status):
+    def bring_receipt(self, worker, game, status):
         """Copy the check's receipt when the worker's status says it wrote one, and keep its
         outcome: the receipt's own, or that it was refused or never came."""
         data = None
         if status.receipt is not None:
-            data = copy_receipt(self.link, record, self.clock)
-        record.receipt = MISSING if data is None else store_receipt(self.ledger.root, record,
-                                                                    data)
+            data = copy_receipt(self.link, worker, game, self.clock)
+        game.receipt = MISSING if data is None else store_receipt(self.ledger.root, game, data)
 
     def import_stores(self):
         """Import each pending store outside the ledger lock, so local work never holds up a
@@ -158,70 +157,72 @@ class Homecoming:
                 return
             # An import that ends directory_sync_failed stays pending, so one try a pass.
             tried = set()
-            while (record := self.next_import(tried)) is not None:
-                tried.add(record.run_id)
-                self.import_run(record)
+            while (game := self.next_import(tried)) is not None:
+                tried.add(game.game_id)
+                self.import_run(game)
 
     def next_import(self, tried):
-        """Read under the ledger lock: a torn-down run not yet tried whose import is pending,
-        or None once there is none or while any run is live."""
+        """Read under the ledger lock: a game not yet tried whose import is pending and whose
+        worker is torn down, or None once there is none or while any worker is live."""
         with self.ledger.lock(LOCK_WAIT_SECONDS):
-            runs = self.ledger.runs()
-            if any(record.live for record in runs):
+            workers = {record.run_id: record for record in self.ledger.runs()}
+            if any(record.live for record in workers.values()):
                 return None
-            return next((record for record in runs if record.state == "torn_down"
-                         and record.import_pending and record.run_id not in tried), None)
+            return next((game for game in self.ledger.games()
+                         if getattr(workers.get(game.worker_id), "state", None) == "torn_down"
+                         and game.import_pending and game.game_id not in tried), None)
 
-    def import_run(self, record):
-        """Import the run's copied archive once it matches the size and SHA256 its record
-        keeps, then save how it went over the record as it reads now. An import_pending
-        reason becomes the run's result, in a history entry of its own; any other reason
-        stands."""
+    def import_run(self, game):
+        """Import the game's copied archive once it matches the size and SHA256 its record
+        keeps, then save how it went over the game as it reads now. An import_pending result
+        becomes the game's own, in a history entry of its own; any other result stands. The
+        worker's record is not written: its teardown reason stays why the worker ended."""
         try:
-            fields = self.imported(record)
+            fields = self.imported(game)
         except Unclassified:
             fields = {"store_import": UNCLASSIFIED}
         ended_at = self.clock()
         with self.ledger.lock(LOCK_WAIT_SECONDS):
-            record = self.ledger.get(record.run_id)
+            game = self.ledger.reread(game)
             for name, value in fields.items():
-                setattr(record, name, value)
-            if record.teardown_reason == IMPORT_PENDING and not record.import_pending:
-                record.teardown_reason = finished_reason(record)
-                record.move(record.state, ended_at, record.teardown_reason)
-            self.ledger.save(record)
+                setattr(game, name, value)
+            if game.result == IMPORT_PENDING and not game.import_pending:
+                game.result = finished_reason(game)
+                game.move(game.state, ended_at, game.result)
+            self.ledger.save_game(game)
 
-    def imported(self, record):
-        """The import's outcome as the record's fields: an ordinary run's episode, or a
-        seeded run's typed summary, its episode kept in its private record."""
-        root, run = self.destination(record)
-        synced_before = record.store_import == "directory_sync_failed"
+    def imported(self, game):
+        """The import's outcome as the game's fields: an ordinary game's episode, or a
+        seeded game's typed summary, its episode kept in its private record."""
+        root, run = self.destination(game)
+        synced_before = game.store_import == "directory_sync_failed"
+        name = game.game_id
         if run is None:
-            kept = record.episode_summary if synced_before else None
-            outcome = import_store(evidence_path(root, record.run_id), root, record.run_id,
-                                   record.worker_status.evidence_archive, self.clock, kept)
+            kept = game.episode_summary if synced_before else None
+            outcome = import_store(evidence_path(root, name), root, name,
+                                   game.worker_status.evidence_archive, self.clock, kept)
             return dict(zip(("store_import", "episode_summary"), outcome, strict=True))
         if run.archive is None:
             raise Unclassified
         store_import, episode = import_store(
-            evidence_path(root, record.run_id), root, record.run_id, run.archive, self.clock,
+            evidence_path(root, name), root, name, run.archive, self.clock,
             run.episode if synced_before else None, private=True)
         if episode is None:
             return {"store_import": store_import}
         try:
             run.episode = episode
             save_run(root, run)
-            summary = typed_summary(stores_path(root) / record.run_id, episode.episode_id)
+            summary = typed_summary(stores_path(root) / name, episode.episode_id)
         except Exception:
-            # The store is in place, but what the run keeps of it isn't: import again.
+            # The store is in place, but what the game keeps of it isn't: import again.
             return {"store_import": "directory_sync_failed"}
-        # The facts are screened for the run's seed, read from the binding the controller
+        # The facts are screened for the game's seed, read from the binding the controller
         # made; a binding that can't be read leaves them unwritten.
         try:
             secrets = (bound_seed(root, run.seed_ref), run.seed_ref)
         except Exception:
             secrets = None
-        requested = record.model_run.model if record.model_run is not None else None
-        record_facts(self.ledger.root, stores_path(root) / record.run_id, episode.episode_id,
-                     record.run_id, secrets, requested, record.soul_check)
+        requested = game.model_run.model if game.model_run is not None else None
+        record_facts(self.ledger.root, stores_path(root) / name, episode.episode_id,
+                     name, secrets, requested, game.soul_check)
         return {"store_import": store_import, "seeded_summary": summary}

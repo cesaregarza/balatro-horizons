@@ -10,6 +10,7 @@ from balatro_horizons.cloud.access import load_access
 from balatro_horizons.cloud.clearance import clear_unmatched
 from balatro_horizons.cloud.controller import Controller, seal_spend, utc_now
 from balatro_horizons.cloud.digitalocean import client_from_environment
+from balatro_horizons.cloud.games import judge_settled
 from balatro_horizons.cloud.launch.identity import ledger_refusal, load_deployment, mint_identity
 from balatro_horizons.cloud.ledger import Ledger, LedgerBusy
 from balatro_horizons.cloud.model_run import (
@@ -205,7 +206,7 @@ def print_line(result):
 
 def cancel_command(args, ledger, settings, provider):
     result = Controller(ledger, provider, settings).cancel(args.run_id, now=True)
-    return emit(result | {"model_spend": sealed_spend(ledger)})
+    return emit(result | {"model_spend": sealed_spend(ledger, settings)})
 
 
 def reconcile_command(args, ledger, settings, provider):
@@ -214,20 +215,23 @@ def reconcile_command(args, ledger, settings, provider):
                   if run["state"] in ("cleanup_unverified", "create_unresolved")]
     present = [item for item in result["unmatched"] if item["state"] == "present"]
     failed = unverified or present or result["orphan_scan"] != "COMPLETE"
-    return emit(result | {"model_spend": sealed_spend(ledger)}, 1 if failed else 0)
+    return emit(result | {"model_spend": sealed_spend(ledger, settings)}, 1 if failed else 0)
 
 
-def sealed_spend(ledger):
+def sealed_spend(ledger, settings):
     """After a command's own teardown and verification, seal the spend no proxy holds any
-    more: take the controller lock without waiting, seal under the ledger lock, and let go.
-    When it can't, it returns `skipped` with the error's code, and the run isn't sealed yet:
-    its accounting is still pending. While another controller holds the lock, that
-    controller's next tick seals it, unless the controller exits first; then, as after any
-    other skip, the next reconcile, cancel with the provider flag, or launch's recovery
-    does. The seal never fails the command."""
+    more: take the controller lock without waiting, seal under the ledger lock, judge the
+    settled games that seal covered, and let go. When it can't, it returns `skipped` with
+    the error's code, and the run isn't sealed or judged yet: its accounting is still
+    pending. While another controller holds the lock, that controller's next tick seals it,
+    unless the controller exits first; then, as after any other skip, the next reconcile,
+    cancel, or launch's recovery does. The seal never fails the command."""
     try:
         with ledger.controller_lock(), ledger.lock(RECONCILE_LOCK_WAIT_SECONDS):
-            return seal_spend(ledger, ledger.runs())
+            runs = ledger.runs()
+            sealed = seal_spend(ledger, runs)
+            judge_settled(ledger, settings, runs)
+            return sealed
     except (ValueError, OSError, LedgerBusy) as error:
         return {"skipped": error_code(error)}
 

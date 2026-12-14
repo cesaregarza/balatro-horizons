@@ -47,24 +47,26 @@ class Listed(Strict):
     error: Annotated[str, Field(pattern=r"^STUDY_[A-Z_]{1,60}$")] | None = None
 
 
-def live(ledger_root, record, settings, now):
-    """Every live field the tab shows, from the run's ledger record and nowhere else."""
-    if record is None:
+def live(ledger_root, worker, game, settings, now):
+    """Every live field the tab shows, from the attempt's ledger records and nowhere else:
+    what the game reported and spent from its game record, the machine's state and cost from
+    its worker's. Unavailable unless the ledger holds both."""
+    if worker is None or game is None:
         return Live(available=False)
-    worker = record.worker_status
-    model = None if record.model_run is None else model_of(ledger_root, record)
+    status = game.worker_status
+    model = None if game.model_run is None else model_of(ledger_root, game)
     spend = None if model is None else model["spend"]
-    started = None if worker is None else worker.started_at.get(worker.stage)
+    started = None if status is None else status.started_at.get(status.stage)
     return Live(
-        available=True, run_state=record.state,
-        worker=None if worker is None else Worker(
-            stage=worker.stage, state=worker.state, actions=worker.actions, beats=worker.beats,
+        available=True, run_state=worker.state,
+        worker=None if status is None else Worker(
+            stage=status.stage, state=status.state, actions=status.actions, beats=status.beats,
             started_at=None if started is None else utc_second(started)),
         model_spend_usd=None if spend is None else spend["measured_usd"],
         model_exposure_usd=None if spend is None else spend["exposure_usd"] + spend["open_usd"],
         model_cap_usd=None if model is None else model["cap_usd"],
         infrastructure_usd=None if settings is None else round(
-            exposure_usd(record, settings, now), 6))
+            exposure_usd(worker, settings, now), 6))
 
 
 def refused(code, status=503):
@@ -106,24 +108,32 @@ def study_plan(plan_id: str, request: Request):
     try:
         settings = None if state.cloud_config is None else read_settings(state.cloud_config)
         ledger = Ledger(state.store.root / "cloud")
-        runs = {record.run_id: record for record in ledger.read().runs}
-        found = joined(envelope, runs, ledger.root, settings, utc_now())
+        found = joined(envelope, ledger.read(), ledger.root, settings, utc_now())
     except CloudStatusError as error:
         return refused(error.code)
     except (OSError, ValueError):
-        # A record or a spend file that can't be read; never a partial page.
+        # A record or a spend file that can't be read, or a damaged ledger (LedgerDamaged is
+        # a ValueError); never a partial page.
         return refused("CLOUD_LEDGER_UNREADABLE")
     return found.model_dump(mode="json")
 
 
-def joined(envelope, runs, ledger_root, settings, now):
+def joined(envelope, records, ledger_root, settings, now):
     """The projection as served: its own fields, each placed attempt with its live fields
-    keyed by the full slot key, and the times."""
+    keyed by the full slot key, and the times. The crosswalk names each attempt's game (a
+    run in the shape before workers is its own game), and the game names its worker."""
     projection = envelope.projection
-    run_of = {link.key: link.run_id for link in envelope.crosswalk.links}
-    slots = [slot.model_copy(update={"attempts": [item.model_copy(update={"live": live(
-        ledger_root, runs.get(run_of.get((slot.condition, slot.label, slot.replicate,
-                                          item.attempt))), settings, now)})
+    game_of = {link.key: link.run_id for link in envelope.crosswalk.links}
+    games = {game.game_id: game for game in records.games}
+    workers = {record.run_id: record for record in records.runs}
+
+    def attempt_live(key):
+        game = games.get(game_of.get(key))
+        worker = None if game is None else workers.get(game.worker_id)
+        return live(ledger_root, worker, game, settings, now)
+
+    slots = [slot.model_copy(update={"attempts": [item.model_copy(update={
+        "live": attempt_live((slot.condition, slot.label, slot.replicate, item.attempt))})
         for item in slot.attempts]}) for slot in projection.slots]
     shown = {name: getattr(projection, name) for name in View.model_fields}
     return Study.model_validate(shown | {

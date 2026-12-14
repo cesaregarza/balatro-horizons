@@ -92,15 +92,18 @@ def installed(cloud, path, run_id="r1"):
     assert controller.launch(run_id, "check", choice(path))["outcome"] == "launched"
     controller.tick()
     settle(controller)
-    record = cloud.ledger.get(run_id)
-    record.grace_from = cloud.clock()
-    record.move("running", record.grace_from)
+    record, game = cloud.ledger.get(run_id), cloud.game(run_id)
+    game.grace_from = cloud.clock()
+    game.move("playing", game.grace_from)
+    cloud.ledger.save_game(game)
+    record.move("running", game.grace_from)
     cloud.ledger.save(record)
     return controller
 
 
 def finishes(cloud, controller, run_id="r1", data=None, state="finished", reason=None):
-    """The worker's last status, with a receipt of `data` beside it when there is one."""
+    """The worker's last status, with a receipt of `data` beside it when there is one.
+    Returns the run's game, which holds what came home."""
     status = worker_status(state, "check", reason) | {
         "observed": {"kernel": "6.8.0-test", "check_cleanup": CLEAN}}
     if data is not None:
@@ -108,7 +111,7 @@ def finishes(cloud, controller, run_id="r1", data=None, state="finished", reason
     cloud.transport.receipt, cloud.transport.statuses = data, [status]
     controller.tick()
     settle(controller)
-    return cloud.ledger.get(run_id)
+    return cloud.game(run_id)
 
 
 def calls_for(cloud, step):
@@ -192,7 +195,7 @@ def test_a_launch_keeps_a_random_reference_in_a_private_root_beside_the_ledger(c
     assert controller.launch("r1", "check", choice(path))["outcome"] == "launched"
     controller.cancel("r1", now=True)
     assert controller.launch("r2", "check", choice(path))["outcome"] == "launched"
-    first, second = (cloud.ledger.get(run).seed_ref for run in ("r1", "r2"))
+    first, second = (cloud.game(run).seed_ref for run in ("r1", "r2"))
     assert len({first, second}) == 2
     derived = [hashlib.sha256(data).hexdigest() for data in (
         SENTINEL.encode(), path.read_bytes(), json.dumps({"seeds": [SENTINEL]}).encode())]
@@ -202,7 +205,7 @@ def test_a_launch_keeps_a_random_reference_in_a_private_root_beside_the_ledger(c
     kept = root / "refs" / f"{first}.json"
     assert stat.S_IMODE(kept.stat().st_mode) == 0o600
     assert json.loads(kept.read_text()) == {"seed": SENTINEL}
-    assert json.loads((cloud.root / "runs" / "r1.json").read_text())["seed_ref"] == first
+    assert json.loads((cloud.root / "games" / "r1.json").read_text())["seed_ref"] == first
 
 
 def test_the_install_pushes_the_one_seed_on_stdin_after_the_certificate(cloud, tmp_path):
@@ -222,17 +225,17 @@ def test_the_install_pushes_the_one_seed_on_stdin_after_the_certificate(cloud, t
 
 def test_a_receipt_is_copied_checked_again_and_kept_privately_with_its_outcome(cloud, tmp_path):
     controller = installed(cloud, seed_file(tmp_path))
-    record = finishes(cloud, controller, data=served())
+    game = finishes(cloud, controller, data=served())
     cloud.assert_torn_down("r1", "succeeded")
-    assert record.receipt == "reached_shop"
+    assert game.receipt == "reached_shop"
     (copy,) = calls_for(cloud, "receipt")
     assert shlex.split(copy[1][-1])[:4] == ["head", "-c", str(64 * 1024 + 1),
                                             "/var/lib/bh-worker/games/r1/receipt.json"]
     kept = cloud.root.parent / "seed-checks" / "receipts" / "r1.json"
     assert json.loads(kept.read_text()) == receipt() and stat.S_IMODE(kept.stat().st_mode) == 0o600
-    # The record holds the outcome code alone, and nothing is imported or archived.
-    assert "first_hand" not in record.model_dump_json()
-    assert (record.results_copy, record.store_import, record.import_pending) == (
+    # The game holds the outcome code alone, and nothing is imported or archived.
+    assert "first_hand" not in game.model_dump_json()
+    assert (game.results_copy, game.store_import, game.import_pending) == (
         None, None, False)
     assert calls_for(cloud, "evidence") == [] and not (cloud.root / "stores").exists()
 
@@ -247,24 +250,24 @@ def test_a_receipt_is_copied_checked_again_and_kept_privately_with_its_outcome(c
 def test_a_receipt_that_fails_the_controllers_check_is_refused_and_stores_nothing(
         cloud, tmp_path, data):
     controller = installed(cloud, seed_file(tmp_path))
-    record = finishes(cloud, controller, data=data)
+    game = finishes(cloud, controller, data=data)
     cloud.assert_torn_down("r1", "receipt_not_stored")
-    assert record.receipt == "receipt_refused"
+    assert game.receipt == "receipt_refused"
     assert not (cloud.root.parent / "seed-checks" / "receipts").exists()
 
 
 def test_a_finished_check_with_no_receipt_is_missing_and_fails(cloud, tmp_path):
     controller = installed(cloud, seed_file(tmp_path))
-    record = finishes(cloud, controller)
+    game = finishes(cloud, controller)
     cloud.assert_torn_down("r1", "receipt_not_stored")
-    assert record.receipt == "receipt_missing" and calls_for(cloud, "receipt") == []
+    assert game.receipt == "receipt_missing" and calls_for(cloud, "receipt") == []
 
 
 def test_a_failed_check_keeps_its_cleanup_and_stores_no_receipt(cloud, tmp_path):
     controller = installed(cloud, seed_file(tmp_path))
-    record = finishes(cloud, controller, state="failed", reason="bh check-opening exit 1")
+    game = finishes(cloud, controller, state="failed", reason="bh check-opening exit 1")
     cloud.assert_torn_down("r1", "worker_failed:check")
-    assert (record.receipt, record.worker_status.observed["check_cleanup"].saves) == (
+    assert (game.receipt, game.worker_status.observed["check_cleanup"].saves) == (
         "receipt_missing", "failed")
 
 
@@ -297,7 +300,7 @@ def test_the_seed_appears_only_in_its_file_its_ref_and_on_the_pushes_stdin(
     finishes(cloud, controller, data=served())
     finishes(cloud, installed(cloud, path, "r2"), "r2", state="failed", reason="exit 1")
     finishes(cloud, installed(cloud, path, "r3"), "r3", data=served())
-    assert [cloud.ledger.get(run).teardown_reason for run in ("r1", "r2", "r3")] == [
+    assert [cloud.game(run).result for run in ("r1", "r2", "r3")] == [
         "succeeded", "worker_failed:check", "succeeded"]
     for result in cloud.ledger.runs():
         cloud_cli.print_line({"run_id": result.run_id, "state": result.state})
@@ -337,7 +340,7 @@ def admitted(cloud, path):
 def tick(cloud, controller):
     controller.tick()
     settle(controller)
-    return cloud.ledger.get("r1")
+    return cloud.ledger.get("r1"), cloud.game("r1")
 
 
 @pytest.mark.parametrize(("data", "outcome"), [
@@ -351,12 +354,14 @@ def test_the_admitted_seed_is_the_one_pushed_on_every_attempt_and_the_one_the_re
     tick(cloud, controller)
     path.unlink()
     cloud.transport.failures = {}
-    record = tick(cloud, controller)
+    record, game = tick(cloud, controller)
     pushes = [call[2] for call in calls_for(cloud, "push_seed")]
     assert pushes == [json.dumps({"seeds": [SENTINEL]}).encode()] * 2
     assert record.worker_started_at is not None
-    record.grace_from = cloud.clock()
-    record.move("running", record.grace_from)
+    game.grace_from = cloud.clock()
+    game.move("playing", game.grace_from)
+    cloud.ledger.save_game(game)
+    record.move("running", game.grace_from)
     cloud.ledger.save(record)
     assert finishes(cloud, controller, data=data).receipt == outcome
 
@@ -364,9 +369,9 @@ def test_the_admitted_seed_is_the_one_pushed_on_every_attempt_and_the_one_the_re
 def test_a_ref_that_cannot_be_read_fails_the_install_with_a_code_and_pushes_nothing(
         cloud, tmp_path):
     controller, _ = admitted(cloud, seed_file(tmp_path))
-    ref = cloud.ledger.get("r1").seed_ref
+    ref = cloud.game("r1").seed_ref
     (cloud.root.parent / "seed-checks" / "refs" / f"{ref}.json").unlink()
-    record = tick(cloud, controller)
+    record, _ = tick(cloud, controller)
     cloud.assert_torn_down("r1", "seed_ref_unavailable")
     assert calls_for(cloud, "push_seed") == [] and calls_for(cloud, "start") == []
     assert record.worker_started_at is None
@@ -377,12 +382,13 @@ def test_a_ref_that_cannot_be_read_fails_the_install_with_a_code_and_pushes_noth
 def test_a_malformed_ref_makes_the_status_malformed_and_refuses_the_receipt(
         cloud, tmp_path, damage):
     controller = installed(cloud, seed_file(tmp_path))
-    ref = cloud.ledger.get("r1").seed_ref
+    ref = cloud.game("r1").seed_ref
     (cloud.root.parent / "seed-checks" / "refs" / f"{ref}.json").write_bytes(damage)
     finishes(cloud, controller, data=served())
-    record = cloud.assert_torn_down("r1", "worker_status_malformed")
-    assert record.worker_status is None and record.receipt is None
-    assert store_receipt(cloud.root, record, served()) == REFUSED
+    cloud.assert_torn_down("r1", "worker_status_malformed")
+    game = cloud.game("r1")
+    assert game.worker_status is None and game.receipt is None
+    assert store_receipt(cloud.root, game, served()) == REFUSED
     assert not (cloud.root.parent / "seed-checks" / "receipts").exists()
 
 
@@ -407,16 +413,17 @@ def test_a_check_status_with_anything_beyond_the_closed_fields_is_malformed_and_
     if phase == "boot":
         record.state, record.history = "provisioning", record.history[:1]
         cloud.ledger.save(record)
-    path = cloud.root / "runs" / "r1.json"
+    paths = [cloud.root / "runs" / "r1.json", cloud.root / "games" / "r1.json"]
     cloud.transport.statuses = [worker_status("running", "check") | bad]
-    before = path.read_bytes()
-    assert controller.link.read_status(cloud.ledger.get("r1")).malformed
-    assert path.read_bytes() == before
+    before = [path.read_bytes() for path in paths]
+    assert controller.link.read_status(cloud.ledger.get("r1"), cloud.game("r1")).malformed
+    assert [path.read_bytes() for path in paths] == before
     controller.tick()
     settle(controller)
-    record = cloud.assert_torn_down("r1", "worker_status_malformed")
-    assert record.worker_status is None and record.receipt is None
-    assert SENTINEL not in path.read_text()
+    cloud.assert_torn_down("r1", "worker_status_malformed")
+    game = cloud.game("r1")
+    assert game.worker_status is None and game.receipt is None
+    assert all(SENTINEL not in path.read_text() for path in paths)
 
 
 SEEDED_STATUSES = {
@@ -434,14 +441,14 @@ def test_a_check_status_holding_the_bound_seed_anywhere_is_malformed_and_never_k
         record = cloud.ledger.get("r1")
         record.state, record.history = "provisioning", record.history[:1]
         cloud.ledger.save(record)
-    path = cloud.root / "runs" / "r1.json"
+    paths = [cloud.root / "runs" / "r1.json", cloud.root / "games" / "r1.json"]
     cloud.transport.statuses = [worker_status("running", "check") | seeded]
-    assert controller.link.read_status(cloud.ledger.get("r1")).malformed
+    assert controller.link.read_status(cloud.ledger.get("r1"), cloud.game("r1")).malformed
     controller.tick()
     settle(controller)
-    record = cloud.assert_torn_down("r1", "worker_status_malformed")
-    assert record.worker_status is None
-    assert SENTINEL not in path.read_text()
+    cloud.assert_torn_down("r1", "worker_status_malformed")
+    assert cloud.game("r1").worker_status is None
+    assert all(SENTINEL not in path.read_text() for path in paths)
 
 
 @pytest.mark.parametrize("phase", ["boot", "running"])
@@ -454,7 +461,7 @@ def test_a_clean_check_status_is_kept_through_either_reader(cloud, tmp_path, pha
     cloud.transport.statuses = [worker_status("running", "check", beats=1)]
     controller.tick()
     settle(controller)
-    assert cloud.ledger.get("r1").worker_status.stage == "check"
+    assert cloud.game("r1").worker_status.stage == "check"
 
 
 def test_a_valid_check_status_reads_into_the_records_generic_status(cloud, tmp_path):
@@ -462,7 +469,7 @@ def test_a_valid_check_status_reads_into_the_records_generic_status(cloud, tmp_p
     cloud.transport.statuses = [worker_status("finished", "check") | {
         "beats": 2, "receipt": {"bytes": 9}, "observed": {
             "kernel": "6.8", "game_units": "none", "check_cleanup": CLEAN}}]
-    read = controller.link.read_status(cloud.ledger.get("r1"))
+    read = controller.link.read_status(cloud.ledger.get("r1"), cloud.game("r1"))
     assert isinstance(read.status, WorkerStatus) and not read.malformed
     assert (read.status.beats, read.status.receipt.bytes) == (2, 9)
     assert read.status.observed["check_cleanup"].saves == "failed"
@@ -470,13 +477,13 @@ def test_a_valid_check_status_reads_into_the_records_generic_status(cloud, tmp_p
 
 def test_play_and_legacy_statuses_still_read_with_their_fields(cloud, tmp_path):
     controller = installed(cloud, seed_file(tmp_path))
-    record = cloud.ledger.get("r1")
-    play = record.model_copy(update={"kind": "play"})
+    worker, game = cloud.ledger.get("r1"), cloud.game("r1")
+    play = game.model_copy(update={"kind": "play"})
     cloud.transport.statuses = [worker_status("failed", "episode", "boom") | {
         "evidence": {"stage_log": "tail"}, "observed": {"kernel": "6.8", "seed": "legacy"}}]
-    read = controller.link.read_status(play)
+    read = controller.link.read_status(worker, play)
     assert read.status.evidence["stage_log"] == "tail" and not read.malformed
     legacy = json.loads((cloud.root / "runs" / "r1.json").read_text()) | {
         "kind": "play", "worker_status": read.status.model_dump(mode="json")}
     assert RunRecord.model_validate(legacy).worker_status.observed["seed"] == "legacy"
-    assert controller.link.read_status(record).malformed
+    assert controller.link.read_status(worker, game).malformed

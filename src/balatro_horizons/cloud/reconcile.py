@@ -5,6 +5,7 @@ import time
 from contextlib import ExitStack
 
 from .creation import CreateResolver
+from .games import settle_games
 from .install import stop_reason
 from .ledger import RUN_ID_PATTERN, RunRecord
 from .settings import run_id_from_tags, utc_now
@@ -28,6 +29,8 @@ def reconcile(ledger, provider, settings, *, clock=utc_now, sleep=time.sleep,
     resolver = CreateResolver(ledger, provider, settings, teardown, clock)
     # The lock is taken inside, so the teardowns' tag samples are written once it is let go.
     with teardown.held_samples(), ledger.lock(wait_seconds):
+        # A live worker whose game can't be read stops the pass before anything is ended.
+        ledger.check_games()
         torn = []
         for run_id in [record.run_id for record in ledger.runs() if record.live]:
             with ExitStack() as held:
@@ -41,7 +44,9 @@ def reconcile(ledger, provider, settings, *, clock=utc_now, sleep=time.sleep,
                 reason = stale_reason(record, clock(), settings)
                 if reason:
                     torn.append(summary(resolver.tear_down(record, reason), resolver))
-        return {"runs": torn} | reconcile_inventory(ledger, provider, settings, teardown, clock)
+        found = reconcile_inventory(ledger, provider, settings, teardown, clock)
+        settle_games(ledger, clock())
+        return {"runs": torn} | found
 
 
 def reconcile_inventory(ledger, provider, settings, teardown, clock):
@@ -50,6 +55,7 @@ def reconcile_inventory(ledger, provider, settings, teardown, clock):
     The caller holds the ledger lock. The result is recorded so the launch gate and
     status can tell a complete read from a failed one.
     """
+    ledger.check_games()
     try:
         listed = provider.list_droplets(settings.owner_tag)
     except Exception:
@@ -101,9 +107,10 @@ def orphan_droplets(ledger, owned):
 
 def adopt(ledger, run_id, droplet, now, settings):
     """Give an orphan a ledger run in teardown, so an unverified delete fails closed."""
-    # Settle from when the provider made it; only an unknown age falls back to now.
+    # Settle from when the provider made it; only an unknown age falls back to now. A worker
+    # adopted with no record had no game.
     record = ledger.get(run_id) or RunRecord(
-        run_id=run_id, state="tearing_down", created_at=droplet.created_at or now,
+        run_id=run_id, games=[], state="tearing_down", created_at=droplet.created_at or now,
         deadline=now, reserved_usd=settings.worst_case_usd,
     )
     record.remember(droplet.id)

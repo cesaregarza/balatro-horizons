@@ -31,7 +31,7 @@ function terms(preset: Preset, count: number, requestId: string, hourly: number)
   return {
     count, run_ids: Array.from({ length: count }, (_, index) => `d${requestId.slice(0, 12)}-${index + 1}`), preset,
     infrastructure: {
-      region: "nyc3", size: "s-2vcpu-4gb", hourly_price_usd: hourly, max_run_hours: 4,
+      region: "nyc3", size: "s-2vcpu-4gb", hourly_price_usd: hourly, max_run_hours: 4, max_worker_hours: 4,
       per_game_usd: perGame, batch_usd: exact(perGame * count), remaining_after_usd: exact(9.5 - perGame * count),
     },
     model: preset.per_game_cap_usd === null ? null : { agent: preset.agent, per_game_cap_usd: preset.per_game_cap_usd, batch_cap_usd: exact(preset.per_game_cap_usd * count) },
@@ -274,6 +274,7 @@ test("the card shows what the passkey signs, and a double tap starts once and co
   await expect(card).toContainText(`3 games · plan ${sha256(requestId).slice(0, 8)}`);
   await expect(card).toContainText([1, 2, 3].map((index) => `d${requestId.slice(0, 12)}-${index}`).join(" "));
   const infrastructure = card.getByRole("region", { name: "Infrastructure" });
+  await expect(infrastructure).toContainText(/Worker hours\s*4/);
   await expect(infrastructure).toContainText(/Reserved per game\s*\$0\.144/);
   await expect(infrastructure).toContainText(/Reserved for the batch\s*\$0\.432/);
   await expect(infrastructure).toContainText(SPEND_LINE);

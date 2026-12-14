@@ -40,7 +40,7 @@ from worker_support import (
 
 from balatro_horizons.cloud import install
 from balatro_horizons.cloud.access import Bundle
-from balatro_horizons.cloud.ledger import CertificateUsed, Harness, WorkerStatus
+from balatro_horizons.cloud.ledger import CertificateUsed, GameRecord, Harness, WorkerStatus
 from balatro_horizons.cloud.worker import worker
 
 # The message IDs systemd gives its records about a unit.
@@ -783,7 +783,9 @@ def test_the_controller_starts_the_worker_where_the_worker_expects_to_be():
     certificate = CertificateUsed(generation="r0.stored00", bytes=len(CERTIFICATE),
                                   sha256=sha256(CERTIFICATE))
     command = install.start_command(bundle, deadline, "play", harness, certificate,
-                                    run_id=GAME_ID, seconds=7200)
+                                    game=GameRecord(game_id=GAME_ID, worker_id=GAME_ID,
+                                                    state="assigned"),
+                                    seconds=7200)
     _, setup, game = worker_invocations(command)
     assert setup[0] == "setup" and worker.parse_setup(setup[1:]).worker_id == GAME_ID
     assert game[0] == "game"

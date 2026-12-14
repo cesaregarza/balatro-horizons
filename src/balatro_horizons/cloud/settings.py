@@ -78,7 +78,10 @@ class CloudSettings(BaseModel):
     region: str = "nyc3"
     size: str = "s-2vcpu-8gb-amd"
     image: str = "ubuntu-24-04-x64"
+    # A game's limit. A worker lives max_worker_hours from its create; unset, as in settings
+    # written before workers outlived a game, it lives max_run_hours, as a run did.
     max_run_hours: float = Field(default=4, gt=0, le=72)
+    max_worker_hours: float | None = Field(default=None, gt=0, le=72)
     hourly_price_usd: float = Field(default=0.063, gt=0)
     # An admission limit, not what the provider will create: keep it within the account's
     # Droplet limit and the model key's rate limits. A batch's creates run one after another
@@ -102,13 +105,24 @@ class CloudSettings(BaseModel):
     # What the dashboard may start, by name; none unless the file names some.
     launch_presets: dict[PresetName, LaunchPreset] = {}
 
+    @model_validator(mode="after")
+    def game_fits_a_worker(self):
+        if self.max_worker_hours is not None and self.max_worker_hours < self.max_run_hours:
+            raise ValueError("WORKER_HOURS_BELOW_RUN_HOURS")
+        return self
+
     @property
     def owner_tag(self):
         return f"bh-owner:{self.controller_id}"
 
     @property
+    def worker_hours(self):
+        return self.max_run_hours if self.max_worker_hours is None else self.max_worker_hours
+
+    @property
     def worst_case_usd(self):
-        return self.max_run_hours * self.hourly_price_usd
+        """A worker's reservation: its whole lifetime at the hourly price."""
+        return self.worker_hours * self.hourly_price_usd
 
 
 def utc_now():
