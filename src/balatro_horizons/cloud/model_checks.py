@@ -27,7 +27,7 @@ OPTIONAL = frozenset({"temperature"})
 TOOL_KEYS = frozenset({"type", "name", "description", "parameters", "strict"})
 # A message the harness writes has no type; one passed back from the provider says message.
 ITEM_KEYS = {
-    "message": frozenset({"type", "id", "role", "status", "content"}),
+    "message": frozenset({"type", "id", "role", "status", "content", "phase"}),
     "function_call": frozenset({"type", "id", "call_id", "name", "arguments", "status"}),
     "function_call_output": frozenset({"type", "call_id", "output"}),
 }
@@ -117,6 +117,10 @@ def item_ok(item):
         return isinstance(item.get("call_id"), str) and blocks_ok(item.get("output"),
                                                                   {"input_text"})
     role, content = item.get("role"), item.get("content")
+    # A follow-up replays assistant output unchanged, including its Responses phase.
+    if "phase" in item and (role != "assistant" or item["phase"] not in (
+            None, "commentary", "final_answer")):
+        return False
     if role == "user" and isinstance(content, str):
         return True
     return role in ROLE_BLOCKS and blocks_ok(content, ROLE_BLOCKS[role])

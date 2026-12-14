@@ -1291,7 +1291,9 @@ Each top-level field is in one of two classes. The proxy refuses any other field
 The values are the harness's: the run's model, `truncation: disabled`,
 `service_tier: default`, `stream` on and `store` off, an output cap no higher than
 the config's, function tools only, and input items by type and key: messages with
-text blocks, function calls and their outputs, and reasoning items. So the proxy
+text blocks, function calls and their outputs, and reasoning items. Both token
+counts and paid requests preserve an assistant message's optional `phase`
+(`commentary`, `final_answer`, or `null`). Other message roles cannot set it. The proxy
 refuses server-held context, compaction items, remote assets such as images and
 files, built-in tools and any separately billed feature. A count call from the
 worker must be exactly the count payload, the counted fields alone. Count calls are
