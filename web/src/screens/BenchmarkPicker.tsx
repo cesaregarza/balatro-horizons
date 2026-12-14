@@ -60,8 +60,9 @@ function select(agent: Choice, effort: string | null = "medium"): Variant {
     levels.includes("medium") ? "medium" : levels[0] };
 }
 
-function AgentRow({ choices, agent, effort, index, change, remove }: {
+function AgentRow({ choices, agent, effort, index, change, remove, shared }: {
   choices: Choice[]; agent: Choice; effort: Variant["effort"]; index: number;
+  shared: boolean;
   change: (next: Variant) => void; remove?: () => void;
 }) {
   const families = [...new Set(choices.map((a) => a.family))];
@@ -84,7 +85,7 @@ function AgentRow({ choices, agent, effort, index, change, remove }: {
       </option>)}
     </select></label>
     <div className="bench-rate">
-      <span>{agent.per_game_cap_usd ? money(agent.per_game_cap_usd) + " / game" : "No model cost"}</span>
+      <span>{!agent.per_game_cap_usd ? "No model cost" : shared ? "Shared" : money(agent.per_game_cap_usd) + " / game"}</span>
       {remove && <button aria-label={`Remove agent ${index + 1}`} onClick={remove}>×</button>}
     </div>
   </div>;
@@ -114,7 +115,10 @@ export function BenchmarkPicker({ catalog, limit, busy, submit, previous }: Pick
   const first = choices[0];
   const [queue, setQueue] = useState(previous?.preset ?? queues[0].name);
   const [width, setWidth] = useState(previous?.count.toString());
-  const [cap, setCap] = useState(previous?.benchmark?.model_cap ?? "");
+  const wasShared = previous?.benchmark?.cap_scope === "run";
+  const [shared, setShared] = useState(wasShared);
+  const [cap, setCap] = useState(!wasShared ? previous?.benchmark?.model_cap ?? "" : "");
+  const [runCap, setRunCap] = useState(wasShared ? previous!.benchmark!.model_cap : "");
   const [variants, setVariants] = useState<Variant[]>(() => previous?.benchmark?.variants ?? (first ? [select(first)] : []));
   const plan = queues.find((q) => q.name === queue);
   const selected = variants.map((v) => choices.find((a) => a.preset === v.preset && a.efforts.includes(v.effort)));
@@ -122,16 +126,21 @@ export function BenchmarkPicker({ catalog, limit, busy, submit, previous }: Pick
   const maximum = Math.min(limit, games);
   const workers = Number(width ?? maximum);
   const reserve = selected.reduce((n, a) => n + Math.round((a?.per_game_cap_usd ?? 0) * 1e6), 0) * (plan?.games ?? 0) / 1e6;
-  const input = { preset: queue, count: workers, benchmark: { variants, model_cap: cap || String(reserve) } };
+  const input = { preset: queue, count: workers, benchmark: shared
+    ? { variants, cap_scope: "run" as const, model_cap: runCap }
+    : { variants, model_cap: cap || String(reserve) } };
   const stale = !plan || !variants.length || selected.includes(undefined);
   const duplicate = variants.some((v, i) => variants.findIndex((a) => same(a, v)) !== i);
   const problem = duplicate ? "Each agent needs a different version, model or reasoning level."
     : !Number.isInteger(workers) || workers < 1 || workers > maximum ? `Choose 1 to ${maximum} workers.`
-    : !/^\d{1,10}(\.\d{1,6})?$/.test(input.benchmark.model_cap) ? "Enter a dollar cap with up to six decimal places." : "";
-  const { current, error } = useQuote(stale || problem ? "" : JSON.stringify(input), busy);
+    : shared && !plan?.allow_run_cap ? "Choose per game for this queue."
+    : shared && !reserve ? "No model calls. Choose per game to run for $0 in model costs."
+    : input.benchmark.model_cap && !/^\d{1,10}(\.\d{1,6})?$/.test(input.benchmark.model_cap)
+      ? "Enter a dollar cap with up to six decimal places." : "";
+  const { current, error } = useQuote(stale || problem || !input.benchmark.model_cap ? "" : JSON.stringify(input), busy);
   if (!choices.length) return <p role="alert">No agents are available. Check the cloud launch presets.</p>;
   if (stale) return <p role="alert">These options changed. <button onClick={() => {
-    setQueue(queues[0].name); setVariants([select(first)]); setCap(""); setWidth(undefined);
+    setQueue(queues[0].name); setVariants([select(first)]); setCap(""); setRunCap(""); setShared(false); setWidth(undefined);
   }}>Reset selection</button></p>;
 
   const other = choices.find((a) => a.model && !selected.some((s) => s?.family === a.family) &&
@@ -149,23 +158,38 @@ export function BenchmarkPicker({ catalog, limit, busy, submit, previous }: Pick
     <div className="bench-toolbar"><h3>Agents</h3>
       <button disabled={!next} onClick={() => next && setVariants([...variants, next])}>+ Add agent</button>
     </div>
-    {variants.map((v, i) => <AgentRow key={i} index={i} choices={choices} agent={selected[i]!} effort={v.effort}
+    {variants.map((v, i) => <AgentRow key={i} index={i} choices={choices} agent={selected[i]!} effort={v.effort} shared={shared}
       change={(value) => setVariants(variants.map((old, j) => i === j ? value : old))}
       remove={variants.length === 1 ? undefined : () => setVariants(variants.filter((_, j) => j !== i))} />)}
     {selected.some((a) => a?.tool_history) && <small>Tool calls and results carry over between requests for {selected
       .filter((a) => a?.tool_history).map((a) => a!.model).join(", ")}. Encrypted reasoning stays out of follow-ups.</small>}
+    {(shared || (plan!.allow_run_cap && reserve > 0)) && <div className="bench-budget">
+      <div>
+        <span>Model budget</span>
+        <div role="group" aria-label="Model budget">
+          <button aria-pressed={!shared} onClick={() => setShared(false)}>Per game</button>
+          <button aria-pressed={shared} onClick={() => setShared(true)}>Whole run</button>
+        </div>
+      </div>
+      {shared && <>
+        <label>Run cap (USD)<input inputMode="decimal" value={runCap} placeholder={`Up to ${money(plan!.max_model_cost_usd)}`}
+          onChange={(e) => setRunCap(e.target.value)} /></label>
+        <small>All games and agents share this amount. The run stops when the next call won’t fit.</small>
+      </>}
+    </div>}
     <div className="bench-total">
       <div aria-live="polite">
         <strong>{games} {games === 1 ? "game" : "games"} · {workers} {workers === 1 ? "worker" : "workers"}</strong>
         <small>Free workers pull the next game. Seeds stay private.</small>
       </div>
       <div>
+        {shared ? <strong>Run cap {current ? money(current.terms.benchmark!.model_cap_usd) : "…"}</strong> :
         <details><summary>Model cap <b>{cap ? Number.isFinite(Number(cap)) ? money(Number(cap)) : "Invalid" : money(reserve)}</b></summary>
           <label>Model cap (USD)<input inputMode="decimal" value={cap} placeholder={String(reserve)}
             onChange={(e) => setCap(e.target.value)} /></label>
           <small>Leave blank to reserve {money(reserve)}. Queue limit {money(plan!.max_model_cost_usd)}.</small>
-        </details>
-        {cap && <small>Reservation {money(reserve)}</small>}
+        </details>}
+        {!shared && cap && <small>Reservation {money(reserve)}</small>}
         <small>Infrastructure estimate {current ? money(current.terms.infrastructure.batch_usd) : "…"}</small>
       </div>
       <button className="primary" disabled={!current || current.refusals.length > 0 || busy}
@@ -175,7 +199,9 @@ export function BenchmarkPicker({ catalog, limit, busy, submit, previous }: Pick
     </div>
     {(problem || error) && <p role="alert" className="error">{problem || error}</p>}
     {current?.refusals.map((reason) => <p role="alert" key={reason}>{reason === "BENCHMARK_MODEL_CAP"
-      ? `These games need ${money(reserve)}. Your cap is ${money(Number(input.benchmark.model_cap))}. The queue limit is ${money(plan!.max_model_cost_usd)}.`
+      ? shared
+        ? `Set a run cap between ${money(current.terms.benchmark!.minimum_cap_usd)} for one call and the queue limit of ${money(plan!.max_model_cost_usd)}.`
+        : `These games need ${money(reserve)}. Your cap is ${money(Number(input.benchmark.model_cap))}. The queue limit is ${money(plan!.max_model_cost_usd)}.`
       : launchMessage(reason)}</p>)}
   </fieldset>;
 }

@@ -18,7 +18,16 @@ from ..durable import sync_directory
 from ..gate import launch_refusals
 from ..harness import harness_path
 from ..ledger import LaunchPair
-from ..model_run import CONFIG_PATH, ChoiceRefused, episode_config, packed_config, resolve_agent
+from ..model_run import (
+    CONFIG_PATH,
+    ChoiceRefused,
+    cap_micro_usd,
+    episode_config,
+    minimum_call,
+    packed_config,
+    resolve_agent,
+)
+from ..model_spend import RunBudget
 from ..pool import reserved, worker_ids
 from ..seed_checks import require_private
 from ..seeded import private_dir, private_root, read_seeds
@@ -31,7 +40,7 @@ def describe(preset, name):
     item = {"preset": name, "agent": preset.agent, "model": None, "efforts": [None],
             "per_game_cap_usd": usd(preset.episode_micro_usd or 0)}
     if not preset.paid:
-        return item
+        return item, None
     if not CONFIG_PATH.fullmatch(preset.config):
         raise ValueError("CONFIG_OUTSIDE_HARNESS")
     config = Config.model_validate(yaml.safe_load((ROOT / preset.config).read_bytes()))
@@ -42,16 +51,18 @@ def describe(preset, name):
     efforts = preset.reasoning_efforts or [default]
     for effort in efforts:
         resolve_agent(config, preset.agent, effort)
-    return item | {"model": model.model, "efforts": list(efforts)}
+    return item | {"model": model.model, "efforts": list(efforts)}, config
 
 
 def catalog(settings):
-    queues = [{"name": name, "games": q.games, "max_model_cost_usd": float(q.max_model_cost_usd)}
+    queues = [{"name": name, "games": q.games, "max_model_cost_usd": float(q.max_model_cost_usd),
+               "allow_run_cap": q.allow_run_cap}
               for name, q in sorted(settings.benchmarks.items())]
     agents = []
     for name, preset in sorted(settings.launch_presets.items()) if queues else ():
         try:
-            agents.append(describe(preset, name))
+            agent, _ = describe(preset, name)
+            agents.append(agent)
         except (KeyError, ValueError, OSError, yaml.YAMLError):
             continue
     return {"queues": queues, "agents": agents}
@@ -59,29 +70,44 @@ def catalog(settings):
 
 def variants(settings, selection):
     found = []
+    minimum = 0
     for item in selection.variants:
         preset = settings.launch_presets[item.preset]
-        agent = describe(preset, item.preset)
+        agent, config = describe(preset, item.preset)
         if item.effort not in agent.pop("efforts"):
             raise ValueError("REASONING_UNAVAILABLE")
+        if selection.cap_scope == "run" and preset.paid:
+            model = resolve_agent(config, preset.agent, item.effort)
+            minimum = max(minimum, minimum_call(model, config.budgets))
         entry = agent | {"effort": item.effort}
         if entry in found:
             raise ValueError("BENCHMARK_DUPLICATE")
         found.append(entry)
-    return found
+    return found, minimum
 
 
 def quote(settings, sha, records, now, ledger_id, request):
     queue = settings.benchmarks[request.preset]
-    selected = variants(settings, request.benchmark)
+    selected, minimum = variants(settings, request.benchmark)
     width, size = request.count, queue.games * len(selected)
     if width > min(size, settings.max_concurrent_workers):
         raise ValueError("INVALID_BENCHMARK_WIDTH")
     cost = sum(settings.launch_presets[v["preset"]].episode_micro_usd or 0 for v in selected)
-    reserve = cost * queue.games
     cap = micro_usd(Decimal(request.benchmark.model_cap))
     reasons = launch_refusals(records, settings, now, width)
-    if reserve > min(cap, micro_usd(queue.max_model_cost_usd)):
+    limit = micro_usd(queue.max_model_cost_usd)
+    scope = request.benchmark.cap_scope
+    reserve = cost * queue.games
+    if scope == "run":
+        if not queue.allow_run_cap or not cost:
+            raise ValueError("BENCHMARK_SELECTION_INVALID")
+        if cap < minimum or cap > limit:
+            reasons.append("BENCHMARK_MODEL_CAP")
+        reserve = cap
+        for agent in selected:
+            if agent["per_game_cap_usd"]:
+                agent["per_game_cap_usd"] = usd(cap)
+    elif reserve > min(cap, limit):
         reasons.append("BENCHMARK_MODEL_CAP")
     ids = run_ids(request.request_id, size)
     machines = worker_ids(ids[0], width)
@@ -91,7 +117,8 @@ def quote(settings, sha, records, now, ledger_id, request):
                           ledger_id, request.request_id)
     terms.update(count=size, run_ids=ids, model=None, preset={"name": request.preset,
                  "agent": "benchmark", "paid": bool(cost), "per_game_cap_usd": None},
-                 benchmark={"workers": width, "games_per_agent": queue.games,
+                 benchmark={"workers": width, "games_per_agent": queue.games, "cap_scope": scope,
+                            "minimum_cap_usd": usd(minimum),
                             "variants": selected, "model_cap_usd": usd(cap),
                             "model_reserve_usd": usd(reserve)})
     return terms, reasons
@@ -167,12 +194,19 @@ class Panel:
         self.request_id = terms["request_id"]
         self.variants = terms["benchmark"]["variants"]
         self.model_cap = terms["benchmark"]["model_cap_usd"]
+        self.budget = None
+        if terms["benchmark"].get("cap_scope") == "run":
+            binding = settings.benchmarks[name]
+            cap = cap_micro_usd(self.model_cap)
+            if not binding.allow_run_cap or not 0 < cap <= micro_usd(binding.max_model_cost_usd):
+                raise ValueError("BENCHMARK_MODEL_CAP")
+            self.budget = RunBudget(cap)
         self.queue_name = name
         inputs, policy, source, fingerprint = panel_inputs(settings, ledger, name, create=create)
         self.decks = [row.get("deck") for row in inputs]
         self.seeds = [row["seed"] for row in inputs for _ in self.variants]
         self.choices = [
-            replace(choice_of(settings.launch_presets[v["preset"]], len(inputs)),
+            replace(self.choice(settings.launch_presets[v["preset"]], len(inputs)),
                     seed_file=source, reasoning_effort=v["effort"], soul_check=policy,
                     deck=self.decks[0])
             for v in self.variants]
@@ -186,10 +220,20 @@ class Panel:
             self.sources["commitment"] = fingerprint
         self.expected = terms.get("sources")
 
+    def choice(self, preset, count):
+        choice = choice_of(preset, count)
+        if self.budget and preset.paid:
+            # Each isolated worker still has finite local caps. Only the controller
+            # can hand out money from the single balance shared across all games.
+            return replace(choice, max_episode_cost_usd=self.model_cap,
+                           max_batch_cost_usd=self.model_cap)
+        return choice
+
     def refusals(self, controller, ids):
         if len(self.seeds) != len(ids):
             return ["BENCHMARK_PANEL_INVALID"]
-        reasons = [controller.choice_refusal(ids[i::len(self.choices)], "play", choice)
+        reasons = [controller.choice_refusal(ids[i::len(self.choices)], "play", choice,
+                                             budget=self.budget)
                    for i, choice in enumerate(self.choices)]
         return list(filter(None, reasons))
 

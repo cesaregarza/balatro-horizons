@@ -149,7 +149,7 @@ def pool_rows(ledger, records, settings, now):
                "games": rows, "model_pending": any(r["model_pending"] for r in rows),
                "exposure_usd": round(sum(r["exposure_usd"] or 0 for r in rows), 6),
                "model_usd": round(sum(r["model_usd"] or 0 for r in rows), 6),
-               "model_cap_usd": pool.model_cap_usd,
+               "model_cap_usd": pool.model_cap_usd, "cap_scope": pool.cap_scope,
                "infrastructure_usd": round(sum(costs), 6)}
 
 

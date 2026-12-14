@@ -238,9 +238,15 @@ For a full study, choose **Full · 40 seeds**. Two agents on Full play 80 games
 between them, even if you select just four workers. The worker count must fit
 both the number of games and the controller limit.
 
-The default model cap covers the selected games. Expand **Model cap** to set
-your own ceiling. Review the game count, model reservation and infrastructure
-estimate. Click **Start benchmark** and confirm
+Under **Model budget**, choose **Whole run** and enter a **Run cap (USD)**
+to share one amount across every agent, game and worker. For example, a $12
+run cap for two agents on Full covers up to $12 in total model charges across
+80 planned games. Games can use different amounts. The run can finish early
+when the next request would exceed the remaining budget.
+
+**Per game** keeps each preset's individual limit. Expand **Model cap** to
+check that the combined reservation fits your own ceiling. Infrastructure is
+estimated separately in both modes. Click **Start benchmark** and confirm
 the plan with your passkey. The controller can generate and keep the private
 queue with `generate: true`. Keep the tab open to watch progress or return
 later for [benchmark scores](#benchmark-scores).

@@ -252,20 +252,20 @@ export type AgentChoice = {
   efforts: (string | null)[]; tool_history?: "calls" | null;
 };
 export type BenchmarkCatalog = {
-  queues: { name: string; games: number; max_model_cost_usd: number }[];
+  queues: { name: string; games: number; max_model_cost_usd: number; allow_run_cap?: boolean }[];
   agents: AgentChoice[];
 };
-export type BenchmarkSelection = { variants: Variant[]; model_cap: string };
+export type BenchmarkSelection = { variants: Variant[]; model_cap: string; cap_scope?: "game" | "run" };
 export type AgentRun = Variant & Omit<AgentChoice, "efforts">;
 export type BenchmarkTerms = {
   workers: number; games_per_agent: number; variants: AgentRun[];
-  model_cap_usd: number; model_reserve_usd: number;
+  model_cap_usd: number; model_reserve_usd: number; cap_scope: "game" | "run"; minimum_cap_usd: number;
 };
 export type BenchmarkRun = {
   request_id: string | null; state: string; reason: string | null; created_at: string;
   workers: number; live: number; model_usd: number; model_cap_usd: number | null;
   infrastructure_usd: number; variants: AgentRun[]; queue: string | null;
-  model_pending: boolean; exposure_usd: number;
+  model_pending: boolean; exposure_usd: number; cap_scope: "game" | "run";
   games: { number: number; seed_number: number; worker: number | null; variant: number | null; state: string;
     result: string | null; import: string | null; outcome: string | null;
     scored: boolean; evidence: "native" | "synthetic" | "excluded" | null;

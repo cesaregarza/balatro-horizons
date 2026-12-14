@@ -180,7 +180,9 @@ class Controller:
         for run_id in run_ids:
             require_run_id(run_id)
         choice = choice or EpisodeChoice()
-        if workers is not None and (kind != "play" or not is_seeded(kind, choice)
+        if panel is not None and workers is None:
+            reasons, seeds = ["INVALID_BENCHMARK_WIDTH"], None
+        elif workers is not None and (kind != "play" or not is_seeded(kind, choice)
                                     or not 1 <= workers <= len(run_ids)):
             reasons, seeds = ["INVALID_BENCHMARK_WIDTH"], None
         else:
@@ -232,7 +234,7 @@ class Controller:
         return seeded_refusals(self.settings, self.ledger.root, choice, len(run_ids))
 
     def pool_results(self, order, choice, width, seeds, panel):
-        """Reserve machines by width and paid calls by the full ordered game count."""
+        """Reserve machines by width. The signed panel determines the model budget."""
         machines = pool.worker_ids(order[0], width)
         names = order + machines
         reasons = self.batch_refusals(names, [self.ledger.get(n) for n in names], width)
@@ -301,10 +303,11 @@ class Controller:
             return ["RECOVERED_RUN_LIVE"]
         return self.admission_refusals(width or len(run_ids))
 
-    def choice_refusal(self, run_ids, kind, choice):
+    def choice_refusal(self, run_ids, kind, choice, *, budget=None):
         """The episode choice's own checks for a batch of these runs, then each model run's
         key and socket path."""
-        reason = choice_refusal(choice, kind, len(run_ids))
+        # Shared admission covers one pool of money. Still check every socket.
+        reason = choice_refusal(choice, kind, 1 if budget else len(run_ids))
         if reason or not choice.model:
             return reason
         if self.models is None:

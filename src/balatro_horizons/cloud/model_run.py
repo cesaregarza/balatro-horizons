@@ -38,7 +38,15 @@ from .hostkey import known_hosts_path
 from .install import model_socket
 from .ledger import ModelRun
 from .model_proxy import ModelProxy
-from .model_spend import SpendBook, ceiling_charges, micro_usd, read_spend, spend_path, totals
+from .model_spend import (
+    RunBudget,
+    SpendBook,
+    ceiling_charges,
+    micro_usd,
+    read_spend,
+    spend_path,
+    totals,
+)
 from .seed_checks import read_seed
 from .ssh import tunnel_argv
 
@@ -198,6 +206,20 @@ def resolve_agent(config, agent, effort=None):
     return config.models[agent]
 
 
+def minimum_call(model, limits):
+    """Smallest cap in micro-dollars that covers the harness and proxy reservations."""
+    rates = model.rates(limits.max_input_tokens_per_call)
+    minimum = micro_usd([(limits.max_input_tokens_per_call, rates.maximum_input_usd_per_million),
+                         (limits.max_output_tokens_per_call, rates.output_usd_per_million)])
+    # Unset, the provider's default effort reasons.
+    if model.tool_history != "calls" and model.settings.get("reasoning_effort") != "none":
+        ceiling = ceiling_charges(model, limits)
+        if ceiling is None:
+            raise ChoiceRefused("MODEL_REASONING_REPLAY_UNBOUNDED")
+        minimum = max(minimum, micro_usd(ceiling))
+    return minimum
+
+
 def episode_model(config, choice):
     """Check the paid config and the proxy's maximum reservation before launch."""
     if not choice.model:
@@ -210,13 +232,8 @@ def episode_model(config, choice):
         validate_paid_configuration(model, limits)
     except ValueError as error:
         raise ChoiceRefused(str(error)) from None
-    # Unset, the provider's default effort reasons.
-    if model.tool_history != "calls" and model.settings.get("reasoning_effort") != "none":
-        ceiling = ceiling_charges(model, limits)
-        if ceiling is None:
-            raise ChoiceRefused("MODEL_REASONING_REPLAY_UNBOUNDED")
-        if micro_usd(ceiling) > cap_micro_usd(choice.max_episode_cost_usd):
-            raise ChoiceRefused("EPISODE_CAP_BELOW_RESERVATION")
+    if minimum_call(model, limits) > cap_micro_usd(choice.max_episode_cost_usd):
+        raise ChoiceRefused("EPISODE_CAP_BELOW_RESERVATION")
     return model, limits
 
 
@@ -235,6 +252,7 @@ class Prepared:
     limits: object
     key: str
     token: str
+    budget: RunBudget | None = None
 
 
 @dataclass
@@ -274,9 +292,10 @@ class ModelLinks:
             raise ChoiceRefused("MODEL_KEY_MISSING")
         return key
 
-    def prepare(self, run_id, choice, model, limits):
+    def prepare(self, run_id, choice, model, limits, *, budget=None):
         """Each assignment gets its own provider, token and public record."""
-        self.prepared[run_id] = Prepared(model, limits, self.key_for(model), secrets.token_hex(32))
+        self.prepared[run_id] = Prepared(model, limits, self.key_for(model), secrets.token_hex(32),
+                                         budget)
         return ModelRun(agent=choice.agent, model=model.model, provider=model.provider,
                         reasoning_effort=model.settings.get("reasoning_effort"),
                         max_episode_cost_usd=choice.max_episode_cost_usd,
@@ -309,7 +328,7 @@ class ModelLinks:
             book = SpendBook(spend_path(self.root, game.game_id), game.game_id,
                              prepared.model.model,
                              cap_micro_usd(game.model_run.max_episode_cost_usd),
-                             seeded=game.classification == "seeded")
+                             seeded=game.classification == "seeded", budget=prepared.budget)
             proxy = ModelProxy(book, prepared.model, prepared.limits, prepared.key,
                                prepared.token, socket_path(self.root, game.game_id),
                                upstream=self.upstream, private_seed=private_seed)

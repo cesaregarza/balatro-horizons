@@ -64,6 +64,7 @@ class Variant(Model):
 
 class Selection(Model):
     variants: list[Variant] = Field(min_length=1)
+    cap_scope: Literal["game", "run"] = "game"
     # Digits survive the browser round trip unchanged.
     model_cap: str = Field(pattern=r"^[0-9]{1,10}(\.[0-9]{1,6})?$")
 
