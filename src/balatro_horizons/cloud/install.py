@@ -34,6 +34,7 @@ from .seeded import mark_start_sent
 from .seeded import run_seed as seeded_bound_seed
 from .seeded import run_start as seeded_start
 from .ssh import RETRIED, Reply, ssh
+from .worker.reset import REFUSALS as RESET_REFUSALS
 
 # On the Droplet, root-only and outside any login home. The worker uses the same paths:
 # what setup installs and the shared archives here, and each game's own files in its
@@ -357,6 +358,13 @@ class Install:
         reply = self.call(worker, command, stdin=None, timeout=left)
         lines = reply.stdout.splitlines()
         if not reply.ok or not lines or not re.fullmatch(rb"[0-9a-f]{64}", lines[-1]):
+            # A failed reset's files disappear on teardown. Save only a recognized
+            # code, never any of the worker log or the next game's private input.
+            code = reset_failure(reply, lines)
+            with self.ledger.lock(30):
+                current = pool.read(self.ledger, worker.pool_id)
+                current.record(self.ledger, self.clock(), "reset_failed", worker.run_id,
+                               game.game_id, code)
             return None
         proof = lines[-1].decode()
         with self.ledger.lock(30):
@@ -482,6 +490,18 @@ class Install:
             if stop:
                 return Progress(failure=stop)
         return Progress(failure=f"ssh_{reply.outcome}:{step}")
+
+
+def reset_failure(reply, lines):
+    if reply.ok:
+        return "RESET_INVALID_PROOF"
+    if reply.outcome in ("host_key_mismatch", "unreachable", "timed_out"):
+        return "RESET_SSH_" + reply.outcome.upper()
+    if lines:
+        for code in RESET_REFUSALS.values():
+            if lines[-1] == code.encode():
+                return code
+    return "RESET_UNVERIFIED"
 
 
 def push_command(name, directory=WORKER_DIR):

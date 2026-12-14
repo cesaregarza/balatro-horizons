@@ -39,14 +39,23 @@ function Report({ status, launches }: { status: CloudStatus; launches: boolean }
   return <>
     <p className="muted">Read by the server at {when(status.read_at)}. Refreshed every {REFRESH_MS / 1000} seconds.</p>
     <section className="panel" aria-label="Launches">
-      <h2>{status.launches === "ALLOWED" ? "Launches are allowed" : "Launches are refused"}</h2>
+      <h2>{status.launches === "ALLOWED" ? "Launches are allowed"
+        : status.refusals.length === 1 && status.refusals[0] === "CONCURRENCY_LIMIT"
+          ? "All worker slots are in use" : "Launches are refused"}</h2>
       <p className="muted">This is the launch gate's status. Dollar amounts are estimates from the hourly price.{!launches && " Launches from the dashboard are off."}</p>
       {status.ledger && <p className="muted">{ledgerWords(status.ledger)}</p>}
-      {status.refusals.length > 0 && <ul className="cloud-refusals">{status.refusals.map((code) => <li key={code}><code>{code}</code></li>)}</ul>}
+      {status.refusals.length > 0 && <ul className="cloud-refusals">{status.refusals.map((code) => <li key={code}>
+        {code === "CONCURRENCY_LIMIT" && "New launches must wait. Active benchmarks can reuse their workers for queued games. "}
+        <code>{code}</code></li>)}</ul>}
     </section>
     <section className="panel" aria-label="Budget">
       <h2>Budget</h2>
-      <dl className="cloud-facts"><dt>Total</dt><dd>{usd(status.budget_usd.total)}</dd><dt>Remaining</dt><dd>{usd(status.budget_usd.remaining)}</dd><dt>Worst case per run</dt><dd>{usd(status.budget_usd.worst_case_per_run)}</dd></dl>
+      <dl className="cloud-facts">
+        <dt>Worker budget per run</dt><dd>{usd(status.budget_usd.total)}</dd>
+        <dt>{status.workers?.live ? "Unreserved this run" : "Available next run"}</dt><dd>{usd(status.budget_usd.remaining)}</dd>
+        <dt>Reserve per worker</dt><dd>{usd(status.budget_usd.worst_case_per_run)}</dd>
+        {status.budget_usd.historical_settled != null && <><dt>All-time worker cost</dt><dd>{usd(status.budget_usd.historical_settled)}</dd></>}
+      </dl>
     </section>
     <section className="panel" aria-label="Inventory">
       <h2>Inventory</h2>

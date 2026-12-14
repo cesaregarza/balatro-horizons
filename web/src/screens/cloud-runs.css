@@ -94,7 +94,7 @@
 .bench-picker small { font-size: 12px; color: #afc0d6; line-height: 1.5; }
 .bench-setup {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 170px;
+  grid-template-columns: minmax(0, 1fr) 152px 170px;
   gap: 20px;
 }
 .bench-queues {
@@ -114,6 +114,20 @@
 .bench-workers > div { display: flex; margin-top: 6px; }
 .bench-workers button, .bench-rate button { padding: 4px; min-width: 44px; font-size: 19px; }
 .bench-workers small { margin-left: 6px; }
+.bench-workers > span { display: flex; align-items: center; gap: 3px; }
+.bench-picker .bench-auto {
+  min-height: 0;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: #ffbd74;
+  font-size: 13px;
+}
+.bench-picker .bench-infra { border: 0; margin: 10px 0 0; padding: 0; }
+.bench-infra summary { padding: 6px 0; color: #bdc8d8; }
+.bench-infra b { color: #e7ecf4; }
+.bench-infra label { display: block; max-width: 230px; }
+.bench-infra small { display: block; margin-top: 6px; }
 .bench-workers input {
   margin: 0 3px;
   width: 100%;
@@ -164,14 +178,14 @@
   .bench-total { grid-template-columns: 1fr; gap: 10px; }
   .bench-total details { max-width: none; }
   .bench-total summary { padding-block: 5px; }
+  .bench-setup { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+  .bench-setup > [role="group"] { grid-column: 1 / -1; }
+  .bench-queues { grid-template-columns: repeat(auto-fit, minmax(min(100%, 76px), 1fr)); }
+  .bench-queues small { display: block; }
+  .bench-workers input { flex: 1; min-width: 0; }
 }
 @container (max-width: 540px) {
   .bench-budget { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
-  .bench-setup { grid-template-columns: 1fr; gap: 12px; }
-  .bench-queues { grid-template-columns: repeat(auto-fit, minmax(min(100%, 76px), 1fr)); }
-  .bench-queues small { display: block; }
-  .bench-workers { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .bench-workers > div { margin: 0; width: 150px; }
   .bench-toolbar { margin-top: 8px; }
   .bench-rate { font-size: 12px; }
 }
@@ -181,7 +195,8 @@
 @container (max-width: 310px) {
   .bench-row { grid-template-columns: minmax(0, 1fr) 110px; }
   .bench-rate span { max-width: 52px; }
-  .bench-workers small { display: block; margin: 0; }
+  .bench-setup { grid-template-columns: minmax(0, 1fr); }
+  .bench-workers small { margin-left: 4px; }
 }
 @container (max-width: 285px) {
   .bench-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); }

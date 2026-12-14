@@ -67,7 +67,7 @@ def arithmetic_refusals(settings, kind, choice, size):
     reasons = []
     if size > settings.max_concurrent_workers:
         reasons.append("CONCURRENCY_LIMIT")
-    if size * settings.worst_case_usd > settings.infrastructure_budget_usd:
+    if settings.worker_reservation(size) > settings.infrastructure_limit:
         reasons.append("INFRASTRUCTURE_BUDGET")
     return reasons
 

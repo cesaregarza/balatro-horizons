@@ -5,6 +5,7 @@ import {
 import { agentStyle } from "./benchmarkColor";
 import { money } from "./cloudFormat";
 import { launchMessage } from "./launchMessages";
+import { StakeSelect } from "./run-library/RunConfiguration";
 
 type PickerProps = {
   catalog: BenchmarkCatalog; limit: number; busy: boolean; submit: (body: StartInput) => void;
@@ -92,15 +93,16 @@ function AgentRow({ choices, agent, effort, index, change, remove, shared }: {
 }
 
 function WorkerCount({ maximum, width, setWidth }: {
-  maximum: number; width: string; setWidth: (n: string) => void;
+  maximum: number; width?: string; setWidth: (n?: string) => void;
 }) {
-  const count = Number(width);
+  const count = Number(width ?? maximum);
   return <div className="bench-workers">
-    <span>Workers <small>up to {maximum}</small></span>
+    <span>Workers {width === undefined ? <small>Auto · {maximum}</small>
+      : <button className="bench-auto" onClick={() => setWidth(undefined)}>Auto · {maximum}</button>}</span>
     <div>
-      <button aria-label="Fewer workers" disabled={count <= 1} onClick={() => setWidth(String(Math.min(count - 1, maximum)))}>−</button>
-      <input type="number" aria-label="Workers" inputMode="numeric" min={1} max={maximum}
-        value={width} onChange={(e) => setWidth(e.target.value)} />
+      <button aria-label="Fewer workers" disabled={!maximum || count <= 1} onClick={() => setWidth(String(Math.min(count - 1, maximum)))}>−</button>
+      <input type="number" aria-label="Workers" inputMode="numeric" min={maximum ? 1 : 0} max={maximum}
+        disabled={!maximum} value={width ?? maximum} onChange={(e) => setWidth(e.target.value)} />
       <button aria-label="More workers" disabled={count >= maximum} onClick={() => setWidth(String(count + 1))}>+</button>
     </div>
   </div>;
@@ -114,7 +116,9 @@ export function BenchmarkPicker({ catalog, limit, busy, submit, previous }: Pick
     b.version.localeCompare(a.version, "en", { numeric: true }));
   const first = choices[0];
   const [queue, setQueue] = useState(previous?.preset ?? queues[0].name);
-  const [width, setWidth] = useState(previous?.count.toString());
+  const [stake, setStake] = useState(previous?.stake ?? "GOLD");
+  const [width, setWidth] = useState<string>();
+  const [workerBudget, setWorkerBudget] = useState(previous?.benchmark?.infrastructure_cap ?? "");
   const wasShared = previous?.benchmark?.cap_scope === "run";
   const [shared, setShared] = useState(wasShared);
   const [cap, setCap] = useState(!wasShared ? previous?.benchmark?.model_cap ?? "" : "");
@@ -123,15 +127,26 @@ export function BenchmarkPicker({ catalog, limit, busy, submit, previous }: Pick
   const plan = queues.find((q) => q.name === queue);
   const selected = variants.map((v) => choices.find((a) => a.preset === v.preset && a.efforts.includes(v.effort)));
   const games = (plan?.games ?? 0) * variants.length;
-  const maximum = Math.min(limit, games);
+  const infra = catalog.infrastructure;
+  const amount = workerBudget ? Number(workerBudget) : infra.budget_usd;
+  const validAmount = !workerBudget || (/^\d{1,10}(\.\d{1,6})?$/.test(workerBudget)
+    && amount > 0 && amount <= infra.budget_usd);
+  // The server signs and checks the exact decimal reservation. Avoid dropping an
+  // exact fit such as $0.30 / $0.10 at a binary floating-point boundary.
+  const ratio = amount / infra.per_worker_usd;
+  const maximum = validAmount ? Math.min(limit, games, infra.max_workers,
+    workerBudget ? Math.floor(ratio + Number.EPSILON * ratio) : infra.max_workers) : 0;
   const workers = Number(width ?? maximum);
   const reserve = selected.reduce((n, a) => n + Math.round((a?.per_game_cap_usd ?? 0) * 1e6), 0) * (plan?.games ?? 0) / 1e6;
-  const input = { preset: queue, count: workers, benchmark: shared
-    ? { variants, cap_scope: "run" as const, model_cap: runCap }
-    : { variants, model_cap: cap || String(reserve) } };
+  const input = { preset: queue, count: workers, stake, benchmark: {
+    variants, ...(workerBudget && { infrastructure_cap: workerBudget }),
+    ...(shared ? { cap_scope: "run" as const, model_cap: runCap } : { model_cap: cap || String(reserve) }),
+  } };
   const stale = !plan || !variants.length || selected.includes(undefined);
   const duplicate = variants.some((v, i) => variants.findIndex((a) => same(a, v)) !== i);
   const problem = duplicate ? "Each agent needs a different version, model or reasoning level."
+    : !validAmount ? `Enter a worker budget above $0 and up to ${money(infra.budget_usd)}.`
+    : maximum === 0 ? `One worker needs ${money(infra.per_worker_usd)}. Increase the worker budget to launch.`
     : !Number.isInteger(workers) || workers < 1 || workers > maximum ? `Choose 1 to ${maximum} workers.`
     : shared && !plan?.allow_run_cap ? "Choose per game for this queue."
     : shared && !reserve ? "No model calls. Choose per game to run for $0 in model costs."
@@ -140,7 +155,7 @@ export function BenchmarkPicker({ catalog, limit, busy, submit, previous }: Pick
   const { current, error } = useQuote(stale || problem || !input.benchmark.model_cap ? "" : JSON.stringify(input), busy);
   if (!choices.length) return <p role="alert">No agents are available. Check the cloud launch presets.</p>;
   if (stale) return <p role="alert">These options changed. <button onClick={() => {
-    setQueue(queues[0].name); setVariants([select(first)]); setCap(""); setRunCap(""); setShared(false); setWidth(undefined);
+    setQueue(queues[0].name); setStake("GOLD"); setVariants([select(first)]); setCap(""); setRunCap(""); setShared(false); setWidth(undefined);
   }}>Reset selection</button></p>;
 
   const other = choices.find((a) => a.model && !selected.some((s) => s?.family === a.family) &&
@@ -153,8 +168,15 @@ export function BenchmarkPicker({ catalog, limit, busy, submit, previous }: Pick
         <div className="bench-queues">{queues.map((q) => <button key={q.name} aria-pressed={q.name === queue}
           onClick={() => setQueue(q.name)}>{title(q.name)} <small>{q.games} seeds</small></button>)}</div>
       </div>
-      <WorkerCount width={width ?? String(maximum)} maximum={maximum} setWidth={setWidth} />
+      <StakeSelect value={stake} onChange={setStake} />
+      <WorkerCount width={width} maximum={maximum} setWidth={setWidth} />
     </div>
+    <details className="bench-infra">
+      <summary>Worker budget <b>{validAmount ? money(amount) : "Invalid"}</b> per run · {money(infra.per_worker_usd)} per worker</summary>
+      <label>Worker budget (USD)<input inputMode="decimal" value={workerBudget} placeholder={String(infra.budget_usd)}
+        onChange={(e) => { setWorkerBudget(e.target.value); setWidth(undefined); }} /></label>
+      <small>Leave blank for {money(infra.budget_usd)}. Each worker can play multiple games. Previous runs don’t reduce this budget.</small>
+    </details>
     <div className="bench-toolbar"><h3>Agents</h3>
       <button disabled={!next} onClick={() => next && setVariants([...variants, next])}>+ Add agent</button>
     </div>
@@ -190,9 +212,9 @@ export function BenchmarkPicker({ catalog, limit, busy, submit, previous }: Pick
           <small>Leave blank to reserve {money(reserve)}. Queue limit {money(plan!.max_model_cost_usd)}.</small>
         </details>}
         {!shared && cap && <small>Reservation {money(reserve)}</small>}
-        <small>Infrastructure estimate {current ? money(current.terms.infrastructure.batch_usd) : "…"}</small>
+        <small>Worker reservation {current ? money(current.terms.infrastructure.batch_usd) : "…"}</small>
       </div>
-      <button className="primary" disabled={!current || current.refusals.length > 0 || busy}
+      <button className="primary" disabled={!current || current.terms.stake !== stake || current.refusals.length > 0 || busy}
         onClick={() => current && submit({ ...input, request_id: current.request_id, preview_hash: current.preview_hash })}>
         {busy ? "Preparing…" : "Start benchmark"}
       </button>

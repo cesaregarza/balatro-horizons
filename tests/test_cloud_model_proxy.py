@@ -56,6 +56,7 @@ from balatro_horizons.harness.money import reservation_usd
 from balatro_horizons.harness.transport import DirectProvider, ProviderFailure
 from balatro_horizons.harness.transport.openai import (
     OpenAIResponsesRuntime,
+    native_messages,
     usage_charges,
     usage_cost,
 )
@@ -550,6 +551,34 @@ def test_the_stream_passes_back_whole_with_only_the_headers_the_harness_reads(te
     reply = ten.post(harness_body(TEN, TEN_LIMITS))
     assert reply.text == events_of(response)
     assert dict(reply.headers) == {"content-type": "text/event-stream", "retry-after": "3"}
+
+
+@pytest.mark.parametrize("phase", ["final_answer", "commentary", None])
+def test_replayed_assistant_phase_survives_count_and_paid_retry(ten, phase):
+    message = {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
+               "phase": phase, "content": [{"type": "output_text", "text": "No action yet."}]}
+    retry = native_messages([message], {"error": "NO_OPERATION"})
+    body = with_input(harness_body(TEN, TEN_LIMITS), *retry)
+    assert ten.post(OpenAIResponsesRuntime.count_payload(body), path=COUNT_PATH).status_code == 200
+    assert ten.post(body).status_code == 200
+    assert len(ten.provider.counted()) == 2 and len(ten.provider.paid()) == 1
+    for request in ten.provider.requests:
+        assert json.loads(request.content)["input"][-2:] == retry
+
+
+def test_phase_is_restricted_to_known_values_on_assistant_messages(ten):
+    message = {"type": "message", "role": "assistant",
+               "content": [{"type": "output_text", "text": "x"}]}
+    base = harness_body(TEN, TEN_LIMITS)
+    for item in (message | {"phase": "unknown"}, message | {"phase": {}},
+                 {"role": "user", "content": "x", "phase": "final_answer"},
+                 {"role": "developer", "content": [], "phase": None}):
+        body = with_input(base, item)
+        for path, payload in (("/v1/responses", body),
+                              (COUNT_PATH, OpenAIResponsesRuntime.count_payload(body))):
+            assert code_of(ten.post(payload, path=path)) == (
+                400, {"code": "MODEL_REQUEST_UNSUPPORTED"})
+    assert not ten.provider.requests and not attempts(ten)
 
 
 def test_a_worker_count_call_has_its_own_schema_reserves_nothing_and_goes_upstream_once(ten):

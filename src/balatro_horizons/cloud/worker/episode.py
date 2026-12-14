@@ -73,6 +73,7 @@ class KindStages:
         game = worker.layout.game_dir
         self.certificate = game / CERTIFICATE_NAME
         self.store = game / "store"
+        self.journal_offset = 0
         self.token_file = game / TOKEN_NAME
         self.socket = game / SOCKET_NAME
         self.seed = game / SEED_NAME
@@ -187,12 +188,38 @@ class KindStages:
         if passed_flags(arguments, ("soul-check", "soul-run-id")) != self.study:
             raise self.base.StageFailed(NOT_APPLIED)
         code = self.setup.run_bh(*arguments, env=env)
+        self.update_actions()
         if code != 0:
             if self.worker.seeded and code in SEEDED_EXITS:
                 raise self.base.StageFailed(SEEDED_EXITS[code])
             if self.pair is not None and code == PAIR_EXIT:
                 raise self.base.StageFailed(NOT_APPLIED)
             raise self.base.StageFailed(f"bh run exit {code}")
+
+    def update_actions(self):
+        """Read new, complete journal lines only. No event content leaves this game."""
+        public = self.store / "public_runs"
+        try:
+            names = listing(public)
+            if len(names) != 1 or not EPISODE.fullmatch(names[0]):
+                return
+            path = public / names[0] / "events.jsonl"
+            if path.parent.is_symlink() or not self.base.regular(path):
+                return
+            with path.open("rb") as stream:
+                stream.seek(self.journal_offset)
+                for line in stream:
+                    if not line.endswith(b"\n"):
+                        break  # The harness may still be writing this event.
+                    if b'"action_commit"' in line:
+                        event = json.loads(line)
+                        if isinstance(event, dict) and event.get("type") == "action_commit":
+                            status = self.worker.status
+                            status["actions"] = status.get("actions", 0) + 1
+                    self.journal_offset = stream.tell()
+        except (OSError, ValueError, RecursionError, PackRefused):
+            # A progress read must never abort play. Import verifies the final count.
+            return
 
     def closed_reason(self, reason):
         """A seeded episode's reason, closed as the check job's are; any other as it is."""

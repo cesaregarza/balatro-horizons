@@ -20,12 +20,13 @@ class Transport(FakeTransport):
         self.starts = []
         self.resets = []
         self.fail_reset = False
+        self.reset_output = b"f" * 64
 
     def run(self, argv, **options):
         command = argv[-1]
         if "worker.py reset " in command:
             self.resets.append(command)
-            return finished(argv, int(self.fail_reset), stdout=b"f" * 64)
+            return finished(argv, int(self.fail_reset), stdout=self.reset_output)
         if "worker.py game " in command:
             self.starts.append(command)
         if command.startswith("cat ") and "status.json" in command:
@@ -87,11 +88,33 @@ def test_lost_start_reply_does_not_resend_a_benchmark_game(tmp_path):
 def test_reset_failure_never_pushes_the_next_seed(tmp_path):
     cloud, ctl, order = setup(tmp_path, 1, 3)
     cloud.transport.fail_reset = True
+    cloud.transport.reset_output = b"private console text\nRESET_PROOF_KERNEL_KEYS\n"
     ctl.supervise()
     assert len(cloud.transport.starts) == 1
     assert cloud.transport.steps().count("push_seed") == 1
     assert cloud.ledger.get_game(order[1]).result == "reset_unverified"
-    assert pool.read(cloud.ledger, order[0]).state == "stopped"
+    stopped = pool.read(cloud.ledger, order[0])
+    assert stopped.state == "stopped"
+    assert [e.reason for e in stopped.history if e.action == "reset_failed"] == [
+        "RESET_PROOF_KERNEL_KEYS"]
+    assert "private console" not in stopped.model_dump_json()
+    from balatro_horizons.cloud.status import status_report
+
+    report = status_report(cloud.ledger, cloud.settings, ctl.clock())
+    assert report["benchmarks"][0]["reason"] == "RESET_PROOF_KERNEL_KEYS"
+    assert [g["state"] for g in report["benchmarks"][0]["games"]] == ["ended", "not_run", "not_run"]
+
+
+def test_an_unknown_reset_message_cannot_reach_the_ledger(tmp_path):
+    cloud, ctl, order = setup(tmp_path, 1, 2)
+    cloud.transport.fail_reset = True
+    cloud.transport.reset_output = b"RESET_PROOF_" + SEEDS[0].encode()
+    ctl.supervise()
+    stopped = pool.read(cloud.ledger, order[0])
+    assert [e.reason for e in stopped.history if e.action == "reset_failed"] == [
+        "RESET_UNVERIFIED"]
+    assert SEEDS[0] not in stopped.model_dump_json()
+    assert len(cloud.transport.starts) == 1
 
 
 def test_restart_before_first_send_stops_without_resend(tmp_path):
@@ -135,14 +158,18 @@ def deployment(tmp_path, monkeypatch, capsys, extra_presets="", *, allow_run_cap
     return launch, path
 
 
-def issue(launch, browser, variants, cap="6", workers=2, **options):
+def issue(launch, browser, variants, cap="6", workers=2, stake=None, **options):
     body = {"preset": "fixed", "count": workers,
             "benchmark": {"variants": variants, "model_cap": cap, **options}}
+    if stake:
+        body["stake"] = stake
     preview = browser.post("/api/cloud/launch/benchmark", json=body)
     assert preview.status_code == 200, preview.text
     quote = preview.json()
     assert not quote["refusals"], quote
-    response = launch.start(browser, quote | body, benchmark=body["benchmark"])
+    assert quote["terms"]["stake"] == (stake or "GOLD")
+    response = launch.start(browser, quote | body, benchmark=body["benchmark"],
+                            **({"stake": stake} if stake else {}))
     assert response.status_code == 202, response.text
     launch.started()
     key = quote["request_id"]
@@ -175,6 +202,62 @@ def test_dashboard_starts_and_finishes_a_private_queue(tmp_path, monkeypatch, ca
         assert len(launch.creates()) == 2, launch.err
         assert len(launch.transport.starts) == 3
         assert pool.pools(launch.ledger)[0].state == "complete"
+        assert all(" --stake GOLD " in command for command in launch.transport.starts)
+
+
+def test_worker_budget_is_per_launch_signed_and_exact_at_the_boundary(tmp_path, monkeypatch, capsys):
+    from cloud_launch_support import run_record
+
+    launch, _ = deployment(tmp_path, monkeypatch, capsys)
+    launch.ledger.save(run_record("earlier", "torn_down", launch.clock(), settled=5))
+    with launch.browser() as browser:
+        catalog = browser.get("/api/cloud/launch/preview").json()["benchmarks"]
+        assert catalog["infrastructure"] == {"budget_usd": 1.0, "per_worker_usd": 0.1, "max_workers": 4}
+        agents = [{"preset": "baseline"}]
+        body = {"preset": "fixed", "count": 3, "benchmark": {"variants": agents, "model_cap": "0"}}
+        for budget, expected in [("0.299999", ["INFRASTRUCTURE_BUDGET"]), ("0.30", []),
+                                 ("1.01", ["INFRASTRUCTURE_CAP_INVALID"])]:
+            body["benchmark"]["infrastructure_cap"] = budget
+            quote = browser.post("/api/cloud/launch/benchmark", json=body).json()
+            assert quote["refusals"] == expected
+        key = issue(launch, browser, agents, workers=3, infrastructure_cap="0.30")
+        cost = launch.view(browser, key)["terms"]["infrastructure"]
+        assert cost["budget_usd"] == cost["batch_usd"] == 0.3
+        assert cost["remaining_after_usd"] == 0
+        launch.started("--allow-provider-calls")
+        assert len(launch.creates()) == 3
+        status = browser.get("/api/cloud/status").json()
+        assert status["benchmarks"][0]["infrastructure_cap_usd"] == 0.3
+        assert status["budget_usd"]["remaining"] == 1
+        assert status["budget_usd"]["historical_settled"] >= 5
+
+
+def test_stake_is_signed_applied_on_reuse_and_scored_separately(tmp_path, monkeypatch, capsys):
+    launch, _ = deployment(tmp_path, monkeypatch, capsys)
+    with launch.browser() as browser:
+        benchmark = {"variants": [{"preset": "baseline"}], "model_cap": "0"}
+        body = {"preset": "fixed", "count": 1, "benchmark": benchmark}
+        url = "/api/cloud/launch/benchmark"
+        assert browser.post(url, json=body | {"stake": "bogus"}).status_code == 400
+        quote = browser.post(url, json=body).json()
+        assert launch.start(browser, quote | body, benchmark=benchmark, stake="BLUE").status_code == 409
+        assert not launch.inbox()
+        key = issue(launch, browser, benchmark["variants"], workers=1, stake="BLUE")
+        assert launch.view(browser, key)["terms"]["stake"] == "BLUE"
+        launch.started("--allow-provider-calls")
+        assert len(launch.transport.starts) == 3
+        assert all(" --stake BLUE " in command for command in launch.transport.starts)
+        scores, = browser.get("/api/cloud/scores").json()
+        status, = browser.get("/api/cloud/status").json()["benchmarks"]
+        assert scores["stake"] == status["stake"] == "BLUE"
+        assert not status["archived"]
+        current, = pool.pools(launch.ledger)
+        path = launch.ledger.root / "score-archive.json"
+        path.write_text(json.dumps({"pools": [current.key], "studies": []}))
+        assert browser.get("/api/cloud/scores").json() == []
+        status, = browser.get("/api/cloud/status").json()["benchmarks"]
+        assert status["archived"] and not any(g["scored"] for g in status["games"])
+        assert pool.read(launch.ledger, current.key) == current
 
 
 def test_panel_changes_after_signature_refuse_before_provider(tmp_path, monkeypatch, capsys):

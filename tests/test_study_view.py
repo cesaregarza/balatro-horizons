@@ -394,6 +394,18 @@ def test_both_routes_need_the_token_serve_only_the_view_and_never_open_the_priva
         "stage", "state", "actions", "beats", "started_at"}
 
 
+def test_retired_study_stays_out_of_scores_across_republication(world, tmp_path):
+    written(world)
+    plan = world.plan["plan_id"]
+    path = world.data / "cloud" / "score-archive.json"
+    path.write_text(json.dumps({"pools": [], "studies": [plan]}))
+    written(world, now=NOW + timedelta(minutes=2))
+    with dashboard(world, tmp_path) as client:
+        assert get(client, "/api/study").json() == []
+        assert get(client, f"/api/study/{plan}").status_code == 404
+    assert envelope(world)
+
+
 def test_nothing_under_api_imports_the_code_that_reads_seeds():
     banned = {"balatro_horizons.cloud.seeded", "balatro_horizons.results.report",
               "balatro_horizons.results.plan"}

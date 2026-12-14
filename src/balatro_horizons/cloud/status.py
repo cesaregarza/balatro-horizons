@@ -102,22 +102,52 @@ def by_batch(pairs):
     return sorted(pairs, key=lambda pair: order[batch(pair)])
 
 
+def action_count(game):
+    """Imported counts are definitive. Older workers only sent heartbeats during play."""
+    if not game:
+        return None
+    if game.seeded_summary:
+        return game.seeded_summary.actions
+    latest = game.worker_status.actions if game.worker_status else 0
+    return max(game.actions_seen, latest) or None
+
+
+def pool_stop_reason(pool):
+    """Give the first stop its own preceding cause, ignoring later teardown failures."""
+    failures = {}
+    reason = None
+    for event in pool.history:
+        if event.action == "reset_failed":
+            failures[event.game] = event.reason
+        if event.action == "end":
+            reason = (failures.get(event.game, "RESET_UNVERIFIED")
+                      if event.reason == "reset_unverified" else None)
+        if event.action == "stop":
+            return reason if event.reason == "GAME_FAILED" and reason else event.reason
+    return None
+
+
 def pool_rows(ledger, records, settings, now):
     """All attempts, in plan order. The machine bill appears once per physical worker."""
-    from .pool import pools
-    from .scores import scored
+    from .continuation import replacements, reports
+    from .scores import ScoreArchive, scored
+
+    archive = ScoreArchive.read(ledger.root)
 
     workers = {w.run_id: w for w in records.runs}
     games = {g.game_id: g for g in records.games}
-    for pool in sorted(pools(ledger), key=lambda p: p.history[0].at, reverse=True):
+    for pool, retired in reports(ledger, games, workers, archive.pools):
         owners = [workers[name] for name in pool.workers if name in workers]
         machines = {name: i for i, name in enumerate(pool.workers, 1)}
         costs = [exposure_usd(worker, settings, now) for worker in owners]
         rows = []
+        stop = pool_stop_reason(pool)
+        retries = replacements(pool)
         for i, name in enumerate(pool.order):
-            game = games.get(name)
-            last = pool.state in ("stopped", "complete")
-            state = "not_run" if last else "queued"
+            game = games.get(retries.get(name, name))
+            state = "queued" if pool.state in ("binding", "running") else "not_run"
+            if game:
+                state = "not_run" if game.ended and not game.start_sent_at else game.state
             model = model_of(ledger.root, game) if game and game.model_run else None
             spend = model and model.get("spend")
             summary = game and game.seeded_summary
@@ -125,13 +155,13 @@ def pool_rows(ledger, records, settings, now):
                 "number": i + 1, "worker": machines.get(game.worker_id) if game else None,
                 "seed_number": i // max(1, len(pool.variants)) + 1,
                 "variant": i % len(pool.variants) if pool.variants else None,
-                "state": game.state if game else state,
+                "state": state,
                 "result": game.result if game else None,
                 "outcome": summary.outcome if summary else None,
                 "evidence": summary.evidence if summary else None,
-                "scored": bool(pool.variants and scored(
+                "scored": bool(not retired and pool.variants and scored(
                     ledger.root, game, pool.variants[i % len(pool.variants)])),
-                "actions": summary.actions if summary else (game.actions_seen if game else None),
+                "actions": action_count(game),
                 "last_progress_at": (game.grace_from.isoformat()
                                      if game and not game.ended and game.grace_from else None),
                 "import": game.store_import if game else None,
@@ -141,15 +171,24 @@ def pool_rows(ledger, records, settings, now):
                 "model_pending": bool(model and not (spend and spend["final"])),
                 "started_at": game.start_sent_at.isoformat() if game and game.start_sent_at else None,
             })
+            if name in retries:
+                first = games[name]
+                rows[-1]["previous"] = {
+                    "worker": machines[first.worker_id], "outcome": first.seeded_summary.outcome,
+                    "actions": first.seeded_summary.actions, "paid_calls": first.model_spend.paid_calls,
+                    "model_usd": first.model_spend.measured_usd, "exposure_usd": first.model_spend.exposure_usd,
+                }
+        attempts = rows + [r["previous"] for r in rows if "previous" in r]
         yield {"state": pool.state, "created_at": pool.history[0].at.isoformat(),
-               "request_id": pool.request_id,
+               "request_id": pool.request_id, "stake": pool.stake, "archived": retired,
                "workers": len(pool.workers), "live": sum(w.live for w in owners),
-               "reason": next((e.reason for e in pool.history if e.action == "stop"), None),
+               "reason": stop,
                "queue": pool.queue, "variants": [v.model_dump() for v in pool.variants],
                "games": rows, "model_pending": any(r["model_pending"] for r in rows),
-               "exposure_usd": round(sum(r["exposure_usd"] or 0 for r in rows), 6),
-               "model_usd": round(sum(r["model_usd"] or 0 for r in rows), 6),
+               "exposure_usd": round(sum(r["exposure_usd"] or 0 for r in attempts), 6),
+               "model_usd": round(sum(r["model_usd"] or 0 for r in attempts), 6),
                "model_cap_usd": pool.model_cap_usd, "cap_scope": pool.cap_scope,
+               "infrastructure_cap_usd": pool.infrastructure_cap_usd,
                "infrastructure_usd": round(sum(costs), 6)}
 
 
@@ -159,9 +198,14 @@ def status_report(ledger, settings, now):
     runs, inventory, found = records.runs, records.inventory, records.games
     workers = {record.run_id: record for record in runs}
     refusals = launch_refusals(records, settings, now)
+    benchmarks = list(pool_rows(ledger, records, settings, now))
+    active = next((row for row in benchmarks if row["live"]), None)
+    limit = (active and active["infrastructure_cap_usd"]) or settings.infrastructure_budget_usd
+    remaining = (limit - active["infrastructure_usd"] if active
+                 else remaining_budget_usd(runs, settings, now))
     return {
         "read_at": now.isoformat(),
-        "benchmarks": list(pool_rows(ledger, records, settings, now)),
+        "benchmarks": benchmarks,
         # Which store this is, so the dashboard and the launcher can be checked against it.
         "ledger": ledger_view(ledger.root),
         "launches": "REFUSED" if refusals else "ALLOWED",
@@ -172,8 +216,9 @@ def status_report(ledger, settings, now):
         "inventory": None if inventory is None else {
             "complete": inventory.complete, "checked_at": inventory.at.isoformat()},
         "budget_usd": {
-            "total": settings.infrastructure_budget_usd,
-            "remaining": round(remaining_budget_usd(runs, settings, now), 6),
+            "total": limit,
+            "remaining": round(remaining, 6),
+            "historical_settled": round(sum(w.settled_usd or 0 for w in runs), 6),
             # A worker's reservation, under the name its readers know.
             "worst_case_per_run": round(settings.worst_case_usd, 6),
         },

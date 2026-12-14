@@ -673,6 +673,16 @@ def test_the_key_count_is_read_again_until_the_kernel_collects_it(machine, layou
         assert (code, status["state"]) == (0, "finished") and len(sleeps) >= polls
 
 
+def test_reset_refusal_reaches_controller_without_game_failure_handling(machine, layout, capsys):
+    assert run(machine, layout, deadline=DEADLINE)[0] == 0
+    machine.listed_units = "bh-game-1a.service\n"
+    capsys.readouterr()
+    result = worker.main(["reset", "g2", "1", "g1", "g1"], machine=machine, layout=layout)
+    assert result == 1
+    assert capsys.readouterr().out.splitlines()[-1] == "RESET_PROOF_UNITS"
+    assert set(record_of(layout)["proofs"]) == set(reset.PROOFS)
+
+
 @pytest.mark.parametrize("tamper", [False, True])
 def test_controller_reset_before_inputs_and_bound_proof(machine, layout, capsys, tamper):
     assert run(machine, layout, deadline=DEADLINE)[0] == 0

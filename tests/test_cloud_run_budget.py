@@ -15,6 +15,206 @@ from balatro_horizons.cloud.model_spend import RunBudget, SpendBook, SpendRefuse
 VARIANTS = [{"preset": "luna", "effort": level} for level in ("low", "medium")]
 
 
+@pytest.mark.parametrize("held", [0, 17_634])
+def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(
+        monkeypatch, capsys, held):
+    import json
+
+    from seeded_support import SEEDS
+
+    from balatro_horizons.cli.cloud import launch_controller
+    from balatro_horizons.cloud.access import load_access
+    from balatro_horizons.cloud.launch.benchmark import Panel, quote
+    from balatro_horizons.cloud.launch.records import PrepareItem
+    from balatro_horizons.cloud.ledger import LedgerDamaged, SeededSummary
+    from balatro_horizons.cloud.retry import retry_dnf
+    from balatro_horizons.cloud.scores import benchmark_scores
+    from balatro_horizons.cloud.seeded import run_seed
+    from balatro_horizons.cloud.settings import read_settings
+    from balatro_horizons.cloud.status import status_report
+
+    with TemporaryDirectory() as short:
+        launch, _ = deployment(Path(short), monkeypatch, capsys, allow_run_cap=True)
+        ledger = launch.ledger
+        settings, sha = read_settings(launch.settings_path)
+
+        def manual(token, cap, prior=None, *, stake="GOLD", skip=0, change_seed=False):
+            ctl = launch_controller(ledger, launch.provider, settings, load_access(launch.access_path))
+            request = PrepareItem(preset="fixed", count=1, stake=stake, preview_hash="0" * 64,
+                                  request_id=token * 32, ledger_id=launch.ledger_id,
+                                  benchmark={"variants": VARIANTS[:1], "model_cap": cap,
+                                             "cap_scope": "run"})
+            terms, reasons = quote(settings, sha, ledger.read(), ctl.clock(), launch.ledger_id, request)
+            assert not reasons
+            names = terms["run_ids"] = terms["run_ids"][skip:]
+            plan = Panel(settings, ledger, terms, continuation_of=prior)
+            plan.request_id = None
+            if change_seed:
+                plan.seeds[0] = SEEDS[0]
+            result, = ctl.launch_batch(names, choice=plan.choices[0], workers=1, panel=plan)
+            return ctl, result
+
+        launch.transport.fail_reset = True
+        first, result = manual("a", "2")
+        assert result["outcome"] == "launched"
+        assert first.step(result["run_id"]) is None
+        book, = (link.proxy.book for link in first.models.links.values())
+        book.admit("a", 400_000)
+        book.dispatched("a")
+        book.measure("a", 350_000 - held)
+        if held:
+            book.admit("unknown", held)
+            book.dispatched("unknown")
+            book.expose("unknown")
+        first.supervise()
+        parent, = pool.pools(ledger)
+        assert parent.state == "stopped"
+        launch.transport.fail_reset = False
+        if held:
+            game = ledger.get_game(parent.order[0])
+            game.result = "worker_failed:episode"
+            game.seeded_summary = SeededSummary(evidence="excluded", actions=99,
+                                                outcome="INFRASTRUCTURE_FAILURE")
+            ledger.save_game(game)
+            _, refused = manual("b", "1.65", parent.key, skip=1)
+            assert refused["reasons"] == ["BENCHMARK_CONTINUATION_INVALID"]
+            game.seeded_summary.evidence = "native"
+            ledger.save_game(game)
+        for cap, skip, options in [("2", 1, {}), ("1.65", 2, {}), ("1.65", 1, {"stake": "WHITE"}),
+                                    ("1.65", 1, {"change_seed": True})]:
+            _, refused = manual("b", cap, parent.key, skip=skip, **options)
+            assert refused["reasons"] == ["BENCHMARK_CONTINUATION_INVALID"]
+        assert len(launch.creates()) == 1
+        second, result = manual("c", "1.65", parent.key, skip=1)
+        assert result["outcome"] == "launched", result
+        status, = status_report(ledger, settings, second.clock())["benchmarks"]
+        assert status["model_cap_usd"] == 2 and status["model_usd"] == (350_000 - held) / 1e6
+        assert status["exposure_usd"] == held / 1e6
+        assert not status["reason"] and status["live"] == 1
+        assert [row["state"] for row in status["games"]] == ["ended", "assigned", "queued"]
+        if held:
+            assert second.step(result["run_id"]) is None
+            book, = (link.proxy.book for link in second.models.links.values())
+            book.admit("unknown", held)
+            book.dispatched("unknown")
+            book.expose("unknown")
+
+            def retry(position, check=False):
+                return retry_dnf(ledger, settings, status["created_at"], position,
+                                 second.clock(), check=check)
+
+            with pytest.raises(ValueError, match="NO_LIVE_CONTROLLER"):
+                retry(1)
+            with ledger.controller_lock():
+                with pytest.raises(ValueError, match="RETRY_REQUIRES_IMPORTED_DNF"):
+                    retry(2)
+                assert retry(1, check=True)["outcome"] == "eligible"
+                assert retry(1) == {"outcome": "queued", "ahead": 1, "position": 1,
+                                    "stake": "GOLD", "new_workers": 0}
+                with pytest.raises(ValueError, match="RETRY_ALREADY_RECORDED"):
+                    retry(1)
+            updated, = status_report(ledger, settings, second.clock())["benchmarks"]
+            assert updated["games"][0]["state"] == "queued"
+            assert updated["games"][0]["previous"]["actions"] == 99
+            assert updated["model_usd"] == status["model_usd"]
+            assert len(updated["games"]) == 3
+        second.supervise()
+        assert pool.read(ledger, parent.key) == parent
+        expected = SEEDS[1:3] + (SEEDS[:1] if held else [])
+        assert len(launch.creates()) == 2 and len(launch.transport.starts) == 1 + len(expected)
+        assert len(launch.transport.resets) == len(expected)
+        tail, = [p for p in pool.pools(ledger) if p.continuation_of]
+        if held:
+            assert not pool.cleared(ledger.get_game(tail.key).model_spend)
+            status, = status_report(ledger, settings, second.clock())["benchmarks"]
+            assert status["exposure_usd"] == (2 * held) / 1e6
+        assert [run_seed(settings, ledger.root, g) for g in tail.order] == expected
+        score, = benchmark_scores(launch.data)
+        assert score["state"] == "complete" and score["rows"][0]["planned"] == 3
+        if held:
+            assert score["rows"][0]["valid"] == 0
+            assert ledger.get_game(parent.key) == game
+            last = ledger.get_game(tail.order[-1])
+            last.seeded_summary = SeededSummary(evidence="native", outcome="WIN", actions=43)
+            ledger.save_game(last)
+            score, = benchmark_scores(launch.data)
+            row, = score["rows"]
+            assert score["finished"] == row["planned"] == 3
+            assert row["retries"] == row["wins"] == row["valid"] == 1
+            assert row["mean_actions"] == 43
+            assert row["model_usd"] == (350_000 - held) / 1e6
+            assert row["held_usd"] == 2 * held / 1e6
+            assert row["paired_model_usd_per_game"] is None
+        assert score["infrastructure_usd"] == round(sum(w.settled_usd for w in ledger.runs()), 6)
+        assert all(seed not in str([status, score]) for seed in SEEDS)
+        _, refused = manual("d", "1.65", parent.key, skip=1)
+        assert refused["reasons"] == ["BENCHMARK_CONTINUATION_INVALID"]
+        for hidden in (parent, tail):
+            (ledger.root / "score-archive.json").write_text(
+                json.dumps({"pools": [hidden.key], "studies": []}))
+            assert benchmark_scores(launch.data) == []
+            history, = status_report(ledger, settings, second.clock())["benchmarks"]
+            assert history["archived"] and len(history["games"]) == 3
+        tail.stake = "WHITE"
+        tail.record(ledger, second.clock(), "complete")
+        with pytest.raises(LedgerDamaged, match="POOL_DAMAGED"):
+            benchmark_scores(launch.data)
+
+
+def test_only_a_sealed_fully_charged_reservation_can_advance(tmp_path):
+    from types import SimpleNamespace
+
+    book = SpendBook(tmp_path / "exposed", "g", "gpt", 100, budget=RunBudget(100))
+    book.admit("a", 70)
+    book.dispatched("a")
+    book.expose("a")
+    game = SimpleNamespace(game_id="g", model_run=True, model_spend=book.totals())
+    assert not pool.charged(book.budget, game)
+    book.finalize()
+    game.model_spend = book.totals()
+    assert pool.charged(book.budget, game)
+    assert not pool.cleared(game.model_spend)
+    assert book.budget.committed == 70
+    for change in ({"open_usd": 0.01}, {"reservation_exceeded": True}, {"exposure_usd": 0.001}):
+        game.model_spend = book.totals().model_copy(update=change)
+        assert not pool.charged(book.budget, game)
+    game.model_spend = book.totals()
+    assert not pool.charged(RunBudget(100), game)
+    assert not pool.charged(None, game)
+
+
+@pytest.mark.parametrize("moves, remaining", [(0, 4), (99, 0)])
+def test_failed_episode_retires_only_its_worker_after_play_and_copy(monkeypatch, capsys,
+                                                                   moves, remaining):
+    class FailedEpisode(Controller):
+        def supervise(self):
+            # Observe the failure before the peer can claim a third game.
+            first = pool.read(self.ledger, self.queue.key).workers[0]
+            for _ in range(3):
+                assert self.step(first) is None
+            assert not self.ledger.get(first).live
+            super().supervise()
+
+        def teardown_reason(self, record, game):
+            reason = super().teardown_reason(record, game)
+            if reason == "import_pending" and game.game_id == self.queue.key:
+                game.actions_seen = moves
+                return "worker_failed:episode"
+            return reason
+
+    with TemporaryDirectory() as short:
+        launch, _ = deployment(Path(short), monkeypatch, capsys, allow_run_cap=True)
+        with launch.browser() as client:
+            issue(launch, client, VARIANTS, cap="1.50", cap_scope="run")
+            launch.controller_class = FailedEpisode
+            launch.started("--allow-provider-calls")
+            result, = pool.pools(launch.ledger)
+            assert len(result.unclaimed()) == remaining
+            assert launch.ledger.get(result.workers[0]).games == result.order[:1]
+            assert launch.ledger.get_game(result.key).result == "worker_failed:episode"
+            assert all(not w.live for w in launch.ledger.runs())
+
+
 def test_signed_run_budget_replaces_episode_prices_and_stops_future_claims(monkeypatch, capsys):
     class ChargeWorkers(Controller):
         def supervise(self):

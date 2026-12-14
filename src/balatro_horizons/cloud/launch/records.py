@@ -23,7 +23,7 @@ from balatro_horizons.storage.journal import digest
 
 from ..certificates import read_capped
 from ..durable import durable_json, sync_directory
-from ..settings import Effort, PresetName
+from ..settings import DEFAULT_STAKE, Effort, PresetName, Stake
 from .identity import strict_json
 
 EXPIRY = timedelta(minutes=5)
@@ -67,9 +67,11 @@ class Selection(Model):
     cap_scope: Literal["game", "run"] = "game"
     # Digits survive the browser round trip unchanged.
     model_cap: str = Field(pattern=r"^[0-9]{1,10}(\.[0-9]{1,6})?$")
+    infrastructure_cap: str | None = Field(default=None, pattern=r"^[0-9]{1,10}(\.[0-9]{1,6})?$")
 
 
 class LaunchRequest(Model):
+    stake: Stake = DEFAULT_STAKE
     benchmark: Selection | None = None
     preset: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")
     # The operator's setting bounds it, checked before any run ID is expanded.

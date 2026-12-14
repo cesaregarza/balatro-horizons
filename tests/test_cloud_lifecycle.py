@@ -130,7 +130,7 @@ def test_launch_is_refused_when_worst_case_exceeds_the_remaining_budget(tmp_path
     assert not [call for call in cloud.provider.calls if call[0] == "create"]
 
 
-def test_settled_spend_reduces_the_budget_for_later_launches(tmp_path, job_kind):
+def test_settled_spend_does_not_reduce_the_next_launch_budget(tmp_path, job_kind):
     cloud = Cloud(tmp_path, settings=cloud_settings(infrastructure_budget_usd=0.3),
                   kind=job_kind)
     controller = cloud.launched()
@@ -138,7 +138,8 @@ def test_settled_spend_reduces_the_budget_for_later_launches(tmp_path, job_kind)
     cloud.channel.finish("r1")
     controller.tick()
     assert cloud.ledger.get("r1").settled_usd == pytest.approx(0.15)
-    assert controller.launch("r2")["reasons"] == ["INFRASTRUCTURE_BUDGET"]
+    assert controller.launch("r2")["outcome"] == "launched"
+    assert cloud.ledger.get("r1").settled_usd == pytest.approx(0.15)
 
 
 def test_second_concurrent_launch_is_refused(cloud):

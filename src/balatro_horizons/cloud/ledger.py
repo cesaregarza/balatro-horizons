@@ -232,8 +232,8 @@ class Transition(BaseModel):
 
 class WorkerStatus(LaterFields):
     """The worker's status file: its stage, its heartbeats, and on the way out, what it saw
-    and the archive it packed. Records kept from the scripted driver also hold its committed
-    moves and how its play ended; nothing writes those now."""
+    and the archive it packed. Play workers report committed moves. Only the earlier
+    scripted driver reported an outcome in this file."""
 
     model_config = ConfigDict(extra="forbid")
     LATER = ("beats", "evidence_archive", "receipt", "boundary", *IDENTITY)

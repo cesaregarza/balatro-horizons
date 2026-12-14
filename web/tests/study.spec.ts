@@ -191,18 +191,19 @@ for (const width of [390, 1280]) {
       planned: 5, valid: 3, wins: 2, game_losses: 1, other_endings: 0, synthetic: 1,
       paired_model_usd_per_game: 0.25, paired_win_rate: 0.5, on_frontier: true,
       win_rate: 2 / 3, paired_wins: 1, mean_ante: 6.5, mean_rounds: 17, mean_actions: 42,
-      model_usd: 1.25, model_pending: false, seed: SENTINELS[0],
+      model_usd: 1.25, model_pending: false, retries: 1, seed: SENTINELS[0],
     };
-    const latest = { created_at: study.computed_at, queue: "paired", state: "complete", paired: 2,
+    const latest = { created_at: study.computed_at, queue: "paired", stake: "GOLD", state: "complete", paired: 2,
       infrastructure_usd: 0.09, rows: [row, { ...row, effort: "high", paired_wins: 2,
         paired_win_rate: 1, paired_model_usd_per_game: 0.5 }] };
-    const earlier = { ...latest, created_at: "2030-01-01T11:00:00Z", state: "stopped",
+    const earlier = { ...latest, stake: "WHITE", created_at: "2030-01-01T11:00:00Z", state: "stopped",
       rows: [{ ...row, valid: 0, wins: 0, game_losses: 0, win_rate: null, paired_wins: 0,
         paired_model_usd_per_game: null, paired_win_rate: null, on_frontier: null }] };
     await page.route("**/api/cloud/scores", (route) => route.fulfill({ json: [latest, earlier] }));
     await page.goto("/#study");
     const scores = page.getByRole("region", { name: "Benchmark scores" });
     await expect(scores).toContainText("Worker cost $0.09");
+    await expect(scores.getByLabel("Benchmark launch").locator("option:checked")).toContainText("Gold Stake");
     const low = scores.getByRole("article").filter({ hasText: "example · low" });
     const graph = scores.getByRole("figure", { name: "Pareto front" });
     await expect(graph).toBeVisible();
@@ -221,10 +222,12 @@ for (const width of [390, 1280]) {
     await expect(low).toContainText("Mean ante6.5");
     await expect(low).toContainText("$1.25");
     await expect(low).toContainText("Synthetic games excluded · 1");
+    await expect(low).toContainText("Each position counts once");
     await expect(scores.getByRole("article").last()).toContainText("Wins on shared seeds2 / 2");
     expect(await page.locator("html").innerHTML()).not.toContain(SENTINELS[0]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await scores.getByLabel("Benchmark launch").selectOption(earlier.created_at);
+    await expect(scores.getByLabel("Benchmark launch").locator("option:checked")).toContainText("White Stake");
     await expect(scores).toContainText("— win rate");
     await expect(scores).not.toContainText("Wins on shared seeds");
     await expect(graph).toContainText("The first point appears");

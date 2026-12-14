@@ -5,10 +5,12 @@ import { money, when } from "./cloudFormat";
 import { agentStyle } from "./benchmarkColor";
 import { ParetoFront } from "./ParetoFront";
 import { StudyScores } from "./StudyScores";
+import { gameChoiceLabel } from "./run-library/RunConfiguration";
 
 const average = (value: number | null) => value === null ? "—" : value.toFixed(1);
 const percent = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
-const name = (run: BenchmarkScore) => (run.queue ?? "CLI") + " · " + when(run.created_at);
+const name = (run: BenchmarkScore) => [run.queue ?? "CLI", run.stake && gameChoiceLabel(run.stake) + " Stake",
+  when(run.created_at)].filter(Boolean).join(" · ");
 
 export function BenchmarkScores({ study, loadingStudy }: { study?: Study | null; loadingStudy?: boolean }) {
   const [runs, setRuns] = useState<BenchmarkScore[] | null>(null);
@@ -44,6 +46,8 @@ export function BenchmarkScores({ study, loadingStudy }: { study?: Study | null;
 
 function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolean }) {
   const paired = run.rows.length > 1;
+  const closed = run.state === "complete" || run.state === "stopped";
+  const held = run.rows.some((row) => row.held_usd);
   const points = run.rows.map((row) => ({ ...row, cost: row.paired_model_usd_per_game,
     rate: row.paired_win_rate, front: row.on_frontier }));
   const priced = points.filter((p) => p.cost != null && p.rate != null);
@@ -53,11 +57,17 @@ function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolea
     : budget + " across " + run.paired + (run.paired === 1 ? " shared seed." : " shared seeds.");
   return <>
     {showName && <strong>{name(run)}</strong>}
-    <p className="muted">{run.state} · Worker cost {run.infrastructure_usd === null ? "pending" : money(run.infrastructure_usd)}
+    <p className="muted">{run.state === "draining" ? "New assignments stopped" : run.state} · Worker cost {run.infrastructure_usd === null ? "pending" : money(run.infrastructure_usd)}
       {paired && " · Shared seeds scored by every agent · " + run.paired}</p>
+    {(run.state === "running" || run.state === "draining") && run.finished != null && <p>
+      {run.finished} / {run.rows.reduce((n, r) => n + r.planned, 0)} finished · {run.playing} playing
+      {run.awaiting_import > 0 && <> · {run.awaiting_import} awaiting import when workers close</>}
+      {" · "}<a href="#cloud">Live moves</a>
+    </p>}
     <ParetoFront rows={points} axis="Mean model cost per game (USD)"
       note={note + (priced.length < points.length ? " Agents with unsettled costs are omitted." : "")}
-      empty={paired ? "Waiting for scored games on shared seeds and settled model costs."
+      empty={closed && held ? "A model call has no confirmed price. The cost chart needs exact prices."
+        : paired ? "Waiting for scored games on shared seeds and settled model costs."
         : "The first point appears after a scored game has a settled cost. Include two agents to see the front."} />
     <div className="score-grid">
       {run.rows.map((row) => <article className="score-card" style={agentStyle(row)} key={row.preset + "/" + row.effort}>
@@ -67,6 +77,7 @@ function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolea
         {row.win_rate !== null && <div className="score-track"><span style={{ width: row.win_rate * 100 + "%" }} /></div>}
         <dl>
           <dt>Scored games</dt><dd>{row.valid} / {row.planned}</dd>
+          {!!row.retries && <><dt>Retries</dt><dd>{row.retries}</dd></>}
           <dt>Wins</dt><dd>{row.wins}</dd>
           <dt>Game losses</dt><dd>{row.game_losses}</dd>
           <dt>Agent or budget stops</dt><dd>{row.other_endings}</dd>
@@ -74,9 +85,11 @@ function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolea
           <dt>Mean ante</dt><dd>{average(row.mean_ante)}</dd>
           <dt>Mean rounds</dt><dd>{average(row.mean_rounds)}</dd>
           <dt>Mean actions</dt><dd>{average(row.mean_actions)}</dd>
-          <dt>Model spend</dt><dd>{row.model_usd === null ? "—" : money(row.model_usd)}{row.model_pending && " so far"}</dd>
+          <dt>Model spend</dt><dd>{row.model_usd === null ? "—" : money(row.model_usd)}{row.model_pending && !closed && " so far"}</dd>
+          {!!row.held_usd && <><dt>Held for unpriced calls</dt><dd>{money(row.held_usd)}</dd></>}
         </dl>
         {row.synthetic > 0 && <small>Synthetic games excluded · {row.synthetic}</small>}
+        {!!row.retries && <small>Each position counts once. Costs include earlier attempts.</small>}
       </article>)}
     </div>
     <p className="muted">Scores update after import. Only verified native games count. Agent failures and budget stops count as non-wins.

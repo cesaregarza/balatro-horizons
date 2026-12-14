@@ -460,9 +460,9 @@ def test_a_legacy_import_writes_the_game_file_and_leaves_the_run_file(cloud):
     report = status_report(cloud.ledger, cloud.settings, cloud.clock())
     assert [(row["run_id"], row["result"]) for row in report["runs"]] == [("r1", "succeeded")]
     assert report["not_admitted"] == []
-    # The gate counts the settled worker once, though its game is now a file of its own.
-    assert report["budget_usd"]["remaining"] == pytest.approx(
-        cloud.settings.infrastructure_budget_usd - cloud.ledger.get("r1").settled_usd)
+    # The settled worker appears once in history, even after the game gets its own file.
+    assert report["budget_usd"]["remaining"] == cloud.settings.infrastructure_budget_usd
+    assert report["budget_usd"]["historical_settled"] == pytest.approx(cloud.ledger.get("r1").settled_usd)
 
 
 # A game whose ID is not its worker's

@@ -16,6 +16,7 @@ from pydantic import Field
 
 from balatro_horizons.cloud.gate import exposure_usd
 from balatro_horizons.cloud.ledger import Ledger
+from balatro_horizons.cloud.scores import ScoreArchive
 from balatro_horizons.cloud.settings import utc_now
 from balatro_horizons.cloud.status import CloudStatusError, model_of, read_settings
 from balatro_horizons.results.view import (
@@ -79,8 +80,9 @@ def study_plans(request: Request):
     with its code, last."""
     root, now = request.app.state.store.root, utc_now()
     try:
-        ids = planned_ids(root)
-    except OSError:
+        archived = ScoreArchive.read(root / "cloud").studies
+        ids = [key for key in planned_ids(root) if key not in archived]
+    except (OSError, ValueError):
         return refused("STUDY_VIEWS_UNREADABLE")
     read, failed = [], []
     for plan_id in ids:
@@ -99,6 +101,12 @@ def study_plans(request: Request):
 @router.get("/api/study/{plan_id}", dependencies=[Depends(require_operator)])
 def study_plan(plan_id: str, request: Request):
     state = request.app.state
+    try:
+        archived = ScoreArchive.read(state.store.root / "cloud").studies
+    except (OSError, ValueError):
+        return refused("STUDY_VIEWS_UNREADABLE")
+    if plan_id in archived:
+        return refused("STUDY_VIEW_MISSING", 404)
     try:
         envelope = read_envelope(state.store.root, plan_id)
     except ValueError as error:

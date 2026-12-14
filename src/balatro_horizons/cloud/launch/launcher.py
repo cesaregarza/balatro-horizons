@@ -60,9 +60,9 @@ def choice_from(plan):
     """The batch's choice, from the signed plan alone."""
     preset, model = plan["preset"], plan["model"]
     if model is None:
-        return EpisodeChoice(preset["agent"], preset["config"])
+        return EpisodeChoice(preset["agent"], preset["config"], stake=plan["stake"])
     return EpisodeChoice(preset["agent"], preset["config"], True, model["per_game_cap_usd"],
-                         model["batch_cap_usd"])
+                         model["batch_cap_usd"], stake=plan["stake"])
 
 
 class Launcher:
@@ -185,7 +185,8 @@ class Launcher:
         self.files.remove_item(name)
 
     def new_record(self, item):
-        request = LaunchRequest(preset=item.preset, count=item.count, benchmark=item.benchmark,
+        request = LaunchRequest(preset=item.preset, count=item.count, stake=item.stake,
+                                benchmark=item.benchmark,
                                 preview_hash=item.preview_hash)
         return LaunchRecord(request_id=item.request_id, request=request, state="issued")
 

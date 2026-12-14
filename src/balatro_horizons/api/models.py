@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from balatro_horizons.cloud.launch.records import Selection
+from balatro_horizons.cloud.settings import DEFAULT_STAKE, Stake
 from balatro_horizons.cost_limits import DollarCap, require_capped_defaults
 from balatro_horizons.harness.context.freeze import validate_choice
 
@@ -140,12 +141,14 @@ class SettingsInput(Input):
 
 
 class BenchmarkPreview(Input):
+    stake: Stake = DEFAULT_STAKE
     preset: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")
     count: int = Field(ge=1, strict=True)
     benchmark: Selection
 
 
 class LaunchStart(Input):
+    stake: Stake = DEFAULT_STAKE
     benchmark: Selection | None = None
     request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     preset: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")

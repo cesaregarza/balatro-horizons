@@ -3,6 +3,7 @@ import { ApiError, confirmLaunch, type LaunchTerms, type LaunchView } from "../a
 import { signWithPasskey } from "../passkey";
 import { BenchmarkSummary } from "./Benchmark";
 import { money, when } from "./cloudFormat";
+import { gameChoiceLabel } from "./run-library/RunConfiguration";
 import { checkMessage, launchMessage } from "./launchMessages";
 
 const SPEND_LINE = "Estimate, not a cap: a Droplet bills until it's deleted, and a game's deadline doesn't delete it.";
@@ -23,8 +24,9 @@ export function Spend({ terms }: { terms: LaunchTerms }) {
         <dt>Hourly rate</dt><dd>{money(infra.hourly_price_usd)}</dd>
         <dt>Maximum hours</dt><dd>{infra.max_run_hours}</dd>
         <dt>Worker hours</dt><dd>{infra.max_worker_hours}</dd>
-        <dt>Budget left after</dt><dd>{money(infra.remaining_after_usd)}</dd>
-        <dt>Reserved per game</dt><dd>{money(infra.per_game_usd)}</dd>
+        {infra.budget_usd != null && <><dt>Worker budget per run</dt><dd>{money(infra.budget_usd)}</dd></>}
+        <dt>Unreserved this run</dt><dd>{money(infra.remaining_after_usd)}</dd>
+        <dt>Reserved per worker</dt><dd>{money(infra.per_game_usd)}</dd>
         <dt>Reserved for the batch</dt><dd>{money(infra.batch_usd)}</dd>
       </dl>
       <p className="launch-spend-line">{SPEND_LINE}</p>
@@ -76,7 +78,8 @@ export function LaunchCard({ view, onChange }: { view: LaunchView; onChange: (vi
   }
 
   return <section className="launch-card" aria-label="Confirmation card">
-    <h3>{terms.count} {terms.count === 1 ? "game" : "games"} · plan {view.plan_code}</h3>
+    <h3>{terms.count} {terms.count === 1 ? "game" : "games"}
+      {terms.stake && " · " + gameChoiceLabel(terms.stake) + " Stake"} · plan {view.plan_code}</h3>
     {terms.benchmark ? <>
       <BenchmarkSummary terms={terms} />
       <p className="muted">Harness {terms.harness?.commit.slice(0, 12)} · {terms.infrastructure.region} · {terms.infrastructure.size} · up to {terms.infrastructure.max_worker_hours} hours per worker</p>

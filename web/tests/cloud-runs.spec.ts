@@ -65,6 +65,89 @@ test("phone cloud screen shows alerts first, absolute times and no sideways scro
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
+test("busy slots only block new launches and live calls and moves are separate", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const live = { state: "playing", variant: 0, model_usd: 0.02, last_progress_at: report.read_at };
+  await mockCloud(page, () => ({ body: {
+    ...quiet, launches: "REFUSED", refusals: ["CONCURRENCY_LIMIT"],
+    benchmarks: [{
+      state: "running", queue: "full", created_at: report.read_at, workers: 2, live: 2,
+      model_usd: 0.04, model_cap_usd: 30, infrastructure_usd: 0.1, cap_scope: "run",
+      variants: [{ preset: "luna", model: "gpt-6-luna", effort: "high" }],
+      games: [
+        { ...live, number: 1, worker: 1, seed_number: 1, actions: 11, paid_calls: 14 },
+        { ...live, number: 2, worker: 2, seed_number: 2, actions: null, paid_calls: 1 },
+      ],
+    }],
+  } }));
+  await page.goto("/#cloud");
+  await expect(page.getByRole("heading", { name: "All worker slots are in use" })).toBeVisible();
+  await expect(page.getByText(/Active benchmarks can reuse/)).toBeVisible();
+  const history = page.getByRole("region", { name: "Benchmark history" });
+  await expect(history).toContainText("playing · 11 actions · 14 calls · Heartbeat");
+  await expect(history).toContainText("playing · 1 call · Heartbeat");
+  await expect(history).not.toContainText("0 actions");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("draining after a failed reset distinguishes untouched games", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const ended = { state: "ended", number: 1, seed_number: 1, variant: null };
+  await mockCloud(page, () => ({ body: { ...quiet, benchmarks: [{
+    state: "draining", queue: "full", stake: "GOLD", created_at: report.read_at, workers: 2, live: 1,
+    reason: "RESET_PROOF_UNITS", model_usd: 0, model_cap_usd: 30, infrastructure_usd: 0.1,
+    variants: [], games: [ended, { ...ended, state: "not_run", number: 2, seed_number: 2 }],
+  }] } }));
+  await page.goto("/#cloud");
+  const history = page.getByRole("region", { name: "Benchmark history" });
+  await expect(history).toContainText("Gold Stake · 1 / 2 games");
+  await expect(history).toContainText("1 never started");
+  await expect(history).toContainText("New assignments stopped.");
+  await expect(history).toContainText("RESET_PROOF_UNITS");
+  await expect(history).not.toContainText("queued");
+});
+
+test("paused assignments keep active games and pending results visible", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const run = {
+    state: "draining", queue: "full", stake: "GOLD", created_at: report.read_at, workers: 2, live: 1,
+    reason: "RESET_PROOF_KERNEL_KEYS", model_usd: 0.3, model_cap_usd: 30, infrastructure_usd: 0.1,
+    variants: [{ preset: "luna", model: "gpt-6-luna", effort: "high" }],
+    games: [
+      { number: 1, variant: 0, seed_number: 1, state: "ended", result: "import_pending" },
+      { number: 2, variant: 0, seed_number: 2, state: "playing", actions: 103, worker: 2 },
+      { number: 3, variant: 0, seed_number: 3, state: "not_run" },
+    ],
+  };
+  await mockCloud(page, () => ({ body: { ...quiet, benchmarks: [run,
+    { ...run, archived: true, created_at: "2025-01-01T00:00:00Z", reason: "RESET_UNVERIFIED" }] } }));
+  await page.goto("/#cloud");
+  const history = page.getByRole("region", { name: "Benchmark history" });
+  await expect(history).toContainText("Finishing 1 active game");
+  await expect(history).toContainText("1 result received");
+  await expect(history).toContainText("103 actions");
+  await expect(history).not.toContainText("RESET_UNVERIFIED");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("a queued retry keeps the earlier attempt visible on mobile", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockCloud(page, () => ({ body: { ...quiet, benchmarks: [{
+    state: "running", queue: "full", stake: "GOLD", created_at: report.read_at, workers: 2, live: 1,
+    model_usd: 0.15, model_cap_usd: 30, infrastructure_usd: 0.1,
+    variants: [{ preset: "luna", model: "gpt-6-luna", effort: "high" }],
+    games: [{ number: 1, variant: 0, seed_number: 1, state: "queued",
+      previous: { worker: 1, actions: 99, paid_calls: 121, model_usd: 0.15, outcome: "INFRASTRUCTURE_FAILURE" } }],
+  }] } }));
+  await page.goto("/#cloud");
+  const history = page.getByRole("region", { name: "Benchmark history" });
+  await expect(history).toContainText("Seed #1 · Retry queued");
+  await expect(history).toContainText("Infrastructure failure after 99 actions");
+  await expect(history).toContainText("$0.15 measured");
+  await expect(history).toContainText("0 / 1 games");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
 test("nothing recorded is said plainly while launches and the budget still show", async ({ page }) => {
   await mockCloud(page, () => ({ body: quiet }));
   await page.goto("/#cloud");

@@ -92,6 +92,22 @@ def test_a_growing_heartbeat_keeps_a_run_alive_past_the_grace(cloud):
     assert game.worker_status.beats == 4
 
 
+def test_play_progress_uses_commits_then_the_imported_count(cloud):
+    from balatro_horizons.cloud.ledger import SeededSummary
+    from balatro_horizons.cloud.status import action_count
+
+    controller = running(cloud)
+    assert action_count(cloud.game()) is None
+    cloud.transport.statuses = [worker_status(stage=stage_of(cloud), beats=1) | {"actions": 4}]
+    controller.tick()
+    game = cloud.game()
+    assert game.actions_seen == action_count(game) == 4
+    game.worker_status.actions = 5
+    assert action_count(game) == 5
+    game.seeded_summary = SeededSummary(actions=0)
+    assert action_count(game) == 0
+
+
 def test_the_grace_restarts_from_when_the_read_returns(cloud):
     # The first read starts 100 seconds in and takes 30 to bring a higher count.
     controller = running(cloud)

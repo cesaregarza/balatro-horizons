@@ -118,6 +118,35 @@ def test_an_unseeded_play_command_has_no_seed_slot_or_boundary_flag(machine, lay
     assert not {"--seed-file", "--slot", "--boundary-file"} & set(argv)
 
 
+def test_heartbeat_counts_committed_moves_without_exposing_journal_content(seeded, machine, layout):
+    watch = machine.watch
+    observed = []
+
+    def play(argv, *, beat, **options):
+        path = layout.game_dir / "store" / "public_runs" / EPISODE_ID / "events.jsonl"
+        path.parent.mkdir(parents=True)
+        commit = json.dumps({"type": "action_commit", "payload": SENTINEL}) + "\n"
+        chunks = iter([json.dumps({"type": "tool_call", "payload": "action_commit"}) + "\n"
+                       + commit + commit[:-1], "\n", "", commit])
+
+        def progress():
+            with path.open("a") as stream:
+                stream.write(next(chunks))
+            beat()
+            status = layout.status.read_text()
+            assert SENTINEL not in status
+            observed.append(json.loads(status)["actions"])
+
+        return watch(argv, beat=progress, **options)
+
+    machine.beats = 4
+    machine.watch = play
+    code, status, _ = seeded_run(machine, layout)
+    assert code == 0 and observed == [1, 2, 2, 3]
+    assert status["actions"] == 3 and status["beats"] == 4
+    cleanup_of(status, ledger="absent", lovely_log="absent", saves="absent")
+
+
 @pytest.mark.parametrize("make", [
     lambda path: None, lambda path: path.symlink_to(path.parent / "elsewhere"),
     lambda path: path.mkdir()], ids=["absent", "symlink", "directory"])

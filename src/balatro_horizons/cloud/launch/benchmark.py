@@ -65,7 +65,13 @@ def catalog(settings):
             agents.append(agent)
         except (KeyError, ValueError, OSError, yaml.YAMLError):
             continue
-    return {"queues": queues, "agents": agents}
+    cost = settings.worker_reservation(1)
+    slots = settings.max_concurrent_workers
+    if cost * slots > settings.infrastructure_limit:
+        slots = int(settings.infrastructure_limit // cost)
+    return {"queues": queues, "agents": agents,
+            "infrastructure": {"budget_usd": settings.infrastructure_budget_usd,
+                               "per_worker_usd": float(cost), "max_workers": slots}}
 
 
 def variants(settings, selection):
@@ -95,6 +101,12 @@ def quote(settings, sha, records, now, ledger_id, request):
     cost = sum(settings.launch_presets[v["preset"]].episode_micro_usd or 0 for v in selected)
     cap = micro_usd(Decimal(request.benchmark.model_cap))
     reasons = launch_refusals(records, settings, now, width)
+    requested = request.benchmark.infrastructure_cap
+    infrastructure = settings.infrastructure_limit if requested is None else Decimal(requested)
+    if not 0 < infrastructure <= settings.infrastructure_limit:
+        reasons.append("INFRASTRUCTURE_CAP_INVALID")
+    elif settings.worker_reservation(width) > infrastructure and "INFRASTRUCTURE_BUDGET" not in reasons:
+        reasons.append("INFRASTRUCTURE_BUDGET")
     limit = micro_usd(queue.max_model_cost_usd)
     scope = request.benchmark.cap_scope
     reserve = cost * queue.games
@@ -113,8 +125,8 @@ def quote(settings, sha, records, now, ledger_id, request):
     machines = worker_ids(ids[0], width)
     if set(ids + machines) & recorded_ids(records):
         reasons.append("RUN_ID_EXISTS")
-    terms = preview_terms(settings, sha, selected[0]["preset"], width, records.runs, now,
-                          ledger_id, request.request_id)
+    terms = preview_terms(settings, sha, selected[0]["preset"], width, ledger_id,
+                          request.request_id, request.stake, infrastructure_cap=infrastructure)
     terms.update(count=size, run_ids=ids, model=None, preset={"name": request.preset,
                  "agent": "benchmark", "paid": bool(cost), "per_game_cap_usd": None},
                  benchmark={"workers": width, "games_per_agent": queue.games, "cap_scope": scope,
@@ -188,11 +200,13 @@ def panel_inputs(settings, ledger, name, *, create=False):
 class Panel:
     """One queue, one pinned harness archive, many agent/config/effort combinations."""
 
-    def __init__(self, settings, ledger, terms, *, create=False):
+    def __init__(self, settings, ledger, terms, *, create=False, continuation_of=None):
         name = terms["preset"]["name"]
         self.first = terms["run_ids"][0]
         self.request_id = terms["request_id"]
         self.variants = terms["benchmark"]["variants"]
+        self.width = terms["benchmark"]["workers"]
+        self.infrastructure_cap = Decimal(str(terms["infrastructure"]["budget_usd"]))
         self.model_cap = terms["benchmark"]["model_cap_usd"]
         self.budget = None
         if terms["benchmark"].get("cap_scope") == "run":
@@ -202,7 +216,14 @@ class Panel:
                 raise ValueError("BENCHMARK_MODEL_CAP")
             self.budget = RunBudget(cap)
         self.queue_name = name
+        self.stake = terms["stake"]
+        self.continuation_of = continuation_of
         inputs, policy, source, fingerprint = panel_inputs(settings, ledger, name, create=create)
+        if continuation_of is not None:
+            count, remainder = divmod(len(terms["run_ids"]), len(self.variants))
+            if remainder or not 0 < count < len(inputs):
+                raise ValueError("BENCHMARK_CONTINUATION_INVALID")
+            inputs = inputs[-count:]
         self.decks = [row.get("deck") for row in inputs]
         self.seeds = [row["seed"] for row in inputs for _ in self.variants]
         self.choices = [
@@ -221,7 +242,7 @@ class Panel:
         self.expected = terms.get("sources")
 
     def choice(self, preset, count):
-        choice = choice_of(preset, count)
+        choice = choice_of(preset, count, self.stake)
         if self.budget and preset.paid:
             # Each isolated worker still has finite local caps. Only the controller
             # can hand out money from the single balance shared across all games.
@@ -232,6 +253,9 @@ class Panel:
     def refusals(self, controller, ids):
         if len(self.seeds) != len(ids):
             return ["BENCHMARK_PANEL_INVALID"]
+        settings = controller.settings
+        if not settings.worker_reservation(self.width) <= self.infrastructure_cap <= settings.infrastructure_limit:
+            return ["INFRASTRUCTURE_BUDGET"]
         reasons = [controller.choice_refusal(ids[i::len(self.choices)], "play", choice,
                                              budget=self.budget)
                    for i, choice in enumerate(self.choices)]
@@ -255,7 +279,7 @@ class Panel:
                 return ["CLOUD_LAUNCH_PLAN_CHANGED"]
             self.models.append(model)
             pairs.append([LaunchPair(deck=deck or config.environment.deck,
-                                     stake=config.environment.stake) for deck in self.decks])
+                                     stake=choice.stake) for deck in self.decks])
         if self.expected is not None and self.expected != self.sources:
             return ["CLOUD_LAUNCH_PLAN_CHANGED"]
         self.pairs = [pair for group in zip(*pairs, strict=True) for pair in group]
@@ -263,6 +287,11 @@ class Panel:
             if selected_certificate(root, controller.access.bundle.sha256, harness,
                                     pair) != certificate:
                 return ["CLOUD_LAUNCH_PLAN_CHANGED"]
+        if self.continuation_of is not None:
+            from ..continuation import eligible
+
+            if not eligible(controller, self, harness, certificate):
+                return ["BENCHMARK_CONTINUATION_INVALID"]
         return []
 
     def job(self, index):

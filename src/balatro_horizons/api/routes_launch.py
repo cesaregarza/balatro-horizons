@@ -46,7 +46,7 @@ from balatro_horizons.cloud.launch.records import (
     within_expiry,
 )
 from balatro_horizons.cloud.ledger import Ledger, LedgerBusy
-from balatro_horizons.cloud.settings import read_settings, utc_now
+from balatro_horizons.cloud.settings import DEFAULT_STAKE, Stake, read_settings, utc_now
 from balatro_horizons.storage.journal import digest
 
 from .middleware import require_operator
@@ -131,9 +131,9 @@ class Reading:
         return self.common_refusals() + count_refusals(self.settings, preset, count, self.records,
                                                        self.now, request_id)
 
-    def terms(self, preset, count, request_id):
+    def terms(self, preset, count, request_id, stake):
         return preview_terms(self.settings, self.settings_sha256, preset, count,
-                             self.records.runs, self.now, self.ledger_id, request_id)
+                             self.ledger_id, request_id, stake)
 
     def require_count(self, count):
         """The operator's setting is the only count limit, checked before any run ID is
@@ -141,7 +141,7 @@ class Reading:
         if count is not None and not 1 <= count <= self.settings.max_concurrent_workers:
             raise refused(400, "CLOUD_LAUNCH_COUNT_INVALID")
 
-    def preview(self, preset, count):
+    def preview(self, preset, count, stake):
         presets = self.settings.launch_presets
         if preset is not None and preset not in presets:
             raise refused(400, "CLOUD_LAUNCH_PRESET_UNKNOWN")
@@ -149,7 +149,8 @@ class Reading:
         request_id = secrets.token_hex(16)
         slots = self.settings.max_concurrent_workers
         counts = [] if preset is None else self.offer(preset, request_id)
-        terms = None if preset is None or count is None else self.terms(preset, count, request_id)
+        terms = None if preset is None or count is None else self.terms(
+            preset, count, request_id, stake)
         return {
             "request_id": request_id, "ledger": {"id": self.ledger_id, "state": self.ledger_state},
             "owner_enrolled": self.owner is not None, "slots": slots,
@@ -239,9 +240,10 @@ async def body_of(request, model):
 
 
 @router.get("/api/cloud/launch/preview")
-def preview(request: Request, preset: str | None = None, count: int | None = None):
+def preview(request: Request, preset: str | None = None, count: int | None = None,
+            stake: Stake = DEFAULT_STAKE):
     """Counts and terms for a preset, with a fresh request ID; nothing is written."""
-    return answer(lambda: Reading(request.app.state.launch).preview(preset, count))
+    return answer(lambda: Reading(request.app.state.launch).preview(preset, count, stake))
 
 
 @router.get("/api/cloud/launch/requests/{request_id}")
@@ -257,6 +259,7 @@ def request_state(request: Request, request_id: str):
 def benchmark_quote(reading, body, request_id):
     try:
         item = LaunchStart(request_id=request_id, preset=body.preset, count=body.count,
+                           stake=body.stake,
                            benchmark=body.benchmark, preview_hash="0" * 64)
         terms, reasons = benchmark.quote(reading.settings, reading.settings_sha256,
                                          reading.records, reading.now, reading.ledger_id, item)
@@ -311,21 +314,22 @@ def filed_start(binding, body):
         if body.preset not in reading.settings.launch_presets:
             raise refused(409, "CLOUD_LAUNCH_PLAN_CHANGED")
         reading.require_count(body.count)
-        terms = reading.terms(body.preset, body.count, request_id)
+        terms = reading.terms(body.preset, body.count, request_id, body.stake)
         if digest(terms) != body.preview_hash:
             raise refused(409, "CLOUD_LAUNCH_PLAN_CHANGED",
-                          preview=reading.preview(body.preset, body.count))
+                          preview=reading.preview(body.preset, body.count, body.stake))
         reasons = reading.refusals(body.preset, body.count, request_id)
         if reasons:
             raise refused(409, reasons[0], reasons=reasons)
         item = PrepareItem(request_id=request_id, ledger_id=reading.ledger_id,
-                           preset=body.preset, count=body.count, preview_hash=body.preview_hash)
+                           preset=body.preset, count=body.count, stake=body.stake,
+                           preview_hash=body.preview_hash)
         filed(reading, request_id, "prepare", item)
         return JSONResponse(reading.view(request_id), status_code=202)
 
 
 def terms_of(request):
-    return request.preset, request.count, request.preview_hash, request.benchmark
+    return request.preset, request.count, request.stake, request.preview_hash, request.benchmark
 
 
 def waiting_request(reading, request_id):

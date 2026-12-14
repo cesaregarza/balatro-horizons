@@ -315,7 +315,10 @@ Setup runs the first two stages. Each game runs the rest, then its job's own:
    timer, `bh-deadline-<game_id>`, that stops every `bh-game-*` unit at the game's
    deadline, since the Linux bridge starts its games with none. Both end by the
    deadline, as the worker's own unit does. Then check within a bound that display
-   `:99` answers while Xvfb is still running, and record `glxinfo -B`.
+   `:99` answers while Xvfb is still running, and record `glxinfo -B`. The probe
+   runs as the game user in a bounded transient service with a private keyring.
+   Opening a login session for this check left kernel keys behind after teardown
+   and prevented the worker from accepting the next game.
 8. `lock`: write `private/machine.yaml` with the platform `linux`, the game's
    directory as the runtime and the worker's 180-second startup cap as the launch
    timeout. Write the runtime's token file afresh, owner-only, and its checkpoint
@@ -426,6 +429,12 @@ that fails fails it as `reset unproved: <proof>`; each keeps its name in a check
 closed status. A check that fails, such as `pgrep`'s, fails it by its own reason.
 Either way the run ends `worker_reset_failed`: the worker is retired, never given
 another game.
+
+On a reused worker, the controller checks the reset before delivering the
+next input. A missing or failed proof stops assignment and retires that
+worker. The ledger retains the failed check as a fixed code in a
+`reset_failed` event. The dashboard counts a game whose start was never
+sent as unstarted, including an assignment that failed this check.
 
 Not proved: what the left-out filesystem types hold, for the reasons in the table;
 abstract Unix sockets and file locks, which end with the processes that hold them, as
@@ -567,7 +576,8 @@ keeps its own reason.
 | `state` | `running` until the worker ends, then `finished` once the episode's command, or every battery command, exited 0 and the archive was packed, or `failed`. Only records kept from before play existed carry `ready`. |
 | `reason` | A failure's short reason. |
 | `beats` | A count raised every 30 seconds while the episode or a battery command runs. |
-| `actions`, `outcome` | Only in records kept from the scripted driver: its committed moves, and how its play ended. |
+| `actions` | Committed moves observed in the current game's journal. Older play workers only sent heartbeats. |
+| `outcome` | Only the earlier scripted driver reported how play ended here. |
 | `started_at`, `finished_at` | When each stage started, and when the worker ended. |
 | `observed` | What the run observed, listed above. Records kept from the scripted driver also hold the game's version and seed. A check run adds `check_cleanup`. |
 | `observed.game_units` | After a failure in the `episode` or `battery` stage only. Those stages' games run in the Linux bridge's own units, `bh-game-<instance>`, one per launch. For each such unit the journal names, in the journal's order, it gives `unit <n>: ` and one line of closed values and numbers of at most 440 characters. The line starts `running=yes`, `no` or `unavailable`. `no` means systemctl reported the unit not active or unknown, and a check that fails any other way reads `unavailable`. A running unit adds `memory.peak` and `memory.current`, then the `oom`, `oom_kill` and `max` counts from `memory.events`, read from the unit's cgroup through its `ControlGroup` property. Otherwise it adds `main=<how>/<status>`, where `<how>` is `exited`, `killed` or `dumped`, and the unit's `result`, such as `exit-code`, `signal`, `oom-kill` or `success`, both from the unit's journal records, since a transient unit is unloaded once it stops. At systemd's default log level the journal records how a main process ended only when it did not end cleanly, so after a clean end `main` reads `unavailable` though the journal was read. Then `journal_oom=yes` or `no` says whether the journal records an out-of-memory kill for the unit, and either value shows the journal was read. Last come the unit's values just before the harness stopped it, since the stop unloads the unit and its cgroup: the Linux bridge reads them from systemd and the cgroup and keeps them in a root-only file under the harness, `private/linux-game/<instance>.stop.json`, which the worker reads. The bridge gives that read five seconds of its own, so a systemd that does not answer delays the stop by no more than that, and the stop and its check keep their own timeouts; a read that times out leaves systemd's values `unavailable`. A unit the bridge stops again, as a later stop does when the first could not confirm it, keeps its first snapshot that holds the unit's `ActiveState`, since by then the unit may be gone; a snapshot without one is replaced. The line gives `stop.attempt`, the stop attempt that took the snapshot, counting from 1 for the instance's first, and `stop.at`, when it was taken, in whole seconds since the Unix epoch by the Droplet's clock. Then come `stop.load`, `stop.active`, `stop.sub` and `stop.result`, the unit's `LoadState`, `ActiveState`, `SubState` and `Result`, each from systemd's fixed list for a service; `stop.main=<how>/<status>`, where `<how>` is `none` while the main process runs, or `exited`, `killed` or `dumped`; `stop.memory.peak` and `stop.memory.current`; the `stop.oom`, `stop.oom_kill` and `stop.max` counts; `stop.procs`, how many processes the unit's cgroup held; and `stop.comm`, `<name>:<count>` for each of `Balatro.exe`, `wineserver`, `umu-run` and `pv-adverb`, then `other:<count>`, counted from the kernel's names, cut to 15 characters, for at most the first 64 of those processes. A process that ended before its name was read counts in `stop.procs` only, and no other process name is kept. A unit that already ended on its own reads `stop.load=not-found`, as it was unloaded. A value off its list, or a number that is not a whole number of at most 20 digits, reads `UNLISTED`, and one the bridge could not read reads `unavailable`. The line ends `stop=none` instead when the bridge kept no snapshot, and `stop=unavailable` when the snapshot cannot be read or reading it fails in any other way. A value that cannot be read or parsed is otherwise `unavailable`, and no journal or cgroup text is kept. No instance ID is shown. It covers at most 32 units in 2,000 characters, and reads `none` when the journal names no such unit, or `unavailable` when it cannot be read. |
@@ -588,14 +598,16 @@ game can therefore never pass for the run's.
 
 ### Progress and the heartbeat
 
-Only the controller's clock decides. A time the worker writes never does, so the
-worker's report carries none: it is no news, a heartbeat count, a finished job with
-its count, or a named failure. A read that fails or finds nothing is no news. The
-run record keeps the highest count a read has shown, as `beats_seen`, and only a
-higher count restarts the heartbeat grace, from when that read returned. A read
-that succeeds with the same count is not progress. A status kept from the scripted
-driver reports committed moves instead, which count the same way, as
-`actions_seen`.
+The controller tracks the highest heartbeat and committed move counts for each
+game in `beats_seen` and `actions_seen`. An increase in either restarts the grace
+period at the time the controller received the report. A failed or unchanged
+read leaves that time alone.
+
+Play workers count complete `action_commit` events on each heartbeat and once
+more when play exits. Only the count goes into status. Cloud Workers shows
+model calls separately since a turn can take several calls. The live action
+count stays blank until the first reported move. The imported game summary
+supplies the final count, including a verified zero.
 
 While the episode or a battery command runs, the worker raises `beats` in its
 status every 30 seconds. A worker or Droplet that dies stops the count, and the run
@@ -915,6 +927,13 @@ benchmarks:
     max_model_cost_usd: 6
 ```
 
+Cloud Workers defaults to **Gold Stake** for both benchmarks and games without
+a queue. Choose any of the eight standard stakes before starting. The preview
+and the passkey bind one stake for all agents and workers in the launch.
+Workers apply it on every game, including games claimed after a reset. A
+study's deck order stays fixed. The scores tab compares agents within one
+launch and shows the stake next to its name.
+
 The browser sees the queue name, count and ordinal positions. Each worker receives
 only the seed for its current game over SSH stdin. The controller blocks a model
 request containing that seed before sending it upstream, including token counts.
@@ -936,6 +955,12 @@ settings file as shown in the commented example. Set `games: 40` and supply
 the study's plan ID and hash. A $120 model limit covers three $1 agents or
 one $3 agent across those 40 positions. Quick and Paired have independent
 limits. Changing worker count affects the infrastructure estimate only.
+
+Cloud Workers defaults to the largest pool the run can afford, up to the
+worker limit and number of games. Open **Worker budget** to lower the
+infrastructure reservation limit for this run. You can also choose fewer
+workers directly and use **Auto** to restore the default. The passkey
+confirmation covers the limit and the worker count.
 
 Each preset selects a config and agent in the same pinned harness checkout. A paid
 preset shows its configured reasoning level unless it lists alternatives. The
@@ -961,9 +986,23 @@ cannot fit or the wait expires, the controller refuses it with `MODEL_RUN_CAP`
 and closes the queue to new games. A failed spend write or exceeded reservation
 also closes shared admission. Each game's spend file remains the durable record.
 
+When a provider omits usable pricing, the shared budget keeps the full
+reservation for that call. After the game closes, a worker can take another
+game only if the final ledger and shared budget agree on the charge and no
+reservation is open. An explicit continuation deducts the same full amount.
+Cloud Workers shows it as held. Exact price comparisons stay unavailable
+for affected games.
+
 Infrastructure reserves one worker lifetime per requested machine separately.
 Set `max_worker_hours` to bound its total lifetime across games. An empty
 queue triggers immediate teardown.
+
+To retire old standings, the controller operator can store a private
+`cloud/score-archive.json` beside the ledger. It contains two arrays.
+`pools` lists retired pool keys and `studies` lists retired study plan IDs.
+A republished study stays retired. A new benchmark on the same seed plan
+has its own pool key and starts with a clean scorecard. Archiving leaves
+the original attempts, seed bindings, imports and charges intact.
 
 For a single agent on the CLI, add `--seed-file FILE --workers N` to
 `bh cloud launch` and supply one game ID per seed in order. The existing
@@ -979,6 +1018,37 @@ link and verifies cleanup before sending the next game's inputs. It installs the
 machine dependencies once. The worker rebuilds the game environment from the
 pinned archives. A failed reset stops the queue. A restart reconciles outstanding
 work without replaying games or starting the rest of the queue.
+
+An operator can explicitly continue a stopped manual benchmark with a new
+pool for the unstarted positions. The controller accepts only a complete
+suffix of the same private queue after every prior worker has settled. It
+checks the recorded starts, private assignments, imported games, harness,
+certificate, stake, agent settings and remaining shared budget before
+creating a worker. Each pool retains its own claims and bills. Cloud Workers
+and Study & Scores show the original positions once, with the combined cost
+and the original run cap. Retiring either pool hides the whole scorecard.
+An ordinary launch or controller restart never requests a continuation.
+
+For shared-budget benchmarks, a worker that fails during play retires.
+Peers may continue if the controller saw committed moves, copied the
+episode and closed the charge. A later continuation requires an imported
+native result and proof of play for that position. Infrastructure failures
+remain visible in the game history and contribute costs, but earn no score.
+
+An operator may explicitly queue a replacement for a native infrastructure
+failure from a previous pool while a single-agent manual continuation is
+running. Check `bh cloud retry-dnf --ledger-id ID --created-at TIMESTAMP
+--position N --check` against the same cloud config and data directory.
+Use the original benchmark timestamp from status and the one-based game
+number. After approval, replace `--check` with `--allow-provider-calls
+--allow-paid`. This command cannot change a signed dashboard request.
+
+The controller assigns the new attempt at the back of the live queue. Its
+private binding reuses the original seed, deck and stake. The queue retains
+the original attempt and records a fresh game ID under the same worker
+deadlines and remaining model budget. A duplicate request for that
+position is refused. Both attempts contribute costs, including on paired
+positions, and only the replacement is eligible for a score.
 
 ## Batches
 
@@ -1015,7 +1085,7 @@ provider:
 7. The owned inventory is read. The launch gate then checks every blocker, then room
    for all the runs at once: the live runs and the batch within
    `max_concurrent_workers`, and the worst case of every run in the batch within the
-   remaining budget; see [Budget](#budget). Then the preflight runs.
+   budget for this launch. See [Budget](#budget). Then the preflight runs.
 8. The harness is packed once, named after the first run, and a play batch's config,
    model and certificate checks run once against it.
 
@@ -1288,7 +1358,9 @@ Each top-level field is in one of two classes. The proxy refuses any other field
 The values are the harness's: the run's model, `truncation: disabled`,
 `service_tier: default`, `stream` on and `store` off, an output cap no higher than
 the config's, function tools only, and input items by type and key: messages with
-text blocks, function calls and their outputs, and reasoning items. So the proxy
+text blocks, function calls and their outputs, and reasoning items. Both token
+counts and paid requests preserve an assistant message's optional `phase`
+(`commentary`, `final_answer`, or `null`). Other message roles cannot set it. The proxy
 refuses server-held context, compaction items, remote assets such as images and
 files, built-in tools and any separately billed feature. A count call from the
 worker must be exactly the count payload, the counted fields alone. Count calls are
@@ -1947,8 +2019,8 @@ too. Everything else is **played**: a timeout, a controller restart, a call whos
 is uncertain, a status that never became final, a spend file that is missing, unreadable,
 not final or another run's. A verdict resting on a spend file not yet final is written
 only after a seal, and until then the attempt is pending, read as played. The judgment
-describes this attempt, not whether the seed may be used again. Nothing re-runs a started
-game.
+describes this attempt. A started game is never sent again. An explicitly
+authorized replacement has a separate game record.
 
 **Cleanup.** After packing the archive, on success and on failure, the worker deletes the
 seed, the store, the game's request ledger, the saves and the Lovely log with the check's
@@ -2619,15 +2691,20 @@ add owned Droplets after check 4, and its own inventory sweep tears down orphans
 
 ## Budget
 
-Infrastructure spend is bounded separately from model spend. A launch is refused
-when its worst case, a worker's whole lifetime, `max_worker_hours × hourly_price_usd`,
-exceeds the remaining `infrastructure_budget_usd`; a batch's worst case is that times
-its runs. Unset, `max_worker_hours` is `max_run_hours`. Status still reports it as
-`worst_case_per_run`. Live runs
-count at the larger of their reserved worst case and their elapsed hours at the
-hourly price; torn-down runs count at their settled cost. The budget is a
-reservation checked at admission, not a cap on the bill: a Droplet whose deletion is
-never verified bills on past its reservation, while its run holds launches.
+Each new launch has its own `infrastructure_budget_usd`, separate from model
+spend. A benchmark may set a smaller `infrastructure_cap` in its selection.
+Admission reserves `workers × max_worker_hours × hourly_price_usd` for the
+whole queue. Unset, `max_worker_hours` is `max_run_hours`. Reusing a worker
+adds no new reservation. An explicit continuation includes the earlier
+pools' settled costs under the same limit.
+
+Status shows the active launch's balance, or the full limit when idle.
+`worst_case_per_run` is the reservation per worker. Each live worker counts
+at the larger of its reservation and its elapsed hours at the hourly rate.
+Settled workers stay in the ledger and in `historical_settled`. Finished
+launches have no effect on a new launch's budget. Deletion delays can
+still raise the actual bill above the reservation. Unverified cleanup
+continues to block launches.
 
 `max_concurrent_workers`, at least 1 with no fixed upper bound, is the most runs live
 at once, and the shipped settings keep 1. It is an admission limit, not what the
