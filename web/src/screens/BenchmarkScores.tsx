@@ -55,8 +55,13 @@ function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolea
     : budget + " across " + run.paired + (run.paired === 1 ? " shared seed." : " shared seeds.");
   return <>
     {showName && <strong>{name(run)}</strong>}
-    <p className="muted">{run.state} · Worker cost {run.infrastructure_usd === null ? "pending" : money(run.infrastructure_usd)}
+    <p className="muted">{run.state === "draining" ? "New assignments stopped" : run.state} · Worker cost {run.infrastructure_usd === null ? "pending" : money(run.infrastructure_usd)}
       {paired && " · Shared seeds scored by every agent · " + run.paired}</p>
+    {(run.state === "running" || run.state === "draining") && run.finished != null && <p>
+      {run.finished} / {run.rows.reduce((n, r) => n + r.planned, 0)} finished · {run.playing} playing
+      {run.awaiting_import > 0 && <> · {run.awaiting_import} awaiting import when workers close</>}
+      {" · "}<a href="#cloud">Live moves</a>
+    </p>}
     <ParetoFront rows={points} axis="Mean model cost per game (USD)"
       note={note + (priced.length < points.length ? " Agents with unsettled costs are omitted." : "")}
       empty={paired ? "Waiting for scored games on shared seeds and settled model costs."

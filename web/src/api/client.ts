@@ -287,6 +287,7 @@ export type CloudStatus = {
 };
 export type BenchmarkScore = {
   stake: string | null;
+  finished: number; playing: number; awaiting_import: number;
   queue: string | null; created_at: string; state: string; paired: number;
   infrastructure_usd: number | null;
   rows: (Pick<AgentRun, "preset" | "agent" | "model" | "effort"> & {

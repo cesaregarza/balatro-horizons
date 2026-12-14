@@ -107,6 +107,29 @@ test("draining after a failed reset distinguishes untouched games", async ({ pag
   await expect(history).not.toContainText("queued");
 });
 
+test("paused assignments keep active games and pending results visible", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const run = {
+    state: "draining", queue: "full", stake: "GOLD", created_at: report.read_at, workers: 2, live: 1,
+    reason: "RESET_PROOF_KERNEL_KEYS", model_usd: 0.3, model_cap_usd: 30, infrastructure_usd: 0.1,
+    variants: [{ preset: "luna", model: "gpt-6-luna", effort: "high" }],
+    games: [
+      { number: 1, variant: 0, seed_number: 1, state: "ended", result: "import_pending" },
+      { number: 2, variant: 0, seed_number: 2, state: "playing", actions: 103, worker: 2 },
+      { number: 3, variant: 0, seed_number: 3, state: "not_run" },
+    ],
+  };
+  await mockCloud(page, () => ({ body: { ...quiet, benchmarks: [run,
+    { ...run, archived: true, created_at: "2025-01-01T00:00:00Z", reason: "RESET_UNVERIFIED" }] } }));
+  await page.goto("/#cloud");
+  const history = page.getByRole("region", { name: "Benchmark history" });
+  await expect(history).toContainText("Finishing 1 active game");
+  await expect(history).toContainText("1 result received");
+  await expect(history).toContainText("103 actions");
+  await expect(history).not.toContainText("RESET_UNVERIFIED");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
 test("nothing recorded is said plainly while launches and the budget still show", async ({ page }) => {
   await mockCloud(page, () => ({ body: quiet }));
   await page.goto("/#cloud");

@@ -60,11 +60,13 @@ function AgentResults({ run }: { run: BenchmarkRun }) {
     const games = run.games.filter((game) => game.variant === index);
     const wins = games.filter((game) => game.scored && game.outcome === "WIN").length;
     const losses = games.filter((game) => game.scored && game.outcome === "GAME_LOSS").length;
+    const waiting = games.filter((game) => game.result === "import_pending").length;
     const live = games.filter((game) => ["assigned", "started", "playing"].includes(game.state));
     const cost = games.reduce((total, game) => total + (game.model_usd ?? 0), 0);
     return <div key={label(agent)} style={agentStyle(agent)}>
       <strong>{label(agent)}</strong>
       <div>{wins} won · {losses} lost · {live.length} active · {money(cost)} measured</div>
+      {waiting > 0 && <small>{waiting} {waiting === 1 ? "result" : "results"} received · Scores update when workers close.</small>}
       {live.map((game) => <small key={game.number}>Worker {game.worker} · Seed #{game.seed_number}
         {" · " + game.state}
         {game.actions != null && game.actions > 0 && ` · ${game.actions} ${game.actions === 1 ? "action" : "actions"}`}
@@ -81,18 +83,22 @@ export function BenchmarkHistory({ runs, launches }: { runs: BenchmarkRun[]; lau
       const done = run.games.filter((g) => g.state === "ended").length;
       const waiting = run.games.filter((g) => g.state === "queued").length;
       const unstarted = run.games.filter((g) => g.state === "not_run").length;
+      const playing = run.games.filter((g) => g.state === "playing").length;
+      const phase = run.state === "draining"
+        ? (playing ? `Finishing ${playing} active ${playing === 1 ? "game" : "games"}` : "Closing workers")
+        : run.state;
       return <article className="bench-record" key={run.request_id ?? run.created_at}>
         <div className="bench-heading"><strong>{run.queue && run.queue + " · "}
-          {run.stake && gameChoiceLabel(run.stake) + " Stake · "}{done} / {run.games.length} games · {run.state}</strong>
+          {run.stake && gameChoiceLabel(run.stake) + " Stake · "}{done} / {run.games.length} games · {phase}</strong>
           <span className="muted">{when(run.created_at)}</span></div>
         <progress aria-label="Games ended" value={done} max={run.games.length} />
-        <p>{run.live} of {run.workers} workers live · {unstarted ? `${unstarted} never started` : `${waiting} queued`} · Model {money(run.model_usd)}
+        <p>{run.live} workers live · {run.workers} total · {unstarted ? `${unstarted} never started` : `${waiting} queued`} · Model {money(run.model_usd)}
           {run.model_cap_usd !== null && " of " + money(run.model_cap_usd)}
           {run.cap_scope === "run" && " shared run cap"}
           {run.model_pending && " measured so far"}{run.exposure_usd > 0 && " · Held " + money(run.exposure_usd)}
           {" · Infrastructure " + money(run.infrastructure_usd)}</p>
         {run.archived ? <p className="muted">Archived · Excluded from scores</p> : <AgentResults run={run} />}
-        {run.reason && <p role="status">{run.reason === "MODEL_RUN_CAP"
+        {!run.archived && run.reason && <p role="status">{run.reason === "MODEL_RUN_CAP"
           ? "The next model call would exceed the run cap. Remaining games were skipped."
           : run.reason.startsWith("RESET_")
           ? <>Worker cleanup could not be verified. New assignments stopped. <code>{run.reason}</code></>

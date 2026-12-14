@@ -120,6 +120,7 @@ def compare(ledger, pool, games, workers):
     rows = [column(v, entries, results, paired)
             for v, entries, results in zip(pool.variants, columns, valid, strict=True)]
     mark_frontier(rows)
+    assigned = [games[n] for n in pool.order if n in games]
     costs = []
     for name in pool.workers:
         worker = workers.get(name)
@@ -128,6 +129,9 @@ def compare(ledger, pool, games, workers):
                 costs.append(worker.settled_usd)
     return {
         "created_at": pool.history[0].at.isoformat(), "queue": pool.queue, "state": pool.state,
+        "finished": sum(g.ended and g.start_sent_at is not None for g in assigned),
+        "playing": sum(g.state == "playing" for g in assigned),
+        "awaiting_import": sum(g.ended and g.import_pending for g in assigned),
         "paired": len(paired), "stake": pool.stake,
         "infrastructure_usd": round(sum(costs), 6) if len(costs) == len(pool.workers) else None,
         "rows": rows,
