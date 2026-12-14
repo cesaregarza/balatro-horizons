@@ -1023,6 +1023,12 @@ and Study & Scores show the original positions once, with the combined cost
 and the original run cap. Retiring either pool hides the whole scorecard.
 An ordinary launch or controller restart never requests a continuation.
 
+For shared-budget benchmarks, a worker that fails during play retires.
+Peers may continue if the controller saw committed moves, copied the
+episode and closed the charge. A later continuation requires an imported
+native result and proof of play for that position. Infrastructure failures
+remain visible in the game history and contribute costs, but earn no score.
+
 ## Batches
 
 An ordinary `bh cloud launch` takes one or more run IDs, and the runs it names are one batch:

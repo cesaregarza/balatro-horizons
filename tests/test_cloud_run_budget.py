@@ -26,7 +26,7 @@ def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(
     from balatro_horizons.cloud.access import load_access
     from balatro_horizons.cloud.launch.benchmark import Panel, quote
     from balatro_horizons.cloud.launch.records import PrepareItem
-    from balatro_horizons.cloud.ledger import LedgerDamaged
+    from balatro_horizons.cloud.ledger import LedgerDamaged, SeededSummary
     from balatro_horizons.cloud.scores import benchmark_scores
     from balatro_horizons.cloud.seeded import run_seed
     from balatro_horizons.cloud.settings import read_settings
@@ -69,6 +69,16 @@ def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(
         parent, = pool.pools(ledger)
         assert parent.state == "stopped"
         launch.transport.fail_reset = False
+        if held:
+            game = ledger.get_game(parent.order[0])
+            game.result = "worker_failed:episode"
+            game.seeded_summary = SeededSummary(evidence="excluded", actions=99,
+                                                outcome="INFRASTRUCTURE_FAILURE")
+            ledger.save_game(game)
+            _, refused = manual("b", "1.65", parent.key, skip=1)
+            assert refused["reasons"] == ["BENCHMARK_CONTINUATION_INVALID"]
+            game.seeded_summary.evidence = "native"
+            ledger.save_game(game)
         for cap, skip, options in [("2", 1, {}), ("1.65", 2, {}), ("1.65", 1, {"stake": "WHITE"}),
                                     ("1.65", 1, {"change_seed": True})]:
             _, refused = manual("b", cap, parent.key, skip=skip, **options)
@@ -99,6 +109,8 @@ def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(
         assert [run_seed(settings, ledger.root, g) for g in tail.order] == SEEDS[1:3]
         score, = benchmark_scores(launch.data)
         assert score["state"] == "complete" and score["rows"][0]["planned"] == 3
+        if held:
+            assert score["rows"][0]["valid"] == 0
         assert score["infrastructure_usd"] == round(sum(w.settled_usd for w in ledger.runs()), 6)
         assert all(seed not in str([status, score]) for seed in SEEDS)
         _, refused = manual("d", "1.65", parent.key, skip=1)
@@ -135,6 +147,38 @@ def test_only_a_sealed_fully_charged_reservation_can_advance(tmp_path):
     game.model_spend = book.totals()
     assert not pool.charged(RunBudget(100), game)
     assert not pool.charged(None, game)
+
+
+@pytest.mark.parametrize("moves, remaining", [(0, 4), (99, 0)])
+def test_failed_episode_retires_only_its_worker_after_play_and_copy(monkeypatch, capsys,
+                                                                   moves, remaining):
+    class FailedEpisode(Controller):
+        def supervise(self):
+            # Observe the failure before the peer can claim a third game.
+            first = pool.read(self.ledger, self.queue.key).workers[0]
+            for _ in range(3):
+                assert self.step(first) is None
+            assert not self.ledger.get(first).live
+            super().supervise()
+
+        def teardown_reason(self, record, game):
+            reason = super().teardown_reason(record, game)
+            if reason == "import_pending" and game.game_id == self.queue.key:
+                game.actions_seen = moves
+                return "worker_failed:episode"
+            return reason
+
+    with TemporaryDirectory() as short:
+        launch, _ = deployment(Path(short), monkeypatch, capsys, allow_run_cap=True)
+        with launch.browser() as client:
+            issue(launch, client, VARIANTS, cap="1.50", cap_scope="run")
+            launch.controller_class = FailedEpisode
+            launch.started("--allow-provider-calls")
+            result, = pool.pools(launch.ledger)
+            assert len(result.unclaimed()) == remaining
+            assert launch.ledger.get(result.workers[0]).games == result.order[:1]
+            assert launch.ledger.get_game(result.key).result == "worker_failed:episode"
+            assert all(not w.live for w in launch.ledger.runs())
 
 
 def test_signed_run_budget_replaces_episode_prices_and_stops_future_claims(monkeypatch, capsys):

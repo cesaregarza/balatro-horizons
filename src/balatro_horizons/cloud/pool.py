@@ -257,7 +257,14 @@ class Queue:
             if self.budget and self.budget.reason:
                 pool.stop(ctl.ledger, ctl.clock(), self.budget.reason)
                 return False
-            if reason != "import_pending" or not charged(self.budget, game):
+            if not charged(self.budget, game):
+                pool.stop(ctl.ledger, ctl.clock(), "GAME_FAILED")
+                return False
+            if (reason == "worker_failed:episode" and self.budget and game.model_run
+                    and game.actions_seen and game.import_pending and game.ended):
+                # Retire this worker. The other workers can finish untouched games.
+                return False
+            if reason != "import_pending":
                 pool.stop(ctl.ledger, ctl.clock(), "GAME_FAILED")
                 return False
             return self.assign(worker) is not None

@@ -1,5 +1,7 @@
 """An operator may finish an untouched suffix in a new pool. Never reopen a stopped one."""
 
+from balatro_horizons.harness.terminals import VALID_GAME_OUTCOMES
+
 from .ledger import LedgerDamaged
 from .model_run import cap_micro_usd
 from .model_spend import read_spend, spend_path, totals
@@ -10,6 +12,19 @@ from .seeded import private_root, run_start, seeded_run
 def columns(variants):
     # The per-worker limit shrinks with the remaining shared balance.
     return [v.model_dump(exclude={"per_game_cap_usd"}) for v in variants]
+
+
+def recorded(game):
+    """A played episode can consume its position without earning a score."""
+    if game.store_import != "imported" or game.results_copy != "copied":
+        return False
+    if game.result == "succeeded":
+        return True
+    summary = game.seeded_summary
+    return (game.result in ("worker_failed:episode", "episode_incomplete")
+            and game.classification == "seeded" and summary is not None
+            and summary.evidence == "native" and bool(summary.actions)
+            and summary.outcome in VALID_GAME_OUTCOMES | {"INFRASTRUCTURE_FAILURE"})
 
 
 def matches(prior, queue, stake, variants, count, cap, games):
@@ -30,8 +45,8 @@ def matches(prior, queue, stake, variants, count, cap, games):
             if game and (game.start_sent_at or game.model_spend or not game.ended):
                 return False
             continue
-        if (not game or not game.start_sent_at or not game.ended or game.result != "succeeded"
-                or game.store_import != "imported" or game.batch != prior.key
+        if (not game or not game.start_sent_at or not game.ended or not recorded(game)
+                or game.batch != prior.key
                 or game.worker_id not in prior.workers):
             return False
         if game.model_run:
@@ -72,7 +87,8 @@ def same_bindings(settings, ledger, prior, panel, games, harness, certificate):
             return False
         if i < cut:
             game = games[name]
-            if (game.harness != harness or game.certificate_used != certificate
+            if ((game.result != "succeeded" and bound.attempt != "played")
+                    or game.harness != harness or game.certificate_used != certificate
                     or game.soul_check != panel.choices[i % len(panel.choices)].soul_check):
                 return False
             if game.model_run:
