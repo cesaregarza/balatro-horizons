@@ -315,7 +315,10 @@ Setup runs the first two stages. Each game runs the rest, then its job's own:
    timer, `bh-deadline-<game_id>`, that stops every `bh-game-*` unit at the game's
    deadline, since the Linux bridge starts its games with none. Both end by the
    deadline, as the worker's own unit does. Then check within a bound that display
-   `:99` answers while Xvfb is still running, and record `glxinfo -B`.
+   `:99` answers while Xvfb is still running, and record `glxinfo -B`. The probe
+   runs as the game user in a bounded transient service with a private keyring.
+   Opening a login session for this check left kernel keys behind after teardown
+   and prevented the worker from accepting the next game.
 8. `lock`: write `private/machine.yaml` with the platform `linux`, the game's
    directory as the runtime and the worker's 180-second startup cap as the launch
    timeout. Write the runtime's token file afresh, owner-only, and its checkpoint
@@ -1002,6 +1005,16 @@ link and verifies cleanup before sending the next game's inputs. It installs the
 machine dependencies once. The worker rebuilds the game environment from the
 pinned archives. A failed reset stops the queue. A restart reconciles outstanding
 work without replaying games or starting the rest of the queue.
+
+An operator can explicitly continue a stopped manual benchmark with a new
+pool for the unstarted positions. The controller accepts only a complete
+suffix of the same private queue after every prior worker has settled. It
+checks the recorded starts, private assignments, imported games, harness,
+certificate, stake, agent settings and remaining shared budget before
+creating a worker. Each pool retains its own claims and bills. Cloud Workers
+and Study & Scores show the original positions once, with the combined cost
+and the original run cap. Retiring either pool hides the whole scorecard.
+An ordinary launch or controller restart never requests a continuation.
 
 ## Batches
 

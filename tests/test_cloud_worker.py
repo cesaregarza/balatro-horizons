@@ -166,6 +166,16 @@ def test_nothing_starts_once_the_run_deadline_has_passed(machine, layout):
     assert not [c for c in machine.commands if c[0] == "systemd-run"]
 
 
+def test_renderer_probe_does_not_open_a_login_session_on_a_reusable_worker(machine, layout):
+    _, status, _ = run(machine, layout, deadline=START + timedelta(seconds=10))
+    probe = machine.started(f"bh-display-{GAME_ID}-probe")
+    assert {"--quiet", "--wait", "--pipe", "--collect", "--property=RuntimeMaxSec=10",
+            f"--property=User={worker.RUN_USER}", "--property=KeyringMode=private"} <= set(probe)
+    assert probe[-2:] == ["glxinfo", "-B"]
+    assert all("runuser" not in command for command in machine.commands)
+    assert status["observed"]["renderer"].startswith("exit 0: OpenGL renderer")
+
+
 def test_the_display_must_answer_within_its_bound(machine, layout):
     machine.display_up = False
     code, status, _ = run(machine, layout)

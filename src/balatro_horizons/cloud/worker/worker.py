@@ -485,8 +485,13 @@ class Worker:
                 raise StageFailed("display did not answer")
             self.machine.sleep(0.5)
         settings = [f"{name}={value}" for name, value in RUNTIME_SETTINGS.items()]
-        glxinfo = ["runuser", "-u", RUN_USER, "--", "env", "-i", "PATH=/usr/bin:/bin",
-                   *settings, "glxinfo", "-B"]
+        # runuser opens a PAM session that leaves two UID keyrings behind.
+        # Give the probe its own short-lived keyring, like the display it checks.
+        glxinfo = ["systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+                   f"--unit={unit}-probe", f"--property=User={RUN_USER}",
+                   "--property=KeyringMode=private", "--property=UMask=0077",
+                   f"--property=RuntimeMaxSec={min(GLXINFO_SECONDS, self.seconds_left())}",
+                   "env", "-i", "PATH=/usr/bin:/bin", *settings, "glxinfo", "-B"]
         self.status["observed"]["renderer"] = self.capture(glxinfo, GLXINFO_SECONDS)
 
     def start_unit(self, unit, command, output, directory):

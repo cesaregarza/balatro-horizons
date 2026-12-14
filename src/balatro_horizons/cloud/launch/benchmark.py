@@ -188,7 +188,7 @@ def panel_inputs(settings, ledger, name, *, create=False):
 class Panel:
     """One queue, one pinned harness archive, many agent/config/effort combinations."""
 
-    def __init__(self, settings, ledger, terms, *, create=False):
+    def __init__(self, settings, ledger, terms, *, create=False, continuation_of=None):
         name = terms["preset"]["name"]
         self.first = terms["run_ids"][0]
         self.request_id = terms["request_id"]
@@ -203,7 +203,13 @@ class Panel:
             self.budget = RunBudget(cap)
         self.queue_name = name
         self.stake = terms["stake"]
+        self.continuation_of = continuation_of
         inputs, policy, source, fingerprint = panel_inputs(settings, ledger, name, create=create)
+        if continuation_of is not None:
+            count, remainder = divmod(len(terms["run_ids"]), len(self.variants))
+            if remainder or not 0 < count < len(inputs):
+                raise ValueError("BENCHMARK_CONTINUATION_INVALID")
+            inputs = inputs[-count:]
         self.decks = [row.get("deck") for row in inputs]
         self.seeds = [row["seed"] for row in inputs for _ in self.variants]
         self.choices = [
@@ -264,6 +270,11 @@ class Panel:
             if selected_certificate(root, controller.access.bundle.sha256, harness,
                                     pair) != certificate:
                 return ["CLOUD_LAUNCH_PLAN_CHANGED"]
+        if self.continuation_of is not None:
+            from ..continuation import eligible
+
+            if not eligible(controller, self, harness, certificate):
+                return ["BENCHMARK_CONTINUATION_INVALID"]
         return []
 
     def job(self, index):

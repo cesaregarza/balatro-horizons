@@ -7,8 +7,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES, VALID_GAME_OUTCOMES
 
-from .ledger import GameId, Ledger, LedgerDamaged
-from .pool import cleared, pools
+from .continuation import reports
+from .ledger import GameId, Ledger
+from .pool import cleared
 from .run_facts import MODEL_ID, load_facts
 
 
@@ -112,9 +113,6 @@ def compare(ledger, pool, games, workers):
     columns, valid = [], []
     for i, variant in enumerate(pool.variants):
         entries = [games.get(name) for name in pool.order[i::width]]
-        for game in entries:
-            if game and (game.batch != pool.key or game.worker_id not in pool.workers):
-                raise LedgerDamaged("POOL_DAMAGED")
         columns.append(entries)
         valid.append({j: game.seeded_summary for j, game in enumerate(entries)
                       if scored(ledger.root, game, variant)})
@@ -126,8 +124,6 @@ def compare(ledger, pool, games, workers):
     for name in pool.workers:
         worker = workers.get(name)
         if worker:
-            if worker.pool_id != pool.key:
-                raise LedgerDamaged("POOL_DAMAGED")
             if worker.settled_usd is not None:
                 costs.append(worker.settled_usd)
     return {
@@ -141,11 +137,9 @@ def compare(ledger, pool, games, workers):
 def benchmark_scores(data_dir):
     ledger = Ledger(data_dir / "cloud")
     archive = ScoreArchive.read(ledger.root)
-    launches = [p for p in pools(ledger) if p.variants and p.key not in archive.pools]
-    if not launches:
-        return []
     records = ledger.read()
     games = {g.game_id: g for g in records.games}
     workers = {w.run_id: w for w in records.runs}
     return [compare(ledger, p, games, workers)
-            for p in sorted(launches, key=lambda p: p.history[0].at, reverse=True)]
+            for p, hidden in reports(ledger, games, workers, archive.pools)
+            if p.variants and not hidden]

@@ -49,6 +49,7 @@ class Pool(BaseModel):
     stake: Stake | None = None  # Older pools did not record difficulty.
     variants: list[Agent] = []
     request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    continuation_of: GameId | None = None
 
     @property
     def key(self):
@@ -168,6 +169,7 @@ class Queue:
             variants = panel.variants
         pool = Pool(order=order, workers=workers, model_cap_usd=cap,
                     cap_scope="run" if self.budget else "game",
+                    continuation_of=None if panel is None else panel.continuation_of,
                     request_id=None if panel is None else panel.request_id,
                     queue=None if panel is None else panel.queue_name,
                     stake=pair.stake if pair else None,

@@ -129,15 +129,14 @@ def pool_stop_reason(pool):
 
 def pool_rows(ledger, records, settings, now):
     """All attempts, in plan order. The machine bill appears once per physical worker."""
-    from .pool import pools
+    from .continuation import reports
     from .scores import ScoreArchive, scored
 
     archive = ScoreArchive.read(ledger.root)
 
     workers = {w.run_id: w for w in records.runs}
     games = {g.game_id: g for g in records.games}
-    for pool in sorted(pools(ledger), key=lambda p: p.history[0].at, reverse=True):
-        retired = pool.key in archive.pools
+    for pool, retired in reports(ledger, games, workers, archive.pools):
         owners = [workers[name] for name in pool.workers if name in workers]
         machines = {name: i for i, name in enumerate(pool.workers, 1)}
         costs = [exposure_usd(worker, settings, now) for worker in owners]
