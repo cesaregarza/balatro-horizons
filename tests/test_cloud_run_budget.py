@@ -27,6 +27,7 @@ def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(
     from balatro_horizons.cloud.launch.benchmark import Panel, quote
     from balatro_horizons.cloud.launch.records import PrepareItem
     from balatro_horizons.cloud.ledger import LedgerDamaged, SeededSummary
+    from balatro_horizons.cloud.retry import retry_dnf
     from balatro_horizons.cloud.scores import benchmark_scores
     from balatro_horizons.cloud.seeded import run_seed
     from balatro_horizons.cloud.settings import read_settings
@@ -97,20 +98,53 @@ def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(
             book.admit("unknown", held)
             book.dispatched("unknown")
             book.expose("unknown")
+
+            def retry(position, check=False):
+                return retry_dnf(ledger, settings, status["created_at"], position,
+                                 second.clock(), check=check)
+
+            with pytest.raises(ValueError, match="NO_LIVE_CONTROLLER"):
+                retry(1)
+            with ledger.controller_lock():
+                with pytest.raises(ValueError, match="RETRY_REQUIRES_IMPORTED_DNF"):
+                    retry(2)
+                assert retry(1, check=True)["outcome"] == "eligible"
+                assert retry(1) == {"outcome": "queued", "ahead": 1, "position": 1,
+                                    "stake": "GOLD", "new_workers": 0}
+                with pytest.raises(ValueError, match="RETRY_ALREADY_RECORDED"):
+                    retry(1)
+            updated, = status_report(ledger, settings, second.clock())["benchmarks"]
+            assert updated["games"][0]["state"] == "queued"
+            assert updated["games"][0]["previous"]["actions"] == 99
+            assert updated["model_usd"] == status["model_usd"]
+            assert len(updated["games"]) == 3
         second.supervise()
         assert pool.read(ledger, parent.key) == parent
-        assert len(launch.creates()) == 2 and len(launch.transport.starts) == 3
-        assert len(launch.transport.resets) == 2
+        expected = SEEDS[1:3] + (SEEDS[:1] if held else [])
+        assert len(launch.creates()) == 2 and len(launch.transport.starts) == 1 + len(expected)
+        assert len(launch.transport.resets) == len(expected)
         tail, = [p for p in pool.pools(ledger) if p.continuation_of]
         if held:
             assert not pool.cleared(ledger.get_game(tail.key).model_spend)
             status, = status_report(ledger, settings, second.clock())["benchmarks"]
             assert status["exposure_usd"] == (2 * held) / 1e6
-        assert [run_seed(settings, ledger.root, g) for g in tail.order] == SEEDS[1:3]
+        assert [run_seed(settings, ledger.root, g) for g in tail.order] == expected
         score, = benchmark_scores(launch.data)
         assert score["state"] == "complete" and score["rows"][0]["planned"] == 3
         if held:
             assert score["rows"][0]["valid"] == 0
+            assert ledger.get_game(parent.key) == game
+            last = ledger.get_game(tail.order[-1])
+            last.seeded_summary = SeededSummary(evidence="native", outcome="WIN", actions=43)
+            ledger.save_game(last)
+            score, = benchmark_scores(launch.data)
+            row, = score["rows"]
+            assert score["finished"] == row["planned"] == 3
+            assert row["retries"] == row["wins"] == row["valid"] == 1
+            assert row["mean_actions"] == 43
+            assert row["model_usd"] == (350_000 - held) / 1e6
+            assert row["held_usd"] == 2 * held / 1e6
+            assert row["paired_model_usd_per_game"] is None
         assert score["infrastructure_usd"] == round(sum(w.settled_usd for w in ledger.runs()), 6)
         assert all(seed not in str([status, score]) for seed in SEEDS)
         _, refused = manual("d", "1.65", parent.key, skip=1)

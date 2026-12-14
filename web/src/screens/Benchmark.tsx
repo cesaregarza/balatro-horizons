@@ -62,10 +62,17 @@ function AgentResults({ run }: { run: BenchmarkRun }) {
     const losses = games.filter((game) => game.scored && game.outcome === "GAME_LOSS").length;
     const waiting = games.filter((game) => game.result === "import_pending").length;
     const live = games.filter((game) => ["assigned", "started", "playing"].includes(game.state));
-    const cost = games.reduce((total, game) => total + (game.model_usd ?? 0), 0);
+    const cost = games.reduce((total, game) => total + (game.model_usd ?? 0) + (game.previous?.model_usd ?? 0), 0);
     return <div key={label(agent)} style={agentStyle(agent)}>
       <strong>{label(agent)}</strong>
       <div>{wins} won · {losses} lost · {live.length} active · {money(cost)} measured</div>
+      {games.map((game) => game.previous && <small key={"retry-" + game.number}>
+        Seed #{game.seed_number} · Retry {game.state.replace(/_/g, " ")}<br />
+        First attempt · Worker {game.previous.worker} · Infrastructure failure after {game.previous.actions} actions
+        {" · "}{game.previous.paid_calls} calls · {money(game.previous.model_usd)} included
+      </small>)}
+      {games.filter((game) => game.outcome === "INFRASTRUCTURE_FAILURE" && !game.scored).map((game) =>
+        <small key={"dnf-" + game.number}>Seed #{game.seed_number} · Infrastructure failure · Unscored</small>)}
       {waiting > 0 && <small>{waiting} {waiting === 1 ? "result" : "results"} received · Scores update when workers close.</small>}
       {live.map((game) => <small key={game.number}>Worker {game.worker} · Seed #{game.seed_number}
         {" · " + game.state}

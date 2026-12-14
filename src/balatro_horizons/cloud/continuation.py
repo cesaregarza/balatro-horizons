@@ -31,6 +31,7 @@ def matches(prior, queue, stake, variants, count, cap, games):
     """Require an imported prefix, no later start, and exactly the remaining money."""
     cut = len(prior.order) - count
     if (prior.state != "stopped" or prior.request_id or prior.queue != queue or prior.stake != stake
+            or any(e.action == "retry" for e in prior.history)
             or prior.cap_scope != "run" or not prior.model_cap_usd or not cap
             or not variants or columns(prior.variants) != columns(variants)
             or not 0 < cut < len(prior.order) or cut % len(variants)):
@@ -103,6 +104,48 @@ def same_bindings(settings, ledger, prior, panel, games, harness, certificate):
     return True
 
 
+def failed_attempt(game):
+    return (game and game.ended and game.start_sent_at and game.result != "succeeded"
+            and recorded(game) and game.seeded_summary.outcome == "INFRASTRUCTURE_FAILURE"
+            and game.model_run and closed_charge(game.model_spend) is not None)
+
+
+def replacements(view):
+    """Map each retried position's original game to its one additional attempt."""
+    pairs = {}
+    for event in view.history:
+        if event.action != "retry":
+            continue
+        pos = event.reason or ""
+        if not (pos.isascii() and pos.isdigit() and len(pos) <= 6 and 1 <= int(pos) <= len(view.order)):
+            raise LedgerDamaged("POOL_DAMAGED")
+        name = view.order[int(pos) - 1]
+        if name in pairs or not event.game:
+            raise LedgerDamaged("POOL_DAMAGED")
+        pairs[name] = event.game
+    return pairs
+
+
+def joined(prior, original, pool, games):
+    # A retry is appended to the physical queue, never to the benchmark denominator.
+    extra = [e.game for e in pool.history if e.action == "retry"]
+    count = len(pool.order) - len(extra)
+    if (pool.request_id or pool.cap_scope != "run" or count <= 0
+            or extra != pool.order[count:] or (extra and len(pool.variants) != 1)
+            or not matches(prior, pool.queue, pool.stake, pool.variants, count, pool.model_cap_usd, games)
+            or set(original.workers).intersection(pool.workers)
+            or set(original.order).intersection(pool.order)):
+        raise LedgerDamaged("POOL_DAMAGED")
+    view = original.model_copy(update={
+        "state": pool.state, "history": original.history[:1] + pool.history,
+        "order": original.order[:-count] + pool.order[:count],
+        "workers": original.workers + pool.workers})
+    for name in replacements(view):
+        if name not in original.order[:-count] or not failed_attempt(games.get(name)):
+            raise LedgerDamaged("POOL_DAMAGED")
+    return view
+
+
 def reports(ledger, games, workers, archived):
     """Validate each physical pool before joining positions for display only."""
     result = {}
@@ -118,18 +161,12 @@ def reports(ledger, games, workers, archived):
         view = pool
         if pool.continuation_of:
             previous = result.pop(pool.continuation_of, None)
-            if not previous or pool.cap_scope != "run" or pool.request_id:
+            if not previous:
                 raise LedgerDamaged("POOL_DAMAGED")
             prior, original, hidden = previous
-            if (not matches(prior, pool.queue, pool.stake, pool.variants, len(pool.order),
-                            pool.model_cap_usd, games)
-                    or set(original.workers).intersection(pool.workers)
-                    or set(original.order).intersection(pool.order)):
-                raise LedgerDamaged("POOL_DAMAGED")
+            view = joined(prior, original, pool, games)
             retired |= hidden
-            view = original.model_copy(update={
-                "state": pool.state, "history": original.history[:1] + pool.history,
-                "order": original.order[:-len(pool.order)] + pool.order,
-                "workers": original.workers + pool.workers})
+        elif any(e.action == "retry" for e in pool.history):
+            raise LedgerDamaged("POOL_DAMAGED")
         result[pool.key] = (pool, view, retired)
     return [(view, retired) for _, view, retired in reversed(result.values())]

@@ -44,6 +44,7 @@ def test_scores_pair_only_shared_valid_positions_and_show_coverage(tmp_path):
             game.soul_check = "no-soul-v1"  # no marker, so position 3 isn't paired
         ledger.save_game(game)
 
+    assert paired_cost([ledger.get_game(order[0])], {0}, {0: ledger.get_game(order[4])}) == 0.8
     with TestClient(create_app(data, view_only=True)) as client:
         path = "/api/cloud/scores"
         assert client.get(path).status_code == 403

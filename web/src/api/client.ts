@@ -268,6 +268,8 @@ export type BenchmarkRun = {
   infrastructure_usd: number; variants: AgentRun[]; queue: string | null;
   model_pending: boolean; exposure_usd: number; cap_scope: "game" | "run";
   games: { number: number; seed_number: number; worker: number | null; variant: number | null; state: string;
+    previous?: { worker: number; outcome: string; actions: number; paid_calls: number;
+      model_usd: number; exposure_usd: number };
     result: string | null; import: string | null; outcome: string | null;
     scored: boolean; evidence: "native" | "synthetic" | "excluded" | null;
     actions: number | null; last_progress_at: string | null;
@@ -292,6 +294,7 @@ export type BenchmarkScore = {
   infrastructure_usd: number | null;
   rows: (Pick<AgentRun, "preset" | "agent" | "model" | "effort"> & {
     planned: number; valid: number; wins: number; game_losses: number; other_endings: number;
+    retries?: number; held_usd?: number;
     synthetic: number; win_rate: number | null; paired_wins: number;
     paired_win_rate: number | null; paired_model_usd_per_game: number | null;
     on_frontier: boolean | null;

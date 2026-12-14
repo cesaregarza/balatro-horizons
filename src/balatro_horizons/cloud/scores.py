@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES, VALID_GAME_OUTCOMES
 
-from .continuation import reports
+from .continuation import replacements, reports
 from .ledger import GameId, Ledger
 from .pool import cleared
 from .run_facts import MODEL_ID, load_facts
@@ -51,13 +51,13 @@ def scored(root, game, variant):
     return True
 
 
-def paired_cost(games, paired):
+def paired_cost(games, paired, earlier=None):
     """Mean model cost on exactly the scored positions behind the paired win rate."""
     if not paired:
         return None
     measured = 0
-    for index in paired:
-        game = games[index]
+    attempts = [games[i] for i in paired] + [g for i, g in (earlier or {}).items() if i in paired]
+    for game in attempts:
         if game.model_run is None:  # Heuristic, with no model calls.
             continue
         if not cleared(game.model_spend):
@@ -77,12 +77,12 @@ def mark_frontier(rows):
         row["on_frontier"] = score == best
 
 
-def column(variant, games, valid, paired):
+def column(variant, games, valid, paired, earlier):
     paired_wins = sum(valid[index].outcome == "WIN" for index in paired)
     summaries = list(valid.values())
     wins = sum(s.outcome == "WIN" for s in summaries)
     losses = sum(s.outcome == "GAME_LOSS" for s in summaries)
-    spend = [g.model_spend for g in games if g and g.model_run]
+    spend = [g.model_spend for g in [*games, *earlier.values()] if g and g.model_run]
     measured = [s.measured_usd for s in spend if s]
 
     def mean(field):
@@ -99,7 +99,9 @@ def column(variant, games, valid, paired):
                          and g.seeded_summary.evidence == "synthetic"),
         "win_rate": wins / len(summaries) if summaries else None,
         "paired_wins": paired_wins, "paired_win_rate": paired_wins / len(paired) if paired else None,
-        "paired_model_usd_per_game": paired_cost(games, paired), "on_frontier": None,
+        "paired_model_usd_per_game": paired_cost(games, paired, earlier), "on_frontier": None,
+        "retries": len(earlier),
+        "held_usd": round(sum(s.exposure_usd for s in spend if s), 6),
         "mean_ante": mean("ante"), "mean_rounds": mean("rounds"), "mean_actions": mean("actions"),
         "model_usd": round(sum(measured), 6) if measured or not variant.model else None,
         "model_pending": any(not cleared(s) for s in spend),
@@ -110,17 +112,20 @@ def compare(ledger, pool, games, workers):
     # Order is seed-major. Pair on position within this launch, never on completion
     # order, queue name, worker or any identifier derived from the seed.
     width = len(pool.variants)
-    columns, valid = [], []
+    retries = replacements(pool)
+    columns, valid, earlier = [], [], []
     for i, variant in enumerate(pool.variants):
-        entries = [games.get(name) for name in pool.order[i::width]]
+        names = pool.order[i::width]
+        entries = [games.get(retries.get(name, name)) for name in names]
+        earlier.append({j: games[name] for j, name in enumerate(names) if name in retries})
         columns.append(entries)
         valid.append({j: game.seeded_summary for j, game in enumerate(entries)
                       if scored(ledger.root, game, variant)})
     paired = set.intersection(*(set(v) for v in valid))
-    rows = [column(v, entries, results, paired)
-            for v, entries, results in zip(pool.variants, columns, valid, strict=True)]
+    rows = [column(v, entries, results, paired, previous)
+            for v, entries, results, previous in zip(pool.variants, columns, valid, earlier, strict=True)]
     mark_frontier(rows)
-    assigned = [games[n] for n in pool.order if n in games]
+    assigned = [game for entries in columns for game in entries if game]
     costs = []
     for name in pool.workers:
         worker = workers.get(name)

@@ -70,6 +70,14 @@ def configure_parser(parser):
     launch.add_argument("--access-config", type=Path, default=ACCESS_PATH,
                         help="The private SSH key, firewall and bundle settings")
     operations.add_parser("status", help="Ledger, launch gate and alerts; no provider call")
+    retry = operations.add_parser("retry-dnf", help="Queue one imported infrastructure failure "
+                                  "on a live manual benchmark continuation, under the existing run cap")
+    retry.add_argument("--ledger-id", required=True)
+    retry.add_argument("--created-at", required=True, help="Original benchmark timestamp from status")
+    retry.add_argument("--position", type=int, required=True, help="One-based benchmark position")
+    intent = retry.add_mutually_exclusive_group(required=True)
+    intent.add_argument("--check", action="store_true")
+    intent.add_argument("--allow-paid", action="store_true")
     cancel = operations.add_parser("cancel", help="Request cancellation; tear down now with the flag")
     cancel.add_argument("run_id")
     reconciler = operations.add_parser(
@@ -126,13 +134,20 @@ def run(args):
         if operation == "cancel" and not args.allow_provider_calls:
             # Recording the request needs no provider; the controller acts on it.
             return emit(Controller(ledger, None, settings).cancel(args.run_id))
-        if operation == "reconcile" and args.ledger_id is not None:
+        if operation in ("reconcile", "retry-dnf") and args.ledger_id is not None:
             # Pointed at another ledger, or given another controller's settings, a reconcile
             # would read the runs it can't see as orphans and delete their Droplets. The check
             # reads only the identity file.
             refusal = ledger_refusal(ledger.root, args.ledger_id, settings.controller_id)
             if refusal:
                 return emit({"error": refusal}, 2)
+        if operation == "retry-dnf":
+            from balatro_horizons.cloud.retry import retry_dnf
+
+            if not args.check and not (args.allow_provider_calls and args.allow_paid):
+                return emit({"error": "PROVIDER_CALLS_NOT_ALLOWED"}, 2)
+            return emit(retry_dnf(ledger, settings, args.created_at, args.position, utc_now(),
+                                  check=args.check))
         if not args.allow_provider_calls:
             return emit({"error": "PROVIDER_CALLS_NOT_ALLOWED"}, 2)
         return OPERATIONS[operation](args, ledger, settings, client_from_environment())

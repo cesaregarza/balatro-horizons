@@ -129,7 +129,7 @@ def pool_stop_reason(pool):
 
 def pool_rows(ledger, records, settings, now):
     """All attempts, in plan order. The machine bill appears once per physical worker."""
-    from .continuation import reports
+    from .continuation import replacements, reports
     from .scores import ScoreArchive, scored
 
     archive = ScoreArchive.read(ledger.root)
@@ -142,8 +142,9 @@ def pool_rows(ledger, records, settings, now):
         costs = [exposure_usd(worker, settings, now) for worker in owners]
         rows = []
         stop = pool_stop_reason(pool)
+        retries = replacements(pool)
         for i, name in enumerate(pool.order):
-            game = games.get(name)
+            game = games.get(retries.get(name, name))
             state = "queued" if pool.state in ("binding", "running") else "not_run"
             if game:
                 state = "not_run" if game.ended and not game.start_sent_at else game.state
@@ -170,14 +171,22 @@ def pool_rows(ledger, records, settings, now):
                 "model_pending": bool(model and not (spend and spend["final"])),
                 "started_at": game.start_sent_at.isoformat() if game and game.start_sent_at else None,
             })
+            if name in retries:
+                first = games[name]
+                rows[-1]["previous"] = {
+                    "worker": machines[first.worker_id], "outcome": first.seeded_summary.outcome,
+                    "actions": first.seeded_summary.actions, "paid_calls": first.model_spend.paid_calls,
+                    "model_usd": first.model_spend.measured_usd, "exposure_usd": first.model_spend.exposure_usd,
+                }
+        attempts = rows + [r["previous"] for r in rows if "previous" in r]
         yield {"state": pool.state, "created_at": pool.history[0].at.isoformat(),
                "request_id": pool.request_id, "stake": pool.stake, "archived": retired,
                "workers": len(pool.workers), "live": sum(w.live for w in owners),
                "reason": stop,
                "queue": pool.queue, "variants": [v.model_dump() for v in pool.variants],
                "games": rows, "model_pending": any(r["model_pending"] for r in rows),
-               "exposure_usd": round(sum(r["exposure_usd"] or 0 for r in rows), 6),
-               "model_usd": round(sum(r["model_usd"] or 0 for r in rows), 6),
+               "exposure_usd": round(sum(r["exposure_usd"] or 0 for r in attempts), 6),
+               "model_usd": round(sum(r["model_usd"] or 0 for r in attempts), 6),
                "model_cap_usd": pool.model_cap_usd, "cap_scope": pool.cap_scope,
                "infrastructure_usd": round(sum(costs), 6)}
 

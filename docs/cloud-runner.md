@@ -1029,6 +1029,21 @@ episode and closed the charge. A later continuation requires an imported
 native result and proof of play for that position. Infrastructure failures
 remain visible in the game history and contribute costs, but earn no score.
 
+An operator may explicitly queue a replacement for a native infrastructure
+failure from a previous pool while a single-agent manual continuation is
+running. Check `bh cloud retry-dnf --ledger-id ID --created-at TIMESTAMP
+--position N --check` against the same cloud config and data directory.
+Use the original benchmark timestamp from status and the one-based game
+number. After approval, replace `--check` with `--allow-provider-calls
+--allow-paid`. This command cannot change a signed dashboard request.
+
+The controller assigns the new attempt at the back of the live queue. Its
+private binding reuses the original seed, deck and stake. The queue retains
+the original attempt and records a fresh game ID under the same worker
+deadlines and remaining model budget. A duplicate request for that
+position is refused. Both attempts contribute costs, including on paired
+positions, and only the replacement is eligible for a score.
+
 ## Batches
 
 An ordinary `bh cloud launch` takes one or more run IDs, and the runs it names are one batch:
@@ -1998,8 +2013,8 @@ too. Everything else is **played**: a timeout, a controller restart, a call whos
 is uncertain, a status that never became final, a spend file that is missing, unreadable,
 not final or another run's. A verdict resting on a spend file not yet final is written
 only after a seal, and until then the attempt is pending, read as played. The judgment
-describes this attempt, not whether the seed may be used again. Nothing re-runs a started
-game.
+describes this attempt. A started game is never sent again. An explicitly
+authorized replacement has a separate game record.
 
 **Cleanup.** After packing the archive, on success and on failure, the worker deletes the
 seed, the store, the game's request ledger, the saves and the Lovely log with the check's
