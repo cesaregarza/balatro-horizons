@@ -10,10 +10,11 @@
 .study-slot { margin: 0; padding: 6px 8px; border: 0; border-radius: 4px; overflow-wrap: anywhere; }
 .study-slot[open] { grid-column: 1 / -1; }
 .study-slot ol { margin: 6px 0 0; padding-left: 20px; font-size: 12px; }
+.study-model > h2 { color: var(--agent-color); }
 .study-histogram { margin: 0 0 12px; }
 .study-histogram .bar-row { display: grid; grid-template-columns: 8.5em 1fr 4.5em; gap: 6px; align-items: center; font-size: 0.9em; }
 .study-histogram .bar-row > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.study-histogram .bar { height: 10px; background: #92a5bd; }
+.study-histogram .bar { height: 10px; background: var(--agent-color); }
 
 .score-panel { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .score-panel select { display: block; width: 100%; max-width: 28rem; margin-top: 6px; }

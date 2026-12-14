@@ -227,15 +227,19 @@ test("Pareto front groups tied points and distinguishes pending and dominated ag
 });
 
 test("model hues persist across releases and lighten with reasoning effort", async ({ page }) => {
-  await mockStudy(page, () => ({ body: study }), () => []);
+  const published = { ...study, models: [{ ...study.models[0], model: "claude-sonnet-5-5" }] };
+  await mockStudy(page, () => ({ body: published }));
   const row = {
     agent: "player", model: "gpt-6-luna", effort: "low", planned: 2, valid: 2, wins: 1,
     game_losses: 1, other_endings: 0, synthetic: 0, win_rate: 0.5, paired_wins: 1,
     mean_ante: 5, mean_rounds: 12, mean_actions: 87, model_usd: 1, model_pending: false,
     paired_model_usd_per_game: 0.5, paired_win_rate: 0.5, on_frontier: true,
   };
-  const rows = [row, { ...row, model: "gpt-5.6-luna" }, { ...row, effort: "high" },
-    ...["sol", "terra", "astra"].map((family) => ({ ...row, model: "gpt-6-" + family }))];
+  const models = ["gpt-6-luna", "gpt-6-sol", "gpt-6-terra", "gpt-6-astra",
+    "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
+  const rows = [...models.map((model) => ({ ...row, model })),
+    { ...row, model: "gpt-5.6-luna" }, { ...row, model: "claude-fable-5-1" },
+    { ...row, model: "anthropic/claude-sonnet-5-5-20261008", effort: "high" }];
   const launch = { created_at: study.computed_at, queue: "paired", state: "complete",
     paired: 2, infrastructure_usd: 0.09, rows: rows.map((r, i) => ({ ...r, preset: "agent-" + i })) };
   await page.route("**/api/cloud/scores", (route) => route.fulfill({ json: [launch] }));
@@ -243,9 +247,13 @@ test("model hues persist across releases and lighten with reasoning effort", asy
   const rates = page.locator(".score-rate strong");
   await expect(rates).toHaveCount(rows.length);
   const colors = await rates.evaluateAll((items) => items.map((e) => getComputedStyle(e).color));
-  expect(colors[0]).toBe(colors[1]);
-  const [low, , high, ...others] = colors.map((color) => color.match(/[\d.]+/g)!.map(Number));
-  expect(high[0]).toBeGreaterThan(low[0]);
-  expect(high[2]).toBe(low[2]);
-  expect(new Set([low, ...others].map((color) => color[2])).size).toBe(4);
+  expect(colors[0]).toBe(colors[8]);
+  expect(colors[4]).toBe(colors[9]);
+  const tones = colors.map((color) => color.match(/[\d.]+/g)!.map(Number));
+  expect(tones[10][0]).toBeGreaterThan(tones[6][0]);
+  expect(tones[10][2]).toBe(tones[6][2]);
+  expect(new Set(tones.map((tone) => tone[2])).size).toBe(models.length);
+  const report = page.getByRole("region", { name: "Model claude-sonnet-5-5 · high reasoning" });
+  await expect(report.locator("h2")).toHaveCSS("color", colors[10]);
+  await expect(report.locator(".bar").first()).toHaveCSS("background-color", colors[10]);
 });

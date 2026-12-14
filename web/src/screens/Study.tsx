@@ -2,6 +2,7 @@ import { useState } from "react";
 import { studyPlan, studyPlans, type Study, type StudyListed, type StudyAttempt, type StudyCondition, type StudySlot, type StudySpend } from "../api/client";
 import { usePolling } from "../usePolling";
 import { money, when } from "./cloudFormat";
+import { agentStyle } from "./benchmarkColor";
 import { BenchmarkScores } from "./BenchmarkScores";
 import "./study.css";
 
@@ -63,7 +64,8 @@ function StudyView({ study }: { study: Study }) {
     </section>
     {study.models.map((group) => {
       const label = `${group.model ?? "No model"} · ${group.reasoning_effort ?? "no"} reasoning`;
-      return <section key={label} aria-label={`Model ${label}`}>
+      return <section key={label} aria-label={`Model ${label}`} className="study-model"
+        style={agentStyle({ model: group.model, effort: group.reasoning_effort })}>
         <h2>{label}</h2>
         <section className="panel" aria-label={`Spend for ${label}`}><h3>All its conditions</h3><SpendCharts spend={group.spend} /></section>
         {study.conditions.filter((condition) => group.conditions.includes(condition.name)).map((condition) => <Condition key={condition.name} condition={condition} slots={study.slots.filter((slot) => slot.condition === condition.name)} />)}

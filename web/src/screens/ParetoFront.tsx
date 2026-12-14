@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { BenchmarkScore } from "../api/client";
-import { agentColor } from "./benchmarkColor";
+import { agentColor, modelFamily } from "./benchmarkColor";
 import { money } from "./cloudFormat";
 import "./pareto.css";
 
@@ -8,7 +8,10 @@ type Row = BenchmarkScore["rows"][number];
 type Point = { cost: number; rate: number; front: boolean; rows: Row[] };
 const rate = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
 const ticks = [0, 1, 2, 3, 4];
-const label = (row: Row) => [row.model ?? row.agent, row.effort, row.preset].filter(Boolean).join(" · ");
+function label(row: Row, compact = false) {
+  const redundant = compact && row.model && modelFamily(row.model) === row.preset;
+  return [row.model ?? row.agent, row.effort, redundant ? null : row.preset].filter(Boolean).join(" · ");
+}
 const price = (value: number) => value > 0 && value < 0.000001 ? "$" + value.toExponential(1) : money(value);
 
 // Exact ties share a marker and keep every name in the key.
@@ -49,7 +52,7 @@ export function ParetoFront({ run }: { run: BenchmarkScore }) {
   const step = tickSize(groups[groups.length - 1].cost);
   const plot = groups.map((point, i) => ({
     ...point, x: step ? 25 * point.cost / step : 50, y: 100 * (1 - point.rate),
-    number: i + 1, id: point.rows.map(label).join(", "), paint: markerPaint(point.rows),
+    number: i + 1, id: point.rows.map((row) => label(row)).join(", "), paint: markerPaint(point.rows),
   }));
   const front = plot.filter((p) => p.front);
   // The best observed result changes only at a measured price. Don't interpolate.
@@ -91,7 +94,7 @@ export function ParetoFront({ run }: { run: BenchmarkScore }) {
       <div className="pareto-agents">
         {plot.map((p) => <button type="button" key={p.id} {...controls(p)}>
           <span className="pareto-number" style={{ background: p.paint }}>{p.number}</span>
-          <span>{p.rows.map((row) => <strong key={label(row)} style={{ color: agentColor(row) }}>{label(row)}</strong>)}
+          <span>{p.rows.map((row) => <strong key={label(row)} style={{ color: agentColor(row) }}>{label(row, true)}</strong>)}
             <span>{price(p.cost)} per game · {rate.format(p.rate)} wins</span>
           </span>
         </button>)}

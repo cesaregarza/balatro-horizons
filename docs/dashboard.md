@@ -133,9 +133,11 @@ dominated if another costs no more and wins at least as often, with a strict
 improvement in at least one measure. Exact ties share a marker. Select a
 marker or an agent in the key to highlight the match.
 
-The launcher, worker history, chart and score cards use the same color for
-each model family and effort. Lighter shades indicate higher reasoning effort
-within a family. Heuristics use gray. Filled circles lie on the Pareto front
+The launcher, worker history, chart, score cards and study reports use a
+consistent hue for each family. Claude Fable is coral, Opus violet, Sonnet
+cyan and Haiku lime. GPT Luna is blue, Sol amber, Terra green and Astra pink.
+Lighter shades indicate higher reasoning effort within a family. Heuristics
+use gray. Filled circles lie on the Pareto front
 and outlined squares mark dominated agents. Tied agents share a marker split
 between their colors.
 
