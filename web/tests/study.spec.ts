@@ -46,7 +46,7 @@ async function mockStudy(page: Page, answer: (plan: string) => Answer, listing: 
       await new Promise((done) => setTimeout(done, delay));
       return route.fulfill({ status, json: body }).catch(() => undefined);
     }
-    if (["/api/episodes", "/api/panels", "/api/batches"].includes(path)) return route.fulfill({ json: [] });
+    if (["/api/episodes", "/api/panels", "/api/batches", "/api/cloud/scores"].includes(path)) return route.fulfill({ json: [] });
     if (path === "/api/operator/status") return route.fulfill({ json: { running: false, active_episode: null, episodes: [], error: null } });
     return route.fulfill({ json: {} });
   });
@@ -56,9 +56,9 @@ test("phone study tab shows the headline, the slot grid and each attempt, and no
   await page.setViewportSize({ width: 390, height: 844 });
   await mockStudy(page, () => ({ body: study }));
   await page.goto("/");
-  await page.getByRole("navigation").getByRole("button", { name: "Study", exact: true }).click();
+  await page.getByRole("navigation").getByRole("button", { name: "Study & scores", exact: true }).click();
   await expect(page).toHaveURL(/#study$/);
-  await expect(page.getByRole("heading", { name: "Study", level: 1 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Study & scores", level: 1 })).toBeVisible();
   await expect(page.getByText(/base count/)).toBeVisible();
   const arm = page.getByRole("region", { name: "Condition guide" });
   await expect(arm).toContainText("1 of 4");
@@ -139,6 +139,47 @@ for (const late of [{ body: study }, { status: 503, body: { error: "STUDY_VIEW_M
   });
 }
 
+test("the first published study is visible without a queue and a zero win rate still plots", async ({ page }) => {
+  const report = { ...study, conditions: [{ ...condition, wins: 0, covered_games_win_rate: 0 }] };
+  await mockStudy(page, () => ({ body: report }));
+  await page.goto("/#study");
+  const scores = page.getByRole("region", { name: "Benchmark scores" });
+  await expect(scores).toContainText("Published study");
+  await expect(scores).toContainText("model-a · high · guide");
+  await expect(scores).toContainText("1 / 4");
+  await expect(scores).toContainText("0%");
+  await expect(scores).toContainText("$0.50 per game · 0% wins");
+  await expect(scores).toContainText("model + worker cost");
+  await expect(scores.locator(".pareto-pin")).toHaveCount(1);
+  await expect(scores.locator(".pareto-plot svg")).toHaveCount(0);
+  await expect(scores).not.toContainText("Dominated");
+  await expect(scores.getByRole("link", { name: /Cloud Workers/ })).toHaveAttribute("href", "#cloud");
+});
+
+test("empty scores keep the chart visible with a route to Cloud Workers", async ({ page }) => {
+  await mockStudy(page, () => ({ body: study }), () => []);
+  await page.goto("/#study");
+  const scores = page.getByRole("region", { name: "Benchmark scores" });
+  await expect(scores.getByRole("figure", { name: "Pareto front" })).toContainText("No scored games yet");
+  await expect(scores.locator(".pareto-pin")).toHaveCount(0);
+  await expect(scores.getByRole("link")).toHaveAttribute("href", "#cloud");
+});
+
+for (const shared of [true, false]) {
+  test(`study conditions require identical covered games to draw a front (shared = ${shared})`, async ({ page }) => {
+    const second = { ...condition, name: "rules-only", wins: 0, covered_games_win_rate: 0,
+      cost_per_valid_game_usd: { ...condition.cost_per_valid_game_usd, mean: 0.75 } };
+    const slots = [...study.slots, slot(shared ? "S01" : "S02", "covered", [], { condition: second.name })];
+    await mockStudy(page, () => ({ body: { ...study, slots, conditions: [condition, second] } }));
+    await page.goto("/#study");
+    const graph = page.getByRole("figure", { name: "Pareto front" });
+    await expect(graph.locator(".pareto-pin")).toHaveCount(2);
+    await expect(graph.locator("svg")).toHaveCount(shared ? 1 : 0);
+    await expect(graph.locator(".pareto-pin[data-front=false]")).toHaveCount(shared ? 1 : 0);
+    if (!shared) await expect(graph).toContainText("different games");
+  });
+}
+
 for (const width of [390, 1280]) {
   test(`benchmark scores compare shared seeds without a published study at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
@@ -184,7 +225,8 @@ for (const width of [390, 1280]) {
     await scores.getByLabel("Benchmark launch").selectOption(earlier.created_at);
     await expect(scores).toContainText("— win rate");
     await expect(scores).not.toContainText("Wins on shared seeds");
-    await expect(graph).toHaveCount(0);
+    await expect(graph).toContainText("The first point appears");
+    await expect(graph.locator(".pareto-pin")).toHaveCount(0);
     await page.getByRole("button", { name: "Batches & reports", exact: true }).click();
     await expect(page).toHaveURL(/#batches$/);
     await expect(scores).toContainText("66.7% win rate");
@@ -194,7 +236,7 @@ for (const width of [390, 1280]) {
 }
 
 test("Pareto front groups tied points and distinguishes pending and dominated agents", async ({ page }) => {
-  await mockStudy(page, () => ({ body: study }), () => []);
+  await mockStudy(page, () => ({ body: study }));
   const row = {
     agent: "player", preset: "guide", model: "example", effort: "low", planned: 2, valid: 2,
     wins: 1, game_losses: 1, other_endings: 0, synthetic: 0, win_rate: 0.5, paired_wins: 1,
@@ -224,6 +266,10 @@ test("Pareto front groups tied points and distinguishes pending and dominated ag
   await expect(graph.locator(".pareto-pin")).toHaveCount(1);
   await expect(graph.locator(".pareto-x")).toHaveText("$0.00");
   await expect(graph.locator("svg")).toHaveCount(0);
+  await page.getByLabel("Benchmark launch").selectOption("report");
+  await expect(graph).toContainText("model + worker cost");
+  await expect(graph.locator(".pareto-pin")).toHaveCount(1);
+  await expect(graph).not.toContainText("zero model cost");
 });
 
 test("model hues persist across releases and lighten with reasoning effort", async ({ page }) => {

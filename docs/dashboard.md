@@ -117,8 +117,18 @@ report; it never shows an empty list.
 
 ### Benchmark scores
 
-Open **Study** or **Batches & reports**. The **View benchmark scores** link
-on **Cloud Workers** opens **Study**.
+Open **Study & scores** from the navigation or follow **View benchmark scores**
+in **Cloud Workers**. Before the first queue launch, the chart uses the
+selected published study. With no results yet, the page links back to the
+launcher and shows an empty chart.
+
+For a published study, each point uses the report's win rate on covered
+games and mean cost per covered game, including model and worker charges.
+A condition needs a measured cost for every covered game to appear on the
+chart. The chart ranks conditions only when they cover the same slots.
+
+Queue results also appear in **Batches & reports**. On **Study & scores**
+you can switch between the published study and the available launches.
 Choose a launch by queue and time. Each preset, model and reasoning level has
 its own win rate, counts and mean ante, rounds and actions. **Wins on shared
 seeds** compares only positions with a scored result from every selected agent.
@@ -142,13 +152,14 @@ The launcher, worker history, chart, score cards and study reports use a
 consistent hue for each family. Claude Fable is coral, Opus violet, Sonnet
 cyan and Haiku lime. GPT Luna is blue, Sol amber, Terra green and Astra pink.
 Lighter shades indicate higher reasoning effort within a family. Heuristics
-use gray. Filled circles lie on the Pareto front
+use gray. For ranked comparisons, filled circles lie on the Pareto front
 and outlined squares mark dominated agents. Tied agents share a marker split
 between their colors.
 
-The chart needs two agents with settled costs on all shared games. It omits
-agents with missing or unsettled costs. A heuristic incurs zero model cost.
-Shared worker charges stay separate.
+One measured result appears as a single point. A queue comparison needs
+two agents with settled costs on all shared games. It omits agents with
+missing or unsettled costs. A heuristic incurs zero model cost.
+Queue charts keep worker charges separate.
 
 Measured model spend on the score cards includes unscored attempts. Worker cost counts each
 machine once and appears after settlement. `GET /api/cloud/scores` reads only
@@ -157,7 +168,7 @@ worker or seed identifiers.
 
 ### Published studies
 
-The Study tab also shows a study plan's progress as the official reporter counts it.
+**Study & scores** also shows a study plan's progress as the official reporter counts it.
 `bh results view PLAN_ID --every SECONDS --cloud-config FILE` builds the same
 report `bh results report` builds, from the controller's settings and private
 root, and publishes one envelope, `results/PLAN_ID/study.json` in the data
