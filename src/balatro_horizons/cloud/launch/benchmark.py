@@ -114,7 +114,7 @@ def quote(settings, sha, records, now, ledger_id, request):
     if set(ids + machines) & recorded_ids(records):
         reasons.append("RUN_ID_EXISTS")
     terms = preview_terms(settings, sha, selected[0]["preset"], width, records.runs, now,
-                          ledger_id, request.request_id)
+                          ledger_id, request.request_id, request.stake)
     terms.update(count=size, run_ids=ids, model=None, preset={"name": request.preset,
                  "agent": "benchmark", "paid": bool(cost), "per_game_cap_usd": None},
                  benchmark={"workers": width, "games_per_agent": queue.games, "cap_scope": scope,
@@ -202,6 +202,7 @@ class Panel:
                 raise ValueError("BENCHMARK_MODEL_CAP")
             self.budget = RunBudget(cap)
         self.queue_name = name
+        self.stake = terms["stake"]
         inputs, policy, source, fingerprint = panel_inputs(settings, ledger, name, create=create)
         self.decks = [row.get("deck") for row in inputs]
         self.seeds = [row["seed"] for row in inputs for _ in self.variants]
@@ -221,7 +222,7 @@ class Panel:
         self.expected = terms.get("sources")
 
     def choice(self, preset, count):
-        choice = choice_of(preset, count)
+        choice = choice_of(preset, count, self.stake)
         if self.budget and preset.paid:
             # Each isolated worker still has finite local caps. Only the controller
             # can hand out money from the single balance shared across all games.
@@ -255,7 +256,7 @@ class Panel:
                 return ["CLOUD_LAUNCH_PLAN_CHANGED"]
             self.models.append(model)
             pairs.append([LaunchPair(deck=deck or config.environment.deck,
-                                     stake=config.environment.stake) for deck in self.decks])
+                                     stake=choice.stake) for deck in self.decks])
         if self.expected is not None and self.expected != self.sources:
             return ["CLOUD_LAUNCH_PLAN_CHANGED"]
         self.pairs = [pair for group in zip(*pairs, strict=True) for pair in group]

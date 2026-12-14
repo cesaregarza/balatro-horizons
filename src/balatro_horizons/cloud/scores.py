@@ -1,12 +1,31 @@
 """Seed-blind comparisons from the ordered launch and imported game summaries only."""
 
 from statistics import fmean
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES, VALID_GAME_OUTCOMES
 
-from .ledger import Ledger, LedgerDamaged
+from .ledger import GameId, Ledger, LedgerDamaged
 from .pool import cleared, pools
 from .run_facts import MODEL_ID, load_facts
+
+
+class ScoreArchive(BaseModel):
+    """Retired launches and published studies. Keep the original ledger and seed plans intact."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    pools: frozenset[GameId]
+    studies: frozenset[Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]]
+
+    @classmethod
+    def read(cls, root):
+        try:
+            data = (root / "score-archive.json").read_bytes()
+        except FileNotFoundError:
+            return cls(pools=[], studies=[])
+        return cls.model_validate_json(data)
 
 
 def scored(root, game, variant):
@@ -113,7 +132,7 @@ def compare(ledger, pool, games, workers):
                 costs.append(worker.settled_usd)
     return {
         "created_at": pool.history[0].at.isoformat(), "queue": pool.queue, "state": pool.state,
-        "paired": len(paired),
+        "paired": len(paired), "stake": pool.stake,
         "infrastructure_usd": round(sum(costs), 6) if len(costs) == len(pool.workers) else None,
         "rows": rows,
     }
@@ -121,7 +140,8 @@ def compare(ledger, pool, games, workers):
 
 def benchmark_scores(data_dir):
     ledger = Ledger(data_dir / "cloud")
-    launches = [p for p in pools(ledger) if p.variants]
+    archive = ScoreArchive.read(ledger.root)
+    launches = [p for p in pools(ledger) if p.variants and p.key not in archive.pools]
     if not launches:
         return []
     records = ledger.read()

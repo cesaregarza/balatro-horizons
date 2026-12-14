@@ -3,6 +3,7 @@ import { ApiError, confirmLaunch, type LaunchTerms, type LaunchView } from "../a
 import { signWithPasskey } from "../passkey";
 import { BenchmarkSummary } from "./Benchmark";
 import { money, when } from "./cloudFormat";
+import { gameChoiceLabel } from "./run-library/RunConfiguration";
 import { checkMessage, launchMessage } from "./launchMessages";
 
 const SPEND_LINE = "Estimate, not a cap: a Droplet bills until it's deleted, and a game's deadline doesn't delete it.";
@@ -76,7 +77,8 @@ export function LaunchCard({ view, onChange }: { view: LaunchView; onChange: (vi
   }
 
   return <section className="launch-card" aria-label="Confirmation card">
-    <h3>{terms.count} {terms.count === 1 ? "game" : "games"} · plan {view.plan_code}</h3>
+    <h3>{terms.count} {terms.count === 1 ? "game" : "games"}
+      {terms.stake && " · " + gameChoiceLabel(terms.stake) + " Stake"} · plan {view.plan_code}</h3>
     {terms.benchmark ? <>
       <BenchmarkSummary terms={terms} />
       <p className="muted">Harness {terms.harness?.commit.slice(0, 12)} · {terms.infrastructure.region} · {terms.infrastructure.size} · up to {terms.infrastructure.max_worker_hours} hours per worker</p>

@@ -23,7 +23,7 @@ from balatro_horizons.storage.journal import digest
 
 from ..certificates import read_capped
 from ..durable import durable_json, sync_directory
-from ..settings import Effort, PresetName
+from ..settings import DEFAULT_STAKE, Effort, PresetName, Stake
 from .identity import strict_json
 
 EXPIRY = timedelta(minutes=5)
@@ -70,6 +70,7 @@ class Selection(Model):
 
 
 class LaunchRequest(Model):
+    stake: Stake = DEFAULT_STAKE
     benchmark: Selection | None = None
     preset: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")
     # The operator's setting bounds it, checked before any run ID is expanded.

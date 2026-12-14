@@ -14,6 +14,7 @@ from balatro_horizons.storage.journal import digest
 from ..gate import blockers, launch_refusals, remaining_budget_usd
 from ..harness import HarnessRefused, harness_path
 from ..model_run import EpisodeChoice, choice_refusal
+from ..settings import DEFAULT_STAKE
 
 
 def run_prefix(request_id):
@@ -32,17 +33,19 @@ def usd(micro):
     return micro / 1_000_000
 
 
-def choice_of(preset, count):
+def choice_of(preset, count, stake=DEFAULT_STAKE):
     """The episode choice each run of a `count` batch takes. A paid preset's batch cap is
     the count times the cap per game in whole micro-dollars, never a float product, which
     can fall short of the batch-cap check by a fraction of one."""
     if not preset.paid:
-        return EpisodeChoice(preset.agent, preset.config)
+        return EpisodeChoice(preset.agent, preset.config, stake=stake)
     micro = preset.episode_micro_usd
-    return EpisodeChoice(preset.agent, preset.config, True, usd(micro), usd(count * micro))
+    return EpisodeChoice(preset.agent, preset.config, True, usd(micro), usd(count * micro),
+                         stake=stake)
 
 
-def preview_terms(settings, settings_sha256, name, count, runs, now, ledger_id, request_id):
+def preview_terms(settings, settings_sha256, name, count, runs, now, ledger_id, request_id,
+                  stake=DEFAULT_STAKE):
     """The terms both sides compute, and the preview hash covers."""
     preset = settings.launch_presets[name]
     worst = settings.worst_case_usd
@@ -52,7 +55,7 @@ def preview_terms(settings, settings_sha256, name, count, runs, now, ledger_id, 
         model = {"agent": preset.agent, "per_game_cap_usd": usd(micro),
                  "batch_cap_usd": usd(count * micro)}
     return {
-        "ledger_id": ledger_id, "request_id": request_id, "count": count,
+        "ledger_id": ledger_id, "request_id": request_id, "count": count, "stake": stake,
         "run_ids": run_ids(request_id, count), "settings_sha256": settings_sha256,
         "preset": {"name": name, "agent": preset.agent, "config": preset.config,
                    "paid": preset.paid, "per_game_cap_usd": model and model["per_game_cap_usd"]},
@@ -74,7 +77,7 @@ def public_terms(terms):
     if terms is None:
         return None
     if terms.get("benchmark"):
-        shown = ("ledger_id", "request_id", "count", "preset", "infrastructure", "model",
+        shown = ("ledger_id", "request_id", "count", "stake", "preset", "infrastructure", "model",
                  "benchmark", "harness", "bundle", "certificate")
         return {k: terms[k] for k in shown if k in terms} | {"run_ids": []}
     return terms | {"preset": {key: value for key, value in terms["preset"].items()
@@ -153,11 +156,11 @@ def build_plan(controller, settings, settings_sha256, request, request_id, ledge
     if request.preset not in settings.launch_presets:
         return None, ["CLOUD_LAUNCH_PLAN_CHANGED"]
     terms = preview_terms(settings, settings_sha256, request.preset, request.count,
-                          records.runs, now, ledger_id, request_id)
+                          records.runs, now, ledger_id, request_id, request.stake)
     if preview_hash is not None and digest(terms) != preview_hash:
         return None, ["CLOUD_LAUNCH_PLAN_CHANGED"]
-    ids, choice = terms["run_ids"], choice_of(settings.launch_presets[request.preset],
-                                              request.count)
+    ids = terms["run_ids"]
+    choice = choice_of(settings.launch_presets[request.preset], request.count, request.stake)
     reasons = count_refusals(settings, request.preset, request.count, records, now, request_id)
     reasons += [controller.choice_refusal(ids, "play", choice), *controller.checkout.refusals()]
     reasons = list(dict.fromkeys(filter(None, reasons)))
@@ -167,7 +170,6 @@ def build_plan(controller, settings, settings_sha256, request, request_id, ledge
     harness_path(controller.ledger.root, ids[0]).unlink(missing_ok=True)
     if reason:
         return None, [reason]
-    # The dashboard offers no deck or stake, so its batch resolves no pair.
     harness, certificate, model, _ = shared
     bundle = controller.access.bundle
     return terms | {

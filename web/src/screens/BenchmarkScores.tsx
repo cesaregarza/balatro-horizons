@@ -5,10 +5,12 @@ import { money, when } from "./cloudFormat";
 import { agentStyle } from "./benchmarkColor";
 import { ParetoFront } from "./ParetoFront";
 import { StudyScores } from "./StudyScores";
+import { gameChoiceLabel } from "./run-library/RunConfiguration";
 
 const average = (value: number | null) => value === null ? "—" : value.toFixed(1);
 const percent = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
-const name = (run: BenchmarkScore) => (run.queue ?? "CLI") + " · " + when(run.created_at);
+const name = (run: BenchmarkScore) => [run.queue ?? "CLI", run.stake && gameChoiceLabel(run.stake) + " Stake",
+  when(run.created_at)].filter(Boolean).join(" · ");
 
 export function BenchmarkScores({ study, loadingStudy }: { study?: Study | null; loadingStudy?: boolean }) {
   const [runs, setRuns] = useState<BenchmarkScore[] | null>(null);

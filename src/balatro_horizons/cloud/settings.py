@@ -7,9 +7,17 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 from balatro_horizons.config import ROOT
+from balatro_horizons.run_configuration import OPTIONS
 
 DEFAULT_PATH = ROOT / "configs/cloud.yaml"
 # Operations' private values; the directory is git-ignored.
@@ -19,6 +27,16 @@ TOKEN_VARIABLE = "DIGITALOCEAN_TOKEN"
 
 
 Effort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+DEFAULT_STAKE = "GOLD"
+
+
+def known_stake(stake):
+    if stake not in OPTIONS["stakes"]:
+        raise ValueError("UNKNOWN_STAKE")
+    return stake
+
+
+Stake = Annotated[str, AfterValidator(known_stake)]
 
 
 class Benchmark(BaseModel):

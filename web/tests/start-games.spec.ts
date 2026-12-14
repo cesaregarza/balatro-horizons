@@ -29,7 +29,7 @@ const STATUS = {
 function terms(preset: Preset, count: number, requestId: string, hourly: number) {
   const perGame = exact(hourly * 4);
   return {
-    count, run_ids: Array.from({ length: count }, (_, index) => `d${requestId.slice(0, 12)}-${index + 1}`), preset,
+    count, stake: "GOLD", run_ids: Array.from({ length: count }, (_, index) => `d${requestId.slice(0, 12)}-${index + 1}`), preset,
     infrastructure: {
       region: "nyc3", size: "s-2vcpu-4gb", hourly_price_usd: hourly, max_run_hours: 4, max_worker_hours: 4,
       per_game_usd: perGame, batch_usd: exact(perGame * count), remaining_after_usd: exact(9.5 - perGame * count),
@@ -82,7 +82,7 @@ class Server {
     return view(body.request_id, {
       state: "issued",
       terms: {
-        ...signed, model: signed.model && { ...signed.model, model: "fixture-model" },
+        ...signed, stake: body.stake, model: signed.model && { ...signed.model, model: "fixture-model" },
         harness: { commit: sha256("commit").slice(0, 40), native_fingerprint: sha256("native") },
         bundle: { name: "balatro-linux", sha256: sha256("bundle") }, certificate: { generation: "first", sha256: sha256("certificate") },
       },
@@ -110,7 +110,9 @@ class Server {
         const count = text === null ? null : Number(text);
         this.previews.push(count);
         if (count !== null && count > this.slots) return route.fulfill({ status: 400, json: { error: "CLOUD_LAUNCH_COUNT_INVALID" } });
-        return route.fulfill({ json: this.preview(url.searchParams.get("preset"), count) });
+        const preview = this.preview(url.searchParams.get("preset"), count);
+        if (preview.terms) preview.terms.stake = url.searchParams.get("stake") ?? "GOLD";
+        return route.fulfill({ json: preview });
       }
       if (path === "/api/cloud/launch/start") {
         const body = request.postDataJSON();
@@ -248,12 +250,12 @@ test("a lowered worker limit leaves a request already filed as it was", async ({
   await panel.getByRole("button", { name: "Start 2 games" }).click();
   const card = panel.getByRole("region", { name: "Confirmation card" });
   const requestId = server.starts[0].request_id;
-  await expect(card).toContainText(`2 games · plan ${sha256(requestId).slice(0, 8)}`);
+  await expect(card).toContainText(`2 games · Gold Stake · plan ${sha256(requestId).slice(0, 8)}`);
   server.slots = 1;
   // Longer than a preview poll and several request polls.
   await page.waitForTimeout(6000);
   await expect(panel.getByText("Check the terms on the card, then confirm with your passkey.")).toBeVisible();
-  await expect(card).toContainText(`2 games · plan ${sha256(requestId).slice(0, 8)}`);
+  await expect(card).toContainText(`2 games · Gold Stake · plan ${sha256(requestId).slice(0, 8)}`);
   await expect(panel).not.toContainText("The worker limit changed");
   expect(server.starts).toHaveLength(1);
   expect(await page.evaluate((key) => JSON.parse(sessionStorage.getItem(key) ?? "null")?.count, STORED)).toBe(2);
@@ -265,13 +267,16 @@ test("the card shows what the passkey signs, and a double tap starts once and co
   const key = await passkey(page, server);
   const panel = await open(page, server);
   await expect(panel.getByRole("radio", { name: /^luna/ })).toBeChecked();
+  await expect(panel.getByLabel("Stake (difficulty)")).toHaveValue("GOLD");
+  await panel.getByLabel("Stake (difficulty)").selectOption("RED");
   await panel.getByRole("group", { name: "Number of games" }).getByRole("button", { name: "3", exact: true }).click();
   await panel.getByRole("button", { name: "Start 3 games" }).dblclick();
   const card = panel.getByRole("region", { name: "Confirmation card" });
   await expect(card).toBeVisible();
   expect(server.starts).toHaveLength(1);
   const requestId = server.starts[0].request_id;
-  await expect(card).toContainText(`3 games · plan ${sha256(requestId).slice(0, 8)}`);
+  expect(server.starts[0].stake).toBe("RED");
+  await expect(card).toContainText(`3 games · Red Stake · plan ${sha256(requestId).slice(0, 8)}`);
   await expect(card).toContainText([1, 2, 3].map((index) => `d${requestId.slice(0, 12)}-${index}`).join(" "));
   const infrastructure = card.getByRole("region", { name: "Infrastructure" });
   await expect(infrastructure).toContainText(/Worker hours\s*4/);
@@ -502,10 +507,10 @@ for (const width of [390, 1280]) {
     await page.route("**/api/cloud/launch/preview*", (route) =>
       route.fulfill({ json: { ...server.preview(null, null), benchmarks } }));
     await page.route("**/api/cloud/launch/benchmark", (route) => {
-      const { benchmark } = route.request().postDataJSON();
+      const { benchmark, stake } = route.request().postDataJSON();
       const cap = Number(benchmark.model_cap);
       const refused = benchmark.cap_scope === "run" ? cap < 0.5 || cap > 120 : cap < 120;
-      return route.fulfill({ json: { request_id: hex(), preview_hash: hex(32), terms: quote(benchmark),
+      return route.fulfill({ json: { request_id: hex(), preview_hash: hex(32), terms: { ...quote(benchmark), stake },
         refusals: refused ? ["BENCHMARK_MODEL_CAP"] : [] } });
     });
     await page.route("**/api/cloud/status", (route) => route.fulfill({ json: { ...STATUS, benchmarks: [{
@@ -516,7 +521,7 @@ for (const width of [390, 1280]) {
         actions: 12, last_progress_at: null, model_usd: 0.5, paid_calls: 8, started_at: STATUS.read_at, model_pending: false, import: "imported" }],
     }] } }));
     server.startAnswer = (body) => {
-      const result = { ...server.issued({ ...body, preset: "luna" }), terms: quote(body.benchmark) };
+      const result = { ...server.issued({ ...body, preset: "luna" }), terms: { ...quote(body.benchmark), stake: body.stake } };
       server.views.set(body.request_id, result);
       return { status: 202, json: result };
     };
@@ -527,6 +532,10 @@ for (const width of [390, 1280]) {
     await expect(page.getByRole("cell", { name: "WIN" })).toBeVisible();
     const picker = page.locator(".bench-picker");
     await expect(picker.getByRole("checkbox")).toHaveCount(0);
+    const stake = picker.getByLabel("Stake (difficulty)");
+    await expect(stake).toHaveValue("GOLD");
+    await expect(stake.locator("option")).toHaveCount(8);
+    await stake.selectOption("PURPLE");
     const row = (n: number) => picker.getByRole("group", { name: "Agent " + n });
     const workers = picker.getByRole("spinbutton", { name: "Workers" });
     const start = picker.getByRole("button", { name: "Start benchmark" });
@@ -581,11 +590,12 @@ for (const width of [390, 1280]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await start.click();
     await expect(page.getByText(/40 seeds × 3 agents/)).toBeVisible();
+    await expect(page.getByText(/Purple Stake/)).toBeVisible();
     await expect(page.getByText(/Run cap \$12.50 shared by all games and agents/)).toBeVisible();
     await page.getByRole("button", { name: "Confirm with your passkey" }).click();
     await expect.poll(() => server.confirms.length).toBe(1);
     expect(server.starts).toHaveLength(1);
-    expect(server.starts[0]).toMatchObject({ preset: "full", count: 3, benchmark: {
+    expect(server.starts[0]).toMatchObject({ preset: "full", count: 3, stake: "PURPLE", benchmark: {
       cap_scope: "run", model_cap: "12.50", variants: [{ preset: "sonnet", effort: "low" }, { preset: "sonnet", effort: "max" },
         { preset: "luna", effort: "medium" }],
     } });

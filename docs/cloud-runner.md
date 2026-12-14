@@ -918,6 +918,13 @@ benchmarks:
     max_model_cost_usd: 6
 ```
 
+Cloud Workers defaults to **Gold Stake** for both benchmarks and games without
+a queue. Choose any of the eight standard stakes before starting. The preview
+and the passkey bind one stake for all agents and workers in the launch.
+Workers apply it on every game, including games claimed after a reset. A
+study's deck order stays fixed. The scores tab compares agents within one
+launch and shows the stake next to its name.
+
 The browser sees the queue name, count and ordinal positions. Each worker receives
 only the seed for its current game over SSH stdin. The controller blocks a model
 request containing that seed before sending it upstream, including token counts.
@@ -967,6 +974,13 @@ also closes shared admission. Each game's spend file remains the durable record.
 Infrastructure reserves one worker lifetime per requested machine separately.
 Set `max_worker_hours` to bound its total lifetime across games. An empty
 queue triggers immediate teardown.
+
+To retire old standings, the controller operator can store a private
+`cloud/score-archive.json` beside the ledger. It contains two arrays.
+`pools` lists retired pool keys and `studies` lists retired study plan IDs.
+A republished study stays retired. A new benchmark on the same seed plan
+has its own pool key and starts with a clean scorecard. Archiving leaves
+the original attempts, seed bindings, imports and charges intact.
 
 For a single agent on the CLI, add `--seed-file FILE --workers N` to
 `bh cloud launch` and supply one game ID per seed in order. The existing

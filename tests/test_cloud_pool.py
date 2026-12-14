@@ -135,14 +135,18 @@ def deployment(tmp_path, monkeypatch, capsys, extra_presets="", *, allow_run_cap
     return launch, path
 
 
-def issue(launch, browser, variants, cap="6", workers=2, **options):
+def issue(launch, browser, variants, cap="6", workers=2, stake=None, **options):
     body = {"preset": "fixed", "count": workers,
             "benchmark": {"variants": variants, "model_cap": cap, **options}}
+    if stake:
+        body["stake"] = stake
     preview = browser.post("/api/cloud/launch/benchmark", json=body)
     assert preview.status_code == 200, preview.text
     quote = preview.json()
     assert not quote["refusals"], quote
-    response = launch.start(browser, quote | body, benchmark=body["benchmark"])
+    assert quote["terms"]["stake"] == (stake or "GOLD")
+    response = launch.start(browser, quote | body, benchmark=body["benchmark"],
+                            **({"stake": stake} if stake else {}))
     assert response.status_code == 202, response.text
     launch.started()
     key = quote["request_id"]
@@ -175,6 +179,35 @@ def test_dashboard_starts_and_finishes_a_private_queue(tmp_path, monkeypatch, ca
         assert len(launch.creates()) == 2, launch.err
         assert len(launch.transport.starts) == 3
         assert pool.pools(launch.ledger)[0].state == "complete"
+        assert all(" --stake GOLD " in command for command in launch.transport.starts)
+
+
+def test_stake_is_signed_applied_on_reuse_and_scored_separately(tmp_path, monkeypatch, capsys):
+    launch, _ = deployment(tmp_path, monkeypatch, capsys)
+    with launch.browser() as browser:
+        benchmark = {"variants": [{"preset": "baseline"}], "model_cap": "0"}
+        body = {"preset": "fixed", "count": 1, "benchmark": benchmark}
+        url = "/api/cloud/launch/benchmark"
+        assert browser.post(url, json=body | {"stake": "bogus"}).status_code == 400
+        quote = browser.post(url, json=body).json()
+        assert launch.start(browser, quote | body, benchmark=benchmark, stake="BLUE").status_code == 409
+        assert not launch.inbox()
+        key = issue(launch, browser, benchmark["variants"], workers=1, stake="BLUE")
+        assert launch.view(browser, key)["terms"]["stake"] == "BLUE"
+        launch.started("--allow-provider-calls")
+        assert len(launch.transport.starts) == 3
+        assert all(" --stake BLUE " in command for command in launch.transport.starts)
+        scores, = browser.get("/api/cloud/scores").json()
+        status, = browser.get("/api/cloud/status").json()["benchmarks"]
+        assert scores["stake"] == status["stake"] == "BLUE"
+        assert not status["archived"]
+        current, = pool.pools(launch.ledger)
+        path = launch.ledger.root / "score-archive.json"
+        path.write_text(json.dumps({"pools": [current.key], "studies": []}))
+        assert browser.get("/api/cloud/scores").json() == []
+        status, = browser.get("/api/cloud/status").json()["benchmarks"]
+        assert status["archived"] and not any(g["scored"] for g in status["games"])
+        assert pool.read(launch.ledger, current.key) == current
 
 
 def test_panel_changes_after_signature_refuse_before_provider(tmp_path, monkeypatch, capsys):

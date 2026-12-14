@@ -5,6 +5,7 @@ import {
 import { agentStyle } from "./benchmarkColor";
 import { money } from "./cloudFormat";
 import { launchMessage } from "./launchMessages";
+import { StakeSelect } from "./run-library/RunConfiguration";
 
 type PickerProps = {
   catalog: BenchmarkCatalog; limit: number; busy: boolean; submit: (body: StartInput) => void;
@@ -114,6 +115,7 @@ export function BenchmarkPicker({ catalog, limit, busy, submit, previous }: Pick
     b.version.localeCompare(a.version, "en", { numeric: true }));
   const first = choices[0];
   const [queue, setQueue] = useState(previous?.preset ?? queues[0].name);
+  const [stake, setStake] = useState(previous?.stake ?? "GOLD");
   const [width, setWidth] = useState(previous?.count.toString());
   const wasShared = previous?.benchmark?.cap_scope === "run";
   const [shared, setShared] = useState(wasShared);
@@ -126,7 +128,7 @@ export function BenchmarkPicker({ catalog, limit, busy, submit, previous }: Pick
   const maximum = Math.min(limit, games);
   const workers = Number(width ?? maximum);
   const reserve = selected.reduce((n, a) => n + Math.round((a?.per_game_cap_usd ?? 0) * 1e6), 0) * (plan?.games ?? 0) / 1e6;
-  const input = { preset: queue, count: workers, benchmark: shared
+  const input = { preset: queue, count: workers, stake, benchmark: shared
     ? { variants, cap_scope: "run" as const, model_cap: runCap }
     : { variants, model_cap: cap || String(reserve) } };
   const stale = !plan || !variants.length || selected.includes(undefined);
@@ -140,7 +142,7 @@ export function BenchmarkPicker({ catalog, limit, busy, submit, previous }: Pick
   const { current, error } = useQuote(stale || problem || !input.benchmark.model_cap ? "" : JSON.stringify(input), busy);
   if (!choices.length) return <p role="alert">No agents are available. Check the cloud launch presets.</p>;
   if (stale) return <p role="alert">These options changed. <button onClick={() => {
-    setQueue(queues[0].name); setVariants([select(first)]); setCap(""); setRunCap(""); setShared(false); setWidth(undefined);
+    setQueue(queues[0].name); setStake("GOLD"); setVariants([select(first)]); setCap(""); setRunCap(""); setShared(false); setWidth(undefined);
   }}>Reset selection</button></p>;
 
   const other = choices.find((a) => a.model && !selected.some((s) => s?.family === a.family) &&
@@ -153,6 +155,7 @@ export function BenchmarkPicker({ catalog, limit, busy, submit, previous }: Pick
         <div className="bench-queues">{queues.map((q) => <button key={q.name} aria-pressed={q.name === queue}
           onClick={() => setQueue(q.name)}>{title(q.name)} <small>{q.games} seeds</small></button>)}</div>
       </div>
+      <StakeSelect value={stake} onChange={setStake} />
       <WorkerCount width={width ?? String(maximum)} maximum={maximum} setWidth={setWidth} />
     </div>
     <div className="bench-toolbar"><h3>Agents</h3>
@@ -192,7 +195,7 @@ export function BenchmarkPicker({ catalog, limit, busy, submit, previous }: Pick
         {!shared && cap && <small>Reservation {money(reserve)}</small>}
         <small>Infrastructure estimate {current ? money(current.terms.infrastructure.batch_usd) : "…"}</small>
       </div>
-      <button className="primary" disabled={!current || current.refusals.length > 0 || busy}
+      <button className="primary" disabled={!current || current.terms.stake !== stake || current.refusals.length > 0 || busy}
         onClick={() => current && submit({ ...input, request_id: current.request_id, preview_hash: current.preview_hash })}>
         {busy ? "Preparing…" : "Start benchmark"}
       </button>

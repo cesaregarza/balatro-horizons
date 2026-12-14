@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, launchPreview, launchRequest, startLaunch, type LaunchPreview, type LaunchView, type StartInput } from "../api/client";
 import { usePolling } from "../usePolling";
 import { BenchmarkPicker } from "./BenchmarkPicker";
+import { StakeSelect } from "./run-library/RunConfiguration";
 import { money } from "./cloudFormat";
 import { LaunchCard, Reason, Spend } from "./LaunchCard";
 import { ledgerWords } from "./launchMessages";
@@ -48,6 +49,7 @@ export function StartGames() {
   const [view, setView] = useState<LaunchView | null>(null);
   const [preview, setPreview] = useState<LaunchPreview | null>(null);
   const [preset, setPreset] = useState<string | null>(null);
+  const [stake, setStake] = useState("GOLD");
   // None while the owner must choose again.
   const [count, setCount] = useState<number | null>(1);
   const [notice, setNotice] = useState("");
@@ -65,7 +67,7 @@ export function StartGames() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const read = async () => {
       try {
-        const next = await launchPreview(preset, preset === null ? null : count);
+        const next = await launchPreview(preset, preset === null ? null : count, stake);
         if (!active) return;
         setPreview(next); setReadError(null);
         // The only preset is the only choice; with several, none is chosen for the owner.
@@ -85,7 +87,7 @@ export function StartGames() {
     };
     void read();
     return () => { active = false; clearTimeout(timer); };
-  }, [following, preset, count]);
+  }, [following, preset, count, stake]);
 
   usePolling(started !== null && !view?.final, REQUEST_MS, () => launchRequest(started!.request_id), follow,
     (caught) => {
@@ -104,7 +106,7 @@ export function StartGames() {
     if (started?.benchmark) setLastBenchmark(started);
     store(null); setStarted(null); setUnsent(null); setView(null); setPreview(null); setRefusal(null); setNotice(message);
   }
-  function choose(nextPreset: string, nextCount: number | null) {
+  function choose(nextPreset: string | null, nextCount: number | null) {
     setPreset(nextPreset); setCount(nextCount); setRefusal(null); setNotice("");
   }
 
@@ -131,12 +133,14 @@ export function StartGames() {
   function startPreview() {
     const hash = preview?.preview_hash;
     if (preset === null || count === null || !preview || !hash) return;
-    void start({ request_id: preview.request_id, preset, count, preview_hash: hash });
+    void start({ request_id: preview.request_id, preset, count, stake, preview_hash: hash });
   }
 
   const catalog = preview?.benchmarks;
   const benchmark = started?.benchmark || unsent?.benchmark;
-  const picker = preview && <Picker preview={preview} preset={preset} count={count} choose={choose} refusal={refusal} submitting={submitting} start={startPreview} />;
+  const picker = preview && <Picker preview={preview} preset={preset} count={count} stake={stake}
+    onStake={(value) => { setStake(value); choose(preset, count); }} choose={choose}
+    refusal={refusal} submitting={submitting} start={startPreview} />;
   return <section className="panel" aria-label="Start games">
     <h2>{benchmark || (!following && catalog) ? "Run a benchmark" : "Start games"}</h2>
     {notice && <p role="status" className="notice">{notice}</p>}
@@ -158,18 +162,20 @@ export function StartGames() {
 }
 
 type PickerProps = {
+  stake: string; onStake: (value: string) => void;
   preview: LaunchPreview; preset: string | null; count: number | null; choose: (preset: string, count: number | null) => void;
   refusal: Refusal | null; submitting: boolean; start: () => void;
 };
 
-function Picker({ preview, preset, count, choose, refusal, submitting, start }: PickerProps) {
+function Picker({ preview, preset, count, stake, onStake, choose, refusal, submitting, start }: PickerProps) {
   // The preview answers the choice it was read for; until the new one arrives, nothing starts.
-  const current = preview.preset === preset && preview.count === count;
+  const current = preview.preset === preset && preview.count === count && preview.terms?.stake === stake;
   const ready = current && count !== null && preview.terms !== null && preview.preview_hash !== null && preview.refusals.length === 0 && !submitting;
   const refused = preview.counts.filter((item) => item.refusals.length > 0);
   const pick = (next: number) => { if (preset !== null) choose(preset, next); };
   return <>
     <p className="muted">{ledgerWords(preview.ledger)} · {preview.slots} run {preview.slots === 1 ? "slot" : "slots"}</p>
+    <div className="form-row"><StakeSelect value={stake} onChange={onStake} disabled={submitting} /></div>
     <fieldset className="launch-presets"><legend>Preset</legend>
       {preview.presets.map((item) => <label key={item.name}>
         <input type="radio" name="launch-preset" checked={preset === item.name} onChange={() => choose(item.name, count)} /> {item.name} <span className="muted">{item.agent} · {item.paid && item.per_game_cap_usd !== null ? `model cap ${money(item.per_game_cap_usd)} a game` : "no model spend"}</span>

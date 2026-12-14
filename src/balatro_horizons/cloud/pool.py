@@ -14,7 +14,7 @@ from . import games
 from .durable import durable_json
 from .ledger import GameId, LedgerDamaged, json_files
 from .seeded import bind, private_root, seeded_run
-from .settings import Effort, PresetName
+from .settings import Effort, PresetName, Stake
 
 
 class Event(BaseModel):
@@ -46,6 +46,7 @@ class Pool(BaseModel):
     cap_scope: Literal["game", "run"] = "game"
     worker_reserve_usd: float
     queue: PresetName | None = None
+    stake: Stake | None = None  # Older pools did not record difficulty.
     variants: list[Agent] = []
     request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
@@ -169,6 +170,7 @@ class Queue:
                     cap_scope="run" if self.budget else "game",
                     request_id=None if panel is None else panel.request_id,
                     queue=None if panel is None else panel.queue_name,
+                    stake=pair.stake if pair else None,
                     variants=variants,
                     worker_reserve_usd=settings.worst_case_usd)
         pool.record(ledger, controller.clock(), "binding")

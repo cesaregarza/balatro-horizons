@@ -262,6 +262,7 @@ export type BenchmarkTerms = {
   model_cap_usd: number; model_reserve_usd: number; cap_scope: "game" | "run"; minimum_cap_usd: number;
 };
 export type BenchmarkRun = {
+  stake: string | null; archived: boolean;
   request_id: string | null; state: string; reason: string | null; created_at: string;
   workers: number; live: number; model_usd: number; model_cap_usd: number | null;
   infrastructure_usd: number; variants: AgentRun[]; queue: string | null;
@@ -285,6 +286,7 @@ export type CloudStatus = {
   runs: CloudRun[];
 };
 export type BenchmarkScore = {
+  stake: string | null;
   queue: string | null; created_at: string; state: string; paired: number;
   infrastructure_usd: number | null;
   rows: (Pick<AgentRun, "preset" | "agent" | "model" | "effort"> & {
@@ -343,6 +345,7 @@ export type Study = {
 export type LaunchPreset = { name: string; agent: string; paid: boolean; per_game_cap_usd: number | null };
 export type LaunchCount = { count: number; refusals: string[]; shortfall_usd: number };
 export type LaunchTerms = {
+  stake?: string;
   benchmark?: BenchmarkTerms;
   count: number;
   run_ids: string[];
@@ -468,15 +471,15 @@ export const cloudStatus = () => request<CloudStatus>("/cloud/status");
 export const benchmarkScores = () => request<BenchmarkScore[]>("/cloud/scores");
 export const studyPlans = () => request<StudyListed[]>("/study");
 export const studyPlan = (planId: string) => request<Study>("/study/" + planId);
-export const launchPreview = (preset: string | null, count: number | null) => {
+export const launchPreview = (preset: string | null, count: number | null, stake: string) => {
   const query = new URLSearchParams();
-  if (preset !== null) query.set("preset", preset);
+  if (preset !== null) { query.set("preset", preset); query.set("stake", stake); }
   if (preset !== null && count !== null) query.set("count", String(count));
   const text = query.toString();
   return request<LaunchPreview>("/cloud/launch/preview" + (text ? "?" + text : ""));
 };
 export const launchRequest = (requestId: string) => request<LaunchView>("/cloud/launch/requests/" + requestId);
-export type LaunchInput = { preset: string; count: number; benchmark?: BenchmarkSelection };
+export type LaunchInput = { preset: string; count: number; stake: string; benchmark?: BenchmarkSelection };
 export type StartInput = LaunchInput & { request_id: string; preview_hash: string };
 export const benchmarkPreview = (input: LaunchInput) =>
   request<{ request_id: string; preview_hash: string; terms: LaunchTerms; refusals: string[] }>("/cloud/launch/benchmark", "POST", input);

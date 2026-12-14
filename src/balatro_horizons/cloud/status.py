@@ -115,11 +115,14 @@ def action_count(game):
 def pool_rows(ledger, records, settings, now):
     """All attempts, in plan order. The machine bill appears once per physical worker."""
     from .pool import pools
-    from .scores import scored
+    from .scores import ScoreArchive, scored
+
+    archive = ScoreArchive.read(ledger.root)
 
     workers = {w.run_id: w for w in records.runs}
     games = {g.game_id: g for g in records.games}
     for pool in sorted(pools(ledger), key=lambda p: p.history[0].at, reverse=True):
+        retired = pool.key in archive.pools
         owners = [workers[name] for name in pool.workers if name in workers]
         machines = {name: i for i, name in enumerate(pool.workers, 1)}
         costs = [exposure_usd(worker, settings, now) for worker in owners]
@@ -139,7 +142,7 @@ def pool_rows(ledger, records, settings, now):
                 "result": game.result if game else None,
                 "outcome": summary.outcome if summary else None,
                 "evidence": summary.evidence if summary else None,
-                "scored": bool(pool.variants and scored(
+                "scored": bool(not retired and pool.variants and scored(
                     ledger.root, game, pool.variants[i % len(pool.variants)])),
                 "actions": action_count(game),
                 "last_progress_at": (game.grace_from.isoformat()
@@ -152,7 +155,7 @@ def pool_rows(ledger, records, settings, now):
                 "started_at": game.start_sent_at.isoformat() if game and game.start_sent_at else None,
             })
         yield {"state": pool.state, "created_at": pool.history[0].at.isoformat(),
-               "request_id": pool.request_id,
+               "request_id": pool.request_id, "stake": pool.stake, "archived": retired,
                "workers": len(pool.workers), "live": sum(w.live for w in owners),
                "reason": next((e.reason for e in pool.history if e.action == "stop"), None),
                "queue": pool.queue, "variants": [v.model_dump() for v in pool.variants],

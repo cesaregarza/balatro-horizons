@@ -36,6 +36,22 @@ def test_each_count_shows_its_refusals_and_the_shortfall_of_one_the_budget_cant_
     assert launch.inbox() == []
 
 
+def test_standalone_stake_is_bound_before_the_passkey(launch):
+    with launch.browser() as client:
+        assert launch.preview(client)["terms"]["stake"] == "GOLD"
+        params = {"preset": "baseline", "count": 1, "stake": "PURPLE"}
+        preview = client.get("/api/cloud/launch/preview", params=params).json()
+        assert preview["terms"]["stake"] == "PURPLE"
+        assert launch.start(client, preview).status_code == 409
+        assert launch.start(client, preview, stake="PURPLE").status_code == 202
+        launch.started()
+        key = preview["request_id"]
+        assert launch.view(client, key)["terms"]["stake"] == "PURPLE"
+        launch.confirmed(client, key)
+        launch.started("--allow-provider-calls")
+        assert launch.ledger.get_game(run_id(key)).configuration.stake == "PURPLE"
+
+
 def test_without_a_preset_nothing_is_counted_or_offered_for_signing(launch):
     with launch.browser() as client:
         response = client.get("/api/cloud/launch/preview")
