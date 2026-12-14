@@ -75,6 +75,11 @@ non-game endings and failures that were retried.
 
 ## Cloud Workers
 
+To compare Claude and GPT, enable the [benchmark presets](cloud-runner.md#benchmark-queues).
+Under **Agents and reasoning**, check as many levels as you want in each model row.
+Each checked level adds one game per seed. Review the total games, worker limit and
+model reservation before signing. All choices share the same private queue.
+
 The Cloud Workers tab shows the report `bh cloud status` prints, from the same
 function, so the page works out nothing itself. Serve the dashboard with the
 controller's own data directory and settings file, the `--data-dir` and

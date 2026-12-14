@@ -710,6 +710,7 @@ def parse_job(argv):
     parser.add_argument("--assignment", type=int, required=True)
     parser.add_argument("--reset-sha256")
     parser.add_argument("--reasoning-effort")
+    parser.add_argument("--model-provider", choices=("openai", "anthropic"))
     parser.add_argument("--worker-id", required=True)
     parser.add_argument("--kind", choices=tuple(KIND_FILES), default="play")
     parser.add_argument("--harness-bytes", type=int, required=True)
@@ -741,6 +742,7 @@ def parse_job(argv):
             or not CONFIG_PATH.fullmatch(job.config) or not AGENT.fullmatch(job.agent)
             or not certified and (job.config, model) != (SMOKE_CONFIG, False)
             or job.kind == "check" and model
+            or not model and (job.model_provider or job.reasoning_effort)
             or job.seeded and job.kind != "play"
             # A pair only on a play job, with both names.
             or (job.deck is None) != (job.stake is None)

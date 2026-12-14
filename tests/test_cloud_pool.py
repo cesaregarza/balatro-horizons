@@ -104,7 +104,7 @@ def test_restart_between_claim_and_worker_write_never_replays(tmp_path):
     assert pool.read(cloud.ledger, order[0]).state == "stopped"
 
 
-def deployment(tmp_path, monkeypatch, capsys):
+def deployment(tmp_path, monkeypatch, capsys, extra_presets=""):
     root = private_root(tmp_path)
     path = root / "queues" / "fixed.json"
     path.parent.mkdir()
@@ -114,7 +114,8 @@ def deployment(tmp_path, monkeypatch, capsys):
     presets = BASELINE + paid_preset("1") + "    reasoning_efforts: [low, medium]\n"
     queue = {"games": 3, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
              "max_model_cost_usd": 6}
-    launch = Launch(tmp_path, monkeypatch, capsys, presets, max_concurrent_workers=4, max_run_hours=1,
+    launch = Launch(tmp_path, monkeypatch, capsys, presets + extra_presets,
+                    max_concurrent_workers=4, max_run_hours=1,
                     seeded_root=root, benchmarks={"fixed": queue})
     launch.transport = Transport()
     return launch, path

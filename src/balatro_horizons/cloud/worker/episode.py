@@ -48,8 +48,8 @@ SEEDED_REASONS = (r"seed_not_applied", r"boundary_unwritable", NOT_APPLIED,
                   r"catalog unreadable", r"bh run exit \d{1,3}",
                   r"model (socket missing|socket not a socket|socket owner wrong|"
                   r"socket open to others|token missing|token malformed)")
-# The variables that send the harness's OpenAI runtime through the socket.
-KEY_VARIABLE = "OPENAI_API_KEY"
+# Only the game's own runtime receives the disposable socket token.
+KEY_VARIABLES = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
 SOCKET_VARIABLE = "BH_MODEL_PROXY_SOCKET"
 # The store's episode folders, and the episode folder's lock, which is never packed.
 FOLDERS = ("public_runs", "private_runs")
@@ -163,7 +163,8 @@ class KindStages:
                           "--max-batch-cost-usd", repr(job.max_batch_cost_usd)]
             if getattr(job, "reasoning_effort", None):
                 arguments += ["--reasoning-effort", job.reasoning_effort]
-            env = {KEY_VARIABLE: self.token, SOCKET_VARIABLE: str(self.socket)}
+            key = KEY_VARIABLES[job.model_provider or "openai"]
+            env = {key: self.token, SOCKET_VARIABLE: str(self.socket)}
         if self.worker.seeded:
             if not self.base.regular(self.seed):
                 raise self.base.StageFailed("seed file missing")

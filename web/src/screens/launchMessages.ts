@@ -43,7 +43,9 @@ const MESSAGES: Record<string, string> = {
   MODEL_RUN_NOT_PAID: "The preset's model caps don't pass the paid-run checks.",
   MODEL_AGENT_UNKNOWN: "The preset names an agent the controller doesn't know.",
   CONFIG_OUTSIDE_HARNESS: "The preset's run config isn't part of the harness.",
-  MODEL_KEY_MISSING: "The launcher has no model key, so a paid preset can't run.",
+  MODEL_KEY_MISSING: "The launcher needs a provider key for each selected model. Check the Claude and OpenAI credentials for this selection.",
+  REASONING_UNAVAILABLE: "Choose a reasoning level supported by the selected model.",
+  CLAUDE_LONG_CONTEXT_PRICING_NOT_CONFIGURED: "This Claude preset exceeds its priced input limit. Lower the token limit in its config.",
   MODEL_SOCKET_PATH_TOO_LONG: "A model run's socket path would be too long on this host.",
   // What only the launcher checks.
   HARNESS_TREE_DIRTY: "The launcher's checkout has uncommitted changes.",

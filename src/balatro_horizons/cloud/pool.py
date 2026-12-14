@@ -12,7 +12,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from . import games
 from .durable import durable_json
-from .ledger import GameId, LedgerDamaged, ModelRun, json_files
+from .ledger import GameId, LedgerDamaged, json_files
 from .seeded import bind, private_root, seeded_run
 from .settings import Effort, PresetName
 
@@ -196,11 +196,7 @@ class Queue:
         if self.panel is not None:
             choice, model = self.panel.job(pool.order.index(name))
         if model is not None:
-            ctl.models.prepare(name, *model)
-            model_run = ModelRun(agent=choice.agent, model=model[0].model,
-                                 reasoning_effort=model[0].settings.get("reasoning_effort"),
-                                 max_episode_cost_usd=choice.max_episode_cost_usd,
-                                 max_batch_cost_usd=choice.max_batch_cost_usd)
+            model_run = ctl.models.prepare(name, choice, *model)
         pool.record(ctl.ledger, now, "claim", worker.run_id, name)
         game = games.assign(
             ctl.ledger, name, worker.run_id, now, batch_id=self.key, harness=self.harness,

@@ -18,10 +18,8 @@ hold new launches. Recovery while the controller is down needs the reconciler, w
 must run separately; see [Cleanup timer and phone alert](#cleanup-timer-and-phone-alert).
 
 The laptop and desktop native path is unchanged. The package lives in
-`src/balatro_horizons/cloud/`, outside the execution manifest. A model run's
-changes to the harness's OpenAI runtime are inside it;
-[restore compatibility](restore-compatibility.md#openai-runtime-behind-the-cloud-model-proxy-no-migration)
-records them.
+`src/balatro_horizons/cloud/`, outside the execution manifest. The [shared Claude and OpenAI transport](restore-compatibility.md#claude-and-openai-cloud-transport)
+is part of that manifest.
 
 ## Commands
 
@@ -860,6 +858,19 @@ owner passkey. With three seeds and two choices A and B the order is A1, B1, A2,
 B2, A3, B3. The next free worker takes the next entry. Completion order and which
 machine plays which game can vary. No other batch can add work to these machines.
 
+For a Claude and GPT comparison, copy the desired `launch_presets` and
+`benchmarks` entries from the [mixed provider example](../configs/cloud-benchmark.example.yaml)
+into your launcher settings. Keep your controller identity and infrastructure limits.
+Set `seeded_root` to your private directory. The example pairs White Stake games
+with the same deck and includes five Claude agents from [claude.yaml](../configs/claude.yaml).
+Use `fable` for 5.2 and `fable51` for 5.1. The other names are `sonnet`, `opus`
+and `haiku`. Review the pinned prices and example caps before enabling paid work.
+
+Give the launcher `ANTHROPIC_API_KEY` for Claude and `OPENAI_API_KEY` for GPT.
+For a Claude key that needs a workspace, supply `ANTHROPIC_WORKSPACE_ID`
+there too. A Claude-only queue needs no OpenAI credential. The launcher checks
+every selected provider before creating the first worker.
+
 In the existing [dashboard launcher](#launches-from-the-dashboard) settings, add
 the following keys or merge them with the existing values. The numbers are examples.
 Use a private directory outside both the repository and the dashboard data directory.
@@ -881,6 +892,12 @@ launch_presets:
     paid: true
     max_episode_cost_usd: 1
     reasoning_efforts: [low, medium]
+  sonnet:
+    agent: sonnet
+    config: configs/claude.yaml
+    paid: true
+    max_episode_cost_usd: 1
+    reasoning_efforts: [low, medium, high, xhigh, max]
 benchmarks:
   paired:
     games: 3
@@ -1150,7 +1167,8 @@ run.
 A model run is a play run whose episode a model plays. Its provider key never leaves
 the controller. The launch's process holds it in the run's model proxy, and the
 worker reaches the proxy through an SSH tunnel with the run's token, which only that
-proxy accepts. Only OpenAI models run this way.
+proxy accepts. A single worker can alternate between OpenAI Responses and Claude
+Messages. Each assignment gets a fresh socket, token and spend record.
 
 ### The launch
 
@@ -1164,25 +1182,28 @@ refuses it. Those that need the harness run after the pack, before the certifica
 | `EPISODE_OPTIONS_NEED_PLAY` | A certify launch names a config, an agent, paid execution or a cap. |
 | `CONFIG_OUTSIDE_HARNESS` | The config's path could leave the harness: it is absolute, or a part is empty, `..` or starts with a dot. Once the harness is packed, also a config that is not a regular file in it, or is over 1 MiB. |
 | `MODEL_RUN_NOT_PAID` | A model run without `--allow-paid` or without both caps, or with a batch cap below its episode cap times the runs in the batch, in whole micro-dollars; or a heuristic run with either. |
-| `MODEL_AGENT_UNKNOWN` | The agent is not a name of letters, digits, `_` and `-`, or the config has no OpenAI model by that name. |
+| `MODEL_AGENT_UNKNOWN` | The agent is not a name of letters, digits, `_` and `-`, or the config has no such agent, or the Claude ID is outside the [declared presets](harness.md#claude). |
 | `PAID_EXECUTION_NOT_AUTHORIZED` | A cap the harness refuses: not positive, not finite or over 1,000,000. |
-| `MODEL_KEY_MISSING` | `OPENAI_API_KEY` is unset or empty in the controller's environment. |
+| `MODEL_KEY_MISSING` | The controller lacks the selected provider's key. |
+| `REASONING_UNAVAILABLE` | The selected effort is unavailable for this model. |
+| `CLAUDE_LONG_CONTEXT_PRICING_NOT_CONFIGURED` | The configured input limit exceeds the Claude preset's priced range. |
 | `MODEL_SOCKET_PATH_TOO_LONG` | The proxy's socket, `cloud/model/<run_id>/proxy.sock` under the data directory, would be over 107 bytes, the most a unix socket binds. |
 | `CONFIG_INVALID` | The config does not load as `bh run` loads it, or leaves a cap `uncapped`. |
 | `EPISODE_CAP_BELOW_RESERVATION` | The episode cap is below the harness's own per-call reservation, or below the proxy's ceiling for a request that sends reasoning back. |
-| `MODEL_REASONING_REPLAY_UNBOUNDED` | The model reasons, but has no context window to bound a request that sends its reasoning back. A model saved from the dashboard has none, so it runs only with `reasoning_effort: none`. |
+| `MODEL_REASONING_REPLAY_UNBOUNDED` | An OpenAI model uses reasoning without a priced context window to bound replay. |
 
 A heuristic run may name a config too, and the path, config and certificate checks
 apply to it. The harness's own paid checks run with the run's caps and refuse with
 their own codes. The run records its config, unless it is the smoke config, and as
-`model_run` a model run's agent, model and two caps. The key and the token are never
+`model_run` a model run's agent, provider, model, reasoning effort and two caps.
+Records with no provider field use OpenAI for backward compatibility. The key and the token are never
 recorded.
 
 ### The key, the token and the tunnel
 
-The launch's process reads the key from `OPENAI_API_KEY` and makes the run's token,
-32 random bytes in hex. Neither is written down, put in an argument list, printed or
-logged. After the certificate, the install pushes the token on stdin to the
+The launcher reads `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` according to the
+packed config. It generates a game token from 32 random bytes encoded in hex.
+The launcher keeps both in memory and out of command arguments and logs. After the certificate, the install pushes the token on stdin to the
 root-only `model-token` in the game's directory. Just before the start, the process
 starts the run's proxy on its socket, owner-only in an owner-only directory, then the
 tunnel: `ssh -N` with the run's pinned options, `-o ExitOnForwardFailure=yes` and
@@ -1195,10 +1216,10 @@ On the Droplet, the `model_link` stage runs between `certificate` and `episode`.
 fails, with nothing sent, when the socket is missing, is not a socket (a link to
 one included), is not the worker's own or is open to anyone else, or when the
 token file is missing, a link, or not 64 lowercase hex characters. The episode's
-`bh run` then has `--allow-paid` and the run's two caps, with `OPENAI_API_KEY` set
-to the token and `BH_MODEL_PROXY_SOCKET` to the socket. With that variable set, the
-harness's OpenAI runtime sends its count calls and its paid requests through the
-socket, each paid send with an `X-Bh-Attempt` ID of its own. Only root can open the
+`bh run` then has `--allow-paid` and the run's two caps. The worker sets just
+the selected provider's key variable to the game token and `BH_MODEL_PROXY_SOCKET`
+to the socket. The harness sends both counts and paid requests through the socket.
+Each paid send carries a fresh `X-Bh-Attempt` ID. Only root can open the
 socket, so the game's run user can't.
 
 A tunnel the launch's process finds gone once the worker has started is noted once
@@ -1208,12 +1229,18 @@ and the run ends as its worker reports.
 ### What the proxy forwards
 
 The proxy serves one request at a time, and logs no body, header, key or token. A
-request must carry the run's token as its bearer, compared in constant time; be a
-`POST` to `/v1/responses` or `/v1/responses/input_tokens`; have a `Content-Length`
-within the config's request bytes and no transfer encoding; and be a strict JSON
-object. A paid request must then be exactly what the harness sends for the run's
-model. Each top-level field is in one of two classes, and any other field is
-refused:
+request must carry the game token, compared in constant time. It accepts only
+a `POST` with a bounded `Content-Length`, no transfer encoding and a strict JSON
+object. The controller chooses the upstream address and builds all headers.
+
+**Claude** uses `x-api-key` on `/v1/messages` and `/v1/messages/count_tokens`.
+The proxy checks the model, adaptive thinking, effort, inline text and tools,
+and five-minute cache markers. Assistant turns must match a digest the proxy
+recorded from an earlier response in this game. Paid requests must stream at the configured output limit
+and request the standard tier. The controller supplies its own workspace header.
+
+**OpenAI** uses a bearer token on `/v1/responses` and `/v1/responses/input_tokens`.
+Each top-level field is in one of two classes. The proxy refuses any other field.
 
 - **Counted**, in the payload the count endpoint counts, so the proxy's own count
   covers it: `model`, `input`, `tools`, `tool_choice`, `parallel_tool_calls` and
@@ -1230,12 +1257,11 @@ refuses server-held context, compaction items, remote assets such as images and
 files, built-in tools and any separately billed feature. A count call from the
 worker must be exactly the count payload, the counted fields alone. Count calls are
 free: they reserve nothing, and at most 30 a minute go upstream from each run's
-proxy. Every proxy uses the one key, so a batch of N model runs shares its rate
-limits and can send 30N count calls a minute.
+proxy. Simultaneous games on one provider share that key's rate limits.
 
 | Code | Status | Refused when |
 | --- | --- | --- |
-| `MODEL_TOKEN_REFUSED` | 401 | The bearer is not the run's token. |
+| `MODEL_TOKEN_REFUSED` | 401 | The request lacks the correct token for this game and provider. |
 | `MODEL_PATH_REFUSED`, `MODEL_METHOD_REFUSED` | 404, 405 | Another path, or another method. |
 | `MODEL_REQUEST_TOO_LARGE` | 413 | Over the config's request bytes. |
 | `MODEL_REQUEST_UNSUPPORTED` | 400 | Not the harness's shape, or not strict JSON. |
@@ -1255,7 +1281,15 @@ Before a paid request goes upstream, the proxy reserves its worst case, R, in wh
 micro-dollars, always rounded up, and writes it to the run's spend file. It admits
 the request only while measured spend, exposure, every open reservation and R fit
 under the episode cap, rounded down to a micro-dollar, and refuses it otherwise with
-`MODEL_RUN_CAP`. Each request has one of two bounds:
+`MODEL_RUN_CAP`.
+
+For **Claude**, the controller counts the exact Messages payload itself and
+includes the same input safety margin as the worker. It reserves the full
+configured input allowance at the highest input rate, including cache writes,
+plus the output cap. Final usage prices ordinary input, cache reads, cache
+writes and output separately. Incomplete or unpriced usage retains the reservation.
+
+For **OpenAI**, each request has one of two bounds.
 
 - **The count path**, for a request that sends no reasoning back. The proxy counts
   the request itself through the count endpoint, just before it is sent, and never
@@ -1531,10 +1565,10 @@ identity, with no lock and no inbox: it prints the ledger ID, and exits 1 on a
 mismatch.
 
 **Environment.** The launcher reads `DIGITALOCEAN_TOKEN` only with provider calls
-on, as `bh cloud launch` does. A paid preset needs `OPENAI_API_KEY` in either mode,
-the dry run included: without it the preset is refused `MODEL_KEY_MISSING`, and when
-a model run's proxy socket path wouldn't fit, `MODEL_SOCKET_PATH_TOO_LONG`, at the
-prepare and again at the take. The dashboard needs neither key in any mode.
+on, as `bh cloud launch` does. In both modes, including dry runs, each paid preset
+needs its own provider's key. Preparation and confirmation both check for missing
+keys (`MODEL_KEY_MISSING`) and excessive socket paths (`MODEL_SOCKET_PATH_TOO_LONG`).
+The dashboard needs no provider credentials.
 
 **Units.** The repository ships no unit files; the deploy writes them. A user service
 of the dashboard's account runs `bh cloud launcher`, with the keys in its own

@@ -195,7 +195,9 @@ class ModelRun(LaterFields):
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
-    LATER = ("reasoning_effort",)
+    # Before provider selection every model game used OpenAI.
+    LATER = ("reasoning_effort", "provider")
+    provider: Literal["openai", "anthropic"] = "openai"
     reasoning_effort: str | None = None
     agent: str = Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
     model: str = Field(min_length=1, max_length=200)

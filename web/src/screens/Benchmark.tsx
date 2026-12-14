@@ -36,8 +36,10 @@ export function BenchmarkPicker({ catalog, limit, busy, submit, previous }: Pick
   const [quote, setQuote] = useState<{ key: string; value: Preview } | null>(null);
   const [error, setError] = useState("");
   const plan = catalog.queues.find((q) => q.name === queue);
-  const available = catalog.agents.flatMap(({ efforts, ...agent }) =>
-    efforts.map((effort) => ({ ...agent, effort })));
+  const groups = catalog.agents.map(({ efforts, ...agent }) => ({
+    ...agent, options: efforts.map((effort) => ({ ...agent, effort })),
+  }));
+  const available = groups.flatMap((group) => group.options);
   const [selected, setSelected] = useState(() => available.filter((a) =>
     last?.benchmark?.variants.some((v) => v.preset === a.preset && v.effort === a.effort)).map(label));
   const chosen = available.filter((a) => selected.includes(label(a)));
@@ -86,14 +88,22 @@ export function BenchmarkPicker({ catalog, limit, busy, submit, previous }: Pick
     <h3>Agents and reasoning</h3>
     {!available.length && <p role="alert">No agents are available. Check the launch presets in the cloud settings.</p>}
     <div className="bench-variants">
-      {available.map((agent) => {
-        const id = label(agent);
-        return <label key={id} style={agentStyle(agent)} className={selected.includes(id) ? "picked" : ""}>
-          <input type="checkbox" aria-label={id} checked={selected.includes(id)} onChange={() => toggle(id)} />
-          <span><b>{agent.model ?? agent.agent}{agent.effort && " · " + agent.effort}</b>
-            <small>{agent.preset}{agent.model && " · " + agent.agent} · {money(agent.per_game_cap_usd)} per game</small></span>
-        </label>;
-      })}
+      {groups.map(({ model, agent, preset, per_game_cap_usd, options }) =>
+        <div className="bench-model" key={preset} role="group" aria-label={preset}>
+          <div>
+            <strong style={agentStyle({ model, effort: null })}>{model ?? agent}</strong>
+            <small>{preset}{model && preset !== agent && " · " + agent} · {money(per_game_cap_usd)} per game</small>
+          </div>
+          <div className="bench-efforts">
+            {options.map((option) => {
+              const id = label(option);
+              return <label key={id} style={agentStyle(option)} className={selected.includes(id) ? "picked" : ""}>
+                <input type="checkbox" aria-label={id} checked={selected.includes(id)} onChange={() => toggle(id)} />
+                <b>{option.effort ?? "Include"}</b>
+              </label>;
+            })}
+          </div>
+        </div>)}
     </div>
     <p className="muted">Every agent plays the same private seeds. Only queue positions appear here. Each free worker takes the next game.</p>
     {error && <p role="alert" className="error">{error}</p>}

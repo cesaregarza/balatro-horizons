@@ -274,6 +274,11 @@ Use `bh human register` with a new alias, an existing model to clone and all fou
 
 ### Claude
 
+For Cloud Workers, [configs/claude.yaml](../configs/claude.yaml) pins the five
+declared Claude presets for use in the same [benchmark](cloud-runner.md#benchmark-queues)
+as GPT. The cloud launcher reads the Anthropic key on the controller. Each worker
+receives a single-game token. The config alone leaves paid calls disabled.
+
 In **Models & budgets**, choose a Claude model from the **Preset** list, review its
 dated prices, then **Save model**. This does not change existing models, paid-execution permission,
 or spending caps. Configure `ANTHROPIC_API_KEY` in the backend using the credential

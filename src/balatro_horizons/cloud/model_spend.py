@@ -50,9 +50,11 @@ def count_charges(model, limits, input_tokens):
 
 
 def ceiling_charges(model, limits):
-    """The documented ceiling for a request that sends reasoning back: the context window
-    at the highest input rate any input up to it pays, and the output cap at the highest
-    output rate. None without a window, or with one the model's rates don't reach."""
+    """Hold the configured input limit for counted Claude requests. OpenAI reasoning
+    replay needs the full documented window and prices that cover it."""
+    if model.provider == "anthropic":
+        return [(limits.max_input_tokens_per_call, model.maximum_input_usd_per_million),
+                (limits.max_output_tokens_per_call, model.output_usd_per_million)]
     window = model.context_window_tokens
     if window is None or request_rates(model, window) is None:
         return None

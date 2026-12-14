@@ -32,8 +32,8 @@ def configure_parser(parser):
         "Run games on bounded workers that are deleted and verified gone. "
         "Nothing calls DigitalOcean without --allow-provider-calls; the token is read from "
         "DIGITALOCEAN_TOKEN and is never printed or stored. A model run's key is read "
-        "from OPENAI_API_KEY, kept on this machine, and never printed or stored. The phone "
-        "alert reads BH_ALERT_URL and BH_ALERT_TOKEN, and never prints either."
+        "from OPENAI_API_KEY or ANTHROPIC_API_KEY and stays on this machine. The "
+        "phone alert reads BH_ALERT_URL and BH_ALERT_TOKEN, and never prints either."
     )
     operations = parser.add_subparsers(dest="cloud_operation", required=True)
     launch = operations.add_parser("launch", help="Start the controller and launch a batch")

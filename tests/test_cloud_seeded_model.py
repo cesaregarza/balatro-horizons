@@ -72,10 +72,10 @@ def engine_reports(monkeypatch, seed=None, soul=False):
     monkeypatch.setattr(FakeGame, "observe_private", observing)
 
 
-def started(cloud, root, links, tmp_path, upstream):
+def started(cloud, root, links, tmp_path, upstream, *, agent="luna6", config=LUNA):
     """Launch r1 as a seeded model run and tick until its worker reports the episode
     started; the controller."""
-    choice = EpisodeChoice("luna6", LUNA, True, 1.0, 5.0,
+    choice = EpisodeChoice(agent, config, True, 1.0, 5.0,
                            seed_file=seed_file(tmp_path, SEEDS[:1]))
     controller = cloud.controller(models=links, channel=None)
     assert controller.launch("r1", choice=choice)["outcome"] == "launched"

@@ -22,14 +22,21 @@ from pathlib import Path
 import yaml
 from pydantic import ValidationError
 
-from balatro_horizons.config import Config
+from balatro_horizons.config import Config, apply_effort
 from balatro_horizons.cost_limits import require_capped_defaults
 from balatro_horizons.harness.money import validate_caps, validate_paid_configuration
 from balatro_horizons.harness.soul import POLICY as NO_SOUL
+from balatro_horizons.harness.transport import (
+    ProviderFailure,
+    anthropic,
+    claude_models,
+    runtime_type,
+)
 from balatro_horizons.run_configuration import OPTIONS
 
 from .hostkey import known_hosts_path
 from .install import model_socket
+from .ledger import ModelRun
 from .model_proxy import ModelProxy
 from .model_spend import SpendBook, ceiling_charges, micro_usd, read_spend, spend_path, totals
 from .seed_checks import read_seed
@@ -37,7 +44,8 @@ from .ssh import tunnel_argv
 
 DEFAULT_AGENT = "heuristic"
 DEFAULT_CONFIG = "configs/smoke.yaml"
-KEY_NAME = "OPENAI_API_KEY"
+KEY_NAME = runtime_type("openai").key_name
+PROVIDER_KEYS = (KEY_NAME, runtime_type("anthropic").key_name)
 # The longest path a unix socket can bind, less its terminating NUL.
 SOCKET_PATH_BYTES = 107
 AGENT = re.compile(r"[A-Za-z0-9_-]{1,80}")
@@ -166,20 +174,35 @@ def episode_config(archive, name):
     return config
 
 
+def resolve_agent(config, agent, effort=None):
+    """Pin even an implicit Claude default in the signed plan and the episode config."""
+    model = config.models.get(agent)
+    if model is None:
+        raise ChoiceRefused("MODEL_AGENT_UNKNOWN")
+    if model.provider == "anthropic":
+        declared = claude_models.MODELS.get(model.model)
+        if declared is None:
+            raise ChoiceRefused("MODEL_AGENT_UNKNOWN")
+        if model.long_context is not None:
+            raise ChoiceRefused("CONFIG_INVALID")
+        effort = effort or model.settings.get("reasoning_effort", declared.default_effort)
+        try:
+            anthropic.validate_config(model, config.budgets)
+        except ProviderFailure as error:
+            raise ChoiceRefused(error.code) from None
+    if effort is not None:
+        try:
+            apply_effort(config, agent, effort)
+        except ValueError:
+            raise ChoiceRefused("REASONING_UNAVAILABLE") from None
+    return config.models[agent]
+
+
 def episode_model(config, choice):
-    """A model run's model and the limits `bh run` will run it with, or None for the
-    heuristic. The model must be an OpenAI model in the config, pass the harness's own
-    paid checks with the run's caps, and have a bound for reasoning sent back whenever its
-    reasoning is on: a ceiling that fits under the episode cap."""
+    """Check the paid config and the proxy's maximum reservation before launch."""
     if not choice.model:
         return None
-    model = config.models.get(choice.agent)
-    if model is None or model.provider != "openai":
-        raise ChoiceRefused("MODEL_AGENT_UNKNOWN")
-    if choice.reasoning_effort is not None:
-        from balatro_horizons.config import apply_effort
-        apply_effort(config, choice.agent, choice.reasoning_effort)
-        model = config.models[choice.agent]
+    model = resolve_agent(config, choice.agent, choice.reasoning_effort)
     limits = config.budgets.model_copy(update={
         "paid_calls_enabled": True, "max_episode_cost_usd": choice.max_episode_cost_usd,
         "max_batch_cost_usd": choice.max_batch_cost_usd})
@@ -238,18 +261,26 @@ class ModelLinks:
         self.lock = threading.Lock()
 
     def check(self, run_id):
-        """The controller's side of a model run, checked before anything is recorded: the
-        key is set, and the proxy's socket path fits a unix socket."""
-        if not self.environ.get(KEY_NAME):
+        """Check the socket before packing. The packed config selects the required key."""
+        if not any(self.environ.get(name) for name in PROVIDER_KEYS):
             return "MODEL_KEY_MISSING"
         if len(os.fsencode(socket_path(self.root, run_id))) > SOCKET_PATH_BYTES:
             return "MODEL_SOCKET_PATH_TOO_LONG"
         return None
 
-    def prepare(self, run_id, model, limits):
-        """Read the key and make the run's token."""
-        self.prepared[run_id] = Prepared(model, limits, self.environ[KEY_NAME],
-                                         secrets.token_hex(32))
+    def key_for(self, model):
+        key = self.environ.get(runtime_type(model.provider).key_name)
+        if not key or not key.strip():
+            raise ChoiceRefused("MODEL_KEY_MISSING")
+        return key
+
+    def prepare(self, run_id, choice, model, limits):
+        """Each assignment gets its own provider, token and public record."""
+        self.prepared[run_id] = Prepared(model, limits, self.key_for(model), secrets.token_hex(32))
+        return ModelRun(agent=choice.agent, model=model.model, provider=model.provider,
+                        reasoning_effort=model.settings.get("reasoning_effort"),
+                        max_episode_cost_usd=choice.max_episode_cost_usd,
+                        max_batch_cost_usd=choice.max_batch_cost_usd)
 
     def ready(self, game):
         return game.game_id in self.prepared

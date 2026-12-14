@@ -516,6 +516,8 @@ def start_command(bundle, deadline, kind, harness, certificate=None, config=None
         described += ["--agent", model_run.agent,
                       "--max-episode-cost-usd", repr(model_run.max_episode_cost_usd),
                       "--max-batch-cost-usd", repr(model_run.max_batch_cost_usd)]
+        if model_run.provider != "openai":
+            described += ["--model-provider", model_run.provider]
         if model_run.reasoning_effort:
             described += ["--reasoning-effort", model_run.reasoning_effort]
     if seeded:

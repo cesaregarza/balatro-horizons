@@ -78,7 +78,8 @@ def evidence(store, episode, game, seed):
         try:
             config = manifest["config"]["models"][agent]
             effort = config.get("settings", {}).get("reasoning_effort")
-            if config["model"] != model.model or effort != model.reasoning_effort:
+            if (config["model"] != model.model or effort != model.reasoning_effort
+                    or config.get("provider", "openai") != model.provider):
                 return "excluded"
         except (KeyError, TypeError, AttributeError):
             return "excluded"

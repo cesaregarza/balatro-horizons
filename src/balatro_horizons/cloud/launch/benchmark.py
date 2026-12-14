@@ -18,7 +18,7 @@ from ..durable import sync_directory
 from ..gate import launch_refusals
 from ..harness import harness_path
 from ..ledger import LaunchPair
-from ..model_run import CONFIG_PATH, ChoiceRefused, episode_config, episode_model, packed_config
+from ..model_run import CONFIG_PATH, ChoiceRefused, episode_config, packed_config, resolve_agent
 from ..pool import reserved, worker_ids
 from ..seed_checks import require_private
 from ..seeded import private_dir, private_root, read_seeds
@@ -35,9 +35,12 @@ def describe(preset, name):
     if not CONFIG_PATH.fullmatch(preset.config):
         raise ValueError("CONFIG_OUTSIDE_HARNESS")
     config = Config.model_validate(yaml.safe_load((ROOT / preset.config).read_bytes()))
-    model = config.models[preset.agent]
+    model = resolve_agent(config, preset.agent)
     default = model.settings.get("reasoning_effort")
-    return item | {"model": model.model, "efforts": list(preset.reasoning_efforts or [default])}
+    efforts = preset.reasoning_efforts or [default]
+    for effort in efforts:
+        resolve_agent(config, preset.agent, effort)
+    return item | {"model": model.model, "efforts": list(efforts)}
 
 
 def catalog(settings):
@@ -201,7 +204,7 @@ class Panel:
             self.sources["configs"].append({
                 "config": choice.config,
                 "sha256": hashlib.sha256(packed_config(archive, choice.config)).hexdigest()})
-            model = episode_model(config, choice)
+            model = controller.checked_model(config, choice)
             if (model[0].model if model else None) != expected["model"]:
                 return ["CLOUD_LAUNCH_PLAN_CHANGED"]
             self.models.append(model)

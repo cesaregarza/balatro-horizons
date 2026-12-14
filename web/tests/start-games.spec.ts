@@ -478,17 +478,18 @@ test("every refusal a request can end with is said in plain words", async ({ pag
 });
 
 for (const width of [390, 1280]) {
-  test(`Cloud Workers signs two reasoning levels and shows queue history at ${width}px`, async ({ page }) => {
+  test(`Cloud Workers signs a mixed Claude and GPT queue and shows its history at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 880 });
     const server = new Server();
     await passkey(page, server);
     await server.serve(page);
-    const agent = { preset: "guide", agent: "player", model: "example", per_game_cap_usd: 1 };
-    const variants = ["low", "medium"].map((effort) => ({ ...agent, effort }));
-    const benchmarks = { queues: [{ name: "paired", games: 5, max_model_cost_usd: 10 }],
-      agents: [{ ...agent, efforts: ["low", "medium"] }] };
-    const selection = { ...terms(PAID, 10, hex(), 0.1), run_ids: [],
-      benchmark: { workers: 3, games_per_agent: 5, variants, model_cap_usd: 10, model_reserve_usd: 10 } };
+    const agent = { preset: "sonnet", agent: "sonnet", model: "claude-sonnet-5-5", per_game_cap_usd: 1 };
+    const luna = { preset: "luna", agent: "luna6", model: "gpt-6-luna", per_game_cap_usd: 1 };
+    const variants = [{ ...agent, effort: "low" }, { ...agent, effort: "max" }, { ...luna, effort: "medium" }];
+    const benchmarks = { queues: [{ name: "paired", games: 5, max_model_cost_usd: 15 }],
+      agents: [{ ...agent, efforts: ["low", "medium", "high", "xhigh", "max"] }, { ...luna, efforts: ["medium"] }] };
+    const selection = { ...terms(PAID, 15, hex(), 0.1), run_ids: [],
+      benchmark: { workers: 3, games_per_agent: 5, variants, model_cap_usd: 15, model_reserve_usd: 15 } };
     await page.route("**/api/cloud/launch/preview*", (route) =>
       route.fulfill({ json: { ...server.preview(null, null), benchmarks } }));
     await page.route("**/api/cloud/launch/benchmark", (route) =>
@@ -511,22 +512,25 @@ for (const width of [390, 1280]) {
     await page.getByText("Game records").click();
     await expect(page.getByRole("cell", { name: "WIN" })).toBeVisible();
     await page.getByLabel("Worker limit").fill("3");
-    await page.getByRole("checkbox", { name: /example · low/ }).check();
-    await page.getByRole("checkbox", { name: /example · medium/ }).check();
-    await expect(page.getByText("10 games · 3 workers")).toBeVisible();
+    await expect(page.getByRole("group", { name: "sonnet" }).getByRole("checkbox")).toHaveCount(5);
+    for (const choice of variants) {
+      await page.getByRole("checkbox", { name: [choice.model, choice.effort, choice.preset].join(" · ") }).check();
+    }
+    await expect(page.getByText("15 games · 3 workers")).toBeVisible();
     const colors = await page.locator(".bench-variants b").evaluateAll((items) => items.map((item) => getComputedStyle(item).color));
-    expect(new Set(colors).size).toBe(2);
+    expect(new Set(colors).size).toBe(6);
     await expect(page.locator(".bench-variants input").first()).toHaveCSS("accent-color", colors[0]);
     await expect(page.locator(".bench-results > div").first()).toHaveCSS("border-left-color", colors[0]);
     await expect(page.locator(".bench-agent").first()).toHaveCSS("color", colors[0]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.getByRole("button", { name: "Start benchmark" }).click();
-    await expect(page.getByText(/5 seeds × 2 agents/)).toBeVisible();
+    await expect(page.getByText(/5 seeds × 3 agents/)).toBeVisible();
     await page.getByRole("button", { name: "Confirm with your passkey" }).click();
     await expect.poll(() => server.confirms.length).toBe(1);
     expect(server.starts).toHaveLength(1);
     expect(server.starts[0]).toMatchObject({ preset: "paired", count: 3, benchmark: {
-      model_cap: "10", variants: [{ preset: "guide", effort: "low" }, { preset: "guide", effort: "medium" }],
+      model_cap: "15", variants: [{ preset: "sonnet", effort: "low" }, { preset: "sonnet", effort: "max" },
+        { preset: "luna", effort: "medium" }],
     } });
   });
 }

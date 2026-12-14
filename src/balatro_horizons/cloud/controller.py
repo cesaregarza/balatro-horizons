@@ -44,7 +44,7 @@ from .install import (
     game_stop_reason,
     unbound,
 )
-from .ledger import RUN_ID_PATTERN, LaunchPair, LedgerBusy, LedgerDamaged, ModelRun, RunRecord
+from .ledger import RUN_ID_PATTERN, LaunchPair, LedgerBusy, LedgerDamaged, RunRecord
 from .model_run import (
     DEFAULT_CONFIG,
     ChoiceRefused,
@@ -325,6 +325,12 @@ class Controller:
                 or preflight_refusals(self.provider, self.settings, self.access)
                 + self.checkout.refusals())
 
+    def checked_model(self, config, choice):
+        model = episode_model(config, choice)
+        if model:
+            self.models.key_for(model[0])
+        return model
+
     def pack(self, run_id, kind, choice):
         """Pack the harness once for the batch, named after its first run; for a play batch,
         load the episode's config from it, check a model run's model, and read the selected
@@ -343,7 +349,7 @@ class Controller:
                 config = episode_config(packed, choice.config)
                 if kind == "check":
                     check_config(packed, choice.config)
-                model = episode_model(config, choice)
+                model = self.checked_model(config, choice)
                 # Resolved once for the batch: each flag replaces its half of the config's.
                 deck = choice.deck or config.environment.deck
                 stake = choice.stake or config.environment.stake
@@ -382,10 +388,7 @@ class Controller:
             return self.provision(record, None, host_key, earlier)
         model_run = None
         if model is not None:
-            self.models.prepare(run_id, *model)
-            model_run = ModelRun(agent=choice.agent, model=model[0].model,
-                                 max_episode_cost_usd=choice.max_episode_cost_usd,
-                                 max_batch_cost_usd=choice.max_batch_cost_usd)
+            model_run = self.models.prepare(run_id, choice, *model)
         # A check always names its config, as its worker needs it.
         config_path = (None if choice.config == DEFAULT_CONFIG and kind != "check"
                        else choice.config)

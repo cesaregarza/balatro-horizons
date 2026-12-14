@@ -104,7 +104,7 @@ def described(data):
 # and the episode configs a play launch loads, as this checkout has them.
 COMMIT = "5eed" * 10
 PREFIX = "src/balatro_horizons/"
-CONFIGS = ("configs/smoke.yaml", "configs/gpt6-luna-smoke.yaml")
+CONFIGS = ("configs/smoke.yaml", "configs/gpt6-luna-smoke.yaml", "configs/claude.yaml")
 HEAD_FILES = {
     "pyproject.toml": b"[project]\nname = 'stand-in'\n",
     PREFIX + "contracts.py": b"CONTRACT = 'stand-in'\n",
