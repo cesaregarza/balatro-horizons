@@ -35,28 +35,32 @@ export function StudyTab() {
   }, (caught) => setFailure(message(caught)));
   const damaged = plans?.find((row) => row.plan_id === chosen)?.error ?? "";
   return <>
-    <h1>Study</h1>
-    <BenchmarkScores />
-    <h2>Study reports</h2>
-    <p className="muted">The official reporter's base count, as <code>bh results report</code> gives it. A replay is never promoted over the attempt it replays, and a signed-off supplement may differ.</p>
+    <h1 className="study-title">Study &amp; scores</h1>
     {plans && plans.length > 1 && <label className="study-plan">Plan <select value={chosen} onChange={(event) => setChosen(event.target.value)}>{plans.map((row) => <option key={row.plan_id} value={row.plan_id}>{row.plan_id}</option>)}</select></label>}
-    {failure || damaged ? <Failure code={failure || damaged} />
-      : plans?.length === 0 ? <p>No plan has a study view yet.</p>
-      // Keyed by plan: a new plan remounts, so nothing from the last plan's reads can land.
-      : chosen && <PlanStudy key={chosen} planId={chosen} />}
+    {plans || failure
+      ? <PlanStudy key={failure || damaged || chosen} planId={chosen} listingError={failure || damaged} />
+      : <p role="status">Loading scores…</p>}
   </>;
 }
 
-function PlanStudy({ planId }: { planId: string }) {
+function PlanStudy({ planId, listingError }: { planId: string; listingError: string }) {
   const [study, setStudy] = useState<Study | null>(null);
   const [failure, setFailure] = useState("");
-  usePolling(true, REFRESH_MS, () => studyPlan(planId), (next) => { setStudy(next); setFailure(""); }, (caught) => { setStudy(null); setFailure(message(caught)); });
-  if (failure) return <Failure code={failure} />;
-  return study ? <StudyView study={study} /> : <p role="status">Reading the study view…</p>;
+  usePolling(Boolean(planId && !listingError), REFRESH_MS, () => studyPlan(planId),
+    (next) => { setStudy(next); setFailure(""); },
+    (caught) => { setStudy(null); setFailure(message(caught)); });
+  const error = listingError || failure;
+  return <>
+    <BenchmarkScores study={study} loadingStudy={Boolean(planId && !study && !error)} />
+    {error ? <Failure code={error} /> : study ? <StudyView study={study} />
+      : planId && <p role="status">Reading the study view…</p>}
+  </>;
 }
 
 function StudyView({ study }: { study: Study }) {
   return <>
+    <h2>Study reports</h2>
+    <p className="muted">The official reporter's base count, as <code>bh results report</code> gives it. A replay is never promoted over the attempt it replays, and a signed-off supplement may differ.</p>
     <section className="panel" aria-label="Times">
       <p>Counts and states computed {when(study.computed_at)}, every {study.every_seconds} seconds.{study.stale && <b className="study-stale"> Stale: the view is {Math.round(study.age_seconds / 60)} minutes old.</b>}</p>
       <p className="muted">Live stage and spend read {when(study.live_read_at)}. Outcome, ante and rounds appear only after a game's import.</p>

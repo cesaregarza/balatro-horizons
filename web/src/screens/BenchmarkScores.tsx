@@ -1,36 +1,64 @@
 import { useState } from "react";
-import { benchmarkScores, type BenchmarkScore } from "../api/client";
+import { benchmarkScores, type BenchmarkScore, type Study } from "../api/client";
 import { usePolling } from "../usePolling";
 import { money, when } from "./cloudFormat";
 import { agentStyle } from "./benchmarkColor";
 import { ParetoFront } from "./ParetoFront";
+import { StudyScores } from "./StudyScores";
 
 const average = (value: number | null) => value === null ? "—" : value.toFixed(1);
 const percent = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
 const name = (run: BenchmarkScore) => (run.queue ?? "CLI") + " · " + when(run.created_at);
 
-export function BenchmarkScores() {
-  const [runs, setRuns] = useState<BenchmarkScore[]>([]);
+export function BenchmarkScores({ study, loadingStudy }: { study?: Study | null; loadingStudy?: boolean }) {
+  const [runs, setRuns] = useState<BenchmarkScore[] | null>(null);
   const [selected, setSelected] = useState("");
   const [failed, setFailed] = useState(false);
   usePolling(true, 10000, benchmarkScores, (next) => {
-    setRuns(next);
-    setFailed(false);
+    setRuns(Array.isArray(next) ? next : []);
+    setFailed(!Array.isArray(next));
   }, () => { setRuns([]); setFailed(true); });
-  if (failed) return <p role="alert" className="error">Couldn’t read benchmark scores. Retrying…</p>;
-  if (!runs.length) return null;
-  const run = runs.find((item) => item.created_at === selected) ?? runs[0];
-  const paired = run.rows.length > 1;
+  const report = study?.conditions.length ? study : null;
+  const run = selected === "report" && report ? null
+    : runs?.find((item) => item.created_at === selected) ?? runs?.[0];
+  const loading = !run && !report && (!runs || loadingStudy);
   return <section className="panel score-panel" aria-label="Benchmark scores">
-    <h2>Benchmark scores</h2>
-    {runs.length > 1
-      ? <label>Benchmark launch<select value={run.created_at} onChange={(event) => setSelected(event.target.value)}>
+    <div className="score-heading">
+      <h2>Benchmark scores</h2>
+      <a href="#cloud">Compare agents in Cloud Workers →</a>
+    </div>
+    {failed && <p role="alert" className="error">Couldn’t read benchmark scores. Retrying…</p>}
+    {runs && runs.length > (report ? 0 : 1) &&
+      <label>Benchmark launch<select value={run?.created_at ?? "report"} onChange={(event) => setSelected(event.target.value)}>
         {runs.map((item) => <option key={item.created_at} value={item.created_at}>{name(item)}</option>)}
-      </select></label>
-      : <strong>{name(run)}</strong>}
+        {report && <option value="report">Published study</option>}
+      </select></label>}
+    {run ? <LaunchScores key={run.created_at} run={run} showName={!report && runs?.length === 1} />
+      : report ? <StudyScores study={report} />
+      : loading ? <p role="status">Loading scores…</p>
+      : !failed && (study === undefined ? <a href="#study">See published study scores</a>
+        : <ParetoFront rows={[]} axis="Mean model cost per game (USD)" note=""
+            empty="No scored games yet. Start a benchmark in Cloud Workers with two agents or reasoning levels on the same queue." />)}
+  </section>;
+}
+
+function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolean }) {
+  const paired = run.rows.length > 1;
+  const points = run.rows.map((row) => ({ ...row, cost: row.paired_model_usd_per_game,
+    rate: row.paired_win_rate, front: row.on_frontier }));
+  const priced = points.filter((p) => p.cost != null && p.rate != null);
+  const budget = priced.every((p) => p.cost === 0) ? "All plotted agents have zero model cost"
+    : "The line shows the best win rate within each model budget";
+  const note = priced.length < 2 ? "Two priced agents on the same seeds are needed for a comparison."
+    : budget + " across " + run.paired + (run.paired === 1 ? " shared seed." : " shared seeds.");
+  return <>
+    {showName && <strong>{name(run)}</strong>}
     <p className="muted">{run.state} · Worker cost {run.infrastructure_usd === null ? "pending" : money(run.infrastructure_usd)}
       {paired && " · Shared seeds scored by every agent · " + run.paired}</p>
-    <ParetoFront key={run.created_at} run={run} />
+    <ParetoFront rows={points} axis="Mean model cost per game (USD)"
+      note={note + (priced.length < points.length ? " Agents with unsettled costs are omitted." : "")}
+      empty={paired ? "Waiting for scored games on shared seeds and settled model costs."
+        : "The first point appears after a scored game has a settled cost. Include two agents to see the front."} />
     <div className="score-grid">
       {run.rows.map((row) => <article className="score-card" style={agentStyle(row)} key={row.preset + "/" + row.effort}>
         <h3>{[row.model ?? row.agent, row.effort].filter(Boolean).join(" · ")}</h3>
@@ -53,5 +81,5 @@ export function BenchmarkScores() {
     </div>
     <p className="muted">Scores update after import. Only verified native games count. Agent failures and budget stops count as non-wins.
       {paired && " Shared seeds include only positions scored by every agent."} Model spend includes all measured attempts.</p>
-  </section>;
+  </>;
 }
