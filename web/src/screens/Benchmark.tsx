@@ -94,7 +94,7 @@ export function BenchmarkPicker({ catalog, limit, busy, submit, previous }: Pick
         </label>;
       })}
     </div>
-    <p className="muted">Every selected agent plays the same seeds. Each free worker takes the next game.</p>
+    <p className="muted">Every agent plays the same private seeds. Only queue positions appear here. Each free worker takes the next game.</p>
     {error && <p role="alert" className="error">{error}</p>}
     {(!plan || selected.length !== chosen.length) ? <p role="alert">
       These options changed. <button onClick={() => { setSelected([]); setQueue(catalog.queues[0].name); }}>Reset selection</button>
@@ -143,8 +143,8 @@ function AgentResults({ run }: { run: BenchmarkRun }) {
   if (!run.variants.length) return null;
   return <div className="bench-results">{run.variants.map((agent, index) => {
     const games = run.games.filter((game) => game.variant === index);
-    const wins = games.filter((game) => game.outcome === "WIN").length;
-    const losses = games.filter((game) => game.outcome === "GAME_LOSS").length;
+    const wins = games.filter((game) => game.scored && game.outcome === "WIN").length;
+    const losses = games.filter((game) => game.scored && game.outcome === "GAME_LOSS").length;
     const live = games.filter((game) => ["assigned", "started", "playing"].includes(game.state));
     const cost = games.reduce((total, game) => total + (game.model_usd ?? 0), 0);
     return <div key={label(agent)}>
@@ -159,7 +159,7 @@ function AgentResults({ run }: { run: BenchmarkRun }) {
 
 export function BenchmarkHistory({ runs, launches }: { runs: BenchmarkRun[]; launches: boolean }) {
   return <section className="panel" aria-label="Benchmark history">
-    <h2>Benchmarks</h2>
+    <div className="bench-heading"><h2>Benchmarks</h2><a href="#study">View benchmark scores</a></div>
     {runs.map((run) => {
       const done = run.games.filter((g) => g.state === "ended").length;
       const waiting = run.games.filter((g) => g.state === "queued").length;
@@ -179,7 +179,7 @@ export function BenchmarkHistory({ runs, launches }: { runs: BenchmarkRun[]; lau
             <tbody>{run.games.map((g) => <tr key={g.number}><td>{g.number}</td><td>{g.seed_number}</td>
               <td>{g.variant === null ? "—" : label(run.variants[g.variant])}</td><td>{g.worker ?? "—"}</td>
               <td>{g.started_at ? when(g.started_at) : "—"}</td>
-              <td>{g.state.replace(/_/g, " ")}</td><td>{g.outcome ?? g.result ?? "—"}</td>
+              <td>{g.state.replace(/_/g, " ")}</td><td>{g.outcome ?? g.result ?? "—"}{g.outcome && !g.scored && (g.evidence === "synthetic" ? " (synthetic)" : " (unscored)")}</td>
               <td>{g.actions ?? "—"}</td><td>{g.paid_calls ?? "—"}</td><td>{g.model_usd === null ? "—" : money(g.model_usd)}{g.model_pending && " pending"}</td><td>{g.import ?? "—"}</td></tr>)}</tbody>
           </table></div>
         </details>

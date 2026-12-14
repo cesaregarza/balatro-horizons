@@ -20,6 +20,8 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from balatro_horizons.results.screen import leaks
+
 from . import games, pool
 from .certificates import CERTIFICATE, generation_file
 from .durable import durable_json
@@ -225,7 +227,7 @@ class WorkerLink:
             seed = seeded_bound_seed(self.settings, self.ledger_root, game.game_id)
         except (OSError, ValueError):
             return True
-        return seed.encode() in data or seed in status.model_dump_json()
+        return leaks({"wire": data, "status": status.model_dump_json().encode()}, [seed])
 
 
 class Install:
@@ -287,7 +289,11 @@ class Install:
                 proof = self.reset(worker, game)
                 if proof is None:
                     return Progress(failure="reset_unverified")
-            for step, command, stdin, timeout in self.install_calls(game, reused=reused):
+            # Send and screen the same binding even if a private file later changes.
+            seed, configuration = (self.seeded_pair(game) if game.classification == "seeded"
+                                   else (None, game.configuration))
+            calls = self.install_calls(game, reused=reused, seed=seed)
+            for step, command, stdin, timeout in calls:
                 stop, left = self.time_left(worker, game)
                 if stop:
                     return Progress(failure=stop)
@@ -296,9 +302,6 @@ class Install:
                     if reused:
                         return Progress(failure="reuse_push_failed")
                     return self.failed_call(worker, game, step, reply)
-            # Read before the start is recorded, so a seed that can't be read starts nothing.
-            configuration = (self.seeded_pair(game)[1] if game.classification == "seeded"
-                             else game.configuration)
         except SeedRefUnavailable:
             # Raised as the seed's push or the start is built, so none of it was sent and
             # the worker was not started.
@@ -323,7 +326,7 @@ class Install:
                 # Unrecorded, a start could be sent and its game later judged unplayed.
                 return Progress(failure="start_unrecorded")
         if game.model_run is not None:
-            failure = self.models.open(worker, game)
+            failure = self.models.open(worker, game, private_seed=seed)
             if failure:
                 return Progress(failure=failure)
         stop, left = self.time_left(worker, game)
@@ -360,7 +363,7 @@ class Install:
             current.record(self.ledger, self.clock(), "reset", worker.run_id, game.game_id, proof)
         return proof
 
-    def install_calls(self, game, *, reused=False):
+    def install_calls(self, game, *, reused=False, seed=None):
         """The pinned probe, the worker's files, the bundle, the harness, a play or check
         game's certificate, a check game's seed and a model game's token. The game's own
         files go in its directory."""
@@ -368,7 +371,7 @@ class Install:
         directory = game_directory(game.game_id)
         if not reused:
             yield from self.machine_calls(game, bundle)
-        yield from self.game_calls(game, bundle, directory)
+        yield from self.game_calls(game, bundle, directory, seed)
 
     def machine_calls(self, game, bundle):
         yield "probe", "true", None, CALL_SECONDS
@@ -383,8 +386,7 @@ class Install:
         yield ("push_harness", push_command(HARNESS_NAME),
                harness_path(self.ledger.root, game.batch), BUNDLE_SECONDS)
 
-    def game_calls(self, game, bundle, directory):
-        seeded = game.classification == "seeded"
+    def game_calls(self, game, bundle, directory, seed):
         certificate = game.certificate_used
         if certificate is not None:
             yield ("push_certificate", push_command(CERTIFICATE_NAME, directory),
@@ -396,10 +398,9 @@ class Install:
             seed = bound_seed(self.ledger.root, game.seed_ref)
             yield ("push_seed", push_command(SEED_NAME, directory),
                    json.dumps({"seeds": [seed]}).encode(), CALL_SECONDS)
-        if seeded:
-            # As a check game's, on stdin and on every attempt, read through its private
-            # record, which keeps its pair too. Unreadable, nothing is started.
-            seed, _ = self.seeded_pair(game)
+        elif game.classification == "seeded":
+            if seed is None:
+                seed, _ = self.seeded_pair(game)
             yield ("push_seed", push_command(SEED_NAME, directory),
                    json.dumps({"seeds": [seed]}).encode(), CALL_SECONDS)
         if game.model_run is not None:

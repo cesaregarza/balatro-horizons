@@ -26,11 +26,15 @@ def _write_private(path, value):
         os.fsync(stream.fileno())
 
 
-def seed_panel(path, count=20):
-    values = [
+def private_seeds(count):
+    return [
         "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(8))
         for _ in range(count)
     ]
+
+
+def seed_panel(path, count=20):
+    values = private_seeds(count)
     _write_private(path, {"split": "development", "seeds": values})
     return {"count": count, "commitment": digest(values)}
 

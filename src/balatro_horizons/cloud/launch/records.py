@@ -189,7 +189,8 @@ class LaunchFiles:
                 for path in sorted(self.paths.records.glob("*.json"))]
 
     def save(self, record):
-        durable_json(self.paths.record(record.request_id), record.model_dump(mode="json"))
+        durable_json(self.paths.record(record.request_id), record.model_dump(mode="json"),
+                     private=record.request.benchmark is not None)
 
     def item_names(self):
         """Every name in the inbox the path unit's glob matches, in order."""

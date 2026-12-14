@@ -153,10 +153,18 @@ class Queue:
         ledger, settings = controller.ledger, controller.settings
         root = private_root(settings, ledger.root)
         cap = choice.max_batch_cost_usd if panel is None else panel.model_cap
+        if panel is None:
+            model = self.model[0] if self.model else None
+            variants = [Agent(preset="cli", agent=choice.agent,
+                              model=model.model if model else None,
+                              effort=model.settings.get("reasoning_effort") if model else None,
+                              per_game_cap_usd=choice.max_episode_cost_usd or 0)]
+        else:
+            variants = panel.variants
         pool = Pool(order=order, workers=workers, model_cap_usd=cap,
                     request_id=None if panel is None else panel.request_id,
                     queue=None if panel is None else panel.queue_name,
-                    variants=[] if panel is None else panel.variants,
+                    variants=variants,
                     worker_reserve_usd=settings.worst_case_usd)
         pool.record(ledger, controller.clock(), "binding")
         # Bind all inputs exactly once, before creating even the first machine.
@@ -190,7 +198,7 @@ class Queue:
         if model is not None:
             ctl.models.prepare(name, *model)
             model_run = ModelRun(agent=choice.agent, model=model[0].model,
-                                 reasoning_effort=choice.reasoning_effort,
+                                 reasoning_effort=model[0].settings.get("reasoning_effort"),
                                  max_episode_cost_usd=choice.max_episode_cost_usd,
                                  max_batch_cost_usd=choice.max_batch_cost_usd)
         pool.record(ctl.ledger, now, "claim", worker.run_id, name)

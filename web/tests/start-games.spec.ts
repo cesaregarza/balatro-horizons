@@ -497,7 +497,7 @@ for (const width of [390, 1280]) {
       request_id: null, state: "complete", queue: "paired", created_at: STATUS.read_at, workers: 2, live: 0,
       model_pending: false, exposure_usd: 0,
       model_usd: 0.5, model_cap_usd: 1, infrastructure_usd: 0.04, variants,
-      games: [{ number: 1, seed_number: 1, worker: 1, variant: 0, state: "ended", outcome: "WIN",
+      games: [{ number: 1, seed_number: 1, worker: 1, variant: 0, state: "ended", outcome: "WIN", scored: true, evidence: "native",
         actions: 12, last_progress_at: null, model_usd: 0.5, paid_calls: 8, started_at: STATUS.read_at, model_pending: false, import: "imported" }],
     }] } }));
     server.startAnswer = (body) => {
@@ -507,6 +507,7 @@ for (const width of [390, 1280]) {
     };
     await page.goto("/#cloud");
     await expect(page.getByText("1 won · 0 lost · 0 active · $0.50 measured")).toBeVisible();
+    await expect(page.getByRole("link", { name: "View benchmark scores" })).toHaveAttribute("href", "#study");
     await page.getByText("Game records").click();
     await expect(page.getByRole("cell", { name: "WIN" })).toBeVisible();
     await page.getByLabel("Worker limit").fill("3");

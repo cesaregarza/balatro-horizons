@@ -2,21 +2,26 @@
 
 import hashlib
 import json
+import secrets
 from dataclasses import replace
 from decimal import Decimal
 
 import yaml
 
 from balatro_horizons.config import ROOT, Config
+from balatro_horizons.evaluation.batches import _write_private, private_seeds
+from balatro_horizons.results.screen import leaks
 from balatro_horizons.storage.journal import digest
 
 from ..certificates import CertificateRefused, selected_certificate
+from ..durable import sync_directory
 from ..gate import launch_refusals
 from ..harness import harness_path
 from ..ledger import LaunchPair
 from ..model_run import CONFIG_PATH, ChoiceRefused, episode_config, episode_model, packed_config
 from ..pool import reserved, worker_ids
-from ..seeded import private_root, read_seeds
+from ..seed_checks import require_private
+from ..seeded import private_dir, private_root, read_seeds
 from ..settings import micro_usd
 from .plan import choice_of, preview_terms, recorded_ids, run_ids, usd
 
@@ -87,12 +92,45 @@ def quote(settings, sha, records, now, ledger_id, request):
     return terms, reasons
 
 
-def panel_inputs(settings, ledger, name):
+def generated_queue(ledger, root, name, count, create):
+    """Create once under the controller lock. Only a first preparation can write."""
+    folder = root / "generated"
+    path = folder / f"{name}.json"
+    if folder.is_symlink() or path.is_symlink():
+        raise ValueError("BENCHMARK_PANEL_INVALID")
+    if create:
+        # A lost private file must never turn a repeat into a new random draw. The
+        # first issued challenge already recorded the commitment, even after expiry.
+        from .records import LaunchFiles
+
+        for record in LaunchFiles(ledger.root).all():
+            if record.terms and record.request.benchmark and record.request.preset == name:
+                pinned = record.terms["plan"]["sources"].get("commitment")
+                if pinned:
+                    return path, pinned
+    if create and not path.exists():
+        private_dir(root, "generated")
+        _write_private(path, {"nonce": secrets.token_hex(32), "seeds": private_seeds(count)})
+        sync_directory(folder)
+    require_private(path)
+    raw = path.read_bytes()
+    document = json.loads(raw)
+    if (not isinstance(document, dict) or not isinstance(document.get("nonce"), str)
+            or len(document["nonce"]) != 64):
+        raise ValueError("BENCHMARK_PANEL_INVALID")
+    return path, hashlib.sha256(raw).hexdigest()
+
+
+def panel_inputs(settings, ledger, name, *, create=False):
     binding = settings.benchmarks[name]
     root = private_root(settings, ledger.root)
     if binding.plan_id is None:
-        path = root / "queues" / f"{name}.json"
-        seeds = read_seeds(path, expected=binding.sha256)
+        path, expected = root / "queues" / f"{name}.json", binding.sha256
+        if binding.generate:
+            path, expected = generated_queue(ledger, root, name, binding.games, create)
+        if path.resolve() != path:
+            raise ValueError("BENCHMARK_PANEL_INVALID")
+        seeds = read_seeds(path, expected=expected)
         inputs = [{"seed": seed} for seed in seeds]
         policy = None
     else:
@@ -100,6 +138,7 @@ def panel_inputs(settings, ledger, name):
 
         data = ledger.root.parent
         path = plan_path(data, binding.plan_id)
+        expected = binding.sha256
         raw = path.read_bytes()
         if hashlib.sha256(raw).hexdigest() != binding.sha256:
             raise ValueError("BENCHMARK_PLAN_CHANGED")
@@ -111,20 +150,20 @@ def panel_inputs(settings, ledger, name):
         policy = plan.get("study_policy")
     if len(inputs) != binding.games or len({row["seed"] for row in inputs}) != binding.games:
         raise ValueError("BENCHMARK_PANEL_INVALID")
-    return inputs, policy, path
+    return inputs, policy, path, expected
 
 
 class Panel:
     """One queue, one pinned harness archive, many agent/config/effort combinations."""
 
-    def __init__(self, settings, ledger, terms):
+    def __init__(self, settings, ledger, terms, *, create=False):
         name = terms["preset"]["name"]
         self.first = terms["run_ids"][0]
         self.request_id = terms["request_id"]
         self.variants = terms["benchmark"]["variants"]
         self.model_cap = terms["benchmark"]["model_cap_usd"]
         self.queue_name = name
-        inputs, policy, source = panel_inputs(settings, ledger, name)
+        inputs, policy, source, fingerprint = panel_inputs(settings, ledger, name, create=create)
         self.decks = [row.get("deck") for row in inputs]
         self.seeds = [row["seed"] for row in inputs for _ in self.variants]
         self.choices = [
@@ -135,7 +174,11 @@ class Panel:
         self.models = []
         self.pairs = []
         self.signed = terms.get("certificate")
-        self.sources = {"queue_sha256": settings.benchmarks[name].sha256, "configs": []}
+        # The settings digest already binds a pinned file. A generated file includes a
+        # private random nonce so its commitment cannot be guessed from a short seed.
+        self.sources = {"configs": []}
+        if settings.benchmarks[name].generate:
+            self.sources["commitment"] = fingerprint
         self.expected = terms.get("sources")
 
     def refusals(self, controller, ids):
@@ -195,7 +238,9 @@ def build(controller, settings, sha, request, request_id, ledger_id, now, previe
         ids = terms["run_ids"]
         if reserved(controller.ledger, ids + worker_ids(ids[0], request.count)):
             return None, ["RUN_ID_EXISTS"]
-        panel = Panel(settings, controller.ledger, terms)
+        panel = Panel(settings, controller.ledger, terms, create=preview_hash is not None)
+        if leaks({"terms": json.dumps(terms).encode()}, set(panel.seeds)):
+            return None, ["BENCHMARK_PLAN_INVALID"]
         reasons = panel.refusals(controller, ids) or controller.checkout.refusals()
         if reasons:
             return None, reasons

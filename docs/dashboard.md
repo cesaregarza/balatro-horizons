@@ -13,8 +13,8 @@ dashboard always mounts the run library, live status, decision exploration,
 cost/model-budget settings, batches, reports, and cheap append-only
 retrospective annotations under the `/api/explore...` and core namespaces.
 These surfaces remain usable when the flag is off; workbench-only routes are
-registered separately, including budget-continuation and restore admission. There are 29
-mounted routes flag-off, 50 flag-on, and 21 workbench-only routes. Twelve of the
+registered separately, including budget-continuation and restore admission. There are 30
+mounted routes flag-off, 51 flag-on, and 21 workbench-only routes. Twelve of the
 flag-off routes are not GET routes.
 
 The workbench owns staged reveal/review, branching and comparison, human
@@ -110,7 +110,30 @@ report; it never shows an empty list.
 
 ## Study
 
-The Study tab shows a study plan's progress as the official reporter counts it.
+### Benchmark scores
+
+Open **Study** or **Batches & reports**. The **View benchmark scores** link
+on **Cloud Workers** opens **Study**.
+Choose a launch by queue and time. Each preset, model and reasoning level has
+its own win rate, counts and mean ante, rounds and actions. **Wins on shared
+seeds** compares only positions with a scored result from every selected agent.
+The dashboard refreshes automatically and needs no published study report.
+
+Win rate divides wins by scored games. A game must have an eligible native
+import matching its private seed and agent settings, plus the required coverage
+marker for a study policy. Agent aborts, protocol failures and exhausted budgets
+count as non-wins. Pending games, missing or unverified evidence, assisted runs
+and synthetic tests do not enter the denominator. Each mean uses only scored
+games with that measurement. Imports wait for workers to shut down.
+
+Measured model spend includes unscored attempts. Worker cost counts each
+machine once and appears after settlement. `GET /api/cloud/scores` reads only
+the ledger and public facts. It returns aggregates without individual game,
+worker or seed identifiers.
+
+### Published studies
+
+The Study tab also shows a study plan's progress as the official reporter counts it.
 `bh results view PLAN_ID --every SECONDS --cloud-config FILE` builds the same
 report `bh results report` builds, from the controller's settings and private
 root, and publishes one envelope, `results/PLAN_ID/study.json` in the data
@@ -178,7 +201,9 @@ On **Cloud Workers**, select a [configured seed queue](cloud-runner.md#benchmark
 check the agents and reasoning levels to compare and choose a worker limit.
 The default model cap covers the selected games. Review the game count, model
 reservation and infrastructure estimate. Click **Start benchmark** and confirm
-the plan with your passkey. Keep the tab open to watch progress or return later.
+the plan with your passkey. The controller can generate and keep the private
+queue with `generate: true`. Keep the tab open to watch progress or return
+later for [benchmark scores](#benchmark-scores).
 
 Each agent shows wins, losses, measured cost and active workers. For a running game
 the last progress time reflects an advance in committed actions or heartbeats.

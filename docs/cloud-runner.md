@@ -863,9 +863,10 @@ machine plays which game can vary. No other batch can add work to these machines
 In the existing [dashboard launcher](#launches-from-the-dashboard) settings, add
 the following keys or merge them with the existing values. The numbers are examples.
 Use a private directory outside both the repository and the dashboard data directory.
-Set its mode to 0700. Put a JSON object with a `seeds` array of distinct strings
-in `queues/paired.json` below it, mode 0600. Set `games` to the array length
-and replace the placeholder with the lowercase SHA256 of those exact file bytes.
+Set its mode to 0700. With `generate: true`, the controller draws the seeds on
+first preparation and saves them in `generated/paired.json` with mode 0600.
+Further launches of that queue reuse the same ordered seeds. Keep that file
+for reproducibility and choose a new queue name for a fresh draw.
 
 ```yaml
 seeded_root: /absolute/path/to/private-root
@@ -883,12 +884,22 @@ launch_presets:
 benchmarks:
   paired:
     games: 3
-    sha256: "<64 hex digits>"
+    generate: true
     max_model_cost_usd: 6
 ```
 
-For an existing results plan, set `plan_id` in the queue entry and pin the SHA256
-of its public `plan.json` instead. The launcher checks the private commitment
+The browser sees the queue name, count and ordinal positions. Each worker receives
+only the seed for its current game over SSH stdin. The controller blocks a model
+request containing that seed before sending it upstream, including token counts.
+Once the launcher issues the first passkey challenge, a changed or missing
+generated queue blocks further launches under that name. Restore the original
+file or use a new name.
+
+For an existing panel, replace `generate: true` with `sha256` set to the lowercase
+SHA256 of the exact bytes of `queues/paired.json` in the private root. The file
+must have mode 0600 and contain a JSON object with a `seeds` array of `games`
+distinct strings. For a results plan, use `plan_id` with `sha256` set to the
+hash of its public `plan.json`. The launcher checks the private commitment
 and takes the primary seeds in order with their decks and study policy. This
 imports the input list only. Each selected agent gets one pass. A plan's reserves,
 replicates and conditions do not generate additional games.

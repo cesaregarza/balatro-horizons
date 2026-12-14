@@ -22,16 +22,19 @@ Effort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 
 class Benchmark(BaseModel):
-    """A fixed private seed list or results plan, pinned by digest."""
+    """A generated queue, a pinned private file or a pinned results plan."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     plan_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
-    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    generate: bool = Field(default=False, strict=True)
+    sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     max_model_cost_usd: Decimal = Field(ge=0, allow_inf_nan=False)
     games: int = Field(strict=True, ge=1)
 
     @model_validator(mode="after")
     def exact_budget(self):
+        if self.generate == (self.sha256 is not None) or (self.generate and self.plan_id):
+            raise ValueError("BENCHMARK_SOURCE_INVALID")
         micro_usd(self.max_model_cost_usd)
         return self
 

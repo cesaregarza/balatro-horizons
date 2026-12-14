@@ -2,6 +2,7 @@ import { useState } from "react";
 import { studyPlan, studyPlans, type Study, type StudyListed, type StudyAttempt, type StudyCondition, type StudySlot, type StudySpend } from "../api/client";
 import { usePolling } from "../usePolling";
 import { money, when } from "./cloudFormat";
+import { BenchmarkScores } from "./BenchmarkScores";
 import "./study.css";
 
 const REFRESH_MS = 10000;
@@ -34,6 +35,8 @@ export function StudyTab() {
   const damaged = plans?.find((row) => row.plan_id === chosen)?.error ?? "";
   return <>
     <h1>Study</h1>
+    <BenchmarkScores />
+    <h2>Study reports</h2>
     <p className="muted">The official reporter's base count, as <code>bh results report</code> gives it. A replay is never promoted over the attempt it replays, and a signed-off supplement may differ.</p>
     {plans && plans.length > 1 && <label className="study-plan">Plan <select value={chosen} onChange={(event) => setChosen(event.target.value)}>{plans.map((row) => <option key={row.plan_id} value={row.plan_id}>{row.plan_id}</option>)}</select></label>}
     {failure || damaged ? <Failure code={failure || damaged} />

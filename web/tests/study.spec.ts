@@ -138,3 +138,40 @@ for (const late of [{ body: study }, { status: 503, body: { error: "STUDY_VIEW_M
     await expect(page.getByRole("alert")).toHaveCount(0);
   });
 }
+
+for (const width of [390, 1280]) {
+  test(`benchmark scores compare shared seeds without a published study at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await mockStudy(page, () => ({ body: study }), () => []);
+    const row = {
+      agent: "player", preset: "guide", model: "example", effort: "low",
+      planned: 5, valid: 3, wins: 2, game_losses: 1, other_endings: 0, synthetic: 1,
+      win_rate: 2 / 3, paired_wins: 1, mean_ante: 6.5, mean_rounds: 17, mean_actions: 42,
+      model_usd: 1.25, model_pending: false, seed: SENTINELS[0],
+    };
+    const latest = { created_at: study.computed_at, queue: "paired", state: "complete", paired: 2,
+      infrastructure_usd: 0.09, rows: [row, { ...row, effort: "high", paired_wins: 2 }] };
+    const earlier = { ...latest, created_at: "2030-01-01T11:00:00Z", state: "stopped",
+      rows: [{ ...row, valid: 0, wins: 0, game_losses: 0, win_rate: null }] };
+    await page.route("**/api/cloud/scores", (route) => route.fulfill({ json: [latest, earlier] }));
+    await page.goto("/#study");
+    const scores = page.getByRole("region", { name: "Benchmark scores" });
+    await expect(scores).toContainText("Worker cost $0.09");
+    const low = scores.getByRole("article").filter({ hasText: "example · low" });
+    await expect(low).toContainText("66.7% win rate");
+    await expect(low).toContainText("Wins on shared seeds1 / 2");
+    await expect(low).toContainText("Mean ante6.5");
+    await expect(low).toContainText("$1.25");
+    await expect(low).toContainText("Synthetic games excluded · 1");
+    await expect(scores.getByRole("article").last()).toContainText("Wins on shared seeds2 / 2");
+    expect(await page.locator("html").innerHTML()).not.toContain(SENTINELS[0]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await scores.getByLabel("Benchmark launch").selectOption(earlier.created_at);
+    await expect(scores).toContainText("— win rate");
+    await expect(scores).not.toContainText("Wins on shared seeds");
+    await page.getByRole("button", { name: "Batches & reports", exact: true }).click();
+    await expect(page).toHaveURL(/#batches$/);
+    await expect(scores).toContainText("66.7% win rate");
+    await expect(scores.getByRole("article")).toHaveCount(2);
+  });
+}

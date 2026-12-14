@@ -145,13 +145,15 @@ class EpisodeSummary(BaseModel):
     reason: str | None = Field(default=None, pattern=TERMINAL_PATTERN)
 
 
-class SeededSummary(BaseModel):
+class SeededSummary(LaterFields):
     """What the ledger keeps of a seeded run's game: its outcome code, the ante and round it
     reached and its committed actions. Never the episode, its archive or anything of the
     seed."""
 
     model_config = ConfigDict(extra="forbid")
 
+    LATER = ("evidence",)
+    evidence: Literal["native", "synthetic", "excluded"] | None = None
     outcome: str | None = Field(default=None, pattern=TERMINAL_PATTERN)
     ante: int | None = Field(default=None, ge=0)
     rounds: int | None = Field(default=None, ge=0)

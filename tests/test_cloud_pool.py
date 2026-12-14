@@ -5,7 +5,7 @@ import json
 import re
 
 from cloud_launch_support import BASELINE, Launch, allow_paid, paid_preset
-from cloud_support import EPISODE_ARCHIVE, FakeTransport, finished, run_of, worker_status
+from cloud_support import FakeTransport, finished, run_of, worker_status
 from seeded_support import SEEDS, private_root, seed_file, seeded_cloud
 
 from balatro_horizons.cloud import pool
@@ -31,7 +31,7 @@ class Transport(FakeTransport):
         if command.startswith("cat ") and "status.json" in command:
             game = re.search(r"/games/([^/]+)/status.json", command)[1]
             identity = {"game_id": game, "worker_id": run_of(argv), "assignment": 1}
-            status = worker_status("finished", evidence=EPISODE_ARCHIVE)
+            status = worker_status("finished", evidence=self.evidence)
             status["evidence_archive"].update(identity)
             return finished(argv, 0, stdout=json.dumps(status | identity).encode())
         return super().run(argv, **options)
@@ -199,6 +199,10 @@ def test_multimodel_launch_uses_a_new_link_for_every_attempt(tmp_path, monkeypat
             assert len(status["games"]) == 9 and status["queue"] == "fixed"
             assert [g["seed_number"] for g in status["games"]] == [1] * 3 + [2] * 3 + [3] * 3
             assert not status["model_pending"]
+            assert not any(g["scored"] for g in status["games"])
+            scores, = browser.get("/api/cloud/scores").json()
+            assert [r["effort"] for r in scores["rows"]] == [None, "low", "medium"]
+            assert all(r["valid"] == 0 and r["synthetic"] == 3 for r in scores["rows"])
             assert [r["variant"] for r in status["games"]] == [0, 1, 2] * 3
             assert not any(seed in str(status) for seed in SEEDS)
             assert [run_seed(launch.settings, launch.ledger.root, g.game_id) for g in games
@@ -272,7 +276,7 @@ def test_pinned_results_panel_uses_primary_order_and_rejects_changed_map(
     binding = Benchmark(plan_id=key, games=2, max_model_cost_usd=0,
                         sha256=hashlib.sha256(source.read_bytes()).hexdigest())
     settings = launch.settings.model_copy(update={"benchmarks": {"fixed": binding}})
-    inputs, policy, resolved = panel_inputs(settings, launch.ledger, "fixed")
+    inputs, policy, resolved, _ = panel_inputs(settings, launch.ledger, "fixed")
     assert policy is None and resolved == source
     assert [(item["seed"], item["deck"]) for item in inputs] == [
         ("ZZTEST01", "RED"), ("ZZTEST03", "GHOST")]
@@ -280,3 +284,64 @@ def test_pinned_results_panel_uses_primary_order_and_rejects_changed_map(
     private.write_text(private.read_text().replace("ZZTEST01", "ZZTEST04"))
     with pytest.raises(ValueError, match="RESULTS_COMMITMENT_MISMATCH"):
         panel_inputs(settings, launch.ledger, "fixed")
+
+
+def test_generated_queue_is_private_repeatable_and_pinned(tmp_path, monkeypatch, capsys):
+    from test_cloud_seeded_privacy import text_under
+
+    root = private_root(tmp_path)
+    queue = {"games": 3, "generate": True, "max_model_cost_usd": 0}
+    launch = Launch(tmp_path, monkeypatch, capsys, BASELINE, seeded_root=root, max_run_hours=1,
+                    benchmarks={"fixed": queue})
+    launch.transport = Transport()
+    path = root / "generated" / "fixed.json"
+    with launch.browser() as browser:
+        catalog = browser.get("/api/cloud/launch/preview").json()
+        assert not path.exists()
+        key = issue(launch, browser, [{"preset": "baseline"}], cap="0", workers=1)
+        private = json.loads(path.read_bytes())
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert len(set(private["seeds"])) == 3
+        launch.started("--allow-provider-calls")
+        record, = pool.pools(launch.ledger)
+        assert record.state == "complete"
+        assert [run_seed(launch.settings, launch.ledger.root, name)
+                for name in record.order] == private["seeds"]
+        scores, = browser.get("/api/cloud/scores").json()
+        assert scores["rows"][0]["synthetic"] == 3
+        assert scores["rows"][0]["win_rate"] is None and scores["paired"] == 0
+        public = json.dumps([catalog, launch.view(browser, key), scores,
+                             browser.get("/api/cloud/status").json()])
+        for secret in [*private["seeds"], private["nonce"]]:
+            assert secret not in public and secret not in text_under(launch.data)
+        assert hashlib.sha256(path.read_bytes()).hexdigest() not in public
+        key = issue(launch, browser, [{"preset": "baseline"}], cap="0", workers=1)
+        assert json.loads(path.read_text()) == private
+        private["seeds"].reverse()
+        path.write_text(json.dumps(private))
+        launch.started("--allow-provider-calls")
+        assert launch.view(browser, key)["state"] == "refused"
+        assert len(launch.creates()) == 1
+
+        # A later preparation after a lost or changed file must not draw a new panel.
+        for missing in (False, True):
+            if missing:
+                path.unlink()
+            body = {"preset": "fixed", "count": 1, "benchmark": {
+                "variants": [{"preset": "baseline"}], "model_cap": "0"}}
+            quote = browser.post("/api/cloud/launch/benchmark", json=body).json()
+            assert launch.start(browser, quote | body, benchmark=body["benchmark"]).status_code == 202
+            launch.started()
+            assert launch.view(browser, quote["request_id"])["state"] == "refused"
+            assert path.exists() is not missing
+
+
+def test_import_cannot_publish_a_seed_disguised_as_a_terminal_code(tmp_path):
+    from cloud_support import episode_members, packed
+    from test_cloud_seeded_privacy import text_under
+
+    cloud, ctl, order = setup(tmp_path, 1, 1)
+    cloud.transport.evidence = packed(episode_members(outcome=SEEDS[0]))
+    ctl.supervise()
+    assert cloud.ledger.get_game(order[0]).seeded_summary.outcome is None
+    assert SEEDS[0] not in text_under(tmp_path / "data")

@@ -74,7 +74,9 @@ def public_terms(terms):
     if terms is None:
         return None
     if terms.get("benchmark"):
-        return {k: v for k, v in terms.items() if k != "sources"} | {"run_ids": []}
+        shown = ("ledger_id", "request_id", "count", "preset", "infrastructure", "model",
+                 "benchmark", "harness", "bundle", "certificate")
+        return {k: terms[k] for k in shown if k in terms} | {"run_ids": []}
     return terms | {"preset": {key: value for key, value in terms["preset"].items()
                                if key != "config"}}
 

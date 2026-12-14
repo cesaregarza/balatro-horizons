@@ -43,6 +43,7 @@ from balatro_horizons.harness.transport.openai import (
     usage_charges,
 )
 from balatro_horizons.harness.transport.sse import MAX_STREAM_BYTES, events, strict_json
+from balatro_horizons.results.screen import leaks
 
 from .model_checks import (
     UNSUPPORTED,
@@ -91,9 +92,11 @@ def encode(body):
 
 class ModelProxy:
     def __init__(self, book, model, limits, key, token, socket_path, *, upstream=None,
-                 monotonic=time.monotonic):
+                 monotonic=time.monotonic, private_seed=None):
         self.book, self.model, self.limits = book, model, limits
         self.key = key
+        # Compare in the same JSON encoding even for punctuation in supplied panels.
+        self._private_seed = encode(private_seed)[1:-1].decode() if private_seed else None
         self.bearer = ("Bearer " + token).encode("latin-1")
         self.socket_path = Path(socket_path)
         self.upstream = upstream or upstream_client()
@@ -181,6 +184,10 @@ class ModelProxy:
         if handler.command != "POST":
             raise Refused("MODEL_METHOD_REFUSED")
         body = self.read_body(handler)
+        # Check the decoded payload before even a free token count or reservation.
+        # Use the ordinary refusal so neither the suspect text nor a match is echoed.
+        if self._private_seed and leaks({"request": encode(body)}, [self._private_seed]):
+            raise Refused(UNSUPPORTED)
         if handler.path == COUNT:
             return self.count(handler, body)
         return self.paid(handler, body)

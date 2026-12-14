@@ -265,6 +265,7 @@ export type BenchmarkRun = {
   model_pending: boolean; exposure_usd: number;
   games: { number: number; seed_number: number; worker: number | null; variant: number | null; state: string;
     result: string | null; import: string | null; outcome: string | null;
+    scored: boolean; evidence: "native" | "synthetic" | "excluded" | null;
     actions: number | null; last_progress_at: string | null;
     model_usd: number | null; started_at: string | null; model_pending: boolean;
     paid_calls: number | null; exposure_usd: number | null }[];
@@ -279,6 +280,16 @@ export type CloudStatus = {
   inventory: { complete: boolean; checked_at: string } | null;
   budget_usd: { total: number; remaining: number; worst_case_per_run: number };
   runs: CloudRun[];
+};
+export type BenchmarkScore = {
+  queue: string | null; created_at: string; state: string; paired: number;
+  infrastructure_usd: number | null;
+  rows: (Pick<AgentRun, "preset" | "agent" | "model" | "effort"> & {
+    planned: number; valid: number; wins: number; game_losses: number; other_endings: number;
+    synthetic: number; win_rate: number | null; paired_wins: number;
+    mean_ante: number | null; mean_rounds: number | null; mean_actions: number | null;
+    model_usd: number | null; model_pending: boolean;
+  })[];
 };
 export type StudyListed = { plan_id: string; computed_at?: string; age_seconds?: number; stale?: boolean; error?: string };
 export type StudyLive = {
@@ -449,6 +460,7 @@ async function request<T>(path: string, method = "GET", body?: unknown, reviewTo
 
 export const bootstrap = () => request<Bootstrap>("/bootstrap");
 export const cloudStatus = () => request<CloudStatus>("/cloud/status");
+export const benchmarkScores = () => request<BenchmarkScore[]>("/cloud/scores");
 export const studyPlans = () => request<StudyListed[]>("/study");
 export const studyPlan = (planId: string) => request<Study>("/study/" + planId);
 export const launchPreview = (preset: string | null, count: number | null) => {

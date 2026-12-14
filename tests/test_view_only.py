@@ -77,10 +77,10 @@ def test_view_only_mounts_exactly_the_routes_that_do_not_act(store, served):
     flag_off = routes_of(create_app(store.root, Config()))
     view_only = routes_of(view_only_app(store, served))
     assert view_only == flag_off - ABSENT
-    assert ("/api/cloud/status", "get") in view_only
+    assert {("/api/cloud/status", "get"), ("/api/cloud/scores", "get")} <= view_only
     assert {("/api/study", "get"), ("/api/study/{plan_id}", "get")} <= view_only
     assert {route for route in view_only if route[1] != "get"} == BOOKKEEPING
-    assert len(view_only) == 21
+    assert len(view_only) == 22
 
 
 def test_launches_add_only_the_launch_and_benchmark_routes(store, served):

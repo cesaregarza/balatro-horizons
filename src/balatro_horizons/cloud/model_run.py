@@ -261,14 +261,16 @@ class ModelLinks:
     def token(self, run_id):
         return self.prepared[run_id].token
 
-    def open(self, worker, game):
+    def open(self, worker, game, *, private_seed=None):
         """Start the game's proxy over its spend file, then the tunnel to it on its worker;
         a link already open stays as it is. None once both started, else the failure that
         stops the game, which a fence makes every open. A fence waits while a link starts."""
         with self.lock:
-            return "model_link_unavailable" if self.fenced else self.start_link(worker, game)
+            if self.fenced or (game.classification == "seeded" and not private_seed):
+                return "model_link_unavailable"
+            return self.start_link(worker, game, private_seed)
 
-    def start_link(self, worker, game):
+    def start_link(self, worker, game, private_seed):
         if game.game_id in self.links:
             return None
         prepared = self.prepared[game.game_id]
@@ -279,7 +281,7 @@ class ModelLinks:
                              seeded=game.classification == "seeded")
             proxy = ModelProxy(book, prepared.model, prepared.limits, prepared.key,
                                prepared.token, socket_path(self.root, game.game_id),
-                               upstream=self.upstream)
+                               upstream=self.upstream, private_seed=private_seed)
             proxy.start()
         except (OSError, ValueError):
             return "model_link_unavailable"

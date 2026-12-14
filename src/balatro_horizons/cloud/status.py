@@ -105,6 +105,7 @@ def by_batch(pairs):
 def pool_rows(ledger, records, settings, now):
     """All attempts, in plan order. The machine bill appears once per physical worker."""
     from .pool import pools
+    from .scores import scored
 
     workers = {w.run_id: w for w in records.runs}
     games = {g.game_id: g for g in records.games}
@@ -127,6 +128,9 @@ def pool_rows(ledger, records, settings, now):
                 "state": game.state if game else state,
                 "result": game.result if game else None,
                 "outcome": summary.outcome if summary else None,
+                "evidence": summary.evidence if summary else None,
+                "scored": bool(pool.variants and scored(
+                    ledger.root, game, pool.variants[i % len(pool.variants)])),
                 "actions": summary.actions if summary else (game.actions_seen if game else None),
                 "last_progress_at": (game.grace_from.isoformat()
                                      if game and not game.ended and game.grace_from else None),
