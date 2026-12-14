@@ -50,7 +50,12 @@ function Report({ status, launches }: { status: CloudStatus; launches: boolean }
     </section>
     <section className="panel" aria-label="Budget">
       <h2>Budget</h2>
-      <dl className="cloud-facts"><dt>Total</dt><dd>{usd(status.budget_usd.total)}</dd><dt>Remaining</dt><dd>{usd(status.budget_usd.remaining)}</dd><dt>Worst case per run</dt><dd>{usd(status.budget_usd.worst_case_per_run)}</dd></dl>
+      <dl className="cloud-facts">
+        <dt>Worker budget per run</dt><dd>{usd(status.budget_usd.total)}</dd>
+        <dt>{status.workers?.live ? "Unreserved this run" : "Available next run"}</dt><dd>{usd(status.budget_usd.remaining)}</dd>
+        <dt>Reserve per worker</dt><dd>{usd(status.budget_usd.worst_case_per_run)}</dd>
+        {status.budget_usd.historical_settled != null && <><dt>All-time worker cost</dt><dd>{usd(status.budget_usd.historical_settled)}</dd></>}
+      </dl>
     </section>
     <section className="panel" aria-label="Inventory">
       <h2>Inventory</h2>

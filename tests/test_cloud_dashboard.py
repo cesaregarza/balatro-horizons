@@ -151,8 +151,7 @@ def test_dashboard_and_cli_print_the_same_report(store, cloud, tmp_path, capsys)
 def test_the_report_uses_the_controllers_settings_never_the_checked_in_ones(
     store, tmp_path, monkeypatch, capsys,
 ):
-    # One settled run leaves this budget short of a worst case, so launches are refused where
-    # the checked-in file's budget would still allow them.
+    # The $0.60 reservation fits a fresh launch even after an earlier worker settled.
     settings = cloud_settings(infrastructure_budget_usd=0.65, max_run_hours=3,
                               hourly_price_usd=0.2)
     stock = load_settings()
@@ -164,8 +163,9 @@ def test_the_report_uses_the_controllers_settings_never_the_checked_in_ones(
     with TestClient(reviewed(monkeypatch, store.root, "--cloud-config", str(config))) as client:
         from_dashboard = served(client)
     from_cli = printed(store.root, config, capsys)
-    assert (from_cli["budget_usd"]["total"], from_cli["refusals"]) == (
-        0.65, ["INFRASTRUCTURE_BUDGET"])
+    assert from_cli["budget_usd"]["total"] == from_cli["budget_usd"]["remaining"] == 0.65
+    assert from_cli["budget_usd"]["historical_settled"] > 0
+    assert from_cli["refusals"] == []
     assert without_read_time(from_dashboard) == without_read_time(from_cli)
 
 
@@ -188,7 +188,7 @@ def test_bound_to_the_controllers_directory_the_dashboard_shows_its_runs(
     assert without_read_time(report) == without_read_time(printed(controller, config, capsys))
 
 
-def test_run_costs_add_up_to_the_budget_spent_in_both_reports(
+def test_active_worker_reservation_is_separate_from_historical_cost_in_both_reports(
     store, cloud, tmp_path, monkeypatch, capsys,
 ):
     finished = torn_down_run(cloud)
@@ -206,8 +206,8 @@ def test_run_costs_add_up_to_the_budget_spent_in_both_reports(
         assert done["reserved_usd"] == finished.reserved_usd
         assert live["settled_usd"] is None and live["cost_usd"] >= live["reserved_usd"]
         budget = report["budget_usd"]
-        spent = sum(run["cost_usd"] for run in runs)
-        assert spent == pytest.approx(budget["total"] - budget["remaining"], abs=1e-5)
+        assert budget["historical_settled"] == pytest.approx(done["cost_usd"])
+        assert live["cost_usd"] == pytest.approx(budget["total"] - budget["remaining"], abs=1e-5)
 
 
 @pytest.mark.parametrize("damaged", ["runs/r1.json", "unmatched/7.json", "inventory.json"])

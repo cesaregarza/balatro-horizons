@@ -300,7 +300,7 @@ class StoresACertificate(Controller):
 
 
 class SettlesTheBudget(Controller):
-    """Its recovery settles an earlier run's cost, which spends the rest of the budget."""
+    """Its recovery settles an earlier run, consuming that run's entire budget."""
 
     def recover(self):
         super().recover()
@@ -309,17 +309,23 @@ class SettlesTheBudget(Controller):
                                     settled=self.settings.infrastructure_budget_usd))
 
 
-@pytest.mark.parametrize("recovery,reasons", [
-    (StoresACertificate, [PLAN_CHANGED]),
-    (SettlesTheBudget, [PLAN_CHANGED, "INFRASTRUCTURE_BUDGET"]),
-], ids=["certificate", "budget"])
-def test_what_recovery_changes_is_read_before_the_batch(launch, recovery, reasons):
+def test_recovery_settlement_does_not_invalidate_a_signed_launch(launch):
     with launch.browser() as client:
         request_id = launch.issued(client)
         launch.confirmed(client, request_id)
-        launch.controller_class = recovery
+        launch.controller_class = SettlesTheBudget
         launch.started("--allow-provider-calls")
-    refused_without_a_run(launch, request_id, reasons)
+    assert len(launch.creates()) == 1
+    assert launch.ledger.get("earlier").settled_usd == launch.settings.infrastructure_budget_usd
+
+
+def test_certificate_recovery_changes_are_read_before_the_batch(launch):
+    with launch.browser() as client:
+        request_id = launch.issued(client)
+        launch.confirmed(client, request_id)
+        launch.controller_class = StoresACertificate
+        launch.started("--allow-provider-calls")
+    refused_without_a_run(launch, request_id, [PLAN_CHANGED])
     assert launch.clients == ["built"]
 
 

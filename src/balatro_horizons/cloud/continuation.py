@@ -1,5 +1,7 @@
 """An operator may finish an untouched suffix in a new pool. Never reopen a stopped one."""
 
+from decimal import Decimal
+
 from balatro_horizons.harness.terminals import VALID_GAME_OUTCOMES
 
 from .ledger import LedgerDamaged
@@ -71,12 +73,30 @@ def eligible(controller, panel, harness, certificate):
             or not matches(prior, panel.queue_name, panel.stake, [Agent(**v) for v in panel.variants],
                            len(panel.seeds), panel.model_cap, games)):
         return False
-    for name in prior.workers:
-        worker = ledger.get(name)
-        if (not worker or worker.pool_id != prior.key or worker.state != "torn_down"
-                or not worker.verified_at or worker.settled_usd is None):
-            return False
+    if not infrastructure_fits(ledger, prior, panel, settings):
+        return False
     return same_bindings(settings, ledger, prior, panel, games, harness, certificate)
+
+
+def infrastructure_fits(ledger, prior, panel, settings):
+    """A continuation spends the original run's balance, including every earlier pool."""
+    total = settings.worker_reservation(panel.width)
+    limit = panel.infrastructure_cap
+    seen = set()
+    while prior.key not in seen:
+        seen.add(prior.key)
+        if prior.infrastructure_cap_usd is not None:
+            limit = min(limit, Decimal(str(prior.infrastructure_cap_usd)))
+        for name in prior.workers:
+            worker = ledger.get(name)
+            if (not worker or worker.pool_id != prior.key or worker.state != "torn_down"
+                    or not worker.verified_at or worker.settled_usd is None):
+                return False
+            total += Decimal(str(worker.settled_usd))
+        if not prior.continuation_of:
+            return total <= limit
+        prior = read(ledger, prior.continuation_of)
+    return False
 
 
 def same_bindings(settings, ledger, prior, panel, games, harness, certificate):
@@ -139,6 +159,8 @@ def joined(prior, original, pool, games):
     view = original.model_copy(update={
         "state": pool.state, "history": original.history[:1] + pool.history,
         "order": original.order[:-count] + pool.order[:count],
+        "infrastructure_cap_usd": min((n for n in (original.infrastructure_cap_usd,
+                                                   pool.infrastructure_cap_usd) if n), default=None),
         "workers": original.workers + pool.workers})
     for name in replacements(view):
         if name not in original.order[:-count] or not failed_attempt(games.get(name)):

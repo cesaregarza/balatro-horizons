@@ -24,8 +24,9 @@ export function Spend({ terms }: { terms: LaunchTerms }) {
         <dt>Hourly rate</dt><dd>{money(infra.hourly_price_usd)}</dd>
         <dt>Maximum hours</dt><dd>{infra.max_run_hours}</dd>
         <dt>Worker hours</dt><dd>{infra.max_worker_hours}</dd>
-        <dt>Budget left after</dt><dd>{money(infra.remaining_after_usd)}</dd>
-        <dt>Reserved per game</dt><dd>{money(infra.per_game_usd)}</dd>
+        {infra.budget_usd != null && <><dt>Worker budget per run</dt><dd>{money(infra.budget_usd)}</dd></>}
+        <dt>Unreserved this run</dt><dd>{money(infra.remaining_after_usd)}</dd>
+        <dt>Reserved per worker</dt><dd>{money(infra.per_game_usd)}</dd>
         <dt>Reserved for the batch</dt><dd>{money(infra.batch_usd)}</dd>
       </dl>
       <p className="launch-spend-line">{SPEND_LINE}</p>

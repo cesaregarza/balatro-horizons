@@ -114,6 +114,20 @@
 .bench-workers > div { display: flex; margin-top: 6px; }
 .bench-workers button, .bench-rate button { padding: 4px; min-width: 44px; font-size: 19px; }
 .bench-workers small { margin-left: 6px; }
+.bench-workers > span { display: flex; align-items: center; gap: 3px; }
+.bench-picker .bench-auto {
+  min-height: 0;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: #ffbd74;
+  font-size: 13px;
+}
+.bench-picker .bench-infra { border: 0; margin: 10px 0 0; padding: 0; }
+.bench-infra summary { padding: 6px 0; color: #bdc8d8; }
+.bench-infra b { color: #e7ecf4; }
+.bench-infra label { display: block; max-width: 230px; }
+.bench-infra small { display: block; margin-top: 6px; }
 .bench-workers input {
   margin: 0 3px;
   width: 100%;

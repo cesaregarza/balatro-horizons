@@ -188,6 +188,7 @@ def pool_rows(ledger, records, settings, now):
                "exposure_usd": round(sum(r["exposure_usd"] or 0 for r in attempts), 6),
                "model_usd": round(sum(r["model_usd"] or 0 for r in attempts), 6),
                "model_cap_usd": pool.model_cap_usd, "cap_scope": pool.cap_scope,
+               "infrastructure_cap_usd": pool.infrastructure_cap_usd,
                "infrastructure_usd": round(sum(costs), 6)}
 
 
@@ -197,9 +198,14 @@ def status_report(ledger, settings, now):
     runs, inventory, found = records.runs, records.inventory, records.games
     workers = {record.run_id: record for record in runs}
     refusals = launch_refusals(records, settings, now)
+    benchmarks = list(pool_rows(ledger, records, settings, now))
+    active = next((row for row in benchmarks if row["live"]), None)
+    limit = (active and active["infrastructure_cap_usd"]) or settings.infrastructure_budget_usd
+    remaining = (limit - active["infrastructure_usd"] if active
+                 else remaining_budget_usd(runs, settings, now))
     return {
         "read_at": now.isoformat(),
-        "benchmarks": list(pool_rows(ledger, records, settings, now)),
+        "benchmarks": benchmarks,
         # Which store this is, so the dashboard and the launcher can be checked against it.
         "ledger": ledger_view(ledger.root),
         "launches": "REFUSED" if refusals else "ALLOWED",
@@ -210,8 +216,9 @@ def status_report(ledger, settings, now):
         "inventory": None if inventory is None else {
             "complete": inventory.complete, "checked_at": inventory.at.isoformat()},
         "budget_usd": {
-            "total": settings.infrastructure_budget_usd,
-            "remaining": round(remaining_budget_usd(runs, settings, now), 6),
+            "total": limit,
+            "remaining": round(remaining, 6),
+            "historical_settled": round(sum(w.settled_usd or 0 for w in runs), 6),
             # A worker's reservation, under the name its readers know.
             "worst_case_per_run": round(settings.worst_case_usd, 6),
         },

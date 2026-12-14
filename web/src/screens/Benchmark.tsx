@@ -21,7 +21,8 @@ export function BenchmarkSummary({ terms }: { terms: LaunchTerms }) {
       {!shared && ` · ${money(v.per_game_cap_usd)} per game`}</div>)}
     <p>{shared ? `Run cap ${money(b.model_cap_usd)} shared by all games and agents`
       : `Model reservation ${money(b.model_reserve_usd)} of ${money(b.model_cap_usd)}`}
-      {" · Infrastructure estimate " + money(terms.infrastructure.batch_usd)}</p>
+      {" · Worker reservation " + money(terms.infrastructure.batch_usd)}
+      {terms.infrastructure.budget_usd != null && " of " + money(terms.infrastructure.budget_usd)}</p>
   </div>;
 }
 

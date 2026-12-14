@@ -6,6 +6,7 @@ image: ubuntu-24-04-x64
 max_run_hours: 4
 hourly_price_usd: 0.063
 max_concurrent_workers: 1
+# Per launch, shared by all workers serving the queue.
 infrastructure_budget_usd: 10
 boot_timeout_seconds: 1200
 heartbeat_grace_seconds: 300

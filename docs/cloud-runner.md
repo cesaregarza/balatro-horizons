@@ -956,6 +956,12 @@ the study's plan ID and hash. A $120 model limit covers three $1 agents or
 one $3 agent across those 40 positions. Quick and Paired have independent
 limits. Changing worker count affects the infrastructure estimate only.
 
+Cloud Workers defaults to the largest pool the run can afford, up to the
+worker limit and number of games. Open **Worker budget** to lower the
+infrastructure reservation limit for this run. You can also choose fewer
+workers directly and use **Auto** to restore the default. The passkey
+confirmation covers the limit and the worker count.
+
 Each preset selects a config and agent in the same pinned harness checkout. A paid
 preset shows its configured reasoning level unless it lists alternatives. The
 launcher checks all configs, the certificate and each model's pricing and caps.
@@ -1079,7 +1085,7 @@ provider:
 7. The owned inventory is read. The launch gate then checks every blocker, then room
    for all the runs at once: the live runs and the batch within
    `max_concurrent_workers`, and the worst case of every run in the batch within the
-   remaining budget; see [Budget](#budget). Then the preflight runs.
+   budget for this launch. See [Budget](#budget). Then the preflight runs.
 8. The harness is packed once, named after the first run, and a play batch's config,
    model and certificate checks run once against it.
 
@@ -2685,15 +2691,20 @@ add owned Droplets after check 4, and its own inventory sweep tears down orphans
 
 ## Budget
 
-Infrastructure spend is bounded separately from model spend. A launch is refused
-when its worst case, a worker's whole lifetime, `max_worker_hours × hourly_price_usd`,
-exceeds the remaining `infrastructure_budget_usd`; a batch's worst case is that times
-its runs. Unset, `max_worker_hours` is `max_run_hours`. Status still reports it as
-`worst_case_per_run`. Live runs
-count at the larger of their reserved worst case and their elapsed hours at the
-hourly price; torn-down runs count at their settled cost. The budget is a
-reservation checked at admission, not a cap on the bill: a Droplet whose deletion is
-never verified bills on past its reservation, while its run holds launches.
+Each new launch has its own `infrastructure_budget_usd`, separate from model
+spend. A benchmark may set a smaller `infrastructure_cap` in its selection.
+Admission reserves `workers × max_worker_hours × hourly_price_usd` for the
+whole queue. Unset, `max_worker_hours` is `max_run_hours`. Reusing a worker
+adds no new reservation. An explicit continuation includes the earlier
+pools' settled costs under the same limit.
+
+Status shows the active launch's balance, or the full limit when idle.
+`worst_case_per_run` is the reservation per worker. Each live worker counts
+at the larger of its reservation and its elapsed hours at the hourly rate.
+Settled workers stay in the ledger and in `historical_settled`. Finished
+launches have no effect on a new launch's budget. Deletion delays can
+still raise the actual bill above the reservation. Unverified cleanup
+continues to block launches.
 
 `max_concurrent_workers`, at least 1 with no fixed upper bound, is the most runs live
 at once, and the shipped settings keep 1. It is an admission limit, not what the

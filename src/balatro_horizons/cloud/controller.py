@@ -220,6 +220,8 @@ class Controller:
         if kind in ("certify", "check") and len(run_ids) > 1:
             return [f"{kind.upper()}_TAKES_ONE_RUN"], None
         if panel is not None:
+            if workers != panel.width:
+                return ["BENCHMARK_PANEL_INVALID"], None
             reasons = panel.refusals(self, run_ids)
             if reasons:
                 return reasons, None
@@ -318,8 +320,7 @@ class Controller:
         # Admit nothing until what we already own is accounted for.
         reconcile_inventory(self.ledger, self.provider, self.settings, self.teardown,
                             self.clock)
-        # The read must follow the sweep, so the gate decides on what the sweep recorded. Its
-        # time is taken before the read, so the read's own duration cannot tip the budget.
+        # The gate decides on the inventory recorded by this sweep.
         now = self.clock()
         # The preflight only reads, and runs before the run is recorded, so its refusal
         # leaves no record. It runs only once the gate admits the launch.

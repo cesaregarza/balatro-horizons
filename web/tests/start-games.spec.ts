@@ -200,7 +200,7 @@ test("counts the controller refuses are disabled with their reasons, and nothing
   await expect(counts.getByRole("button", { name: "4", exact: true })).toBeDisabled();
   const refused = panel.getByRole("list", { name: "Counts that can't launch now" });
   await expect(refused).toContainText("4 games");
-  await expect(refused).toContainText("The infrastructure budget left can't cover this many games at their worst case.");
+  await expect(refused).toContainText("This run’s infrastructure budget can’t cover that many workers.");
   await expect(refused).toContainText("INFRASTRUCTURE_BUDGET");
   await expect(refused).toContainText("Short by $0.05.");
   await expect(panel.getByRole("button", { name: "Start 1 game" })).toBeEnabled();
@@ -280,7 +280,7 @@ test("the card shows what the passkey signs, and a double tap starts once and co
   await expect(card).toContainText([1, 2, 3].map((index) => `d${requestId.slice(0, 12)}-${index}`).join(" "));
   const infrastructure = card.getByRole("region", { name: "Infrastructure" });
   await expect(infrastructure).toContainText(/Worker hours\s*4/);
-  await expect(infrastructure).toContainText(/Reserved per game\s*\$0\.144/);
+  await expect(infrastructure).toContainText(/Reserved per worker\s*\$0\.144/);
   await expect(infrastructure).toContainText(/Reserved for the batch\s*\$0\.432/);
   await expect(infrastructure).toContainText(SPEND_LINE);
   const model = card.getByRole("region", { name: "Model spend" });
@@ -352,7 +352,7 @@ test("a term changed before the start or before the take shows a new preview", a
   await expect(panel.getByRole("region", { name: "Infrastructure" })).toContainText("$0.144");
   await panel.getByRole("button", { name: "Start 1 game" }).click();
   await expect(panel.getByText(/^The terms changed, so nothing started on the old ones\./)).toBeVisible();
-  await expect(panel.getByRole("region", { name: "Infrastructure" })).toContainText(/Reserved per game\s*\$0\.20/);
+  await expect(panel.getByRole("region", { name: "Infrastructure" })).toContainText(/Reserved per worker\s*\$0\.20/);
   await panel.getByRole("button", { name: "Start 1 game" }).click();
   const card = panel.getByRole("region", { name: "Confirmation card" });
   await card.getByRole("button", { name: "Confirm with your passkey" }).click();
@@ -491,7 +491,8 @@ for (const width of [390, 1280]) {
     const agent = { preset: "sonnet", agent: "sonnet", model: "claude-sonnet-5-5", per_game_cap_usd: 1 };
     const luna = { preset: "luna", agent: "luna6", model: "gpt-6-luna", per_game_cap_usd: 1 };
     const variants = [{ ...agent, effort: "low" }, { ...agent, effort: "max" }, { ...luna, effort: "medium" }];
-    const benchmarks = { queues: [{ name: "full", games: 40, max_model_cost_usd: 120, allow_run_cap: true },
+    const benchmarks = { infrastructure: { budget_usd: 0.4, per_worker_usd: 0.1, max_workers: 4 },
+      queues: [{ name: "full", games: 40, max_model_cost_usd: 120, allow_run_cap: true },
       { name: "quick", games: 3, max_model_cost_usd: 30 }],
       agents: [{ ...agent, efforts: ["low", "medium", "high", "xhigh", "max"] },
         { ...luna, preset: "luna56", agent: "luna56", model: "gpt-5.6-luna", efforts: ["none"], tool_history: "calls" },
@@ -542,6 +543,24 @@ for (const width of [390, 1280]) {
     await expect(workers).toHaveValue("3");
     await picker.getByRole("button", { name: "Full 40 seeds" }).click();
     await expect(workers).toHaveValue("4");
+    await picker.getByText(/Worker budget .* per run/).click();
+    const budget = picker.getByLabel("Worker budget (USD)");
+    await budget.fill("0.30");
+    await expect(workers).toHaveValue("3");
+    await budget.fill("0.299999");
+    await expect(workers).toHaveValue("2");
+    await budget.fill("0.09");
+    await expect(workers).toHaveValue("0");
+    await expect(start).toBeDisabled();
+    await expect(picker.getByRole("alert")).toContainText("One worker needs $0.10");
+    await budget.fill("0.41");
+    await expect(start).toBeDisabled();
+    await expect(picker.getByRole("alert")).toContainText("up to $0.40");
+    await budget.fill("0.40");
+    await expect(workers).toHaveValue("4");
+    await workers.fill("2");
+    await picker.getByRole("button", { name: "Auto · 4" }).click();
+    await expect(workers).toHaveValue("4");
     await workers.fill("5");
     await expect(start).toBeDisabled();
     await expect(picker.getByRole("alert")).toContainText("Choose 1 to 4 workers");
@@ -564,7 +583,7 @@ for (const width of [390, 1280]) {
     await add.click();
     await expect(picker.getByText("120 games · 3 workers")).toBeVisible();
     await expect(start).toBeEnabled();
-    await picker.locator("summary").click();
+    await picker.locator(".bench-total summary").click();
     await picker.getByLabel("Model cap (USD)").fill("100");
     await expect(start).toBeDisabled();
     await expect(picker.getByRole("alert")).toContainText("Your cap is $100.00");
@@ -580,7 +599,7 @@ for (const width of [390, 1280]) {
     await expect(start).toBeEnabled();
     await expect(picker.getByText("Run cap $12.50")).toBeVisible();
     await picker.getByRole("button", { name: "Per game", exact: true }).click();
-    await expect(picker.locator("summary")).toContainText("$120.00");
+    await expect(picker.locator(".bench-total summary")).toContainText("$120.00");
     await picker.getByRole("button", { name: "Whole run" }).click();
     await expect(amount).toHaveValue("12.50");
     const colors = await picker.locator(".bench-row").evaluateAll((items) => items.map((item) => getComputedStyle(item).borderLeftColor));
@@ -596,7 +615,7 @@ for (const width of [390, 1280]) {
     await expect.poll(() => server.confirms.length).toBe(1);
     expect(server.starts).toHaveLength(1);
     expect(server.starts[0]).toMatchObject({ preset: "full", count: 3, stake: "PURPLE", benchmark: {
-      cap_scope: "run", model_cap: "12.50", variants: [{ preset: "sonnet", effort: "low" }, { preset: "sonnet", effort: "max" },
+      cap_scope: "run", model_cap: "12.50", infrastructure_cap: "0.40", variants: [{ preset: "sonnet", effort: "low" }, { preset: "sonnet", effort: "max" },
         { preset: "luna", effort: "medium" }],
     } });
   });

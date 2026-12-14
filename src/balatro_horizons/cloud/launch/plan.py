@@ -11,7 +11,7 @@ The two are kept apart and never added together.
 
 from balatro_horizons.storage.journal import digest
 
-from ..gate import blockers, launch_refusals, remaining_budget_usd
+from ..gate import blockers, launch_refusals
 from ..harness import HarnessRefused, harness_path
 from ..model_run import EpisodeChoice, choice_refusal
 from ..settings import DEFAULT_STAKE
@@ -44,11 +44,12 @@ def choice_of(preset, count, stake=DEFAULT_STAKE):
                          stake=stake)
 
 
-def preview_terms(settings, settings_sha256, name, count, runs, now, ledger_id, request_id,
-                  stake=DEFAULT_STAKE):
+def preview_terms(settings, settings_sha256, name, count, ledger_id, request_id,
+                  stake=DEFAULT_STAKE, *, infrastructure_cap=None):
     """The terms both sides compute, and the preview hash covers."""
     preset = settings.launch_presets[name]
-    worst = settings.worst_case_usd
+    limit = settings.infrastructure_limit if infrastructure_cap is None else infrastructure_cap
+    reserved = settings.worker_reservation(count)
     model = None
     if preset.paid:
         micro = preset.episode_micro_usd
@@ -64,9 +65,9 @@ def preview_terms(settings, settings_sha256, name, count, runs, now, ledger_id, 
             "hourly_price_usd": settings.hourly_price_usd, "max_run_hours": settings.max_run_hours,
             # A game's worker, and its reservation, last this long from its create.
             "max_worker_hours": settings.worker_hours,
-            "per_game_usd": round(worst, 6), "batch_usd": round(count * worst, 6),
-            "remaining_after_usd": round(remaining_budget_usd(runs, settings, now) - count * worst,
-                                         6),
+            "budget_usd": float(limit), "per_game_usd": round(settings.worst_case_usd, 6),
+            "batch_usd": float(round(reserved, 6)),
+            "remaining_after_usd": float(round(limit - reserved, 6)),
         },
         "model": model,
     }
@@ -105,7 +106,7 @@ def count_refusals(settings, name, count, records, now, request_id):
 
 class CountOffer:
     """`count_refusals` for every count of one request, from one read of the records: the
-    blockers' codes, the live runs, the remaining budget, and the lowest run index already
+    blockers' codes, the live runs, the launch limit, and the lowest run index already
     recorded under the request's prefix. Each count then costs arithmetic and its choice
     check, with no run IDs built."""
 
@@ -114,7 +115,6 @@ class CountOffer:
         self.blocked = list(dict.fromkeys(
             blocker["code"] for blocker in blockers(records, settings, now)))
         self.live = sum(record.live for record in records.runs)
-        self.remaining = remaining_budget_usd(records.runs, settings, now)
         prefix = run_prefix(request_id)
         # Only an index `run_ids` writes, so "-03" or "-0" collides with no count.
         recorded = [int(index) for index in (run_id.removeprefix(prefix)
@@ -127,7 +127,7 @@ class CountOffer:
         reasons = list(self.blocked)
         if self.live + count > self.settings.max_concurrent_workers:
             reasons.append("CONCURRENCY_LIMIT")
-        if count * self.settings.worst_case_usd > self.remaining:
+        if self.settings.worker_reservation(count) > self.settings.infrastructure_limit:
             reasons.append("INFRASTRUCTURE_BUDGET")
         reasons.append(choice_refusal(choice_of(self.preset, count), "play", count))
         if self.lowest is not None and self.lowest <= count:
@@ -135,8 +135,8 @@ class CountOffer:
         return list(dict.fromkeys(filter(None, reasons)))
 
     def shortfall_usd(self, count):
-        short = count * self.settings.worst_case_usd - self.remaining
-        return round(short, 6) if short > 0 else 0.0
+        short = self.settings.worker_reservation(count) - self.settings.infrastructure_limit
+        return float(round(short, 6)) if short > 0 else 0.0
 
 
 def build_plan(controller, settings, settings_sha256, request, request_id, ledger_id, now,
@@ -156,7 +156,7 @@ def build_plan(controller, settings, settings_sha256, request, request_id, ledge
     if request.preset not in settings.launch_presets:
         return None, ["CLOUD_LAUNCH_PLAN_CHANGED"]
     terms = preview_terms(settings, settings_sha256, request.preset, request.count,
-                          records.runs, now, ledger_id, request_id, request.stake)
+                          ledger_id, request_id, request.stake)
     if preview_hash is not None and digest(terms) != preview_hash:
         return None, ["CLOUD_LAUNCH_PLAN_CHANGED"]
     ids = terms["run_ids"]

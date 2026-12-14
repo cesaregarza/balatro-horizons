@@ -67,6 +67,7 @@ class Selection(Model):
     cap_scope: Literal["game", "run"] = "game"
     # Digits survive the browser round trip unchanged.
     model_cap: str = Field(pattern=r"^[0-9]{1,10}(\.[0-9]{1,6})?$")
+    infrastructure_cap: str | None = Field(default=None, pattern=r"^[0-9]{1,10}(\.[0-9]{1,6})?$")
 
 
 class LaunchRequest(Model):

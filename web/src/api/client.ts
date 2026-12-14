@@ -252,10 +252,13 @@ export type AgentChoice = {
   efforts: (string | null)[]; tool_history?: "calls" | null;
 };
 export type BenchmarkCatalog = {
+  infrastructure: { budget_usd: number; per_worker_usd: number; max_workers: number };
   queues: { name: string; games: number; max_model_cost_usd: number; allow_run_cap?: boolean }[];
   agents: AgentChoice[];
 };
-export type BenchmarkSelection = { variants: Variant[]; model_cap: string; cap_scope?: "game" | "run" };
+export type BenchmarkSelection = {
+  variants: Variant[]; model_cap: string; cap_scope?: "game" | "run"; infrastructure_cap?: string;
+};
 export type AgentRun = Variant & Omit<AgentChoice, "efforts">;
 export type BenchmarkTerms = {
   workers: number; games_per_agent: number; variants: AgentRun[];
@@ -278,13 +281,14 @@ export type BenchmarkRun = {
 };
 export type CloudStatus = {
   benchmarks?: BenchmarkRun[];
+  workers?: { live: number; max: number };
   read_at: string;
   ledger?: { id: string | null; state: string };
   launches: "ALLOWED" | "REFUSED";
   refusals: string[];
   alerts: CloudAlert[];
   inventory: { complete: boolean; checked_at: string } | null;
-  budget_usd: { total: number; remaining: number; worst_case_per_run: number };
+  budget_usd: { total: number; remaining: number; worst_case_per_run: number; historical_settled?: number };
   runs: CloudRun[];
 };
 export type BenchmarkScore = {
@@ -356,7 +360,7 @@ export type LaunchTerms = {
   preset: { name: string; agent: string; paid: boolean; per_game_cap_usd: number | null };
   infrastructure: {
     region: string; size: string; hourly_price_usd: number; max_run_hours: number;
-    max_worker_hours: number; per_game_usd: number; batch_usd: number; remaining_after_usd: number;
+    max_worker_hours: number; budget_usd?: number; per_game_usd: number; batch_usd: number; remaining_after_usd: number;
   };
   model: { agent: string; per_game_cap_usd: number; batch_cap_usd: number; model?: string } | null;
   // Only in the launcher's signed plan, never in a preview.

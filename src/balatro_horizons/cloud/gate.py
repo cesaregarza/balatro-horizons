@@ -15,7 +15,10 @@ def exposure_usd(record, settings, now):
 
 
 def remaining_budget_usd(runs, settings, now):
-    committed = sum(exposure_usd(record, settings, now) for record in runs)
+    """Status for the current launch. Settled siblings still count until the last worker exits."""
+    active = {r.pool_id or r.batch_id or r.run_id for r in runs if r.live}
+    committed = sum(exposure_usd(r, settings, now) for r in runs
+                    if (r.pool_id or r.batch_id or r.run_id) in active)
     return settings.infrastructure_budget_usd - committed
 
 
@@ -58,6 +61,6 @@ def launch_refusals(records, settings, now, size=1):
     reasons = list(dict.fromkeys(blocker["code"] for blocker in blockers(records, settings, now)))
     if sum(record.live for record in records.runs) + size > settings.max_concurrent_workers:
         reasons.append("CONCURRENCY_LIMIT")
-    if size * settings.worst_case_usd > remaining_budget_usd(records.runs, settings, now):
+    if settings.worker_reservation(size) > settings.infrastructure_limit:
         reasons.append("INFRASTRUCTURE_BUDGET")
     return reasons

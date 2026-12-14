@@ -131,6 +131,7 @@ class CloudSettings(BaseModel):
     # Droplet limit and the model key's rate limits. A batch's creates run one after another
     # before any of its runs is supervised; the creates' deadline guard bounds that wait.
     max_concurrent_workers: int = Field(default=1, ge=1)
+    # Maximum worker reservation per launch, shared by its entire queue.
     infrastructure_budget_usd: float = Field(gt=0)
     # From the create until the worker reports the game ready.
     boot_timeout_seconds: int = Field(default=1200, gt=0)
@@ -167,7 +168,15 @@ class CloudSettings(BaseModel):
     @property
     def worst_case_usd(self):
         """A worker's reservation: its whole lifetime at the hourly price."""
-        return self.worker_hours * self.hourly_price_usd
+        return float(self.worker_reservation(1))
+
+    def worker_reservation(self, count):
+        # Compare in dollars before display rounding, including exact fits like 3 × $0.10.
+        return Decimal(str(self.worker_hours)) * Decimal(str(self.hourly_price_usd)) * count
+
+    @property
+    def infrastructure_limit(self):
+        return Decimal(str(self.infrastructure_budget_usd))
 
 
 def utc_now():

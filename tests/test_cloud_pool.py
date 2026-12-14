@@ -205,6 +205,33 @@ def test_dashboard_starts_and_finishes_a_private_queue(tmp_path, monkeypatch, ca
         assert all(" --stake GOLD " in command for command in launch.transport.starts)
 
 
+def test_worker_budget_is_per_launch_signed_and_exact_at_the_boundary(tmp_path, monkeypatch, capsys):
+    from cloud_launch_support import run_record
+
+    launch, _ = deployment(tmp_path, monkeypatch, capsys)
+    launch.ledger.save(run_record("earlier", "torn_down", launch.clock(), settled=5))
+    with launch.browser() as browser:
+        catalog = browser.get("/api/cloud/launch/preview").json()["benchmarks"]
+        assert catalog["infrastructure"] == {"budget_usd": 1.0, "per_worker_usd": 0.1, "max_workers": 4}
+        agents = [{"preset": "baseline"}]
+        body = {"preset": "fixed", "count": 3, "benchmark": {"variants": agents, "model_cap": "0"}}
+        for budget, expected in [("0.299999", ["INFRASTRUCTURE_BUDGET"]), ("0.30", []),
+                                 ("1.01", ["INFRASTRUCTURE_CAP_INVALID"])]:
+            body["benchmark"]["infrastructure_cap"] = budget
+            quote = browser.post("/api/cloud/launch/benchmark", json=body).json()
+            assert quote["refusals"] == expected
+        key = issue(launch, browser, agents, workers=3, infrastructure_cap="0.30")
+        cost = launch.view(browser, key)["terms"]["infrastructure"]
+        assert cost["budget_usd"] == cost["batch_usd"] == 0.3
+        assert cost["remaining_after_usd"] == 0
+        launch.started("--allow-provider-calls")
+        assert len(launch.creates()) == 3
+        status = browser.get("/api/cloud/status").json()
+        assert status["benchmarks"][0]["infrastructure_cap_usd"] == 0.3
+        assert status["budget_usd"]["remaining"] == 1
+        assert status["budget_usd"]["historical_settled"] >= 5
+
+
 def test_stake_is_signed_applied_on_reuse_and_scored_separately(tmp_path, monkeypatch, capsys):
     launch, _ = deployment(tmp_path, monkeypatch, capsys)
     with launch.browser() as browser:

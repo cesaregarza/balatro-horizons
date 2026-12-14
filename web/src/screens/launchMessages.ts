@@ -38,7 +38,8 @@ const MESSAGES: Record<string, string> = {
   INVENTORY_UNVERIFIED: "The last Droplet inventory was incomplete.",
   RUN_OVERDUE: "A run is still live well past its deadline; its cleanup may have stalled.",
   CONCURRENCY_LIMIT: "Too few slots for this launch. Active benchmarks can reuse their workers for queued games.",
-  INFRASTRUCTURE_BUDGET: "The infrastructure budget left can't cover this many games at their worst case.",
+  INFRASTRUCTURE_BUDGET: "This run’s infrastructure budget can’t cover that many workers.",
+  INFRASTRUCTURE_CAP_INVALID: "Choose a positive worker budget within this run’s limit.",
   // The preset and its model.
   MODEL_RUN_NOT_PAID: "The preset's model caps don't pass the paid-run checks.",
   MODEL_AGENT_UNKNOWN: "The preset names an agent the controller doesn't know.",

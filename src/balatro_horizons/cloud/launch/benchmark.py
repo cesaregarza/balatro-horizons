@@ -65,7 +65,13 @@ def catalog(settings):
             agents.append(agent)
         except (KeyError, ValueError, OSError, yaml.YAMLError):
             continue
-    return {"queues": queues, "agents": agents}
+    cost = settings.worker_reservation(1)
+    slots = settings.max_concurrent_workers
+    if cost * slots > settings.infrastructure_limit:
+        slots = int(settings.infrastructure_limit // cost)
+    return {"queues": queues, "agents": agents,
+            "infrastructure": {"budget_usd": settings.infrastructure_budget_usd,
+                               "per_worker_usd": float(cost), "max_workers": slots}}
 
 
 def variants(settings, selection):
@@ -95,6 +101,12 @@ def quote(settings, sha, records, now, ledger_id, request):
     cost = sum(settings.launch_presets[v["preset"]].episode_micro_usd or 0 for v in selected)
     cap = micro_usd(Decimal(request.benchmark.model_cap))
     reasons = launch_refusals(records, settings, now, width)
+    requested = request.benchmark.infrastructure_cap
+    infrastructure = settings.infrastructure_limit if requested is None else Decimal(requested)
+    if not 0 < infrastructure <= settings.infrastructure_limit:
+        reasons.append("INFRASTRUCTURE_CAP_INVALID")
+    elif settings.worker_reservation(width) > infrastructure and "INFRASTRUCTURE_BUDGET" not in reasons:
+        reasons.append("INFRASTRUCTURE_BUDGET")
     limit = micro_usd(queue.max_model_cost_usd)
     scope = request.benchmark.cap_scope
     reserve = cost * queue.games
@@ -113,8 +125,8 @@ def quote(settings, sha, records, now, ledger_id, request):
     machines = worker_ids(ids[0], width)
     if set(ids + machines) & recorded_ids(records):
         reasons.append("RUN_ID_EXISTS")
-    terms = preview_terms(settings, sha, selected[0]["preset"], width, records.runs, now,
-                          ledger_id, request.request_id, request.stake)
+    terms = preview_terms(settings, sha, selected[0]["preset"], width, ledger_id,
+                          request.request_id, request.stake, infrastructure_cap=infrastructure)
     terms.update(count=size, run_ids=ids, model=None, preset={"name": request.preset,
                  "agent": "benchmark", "paid": bool(cost), "per_game_cap_usd": None},
                  benchmark={"workers": width, "games_per_agent": queue.games, "cap_scope": scope,
@@ -193,6 +205,8 @@ class Panel:
         self.first = terms["run_ids"][0]
         self.request_id = terms["request_id"]
         self.variants = terms["benchmark"]["variants"]
+        self.width = terms["benchmark"]["workers"]
+        self.infrastructure_cap = Decimal(str(terms["infrastructure"]["budget_usd"]))
         self.model_cap = terms["benchmark"]["model_cap_usd"]
         self.budget = None
         if terms["benchmark"].get("cap_scope") == "run":
@@ -239,6 +253,9 @@ class Panel:
     def refusals(self, controller, ids):
         if len(self.seeds) != len(ids):
             return ["BENCHMARK_PANEL_INVALID"]
+        settings = controller.settings
+        if not settings.worker_reservation(self.width) <= self.infrastructure_cap <= settings.infrastructure_limit:
+            return ["INFRASTRUCTURE_BUDGET"]
         reasons = [controller.choice_refusal(ids[i::len(self.choices)], "play", choice,
                                              budget=self.budget)
                    for i, choice in enumerate(self.choices)]

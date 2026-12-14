@@ -133,7 +133,7 @@ class Reading:
 
     def terms(self, preset, count, request_id, stake):
         return preview_terms(self.settings, self.settings_sha256, preset, count,
-                             self.records.runs, self.now, self.ledger_id, request_id, stake)
+                             self.ledger_id, request_id, stake)
 
     def require_count(self, count):
         """The operator's setting is the only count limit, checked before any run ID is

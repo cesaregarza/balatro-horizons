@@ -12,7 +12,6 @@ import pytest
 from cloud_launch_support import BASELINE, Launch, paid_preset, run_record
 
 from balatro_horizons.api import routes_launch
-from balatro_horizons.cloud.gate import remaining_budget_usd
 from balatro_horizons.cloud.launch import plan
 from balatro_horizons.cloud.launch.plan import count_refusals
 
@@ -34,7 +33,7 @@ def launchers_refusals(reading, preset, request_id, size):
 def launchers_offer(reading, preset, request_id):
     """The offer as the launcher's own checks make it, count by count: every count up to the
     first refused, or to the setting."""
-    remaining = remaining_budget_usd(reading.records.runs, reading.settings, reading.now)
+    remaining = reading.settings.infrastructure_budget_usd
     found = []
     for size in range(1, reading.settings.max_concurrent_workers + 1):
         reasons = launchers_refusals(reading, preset, request_id, size)
@@ -131,7 +130,7 @@ def test_each_offered_count_carries_the_launcher_s_refusals_for_it(
     elif case == "not-enrolled":
         (launch.launch_dir / "owner" / "owner.json").unlink()
     reading = routes_launch.Reading(launch.dashboard().state.launch)
-    preview = reading.preview(preset, 1)
+    preview = reading.preview(preset, 1, "GOLD")
     assert never_clears(reading, preset, REQUEST_ID)
     assert offered(preview) == launchers_offer(reading, preset, REQUEST_ID)
     expected = {

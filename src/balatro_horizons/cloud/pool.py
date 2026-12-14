@@ -45,6 +45,7 @@ class Pool(BaseModel):
     model_cap_usd: float | None
     cap_scope: Literal["game", "run"] = "game"
     worker_reserve_usd: float
+    infrastructure_cap_usd: float | None = Field(default=None, gt=0)
     queue: PresetName | None = None
     stake: Stake | None = None  # Older pools did not record difficulty.
     variants: list[Agent] = []
@@ -199,6 +200,8 @@ class Queue:
         else:
             variants = panel.variants
         pool = Pool(order=order, workers=workers, model_cap_usd=cap,
+                    infrastructure_cap_usd=(settings.infrastructure_budget_usd if panel is None
+                                            else float(panel.infrastructure_cap)),
                     cap_scope="run" if self.budget else "game",
                     continuation_of=None if panel is None else panel.continuation_of,
                     request_id=None if panel is None else panel.request_id,
