@@ -980,6 +980,13 @@ cannot fit or the wait expires, the controller refuses it with `MODEL_RUN_CAP`
 and closes the queue to new games. A failed spend write or exceeded reservation
 also closes shared admission. Each game's spend file remains the durable record.
 
+When a provider omits usable pricing, the shared budget keeps the full
+reservation for that call. After the game closes, a worker can take another
+game only if the final ledger and shared budget agree on the charge and no
+reservation is open. An explicit continuation deducts the same full amount.
+Cloud Workers shows it as held. Exact price comparisons stay unavailable
+for affected games.
+
 Infrastructure reserves one worker lifetime per requested machine separately.
 Set `max_worker_hours` to bound its total lifetime across games. An empty
 queue triggers immediate teardown.

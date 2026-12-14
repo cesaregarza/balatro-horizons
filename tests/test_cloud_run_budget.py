@@ -15,7 +15,9 @@ from balatro_horizons.cloud.model_spend import RunBudget, SpendBook, SpendRefuse
 VARIANTS = [{"preset": "luna", "effort": level} for level in ("low", "medium")]
 
 
-def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(monkeypatch, capsys):
+@pytest.mark.parametrize("held", [0, 17_634])
+def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(
+        monkeypatch, capsys, held):
     import json
 
     from seeded_support import SEEDS
@@ -58,7 +60,11 @@ def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(m
         book, = (link.proxy.book for link in first.models.links.values())
         book.admit("a", 400_000)
         book.dispatched("a")
-        book.measure("a", 350_000)
+        book.measure("a", 350_000 - held)
+        if held:
+            book.admit("unknown", held)
+            book.dispatched("unknown")
+            book.expose("unknown")
         first.supervise()
         parent, = pool.pools(ledger)
         assert parent.state == "stopped"
@@ -71,14 +77,25 @@ def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(m
         second, result = manual("c", "1.65", parent.key, skip=1)
         assert result["outcome"] == "launched", result
         status, = status_report(ledger, settings, second.clock())["benchmarks"]
-        assert status["model_cap_usd"] == 2 and status["model_usd"] == 0.35
+        assert status["model_cap_usd"] == 2 and status["model_usd"] == (350_000 - held) / 1e6
+        assert status["exposure_usd"] == held / 1e6
         assert not status["reason"] and status["live"] == 1
         assert [row["state"] for row in status["games"]] == ["ended", "assigned", "queued"]
+        if held:
+            assert second.step(result["run_id"]) is None
+            book, = (link.proxy.book for link in second.models.links.values())
+            book.admit("unknown", held)
+            book.dispatched("unknown")
+            book.expose("unknown")
         second.supervise()
         assert pool.read(ledger, parent.key) == parent
         assert len(launch.creates()) == 2 and len(launch.transport.starts) == 3
         assert len(launch.transport.resets) == 2
         tail, = [p for p in pool.pools(ledger) if p.continuation_of]
+        if held:
+            assert not pool.cleared(ledger.get_game(tail.key).model_spend)
+            status, = status_report(ledger, settings, second.clock())["benchmarks"]
+            assert status["exposure_usd"] == (2 * held) / 1e6
         assert [run_seed(settings, ledger.root, g) for g in tail.order] == SEEDS[1:3]
         score, = benchmark_scores(launch.data)
         assert score["state"] == "complete" and score["rows"][0]["planned"] == 3
@@ -96,6 +113,28 @@ def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(m
         tail.record(ledger, second.clock(), "complete")
         with pytest.raises(LedgerDamaged, match="POOL_DAMAGED"):
             benchmark_scores(launch.data)
+
+
+def test_only_a_sealed_fully_charged_reservation_can_advance(tmp_path):
+    from types import SimpleNamespace
+
+    book = SpendBook(tmp_path / "exposed", "g", "gpt", 100, budget=RunBudget(100))
+    book.admit("a", 70)
+    book.dispatched("a")
+    book.expose("a")
+    game = SimpleNamespace(game_id="g", model_run=True, model_spend=book.totals())
+    assert not pool.charged(book.budget, game)
+    book.finalize()
+    game.model_spend = book.totals()
+    assert pool.charged(book.budget, game)
+    assert not pool.cleared(game.model_spend)
+    assert book.budget.committed == 70
+    for change in ({"open_usd": 0.01}, {"reservation_exceeded": True}, {"exposure_usd": 0.001}):
+        game.model_spend = book.totals().model_copy(update=change)
+        assert not pool.charged(book.budget, game)
+    game.model_spend = book.totals()
+    assert not pool.charged(RunBudget(100), game)
+    assert not pool.charged(None, game)
 
 
 def test_signed_run_budget_replaces_episode_prices_and_stops_future_claims(monkeypatch, capsys):

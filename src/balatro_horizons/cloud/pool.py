@@ -133,16 +133,47 @@ def settle(ledger, now):
         if any(w is not None and w.live for w in workers):
             continue
         found = [ledger.get_game(name) for name in pool.order]
-        complete = pool.state == "running" and all(
-            g is not None and g.ended and g.result == "succeeded" and g.store_import == "imported"
-            and (g.model_run is None or cleared(g.model_spend)) for g in found)
+        complete = pool.state == "running" and completed_within_budget(pool, found)
         pool.state = "complete" if complete else "stopped"
         pool.record(ledger, now, pool.state)
 
 
+def closed_charge(spend):
+    """The maximum final liability in micro-dollars, including every unpriced response."""
+    if not spend or not spend.final or spend.open_usd or spend.reservation_exceeded:
+        return None
+    return round(spend.measured_usd * 1_000_000) + round(spend.exposure_usd * 1_000_000)
+
+
 def cleared(spend):
-    return (spend is not None and spend.final and not spend.open_usd
-            and not spend.exposure_usd and not spend.reservation_exceeded)
+    """Only exact charges qualify for price comparisons."""
+    return closed_charge(spend) is not None and not spend.exposure_usd
+
+
+def completed_within_budget(pool, games):
+    charged = 0
+    for game in games:
+        if (not game or not game.ended or game.result != "succeeded"
+                or game.store_import != "imported"):
+            return False
+        if game.model_run:
+            cost = closed_charge(game.model_spend)
+            if cost is None or (pool.cap_scope == "game" and game.model_spend.exposure_usd):
+                return False
+            charged += cost
+    return pool.cap_scope == "game" or charged <= round((pool.model_cap_usd or 0) * 1_000_000)
+
+
+def charged(budget, game):
+    """An unknown price may advance only when its full reservation is already committed."""
+    if not game.model_run or cleared(game.model_spend):
+        return True
+    cost = closed_charge(game.model_spend)
+    if cost is None or budget is None:
+        return False
+    with budget.changed:
+        return (not budget.reason and budget.games.get(game.game_id) == (cost, 0)
+                and budget.committed + budget.pending <= budget.cap)
 
 
 class Queue:
@@ -226,7 +257,7 @@ class Queue:
             if self.budget and self.budget.reason:
                 pool.stop(ctl.ledger, ctl.clock(), self.budget.reason)
                 return False
-            if reason != "import_pending" or (game.model_run and not cleared(game.model_spend)):
+            if reason != "import_pending" or not charged(self.budget, game):
                 pool.stop(ctl.ledger, ctl.clock(), "GAME_FAILED")
                 return False
             return self.assign(worker) is not None

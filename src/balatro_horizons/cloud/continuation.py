@@ -2,8 +2,8 @@
 
 from .ledger import LedgerDamaged
 from .model_run import cap_micro_usd
-from .model_spend import read_spend, spend_path
-from .pool import Agent, cleared, pools, read
+from .model_spend import read_spend, spend_path, totals
+from .pool import Agent, closed_charge, pools, read
 from .seeded import private_root, run_start, seeded_run
 
 
@@ -35,9 +35,10 @@ def matches(prior, queue, stake, variants, count, cap, games):
                 or game.worker_id not in prior.workers):
             return False
         if game.model_run:
-            if not cleared(game.model_spend):
+            cost = closed_charge(game.model_spend)
+            if cost is None:
                 return False
-            balance -= cap_micro_usd(game.model_spend.measured_usd)
+            balance -= cost
     return balance == cap_micro_usd(cap)
 
 
@@ -74,6 +75,10 @@ def same_bindings(settings, ledger, prior, panel, games, harness, certificate):
             if (game.harness != harness or game.certificate_used != certificate
                     or game.soul_check != panel.choices[i % len(panel.choices)].soul_check):
                 return False
+            if game.model_run:
+                book = read_spend(spend_path(ledger.root, name))
+                if not book or book.run_id != name or totals(book) != game.model_spend:
+                    return False
         else:
             expected = panel.seeds[i - cut], panel.pairs[i - cut]
             if (bound.attempt == "played" or read_spend(spend_path(ledger.root, name))
