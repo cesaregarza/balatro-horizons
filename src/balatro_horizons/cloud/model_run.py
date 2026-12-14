@@ -211,7 +211,7 @@ def episode_model(config, choice):
     except ValueError as error:
         raise ChoiceRefused(str(error)) from None
     # Unset, the provider's default effort reasons.
-    if model.settings.get("reasoning_effort") != "none":
+    if model.tool_history != "calls" and model.settings.get("reasoning_effort") != "none":
         ceiling = ceiling_charges(model, limits)
         if ceiling is None:
             raise ChoiceRefused("MODEL_REASONING_REPLAY_UNBOUNDED")

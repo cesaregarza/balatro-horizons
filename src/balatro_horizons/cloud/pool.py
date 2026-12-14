@@ -32,6 +32,7 @@ class Agent(BaseModel):
     agent: str = Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
     model: str | None = Field(min_length=1, max_length=200)
     effort: Effort | None
+    tool_history: Literal["calls"] | None = None
     per_game_cap_usd: float = Field(ge=0)
 
 
@@ -157,6 +158,7 @@ class Queue:
             model = self.model[0] if self.model else None
             variants = [Agent(preset="cli", agent=choice.agent,
                               model=model.model if model else None,
+                              tool_history=model.tool_history if model else None,
                               effort=model.settings.get("reasoning_effort") if model else None,
                               per_game_cap_usd=choice.max_episode_cost_usd or 0)]
         else:

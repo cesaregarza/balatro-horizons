@@ -5,10 +5,20 @@ seeded_root: /absolute/path/to/private-root
 max_concurrent_workers: 4
 infrastructure_budget_usd: 10
 benchmarks:
-  paired:
+  quick:
     generate: true
     games: 3
     max_model_cost_usd: 30
+  paired:
+    generate: true
+    games: 10
+    max_model_cost_usd: 30
+  # Bind the actual 40 primary positions in the private deployment settings.
+  # full:
+  #   plan_id: "<existing study plan ID>"
+  #   sha256: "<SHA256 of that plan.json>"
+  #   games: 40
+  #   max_model_cost_usd: 120
 launch_presets:
   baseline:
     agent: heuristic
@@ -18,13 +28,38 @@ launch_presets:
     config: configs/gpt6-luna-smoke.yaml
     paid: true
     max_episode_cost_usd: 1
-    reasoning_efforts: [none, low, medium, high, xhigh, max]
+    reasoning_efforts: &all_efforts [none, low, medium, high, xhigh, max]
+  luna56: &openai
+    agent: luna56
+    config: configs/cloud-openai.yaml
+    paid: true
+    max_episode_cost_usd: 1
+    reasoning_efforts: *all_efforts
+  terra61:
+    <<: *openai
+    agent: terra61
+  sol6:
+    <<: *openai
+    agent: sol6
+  sol61:
+    <<: *openai
+    agent: sol61
+    reasoning_efforts: &efforts [low, medium, high, xhigh, max]
+  sol62:
+    <<: *openai
+    agent: sol62
+    reasoning_efforts: *efforts
+  astra62:
+    <<: *openai
+    agent: astra62
+    max_episode_cost_usd: 3
+    reasoning_efforts: *efforts
   haiku:
     agent: haiku
     config: configs/claude.yaml
     paid: true
     max_episode_cost_usd: 1
-    reasoning_efforts: &efforts [low, medium, high, xhigh, max]
+    reasoning_efforts: *efforts
   sonnet:
     agent: sonnet
     config: configs/claude.yaml

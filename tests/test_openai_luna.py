@@ -28,6 +28,32 @@ def luna():
     return load_config(ROOT / "configs/luna-smoke.yaml")
 
 
+def test_cloud_followups_preserve_tool_calls_and_refuse_encrypted_replay(tmp_path):
+    from balatro_horizons.cloud.model_checks import Refused, check_count, check_paid
+
+    config = load_config(ROOT / "configs/cloud-openai.yaml", machine=tmp_path / "absent")
+    model = config.models["sol62"]
+    policy = DirectProvider(model, config.budgets)
+    turn = response({"kind": "arithmetic", "expression": "2+3"})["output"]
+    turn[0]["encrypted_content"] = "opaque"
+    exchange = {"provider_turn": {"provider": "openai", "items": turn},
+                "tool_call": {"name": "calculate", "arguments": {"expression": "2+3"}},
+                "model_result": {"answer": 5}}
+    body = policy.request(context(project(FakeGame().observe_private())), [exchange])
+    call, result = body["input"][-2:]
+    assert call["name"] == "calculate" and json.loads(call["arguments"]) == {"expression": "2+3"}
+    assert call["call_id"] == result["call_id"] and "opaque" not in str(body)
+    assert json.loads(result["output"][0]["text"]) == {"answer": 5}
+    assert body["reasoning"]["effort"] == "medium"
+    check_paid(body, model, config.budgets)
+    check_count(policy.count_payload(body), model)
+    body["input"].append(turn[0])
+    with pytest.raises(Refused, match="MODEL_REASONING_REPLAY_UNBOUNDED"):
+        check_paid(body, model, config.budgets)
+    with pytest.raises(Refused, match="MODEL_REASONING_REPLAY_UNBOUNDED"):
+        check_count(policy.count_payload(body), model)
+
+
 def response(operation):
     kind = operation.get("kind")
     if kind == "action":

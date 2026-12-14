@@ -36,6 +36,8 @@ def describe(preset, name):
         raise ValueError("CONFIG_OUTSIDE_HARNESS")
     config = Config.model_validate(yaml.safe_load((ROOT / preset.config).read_bytes()))
     model = resolve_agent(config, preset.agent)
+    if model.tool_history:
+        item["tool_history"] = model.tool_history
     default = model.settings.get("reasoning_effort")
     efforts = preset.reasoning_efforts or [default]
     for effort in efforts:

@@ -852,8 +852,9 @@ see [The cleanup token](#the-cleanup-token).
 
 ## Benchmark queues
 
-Open **Cloud Workers**, choose the queue, select one or more agent and reasoning
-combinations and set the worker limit. Confirm the quoted plan once with the
+Open **Cloud Workers**, choose the queue and set the number of workers.
+Select a model, version and reasoning level for each agent. **Add agent** puts
+another row in the queue. Confirm the quoted plan once with the
 owner passkey. With three seeds and two choices A and B the order is A1, B1, A2,
 B2, A3, B3. The next free worker takes the next entry. Completion order and which
 machine plays which game can vary. No other batch can add work to these machines.
@@ -864,7 +865,16 @@ into your launcher settings. Keep your controller identity and infrastructure li
 Set `seeded_root` to your private directory. The example pairs White Stake games
 with the same deck and includes five Claude agents from [claude.yaml](../configs/claude.yaml).
 Use `fable` for 5.2 and `fable51` for 5.1. The other names are `sonnet`, `opus`
-and `haiku`. Review the pinned prices and example caps before enabling paid work.
+and `haiku`. The OpenAI options include Luna 6 and 5.6, Sol 6.2, 6.1 and 6,
+Terra 6.1 and Astra 6.2. Review the pinned prices and caps before enabling paid work.
+
+The [standard-context presets](../configs/cloud-openai.yaml) set
+`tool_history: calls`. Each request uses the selected reasoning effort. Follow-ups
+carry the function calls and their results without encrypted reasoning. This
+keeps the entire input countable by the controller. The proxy rejects reasoning
+items on both routes for these presets. The picker, signed terms and benchmark
+record identify this choice. The original GPT-6 Luna preset retains native
+reasoning replay and its long-context reservation.
 
 Give the launcher `ANTHROPIC_API_KEY` for Claude and `OPENAI_API_KEY` for GPT.
 For a Claude key that needs a workspace, supply `ANTHROPIC_WORKSPACE_ID`
@@ -920,6 +930,12 @@ hash of its public `plan.json`. The launcher checks the private commitment
 and takes the primary seeds in order with their decks and study policy. This
 imports the input list only. Each selected agent gets one pass. A plan's reserves,
 replicates and conditions do not generate additional games.
+
+For **Full**, bind the existing study under `benchmarks.full` in the private
+settings file as shown in the commented example. Set `games: 40` and supply
+the study's plan ID and hash. A $120 model limit covers three $1 agents or
+one $3 agent across those 40 positions. Quick and Paired have independent
+limits. Changing worker count affects the infrastructure estimate only.
 
 Each preset selects a config and agent in the same pinned harness checkout. A paid
 preset shows its configured reasoning level unless it lists alternatives. The

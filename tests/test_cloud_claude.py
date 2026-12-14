@@ -2,6 +2,7 @@
 
 import json
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -56,6 +57,29 @@ def test_example_offers_all_claude_models_and_each_can_afford_a_call(tmp_path):
         choice = choice_of(settings.launch_presets[row["preset"]], 3)
         config = load_config(ROOT / choice.config, machine=tmp_path / "absent")
         assert episode_model(config, choice)[0].model == row["model"]
+
+
+def test_example_openai_versions_and_efforts_pass_cloud_admission(tmp_path):
+    from balatro_horizons.harness.transport.openai import reasoning_efforts
+
+    settings = load_settings(ROOT / "configs/cloud-benchmark.example.yaml")
+    agents = [a for a in catalog(settings)["agents"] if (a["model"] or "").startswith("gpt-")]
+    prices = {v["model"]: v for v in model_presets().values() if v["provider"] == "openai"}
+    old = load_config(ROOT / "configs/luna-smoke.yaml", machine=tmp_path / "absent")
+    prices["gpt-5.6-luna"] = old.models["luna"].model_dump()
+    assert {a["model"] for a in agents} == set(prices)
+    for agent in agents:
+        choice = choice_of(settings.launch_presets[agent["preset"]], 40)
+        config = load_config(ROOT / choice.config, machine=tmp_path / "absent")
+        assert not config.budgets.paid_calls_enabled
+        assert agent["efforts"] == list(reasoning_efforts(agent["model"], {}))
+        for level in agent["efforts"]:
+            model, _ = episode_model(config, replace(choice, reasoning_effort=level))
+            assert model.settings["reasoning_effort"] == level
+            assert model.model == agent["model"] and model.tool_history == agent.get("tool_history")
+            for field, rate in prices[model.model].items():
+                if field.endswith("_usd_per_million"):
+                    assert getattr(model, field) == rate
 
 
 def test_frozen_claude_presets_and_implicit_effort(tmp_path):

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, launchPreview, launchRequest, startLaunch, type LaunchPreview, type LaunchView, type StartInput } from "../api/client";
 import { usePolling } from "../usePolling";
-import { BenchmarkPicker } from "./Benchmark";
+import { BenchmarkPicker } from "./BenchmarkPicker";
 import { money } from "./cloudFormat";
 import { LaunchCard, Reason, Spend } from "./LaunchCard";
 import { ledgerWords } from "./launchMessages";
