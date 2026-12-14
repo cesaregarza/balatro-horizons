@@ -90,6 +90,9 @@ def check_counted(body, model):
             and isinstance(body["tools"], list) and all(map(tool_ok, body["tools"]))
             and isinstance(body["input"], list) and all(map(item_ok, body["input"]))):
         raise Refused(UNSUPPORTED)
+    # Enforce calls-only history on both routes, independently of the worker.
+    if model.tool_history == "calls" and reasoning_items(body):
+        raise Refused("MODEL_REASONING_REPLAY_UNBOUNDED")
 
 
 def tool_ok(tool):

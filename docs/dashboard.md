@@ -76,9 +76,10 @@ non-game endings and failures that were retried.
 ## Cloud Workers
 
 To compare Claude and GPT, enable the [benchmark presets](cloud-runner.md#benchmark-queues).
-Under **Agents and reasoning**, check as many levels as you want in each model row.
-Each checked level adds one game per seed. Review the total games, worker limit and
-model reservation before signing. All choices share the same private queue.
+Choose a **Model**, **Version** and **Reasoning** level. Use **Add agent** for
+another model, version or effort. Each row plays the same private seeds once.
+Use **Workers** to pick how many machines share the games. Each worker takes
+another game as soon as it finishes its current one.
 
 The Cloud Workers tab shows the report `bh cloud status` prints, from the same
 function, so the page works out nothing itself. Serve the dashboard with the
@@ -232,10 +233,14 @@ Limits:
 
 ### Run a benchmark
 
-On **Cloud Workers**, select a [configured seed queue](cloud-runner.md#benchmark-queues),
-check the agents and reasoning levels to compare and choose a worker limit.
-The default model cap covers the selected games. Review the game count, model
-reservation and infrastructure estimate. Click **Start benchmark** and confirm
+On **Cloud Workers**, select a [configured seed queue](cloud-runner.md#benchmark-queues).
+For a full study, choose **Full · 40 seeds**. Two agents on Full play 80 games
+between them, even if you select just four workers. The worker count must fit
+both the number of games and the controller limit.
+
+The default model cap covers the selected games. Expand **Model cap** to set
+your own ceiling. Review the game count, model reservation and infrastructure
+estimate. Click **Start benchmark** and confirm
 the plan with your passkey. The controller can generate and keep the private
 queue with `generate: true`. Keep the tab open to watch progress or return
 later for [benchmark scores](#benchmark-scores).

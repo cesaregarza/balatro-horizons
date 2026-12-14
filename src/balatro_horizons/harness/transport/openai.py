@@ -114,12 +114,14 @@ def synthetic_messages(call, result, index):
     ]
 
 
-def tool_messages(ctx, exchanges, ends=None):
+def tool_messages(ctx, exchanges, ends=None, *, calls_only=False):
     """The decision message, then each exchange; `ends` collects each exchange's last index."""
     messages = canonical_messages(ctx)
     for index, exchange in enumerate(exchanges):
         result = exchange_result(ctx, exchange)
-        items = native_items(exchange, "openai")
+        # Short-context presets replay the public call and its result through the
+        # existing serializer. No opaque reasoning or provider item IDs go back.
+        items = None if calls_only else native_items(exchange, "openai")
         messages.extend(native_messages(items, result) if items is not None else
                         synthetic_messages(exchange.get("tool_call"), result, index))
         if ends is not None:
@@ -127,10 +129,10 @@ def tool_messages(ctx, exchanges, ends=None):
     return messages
 
 
-def payload(ctx, exchanges):
+def payload(ctx, exchanges, *, calls_only=False):
     instructions = ctx.prompt + "\n\n" + ctx.rules_kernel
     ends = []
-    messages = tool_messages(ctx, exchanges, ends)
+    messages = tool_messages(ctx, exchanges, ends, calls_only=calls_only)
     # A follow-up writes through its newest exchange. Lookups check only boundaries this
     # request marks, so the previous end (the last write) stays marked: at most three
     # breakpoints, within the four writes a request may create. A first request writes
@@ -162,7 +164,7 @@ def request_body(transport, ctx, exchanges):
     settings = transport.model.settings
     body = {
         "model": transport.model.model,
-        **payload(ctx, exchanges),
+        **payload(ctx, exchanges, calls_only=transport.model.tool_history == "calls"),
         "parallel_tool_calls": False,
         "store": False,
         "service_tier": "default",

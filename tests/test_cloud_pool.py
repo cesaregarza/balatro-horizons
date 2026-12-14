@@ -281,22 +281,21 @@ def test_pinned_results_panel_uses_primary_order_and_rejects_changed_map(
 
     launch, _ = deployment(tmp_path, monkeypatch, capsys)
     path = tmp_path / "panel.json"
-    rows = [{"seed": "ZZTEST01", "role": "primary", "deck": "RED"},
-            {"seed": "ZZTEST02", "role": "reserve", "deck": "RED"},
-            {"seed": "ZZTEST03", "role": "primary", "deck": "GHOST"}]
+    primary = [{"seed": f"ZZTEST{i:02}", "role": "primary", "deck": "RED" if i % 2 else "GHOST"}
+               for i in range(1, 41)]
+    rows = [primary[0], {"seed": "ZZTEST99", "role": "reserve", "deck": "RED"}, *primary[1:]]
     path.write_text(json.dumps({"inputs": rows}))
     plan = make_plan(launch.data, launch.settings, CONDITIONS[1:], 1, panel=path, checkout=Clean())
     key = plan["plan_id"]
     source = plan_path(launch.data, key)
-    binding = Benchmark(plan_id=key, games=2, max_model_cost_usd=0,
+    binding = Benchmark(plan_id=key, games=40, max_model_cost_usd=120,
                         sha256=hashlib.sha256(source.read_bytes()).hexdigest())
     settings = launch.settings.model_copy(update={"benchmarks": {"fixed": binding}})
     inputs, policy, resolved, _ = panel_inputs(settings, launch.ledger, "fixed")
     assert policy is None and resolved == source
-    assert [(item["seed"], item["deck"]) for item in inputs] == [
-        ("ZZTEST01", "RED"), ("ZZTEST03", "GHOST")]
+    assert [(r["seed"], r["deck"]) for r in inputs] == [(r["seed"], r["deck"]) for r in primary]
     private = settings.seeded_root / "results" / key / "map.json"
-    private.write_text(private.read_text().replace("ZZTEST01", "ZZTEST04"))
+    private.write_text(private.read_text().replace("ZZTEST01", "ZZTEST80"))
     with pytest.raises(ValueError, match="RESULTS_COMMITMENT_MISMATCH"):
         panel_inputs(settings, launch.ledger, "fixed")
 

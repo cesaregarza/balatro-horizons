@@ -97,7 +97,8 @@ class LongContext(Options):
 class ModelConfig(Options):
     # Each of these is left out of the dump while unset, so a model without them keeps its
     # dump and every hash taken of it.
-    LATER: ClassVar = ("context_window_tokens", "long_context", "context_check_date")
+    LATER: ClassVar = ("context_window_tokens", "long_context", "context_check_date",
+                       "tool_history")
 
     provider: Literal["openai", "anthropic"]
     model: str = Field(min_length=1)
@@ -107,6 +108,8 @@ class ModelConfig(Options):
     cache_write_input_usd_per_million: float | None = Field(default=None, gt=0)
     pricing_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
     settings: dict = Field(default_factory=dict)
+    # A frozen harness choice. Omitted models keep their original native provider turns.
+    tool_history: Literal["calls"] | None = None
     # The documented context window and long-context tier, and the date both were checked.
     context_window_tokens: int | None = Field(default=None, gt=0)
     long_context: LongContext | None = None
@@ -136,6 +139,8 @@ class ModelConfig(Options):
 
     @model_validator(mode="after")
     def supported(self):
+        if self.tool_history and self.provider != "openai":
+            raise ValueError("tool-call history requires OpenAI")
         if (self.cached_input_usd_per_million is None) != (
             self.cache_write_input_usd_per_million is None
         ):

@@ -486,14 +486,20 @@ for (const width of [390, 1280]) {
     const agent = { preset: "sonnet", agent: "sonnet", model: "claude-sonnet-5-5", per_game_cap_usd: 1 };
     const luna = { preset: "luna", agent: "luna6", model: "gpt-6-luna", per_game_cap_usd: 1 };
     const variants = [{ ...agent, effort: "low" }, { ...agent, effort: "max" }, { ...luna, effort: "medium" }];
-    const benchmarks = { queues: [{ name: "paired", games: 5, max_model_cost_usd: 15 }],
-      agents: [{ ...agent, efforts: ["low", "medium", "high", "xhigh", "max"] }, { ...luna, efforts: ["medium"] }] };
-    const selection = { ...terms(PAID, 15, hex(), 0.1), run_ids: [],
-      benchmark: { workers: 3, games_per_agent: 5, variants, model_cap_usd: 15, model_reserve_usd: 15 } };
+    const benchmarks = { queues: [{ name: "full", games: 40, max_model_cost_usd: 120 },
+      { name: "quick", games: 3, max_model_cost_usd: 30 }],
+      agents: [{ ...agent, efforts: ["low", "medium", "high", "xhigh", "max"] },
+        { ...luna, preset: "luna56", agent: "luna56", model: "gpt-5.6-luna", efforts: ["none"], tool_history: "calls" },
+        { ...luna, efforts: ["medium"] }] };
+    const selection = { ...terms(PAID, 120, hex(), 0.1), run_ids: [],
+      benchmark: { workers: 3, games_per_agent: 40, variants, model_cap_usd: 120, model_reserve_usd: 120 } };
     await page.route("**/api/cloud/launch/preview*", (route) =>
       route.fulfill({ json: { ...server.preview(null, null), benchmarks } }));
-    await page.route("**/api/cloud/launch/benchmark", (route) =>
-      route.fulfill({ json: { request_id: hex(), preview_hash: hex(32), terms: selection, refusals: [] } }));
+    await page.route("**/api/cloud/launch/benchmark", (route) => {
+      const { benchmark } = route.request().postDataJSON();
+      const refusals = Number(benchmark.model_cap) < 120 ? ["BENCHMARK_MODEL_CAP"] : [];
+      return route.fulfill({ json: { request_id: hex(), preview_hash: hex(32), terms: selection, refusals } });
+    });
     await page.route("**/api/cloud/status", (route) => route.fulfill({ json: { ...STATUS, benchmarks: [{
       request_id: null, state: "complete", queue: "paired", created_at: STATUS.read_at, workers: 2, live: 0,
       model_pending: false, exposure_usd: 0,
@@ -511,25 +517,53 @@ for (const width of [390, 1280]) {
     await expect(page.getByRole("link", { name: "View benchmark scores" })).toHaveAttribute("href", "#study");
     await page.getByText("Game records").click();
     await expect(page.getByRole("cell", { name: "WIN" })).toBeVisible();
-    await page.getByLabel("Worker limit").fill("3");
-    await expect(page.getByRole("group", { name: "sonnet" }).getByRole("checkbox")).toHaveCount(5);
-    for (const choice of variants) {
-      await page.getByRole("checkbox", { name: [choice.model, choice.effort, choice.preset].join(" · ") }).check();
-    }
-    await expect(page.getByText("15 games · 3 workers")).toBeVisible();
-    const colors = await page.locator(".bench-variants b").evaluateAll((items) => items.map((item) => getComputedStyle(item).color));
-    expect(new Set(colors).size).toBe(6);
-    await expect(page.locator(".bench-variants input").first()).toHaveCSS("accent-color", colors[0]);
+    const picker = page.locator(".bench-picker");
+    await expect(picker.getByRole("checkbox")).toHaveCount(0);
+    const row = (n: number) => picker.getByRole("group", { name: "Agent " + n });
+    const workers = picker.getByRole("spinbutton", { name: "Workers" });
+    const start = picker.getByRole("button", { name: "Start benchmark" });
+    await expect(workers).toHaveValue("3");
+    await picker.getByRole("button", { name: "Full 40 seeds" }).click();
+    await expect(workers).toHaveValue("4");
+    await workers.fill("5");
+    await expect(start).toBeDisabled();
+    await expect(picker.getByRole("alert")).toContainText("Choose 1 to 4 workers");
+    await workers.fill("4");
+    await picker.getByRole("button", { name: "Fewer workers" }).click();
+    await expect(row(1).getByLabel("Model")).toHaveValue("OpenAI Luna");
+    await expect(row(1).getByLabel("Version")).toHaveValue("luna");
+    await row(1).getByLabel("Version").selectOption("luna56");
+    await expect(row(1).getByLabel("Reasoning")).toHaveValue("none");
+    await expect(picker.getByText(/Encrypted reasoning/)).toBeVisible();
+    await row(1).getByLabel("Model").selectOption("Claude Sonnet");
+    await row(1).getByLabel("Reasoning").selectOption("low");
+    const add = picker.getByRole("button", { name: "Add agent" });
+    await add.click();
+    await row(2).getByLabel("Model").selectOption("Claude Sonnet");
+    await row(2).getByLabel("Reasoning").selectOption("low");
+    await expect(picker.getByRole("alert")).toContainText("Each agent needs");
+    await expect(start).toBeDisabled();
+    await row(2).getByLabel("Reasoning").selectOption("max");
+    await add.click();
+    await expect(picker.getByText("120 games · 3 workers")).toBeVisible();
+    await expect(start).toBeEnabled();
+    await picker.locator("summary").click();
+    await picker.getByLabel("Model cap (USD)").fill("100");
+    await expect(start).toBeDisabled();
+    await expect(picker.getByRole("alert")).toContainText("Your cap is $100.00");
+    await picker.getByLabel("Model cap (USD)").fill("");
+    const colors = await picker.locator(".bench-row").evaluateAll((items) => items.map((item) => getComputedStyle(item).borderLeftColor));
+    expect(new Set(colors).size).toBe(3);
     await expect(page.locator(".bench-results > div").first()).toHaveCSS("border-left-color", colors[0]);
     await expect(page.locator(".bench-agent").first()).toHaveCSS("color", colors[0]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-    await page.getByRole("button", { name: "Start benchmark" }).click();
-    await expect(page.getByText(/5 seeds × 3 agents/)).toBeVisible();
+    await start.click();
+    await expect(page.getByText(/40 seeds × 3 agents/)).toBeVisible();
     await page.getByRole("button", { name: "Confirm with your passkey" }).click();
     await expect.poll(() => server.confirms.length).toBe(1);
     expect(server.starts).toHaveLength(1);
-    expect(server.starts[0]).toMatchObject({ preset: "paired", count: 3, benchmark: {
-      model_cap: "15", variants: [{ preset: "sonnet", effort: "low" }, { preset: "sonnet", effort: "max" },
+    expect(server.starts[0]).toMatchObject({ preset: "full", count: 3, benchmark: {
+      model_cap: "120", variants: [{ preset: "sonnet", effort: "low" }, { preset: "sonnet", effort: "max" },
         { preset: "luna", effort: "medium" }],
     } });
   });

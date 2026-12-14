@@ -247,7 +247,10 @@ export type CloudRun = {
   settled_usd: number | null;
 };
 export type Variant = { preset: string; effort: string | null };
-export type AgentChoice = { preset: string; agent: string; model: string | null; per_game_cap_usd: number; efforts: (string | null)[] };
+export type AgentChoice = {
+  preset: string; agent: string; model: string | null; per_game_cap_usd: number;
+  efforts: (string | null)[]; tool_history?: "calls" | null;
+};
 export type BenchmarkCatalog = {
   queues: { name: string; games: number; max_model_cost_usd: number }[];
   agents: AgentChoice[];
