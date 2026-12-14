@@ -94,6 +94,8 @@ class HarnessSetup:
 
     def beat(self):
         status = self.worker.status
+        if status["stage"] == "episode":
+            self.worker.kind_stages.update_actions()
         status["beats"] = status.get("beats", 0) + 1
         self.worker.write_status()
 

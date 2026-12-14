@@ -180,6 +180,13 @@ def test_the_worker_names_what_the_controller_names():
             == f"{install.game_directory('r1')}/{episode.SOCKET_NAME}")
 
 
+def test_final_report_counts_moves_since_last_heartbeat(machine, layout):
+    machine.store_files[f"public_runs/{EPISODE_ID}/events.jsonl"] = (
+        '{"type":"action_commit"}\n{"type":"terminal"}\n')
+    code, status, _ = run(machine, layout)
+    assert code == 0 and WorkerStatus.model_validate(status).actions == 1
+
+
 def test_the_archive_holds_the_episodes_files_and_its_exposure_log_alone(machine, layout):
     code, status, _ = run(machine, layout)
     members = archived(layout)

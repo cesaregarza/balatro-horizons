@@ -65,6 +65,31 @@ test("phone cloud screen shows alerts first, absolute times and no sideways scro
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
+test("busy slots only block new launches and live calls and moves are separate", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const live = { state: "playing", variant: 0, model_usd: 0.02, last_progress_at: report.read_at };
+  await mockCloud(page, () => ({ body: {
+    ...quiet, launches: "REFUSED", refusals: ["CONCURRENCY_LIMIT"],
+    benchmarks: [{
+      state: "running", queue: "full", created_at: report.read_at, workers: 2, live: 2,
+      model_usd: 0.04, model_cap_usd: 30, infrastructure_usd: 0.1, cap_scope: "run",
+      variants: [{ preset: "luna", model: "gpt-6-luna", effort: "high" }],
+      games: [
+        { ...live, number: 1, worker: 1, seed_number: 1, actions: 11, paid_calls: 14 },
+        { ...live, number: 2, worker: 2, seed_number: 2, actions: null, paid_calls: 1 },
+      ],
+    }],
+  } }));
+  await page.goto("/#cloud");
+  await expect(page.getByRole("heading", { name: "All worker slots are in use" })).toBeVisible();
+  await expect(page.getByText(/Active benchmarks can reuse/)).toBeVisible();
+  const history = page.getByRole("region", { name: "Benchmark history" });
+  await expect(history).toContainText("playing · 11 actions · 14 calls · Heartbeat");
+  await expect(history).toContainText("playing · 1 call · Heartbeat");
+  await expect(history).not.toContainText("0 actions");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
 test("nothing recorded is said plainly while launches and the budget still show", async ({ page }) => {
   await mockCloud(page, () => ({ body: quiet }));
   await page.goto("/#cloud");

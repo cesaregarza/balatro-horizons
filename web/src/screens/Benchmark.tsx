@@ -65,8 +65,10 @@ function AgentResults({ run }: { run: BenchmarkRun }) {
       <strong>{label(agent)}</strong>
       <div>{wins} won · {losses} lost · {live.length} active · {money(cost)} measured</div>
       {live.map((game) => <small key={game.number}>Worker {game.worker} · Seed #{game.seed_number}
-        {" · " + game.state} · {game.actions ?? 0} actions
-        {game.last_progress_at && " · Last update " + when(game.last_progress_at)}</small>)}
+        {" · " + game.state}
+        {game.actions != null && game.actions > 0 && ` · ${game.actions} ${game.actions === 1 ? "action" : "actions"}`}
+        {game.paid_calls != null && ` · ${game.paid_calls} ${game.paid_calls === 1 ? "call" : "calls"}`}
+        {game.last_progress_at && " · Heartbeat " + when(game.last_progress_at)}</small>)}
     </div>;
   })}</div>;
 }

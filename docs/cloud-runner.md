@@ -567,7 +567,8 @@ keeps its own reason.
 | `state` | `running` until the worker ends, then `finished` once the episode's command, or every battery command, exited 0 and the archive was packed, or `failed`. Only records kept from before play existed carry `ready`. |
 | `reason` | A failure's short reason. |
 | `beats` | A count raised every 30 seconds while the episode or a battery command runs. |
-| `actions`, `outcome` | Only in records kept from the scripted driver: its committed moves, and how its play ended. |
+| `actions` | Committed moves observed in the current game's journal. Older play workers only sent heartbeats. |
+| `outcome` | Only the earlier scripted driver reported how play ended here. |
 | `started_at`, `finished_at` | When each stage started, and when the worker ended. |
 | `observed` | What the run observed, listed above. Records kept from the scripted driver also hold the game's version and seed. A check run adds `check_cleanup`. |
 | `observed.game_units` | After a failure in the `episode` or `battery` stage only. Those stages' games run in the Linux bridge's own units, `bh-game-<instance>`, one per launch. For each such unit the journal names, in the journal's order, it gives `unit <n>: ` and one line of closed values and numbers of at most 440 characters. The line starts `running=yes`, `no` or `unavailable`. `no` means systemctl reported the unit not active or unknown, and a check that fails any other way reads `unavailable`. A running unit adds `memory.peak` and `memory.current`, then the `oom`, `oom_kill` and `max` counts from `memory.events`, read from the unit's cgroup through its `ControlGroup` property. Otherwise it adds `main=<how>/<status>`, where `<how>` is `exited`, `killed` or `dumped`, and the unit's `result`, such as `exit-code`, `signal`, `oom-kill` or `success`, both from the unit's journal records, since a transient unit is unloaded once it stops. At systemd's default log level the journal records how a main process ended only when it did not end cleanly, so after a clean end `main` reads `unavailable` though the journal was read. Then `journal_oom=yes` or `no` says whether the journal records an out-of-memory kill for the unit, and either value shows the journal was read. Last come the unit's values just before the harness stopped it, since the stop unloads the unit and its cgroup: the Linux bridge reads them from systemd and the cgroup and keeps them in a root-only file under the harness, `private/linux-game/<instance>.stop.json`, which the worker reads. The bridge gives that read five seconds of its own, so a systemd that does not answer delays the stop by no more than that, and the stop and its check keep their own timeouts; a read that times out leaves systemd's values `unavailable`. A unit the bridge stops again, as a later stop does when the first could not confirm it, keeps its first snapshot that holds the unit's `ActiveState`, since by then the unit may be gone; a snapshot without one is replaced. The line gives `stop.attempt`, the stop attempt that took the snapshot, counting from 1 for the instance's first, and `stop.at`, when it was taken, in whole seconds since the Unix epoch by the Droplet's clock. Then come `stop.load`, `stop.active`, `stop.sub` and `stop.result`, the unit's `LoadState`, `ActiveState`, `SubState` and `Result`, each from systemd's fixed list for a service; `stop.main=<how>/<status>`, where `<how>` is `none` while the main process runs, or `exited`, `killed` or `dumped`; `stop.memory.peak` and `stop.memory.current`; the `stop.oom`, `stop.oom_kill` and `stop.max` counts; `stop.procs`, how many processes the unit's cgroup held; and `stop.comm`, `<name>:<count>` for each of `Balatro.exe`, `wineserver`, `umu-run` and `pv-adverb`, then `other:<count>`, counted from the kernel's names, cut to 15 characters, for at most the first 64 of those processes. A process that ended before its name was read counts in `stop.procs` only, and no other process name is kept. A unit that already ended on its own reads `stop.load=not-found`, as it was unloaded. A value off its list, or a number that is not a whole number of at most 20 digits, reads `UNLISTED`, and one the bridge could not read reads `unavailable`. The line ends `stop=none` instead when the bridge kept no snapshot, and `stop=unavailable` when the snapshot cannot be read or reading it fails in any other way. A value that cannot be read or parsed is otherwise `unavailable`, and no journal or cgroup text is kept. No instance ID is shown. It covers at most 32 units in 2,000 characters, and reads `none` when the journal names no such unit, or `unavailable` when it cannot be read. |
@@ -588,14 +589,16 @@ game can therefore never pass for the run's.
 
 ### Progress and the heartbeat
 
-Only the controller's clock decides. A time the worker writes never does, so the
-worker's report carries none: it is no news, a heartbeat count, a finished job with
-its count, or a named failure. A read that fails or finds nothing is no news. The
-run record keeps the highest count a read has shown, as `beats_seen`, and only a
-higher count restarts the heartbeat grace, from when that read returned. A read
-that succeeds with the same count is not progress. A status kept from the scripted
-driver reports committed moves instead, which count the same way, as
-`actions_seen`.
+The controller tracks the highest heartbeat and committed move counts for each
+game in `beats_seen` and `actions_seen`. An increase in either restarts the grace
+period at the time the controller received the report. A failed or unchanged
+read leaves that time alone.
+
+Play workers count complete `action_commit` events on each heartbeat and once
+more when play exits. Only the count goes into status. Cloud Workers shows
+model calls separately since a turn can take several calls. The live action
+count stays blank until the first reported move. The imported game summary
+supplies the final count, including a verified zero.
 
 While the episode or a battery command runs, the worker raises `beats` in its
 status every 30 seconds. A worker or Droplet that dies stops the count, and the run

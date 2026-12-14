@@ -37,7 +37,7 @@ const MESSAGES: Record<string, string> = {
   UNMATCHED_DROPLET: "A Droplet that no run record accounts for was found.",
   INVENTORY_UNVERIFIED: "The last Droplet inventory was incomplete.",
   RUN_OVERDUE: "A run is still live well past its deadline; its cleanup may have stalled.",
-  CONCURRENCY_LIMIT: "Every run slot is in use.",
+  CONCURRENCY_LIMIT: "Too few slots for this launch. Active benchmarks can reuse their workers for queued games.",
   INFRASTRUCTURE_BUDGET: "The infrastructure budget left can't cover this many games at their worst case.",
   // The preset and its model.
   MODEL_RUN_NOT_PAID: "The preset's model caps don't pass the paid-run checks.",

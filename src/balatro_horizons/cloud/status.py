@@ -102,6 +102,16 @@ def by_batch(pairs):
     return sorted(pairs, key=lambda pair: order[batch(pair)])
 
 
+def action_count(game):
+    """Imported counts are definitive. Older workers only sent heartbeats during play."""
+    if not game:
+        return None
+    if game.seeded_summary:
+        return game.seeded_summary.actions
+    latest = game.worker_status.actions if game.worker_status else 0
+    return max(game.actions_seen, latest) or None
+
+
 def pool_rows(ledger, records, settings, now):
     """All attempts, in plan order. The machine bill appears once per physical worker."""
     from .pool import pools
@@ -131,7 +141,7 @@ def pool_rows(ledger, records, settings, now):
                 "evidence": summary.evidence if summary else None,
                 "scored": bool(pool.variants and scored(
                     ledger.root, game, pool.variants[i % len(pool.variants)])),
-                "actions": summary.actions if summary else (game.actions_seen if game else None),
+                "actions": action_count(game),
                 "last_progress_at": (game.grace_from.isoformat()
                                      if game and not game.ended and game.grace_from else None),
                 "import": game.store_import if game else None,
