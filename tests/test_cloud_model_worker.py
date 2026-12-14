@@ -96,6 +96,13 @@ def test_a_model_episode_runs_paid_with_its_caps_and_the_token_and_socket_beside
     assert "evidence_archive" in status
 
 
+def test_selected_effort_reaches_the_harness(machine, layout, linked, monkeypatch):
+    episode = [*MODEL_EPISODE, "--reasoning-effort", "low"]
+    assert ran(machine, layout, monkeypatch, episode=episode)[0] == 0
+    arguments, _, _ = machine.watched[0]
+    assert arguments[arguments.index("--reasoning-effort") + 1] == "low"
+
+
 def test_the_token_reaches_only_the_episodes_environment(machine, layout, linked, monkeypatch):
     logged = []
     monkeypatch.setattr(worker, "log", lambda message: logged.append(message))

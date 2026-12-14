@@ -23,7 +23,7 @@ test("view-only mode hides every control whose route is absent", async ({ page }
   await expect(page.getByRole("button", { name: /Stop worker/ })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /Save model defaults/ })).toHaveCount(0);
   const navigation = page.getByRole("navigation");
-  await expect(navigation.getByRole("button", { name: "Cloud runs", exact: true })).toBeVisible();
+  await expect(navigation.getByRole("button", { name: "Cloud Workers", exact: true })).toBeVisible();
   await expect(navigation.getByRole("button", { name: "Models & budgets" })).toHaveCount(0);
   await navigation.getByRole("button", { name: "Batches & reports" }).click();
   await expect(page.getByRole("button", { name: "Reveal report" })).toBeVisible();

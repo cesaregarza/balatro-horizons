@@ -102,6 +102,53 @@ def by_batch(pairs):
     return sorted(pairs, key=lambda pair: order[batch(pair)])
 
 
+def pool_rows(ledger, records, settings, now):
+    """All attempts, in plan order. The machine bill appears once per physical worker."""
+    from .pool import pools
+
+    workers = {w.run_id: w for w in records.runs}
+    games = {g.game_id: g for g in records.games}
+    for pool in sorted(pools(ledger), key=lambda p: p.history[0].at, reverse=True):
+        owners = [workers[name] for name in pool.workers if name in workers]
+        machines = {name: i for i, name in enumerate(pool.workers, 1)}
+        costs = [exposure_usd(worker, settings, now) for worker in owners]
+        rows = []
+        for i, name in enumerate(pool.order):
+            game = games.get(name)
+            last = pool.state in ("stopped", "complete")
+            state = "not_run" if last else "queued"
+            model = model_of(ledger.root, game) if game and game.model_run else None
+            spend = model and model.get("spend")
+            summary = game and game.seeded_summary
+            rows.append({
+                "number": i + 1, "worker": machines.get(game.worker_id) if game else None,
+                "seed_number": i // max(1, len(pool.variants)) + 1,
+                "variant": i % len(pool.variants) if pool.variants else None,
+                "state": game.state if game else state,
+                "result": game.result if game else None,
+                "outcome": summary.outcome if summary else None,
+                "actions": summary.actions if summary else (game.actions_seen if game else None),
+                "last_progress_at": (game.grace_from.isoformat()
+                                     if game and not game.ended and game.grace_from else None),
+                "import": game.store_import if game else None,
+                "model_usd": spend["measured_usd"] if spend else None,
+                "paid_calls": spend["paid_calls"] if spend else None,
+                "exposure_usd": spend["exposure_usd"] + spend["open_usd"] if spend else None,
+                "model_pending": bool(model and not (spend and spend["final"])),
+                "started_at": game.start_sent_at.isoformat() if game and game.start_sent_at else None,
+            })
+        yield {"state": pool.state, "created_at": pool.history[0].at.isoformat(),
+               "request_id": pool.request_id,
+               "workers": len(pool.workers), "live": sum(w.live for w in owners),
+               "reason": next((e.reason for e in pool.history if e.action == "stop"), None),
+               "queue": pool.queue, "variants": [v.model_dump() for v in pool.variants],
+               "games": rows, "model_pending": any(r["model_pending"] for r in rows),
+               "exposure_usd": round(sum(r["exposure_usd"] or 0 for r in rows), 6),
+               "model_usd": round(sum(r["model_usd"] or 0 for r in rows), 6),
+               "model_cap_usd": pool.model_cap_usd,
+               "infrastructure_usd": round(sum(costs), 6)}
+
+
 def status_report(ledger, settings, now):
     # Each kind of record is read once, and every field built from it uses that one read.
     records = ledger.read()
@@ -110,6 +157,7 @@ def status_report(ledger, settings, now):
     refusals = launch_refusals(records, settings, now)
     return {
         "read_at": now.isoformat(),
+        "benchmarks": list(pool_rows(ledger, records, settings, now)),
         # Which store this is, so the dashboard and the launcher can be checked against it.
         "ledger": ledger_view(ledger.root),
         "launches": "REFUSED" if refusals else "ALLOWED",

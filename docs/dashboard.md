@@ -33,8 +33,8 @@ does not mount the routes that start a run (`POST /api/runs`), stop the worker
 (`POST /api/stop`), save settings (`PUT /api/settings`), make a seed panel or plan,
 run or export a batch (`POST /api/panels`, `POST /api/batches`,
 `POST /api/batches/{id}/run`, `POST /api/batches/{id}/export`), or write an
-annotation (`POST /api/explore/annotations`). Each answers 404 or 405, and 19
-routes are mounted; `--cloud-launch` adds the four of [Start games](#start-games).
+annotation (`POST /api/explore/annotations`). Each answers 404 or 405.
+The optional `--cloud-launch` flag enables the [launch routes](#start-games).
 Combining `--view-only` with `--workbench` is refused at
 startup with `VIEW_ONLY_EXCLUDES_WORKBENCH`.
 
@@ -42,7 +42,7 @@ startup with `VIEW_ONLY_EXCLUDES_WORKBENCH`.
 workbench flag. It hides Start a run, Stop worker, batch planning, running and
 export, every settings save and Annotate, and it drops the Models & budgets tab
 because every control there saves settings. Browsing runs, the explorer, batch
-reports, live worker status and the Cloud runs view still work.
+reports, live worker status and the Cloud Workers view still work.
 
 View-only describes what the operator can do. It does not make the disk read-only.
 The server still writes its own bookkeeping to the data directory: the store's
@@ -51,7 +51,7 @@ generated batch reports. Nothing the mode mounts builds a model or cloud provide
 client, reads the cloud token, starts a game or spends; the bootstrap still
 reports only whether each model key exists, never its value. With launches on, two
 routes file requests for the launcher, which acts on one only with the owner's
-passkey.
+passkey. A separately signed stop closes the benchmark queue to new starts.
 
 The mode carries no authentication of its own. The bootstrap hands out the
 operator token, so anyone who can reach the URL can read everything it serves.
@@ -73,9 +73,9 @@ counts each slot whose valid outcome was not a win or a game loss, and **Per att
 counts every finished attempt that was not a win or a game loss, including valid
 non-game endings and failures that were retried.
 
-## Cloud runs
+## Cloud Workers
 
-The Cloud runs tab shows the report `bh cloud status` prints, from the same
+The Cloud Workers tab shows the report `bh cloud status` prints, from the same
 function, so the page works out nothing itself. Serve the dashboard with the
 controller's own data directory and settings file, the `--data-dir` and
 `--cloud-config` its `bh cloud` commands use:
@@ -172,8 +172,30 @@ Limits:
 
 ## Start games
 
+### Run a benchmark
+
+On **Cloud Workers**, select a [configured seed queue](cloud-runner.md#benchmark-queues),
+check the agents and reasoning levels to compare and choose a worker limit.
+The default model cap covers the selected games. Review the game count, model
+reservation and infrastructure estimate. Click **Start benchmark** and confirm
+the plan with your passkey. Keep the tab open to watch progress or return later.
+
+Each agent shows wins, losses, measured cost and active workers. For a running game
+the last progress time reflects an advance in committed actions or heartbeats.
+**Game records** shows the seed position, agent, worker, start time, outcome,
+model calls, cost and import status for every entry. Seed values stay private.
+**Stop after current games** asks for a separate passkey confirmation. It blocks
+new starts and allows games already committed to run to finish. Remaining games
+are marked as skipped when the workers close.
+
+The server quotes selections at `POST /api/cloud/launch/benchmark` and uses the
+same start and confirm routes as ordinary games. A stop uses a challenge from
+`GET /api/cloud/launch/stop/{request_id}` and a signed `POST /api/cloud/launch/stop`.
+
+### Start games without a seed queue
+
 `bh review --view-only --cloud-config FILE --public-origin ORIGIN --cloud-launch`
-adds a Start games panel to the Cloud runs tab, and four routes:
+adds launch controls to the Cloud Workers tab and enables the following routes.
 `GET /api/cloud/launch/preview`, `GET /api/cloud/launch/requests/{request_id}`,
 `POST /api/cloud/launch/start` and `POST /api/cloud/launch/confirm`. Launches need
 view-only, the controller's settings file and the exact HTTPS origin the owner's

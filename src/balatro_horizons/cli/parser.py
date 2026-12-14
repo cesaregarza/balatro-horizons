@@ -34,6 +34,7 @@ def add_runtime_commands(sub):
     sub.choices["batch"].add_argument("--replicates", type=int, default=2)
     sub.choices["batch"].add_argument("--plan", type=Path)
     sub.choices["run"].add_argument("--agent", default="heuristic")
+    sub.choices["run"].add_argument("--reasoning-effort")
     sub.choices["run"].add_argument("--calibration", action="store_true")
     sub.choices["run"].add_argument("--dry-run", action="store_true")
     sub.choices["run"].add_argument("--seed-file", type=Path)

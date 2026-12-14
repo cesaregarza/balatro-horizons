@@ -271,10 +271,23 @@ class Worker:
             return (("packages", self.install_packages),
                     ("dependencies", self.install_dependencies))
         setup = self.setup
-        return (("reset", self.reset.run), ("bundle", self.unpack_bundle),
+        return (("reset", self.reset_game), ("bundle", self.unpack_bundle),
                 ("harness", setup.unpack_harness), ("user", self.create_user),
                 ("display", self.start_display), ("lock", setup.lock),
                 *self.kind_stages.stages())
+
+    def reset_game(self):
+        expected = getattr(self.job, "reset_sha256", None)
+        if expected is None:
+            return self.reset.run()
+        proof = (self.layout.game_dir / "reset.json").read_bytes()
+        if hashlib.sha256(proof).hexdigest() != expected:
+            raise StageFailed("reset record changed")
+        record = json.loads(proof)
+        if (record["result"] != "clean" or any(record.get(k) != v
+                                               for k, v in identity(self.job).items())
+                or not all(self.reset.proofs().values())):
+            raise StageFailed("reset unproved")
 
     def run(self, job, pins):
         """Every stage in order, then the final report; the exit status is 0 only once
@@ -695,6 +708,8 @@ def parse_job(argv):
     parser = Arguments(prog="worker game", add_help=False)
     parser.add_argument("--game-id", required=True)
     parser.add_argument("--assignment", type=int, required=True)
+    parser.add_argument("--reset-sha256")
+    parser.add_argument("--reasoning-effort")
     parser.add_argument("--worker-id", required=True)
     parser.add_argument("--kind", choices=tuple(KIND_FILES), default="play")
     parser.add_argument("--harness-bytes", type=int, required=True)
@@ -743,6 +758,28 @@ def parse_job(argv):
     return job
 
 
+def reset_for_next(worker, arguments):
+    """Invoked by root before the controller sends any new game input."""
+    game, number, machine, previous = arguments
+    if not all(RUN_ID.fullmatch(x) for x in (game, machine, previous)) or int(number) < 1:
+        raise StageFailed("bad arguments")
+    layout = worker.layout
+    last = json.loads((layout.games / previous / "status.json").read_text())
+    if (last["worker_id"], last["game_id"], last["state"]) != (machine, previous, "finished"):
+        raise StageFailed("previous game not finished")
+    worker.job = argparse.Namespace(mode="reset", game_id=game, worker_id=machine,
+                                    assignment=int(number))
+    layout.bind(game)
+    layout.game_dir.mkdir(mode=0o700)
+    worker.status |= identity(worker.job)
+    worker.begin("reset")
+    reset = load_beside("reset").Reset(worker, sys.modules[__name__])
+    reset.run()
+    proof = (layout.game_dir / "reset.json").read_bytes()
+    print(hashlib.sha256(proof).hexdigest())
+    return 0
+
+
 def main(argv=None, *, machine=None, layout=None):
     """`setup --worker-id ID`, or `game` and the game's arguments. A game's status and log
     are its own once its arguments parse; until then a failure is reported in setup's."""
@@ -752,6 +789,8 @@ def main(argv=None, *, machine=None, layout=None):
     stage = "packages"
     try:
         mode, *rest = argv or [None]
+        if mode == "reset":
+            return reset_for_next(worker, rest)
         if mode not in FIRST_STAGES:
             raise StageFailed("bad arguments")
         job = parse_setup(rest) if mode == "setup" else parse_job(rest)

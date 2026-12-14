@@ -1,7 +1,8 @@
 # Cloud runner
 
-The cloud runner runs each game on a throwaway DigitalOcean Droplet, one per
-admitted run. In this slice the controller checks its access, creates the Droplet
+The cloud runner uses disposable DigitalOcean Droplets. [Benchmarks](#benchmark-queues)
+reuse a worker across games. In an ordinary batch each game gets its own worker.
+The controller checks its access, creates the Droplet
 with a host key it pinned in advance, and installs and starts the worker over SSH.
 A play run, the default, runs one harness episode with the heuristic agent and no
 model, under the run gate and the certificate the launch checked. A model run plays
@@ -27,7 +28,7 @@ records them.
 | Command | Provider calls | Purpose |
 | --- | --- | --- |
 | `bh cloud status` | none | Ledger, launch gate, budget, the last inventory read and active alerts. Exits 1 while an alert is active. |
-| `bh cloud launch RUN_ID [RUN_ID ...] --allow-provider-calls [--kind KIND] [--config CONFIG] [--deck DECK] [--stake STAKE] [--agent AGENT --allow-paid --max-episode-cost-usd USD --max-batch-cost-usd USD] [--access-config FILE]` | yes | Start the controller, re-evaluate existing runs and the owned inventory, run the preflight, launch a batch of one or more runs, each on a Droplet of its own, supervise until every run is torn down, then import any pending store. See [Batches](#batches). `KIND` is `play`, the default, which runs one harness episode, `certify`, or `check` (with `--seed-file FILE` and `--slot N`); see [The episode](#the-episode), [Certification job](#certification-job) and [Fixed-seed opening checks](#fixed-seed-opening-checks). A play run's episode runs `CONFIG`, a path inside the harness, `configs/smoke.yaml` unless named, with the deck and stake its config names unless `--deck` or `--stake` replaces one; see [Deck and stake](#deck-and-stake). Any `AGENT` but `heuristic` makes a model run, which needs `--allow-paid` and both caps; see [Model runs](#model-runs). Prints one line for each run named. Exits nonzero if any line is neither `launched` nor `duplicate`, or if any alert is active at the end. |
+| `bh cloud launch RUN_ID [RUN_ID ...] --allow-provider-calls [--kind KIND] [--seed-file FILE --workers N] [--config CONFIG] [--deck DECK] [--stake STAKE] [--agent AGENT --allow-paid --max-episode-cost-usd USD --max-batch-cost-usd USD] [--access-config FILE]` | yes | Start the controller, re-evaluate existing runs and the owned inventory, run the preflight, launch a batch of one or more runs, using [reusable workers](#benchmark-queues) for seeded play with `--workers N`, supervise until every run is torn down, then import any pending store. See [Batches](#batches). `KIND` is `play`, the default, which runs one harness episode, `certify`, or `check` (with `--seed-file FILE` and `--slot N`); see [The episode](#the-episode), [Certification job](#certification-job) and [Fixed-seed opening checks](#fixed-seed-opening-checks). A play run's episode runs `CONFIG`, a path inside the harness, `configs/smoke.yaml` unless named, with the deck and stake its config names unless `--deck` or `--stake` replaces one; see [Deck and stake](#deck-and-stake). Any `AGENT` but `heuristic` makes a model run, which needs `--allow-paid` and both caps; see [Model runs](#model-runs). Prints each machine outcome as it becomes known. Exits nonzero if any line is neither `launched` nor `duplicate`, or if any alert is active at the end. |
 | `bh cloud cancel RUN_ID [--allow-provider-calls]` | only with the flag | Without the flag, record the request for the controller. With it, also tear down now, then seal any model run's spend that no proxy holds; see [The spend file](#the-spend-file). |
 | `bh cloud reconcile --allow-provider-calls [--ledger-id ID]` | yes | Tear down expired runs and orphans, look for the Droplets of unresolved creates, and verify each, then seal any model run's spend that no proxy holds. Safe from a timer while the controller is down. Given `--ledger-id`, it first refuses any other ledger, or one minted for a controller other than the settings' `controller_id`; see [Cleanup timer and phone alert](#cleanup-timer-and-phone-alert). |
 | `bh cloud alert --ledger-id ID --cloud-config FILE` | none | Post the active alerts to the phone when they change. The URL and the token come from `BH_ALERT_URL` and `BH_ALERT_TOKEN`. See [The phone alert](#the-phone-alert). |
@@ -72,9 +73,9 @@ model, seed reference, status, archive copy, import and result, in
 `cloud/games/<game_id>.json`. Every ownership path, creation, teardown, the reconciler,
 clearance and the gate, reads workers alone, so in that code "run" means a worker, and
 its run tag `bh-run:<run_id>` names the worker. A game holds no money and no create
-field. In this release a worker plays one game, and both take the run's ID; readers
-still go from a game to its worker by its `worker_id`, and from a worker to its game by
-its `games` list.
+field. In a benchmark, the worker has its own ID and its `games` list records every
+assignment in order. Each game names the machine in `worker_id`. Ordinary launches
+use the same ID for the worker and game.
 
 Two deadlines bound them. A worker lives `max_worker_hours` from its create, and its
 reservation covers that whole lifetime. Unset, as in settings written before this
@@ -91,7 +92,10 @@ because it belongs to one game.
 Each step that writes both records has an order, and a crash between the two writes
 reads one way:
 
-- **Admission** writes the game, `assigned`, then the worker, then sends the create. A
+- **Benchmark admission** binds every seed privately, records each worker before
+  creating it and assigns a game only after the create resolves. A claim precedes
+  the game record and then the worker list update. Recovery can finish that link.
+- **Ordinary admission** writes the game, `assigned`, then the worker, then sends the create. A
   game still `assigned`, with no `start_sent_at`, whose worker record never came had no
   Droplet: status lists it under `not_admitted`, the launch request counts it refused,
   and the next reconcile or restart ends it as `refused`. It holds and deletes nothing.
@@ -128,9 +132,8 @@ held workers included: a held worker stays supervised, though its step no longer
 Status refuses to build its report, so `bh cloud alert` posts `CLOUD_LEDGER_UNREADABLE`.
 
 With the controller down, a worker whose game has ended stays up until its worker
-deadline, when the reconciler tears it down: that deadline is the backstop. While a
-worker plays one game the controller tears it down as soon as the game ends, so this
-only matters when the controller is not running.
+deadline, when the reconciler tears it down: that deadline is the backstop. A running
+controller tears down a free worker as soon as it has no further assignment.
 
 A record written before this release has no `games` key and holds its one game's
 fields itself. Its game fields are never rewritten: its game is read through a read-only
@@ -265,8 +268,8 @@ it reads the pins.
 It runs as two invocations, which the controller's one detached unit,
 `bh-worker-<run_id>`, starts in turn: `worker.py setup --worker-id <id>` once, then,
 only once setup exits 0, `worker.py game` with the game's ID, its assignment and the
-worker's ID, then the job's arguments. One game runs on each worker: the game and the
-worker are both named for the run, and its one assignment is the first. Setup writes
+worker's ID, then the job's arguments. On reuse the controller runs the reset first
+and starts the next game directly after it verifies the reset. Setup writes
 `setup.json` and `setup.log` in the worker's directory. Each game writes its own status
 and log in a root-only directory of its own, `/var/lib/bh-worker/games/<game_id>/`,
 beside everything else the game alone reads or reports: its certificate, a seeded or
@@ -849,9 +852,73 @@ prints the Droplets' IDs under `unverifiable` and exits 1. The known-run teardow
 which runs before the sweep in the same pass, is unchanged. To diagnose the cause,
 see [The cleanup token](#the-cleanup-token).
 
+## Benchmark queues
+
+Open **Cloud Workers**, choose the queue, select one or more agent and reasoning
+combinations and set the worker limit. Confirm the quoted plan once with the
+owner passkey. With three seeds and two choices A and B the order is A1, B1, A2,
+B2, A3, B3. The next free worker takes the next entry. Completion order and which
+machine plays which game can vary. No other batch can add work to these machines.
+
+In the existing [dashboard launcher](#launches-from-the-dashboard) settings, add
+the following keys or merge them with the existing values. The numbers are examples.
+Use a private directory outside both the repository and the dashboard data directory.
+Set its mode to 0700. Put a JSON object with a `seeds` array of distinct strings
+in `queues/paired.json` below it, mode 0600. Set `games` to the array length
+and replace the placeholder with the lowercase SHA256 of those exact file bytes.
+
+```yaml
+seeded_root: /absolute/path/to/private-root
+max_concurrent_workers: 4
+launch_presets:
+  baseline:
+    agent: heuristic
+    config: configs/smoke.yaml
+  luna:
+    agent: luna6
+    config: configs/gpt6-luna-smoke.yaml
+    paid: true
+    max_episode_cost_usd: 1
+    reasoning_efforts: [low, medium]
+benchmarks:
+  paired:
+    games: 3
+    sha256: "<64 hex digits>"
+    max_model_cost_usd: 6
+```
+
+For an existing results plan, set `plan_id` in the queue entry and pin the SHA256
+of its public `plan.json` instead. The launcher checks the private commitment
+and takes the primary seeds in order with their decks and study policy. This
+imports the input list only. Each selected agent gets one pass. A plan's reserves,
+replicates and conditions do not generate additional games.
+
+Each preset selects a config and agent in the same pinned harness checkout. A paid
+preset shows its configured reasoning level unless it lists alternatives. The
+launcher checks all configs, the certificate and each model's pricing and caps.
+Model reservation is the sum of all selected per-game caps times the seed count.
+It must fit both the entered cap and the queue limit. Infrastructure reserves
+one worker lifetime per requested machine. Set `max_worker_hours` to bound its
+total lifetime across games. An empty queue triggers immediate teardown.
+
+For a single agent on the CLI, add `--seed-file FILE --workers N` to
+`bh cloud launch` and supply one game ID per seed in order. The existing
+`--allow-provider-calls` and paid model requirements apply. Without `--workers`
+the ordinary batch rules below apply.
+
+The ledger stores the order, claims, reset proofs, starts, endings and stops in
+`cloud/pools/`. Each game's private binding, result, spend and imported store
+remain separate. The results report splits each worker's settled cost evenly
+among its assignments, allocating any extra micro-dollars in claim order. The
+dashboard counts each worker once. On reuse the controller closes the old model
+link and verifies cleanup before sending the next game's inputs. It installs the
+machine dependencies once. The worker rebuilds the game environment from the
+pinned archives. A failed reset stops the queue. A restart reconciles outstanding
+work without replaying games or starting the rest of the queue.
+
 ## Batches
 
-`bh cloud launch` takes one or more run IDs, and the runs it names are one batch:
+An ordinary `bh cloud launch` takes one or more run IDs, and the runs it names are one batch:
 each runs on a Droplet of its own, and all take the same kind, config, agent and
 caps. A batch is admitted or refused as a whole, but it is not atomic: once the
 creates begin, the runs already created stay, whatever happens to the rest.
@@ -1302,10 +1369,9 @@ launch and not shown.
 
 ## Launches from the dashboard
 
-With launches on, the dashboard's Cloud runs tab can start from 1 game up to
-`max_concurrent_workers`, each launch
-confirmed with the owner's passkey; the [dashboard guide](dashboard.md#start-games)
-describes the panel. The dashboard holds no key and never calls the provider. It
+With launches on, the dashboard's Cloud Workers tab offers [benchmark queues](#benchmark-queues)
+and ordinary launches of up to `max_concurrent_workers` games.
+The [dashboard guide](dashboard.md#start-games) covers passkey confirmation. The dashboard holds no key and never calls the provider. It
 previews a launch from the ledger and the settings file with the controller's own
 admission checks, and files requests in an inbox. The launcher, a separate user
 service of the dashboard's account, is the only process that acts on them, and only
@@ -1811,9 +1877,10 @@ files count as gone on: `worker_report` when the final status arrived and every 
 settled by the verified teardown alone, as for any run; a clean report never settles it,
 and a teardown that isn't verified leaves the run `cleanup_unverified`.
 
-**Sizing a batch.** The batch's count is checked against `max_concurrent_workers`, the
-seed file's length against the count, and the batch's worst case against the ceiling,
-before anything is read; see [Budget](#budget). Keep the setting within the account's
+**Sizing a batch.** The machine count must fit `max_concurrent_workers`.
+For a [benchmark queue](#benchmark-queues) this is the requested worker count.
+For an ordinary batch this is the number of games. The seed file must hold a seed
+for each requested position. See [Budget](#budget) for the infrastructure check. Keep the setting within the account's
 Droplet limit and the model key's rate limits. A game that runs out of provider retries
 after its boundary ends, and its seed counts as played.
 
@@ -2136,7 +2203,7 @@ when it was found if that time is missing or unparseable.
 
 ### Status in the dashboard
 
-The dashboard's Cloud runs tab shows the same report. `bh cloud status` and
+The dashboard's Cloud Workers tab shows the same report. `bh cloud status` and
 `GET /api/cloud/status` call one function, so the alerts, refusals, budget and
 per-run costs cannot disagree. That holds when both read the same data directory and
 settings file at the same time: a run can turn overdue between two reads. A report
@@ -2164,7 +2231,7 @@ and a negative or non-finite amount all count as unreadable
 (`CLOUD_LEDGER_UNREADABLE`), so
 `bh cloud status` fails with an error on a damaged ledger instead of printing an
 empty report. It builds no provider client and reads no token. See the
-[dashboard](dashboard.md#cloud-runs) for the screen, its read-per-request behavior,
+[dashboard](dashboard.md#cloud-workers) for the screen, its read-per-request behavior,
 error codes and view-only serving mode.
 
 ## Cleanup timer and phone alert
@@ -2492,8 +2559,9 @@ expands any run ID, and refuses a larger one with `CLOUD_LAUNCH_COUNT_INVALID`.
 
 ## Ledger
 
-The ledger holds one JSON file per worker in `cloud/runs/` and one per game in
-`cloud/games/`; see [Workers and games](#workers-and-games). Each write survives power
+The ledger holds one JSON file per worker in `cloud/runs/`, one per game in
+`cloud/games/` and one per benchmark queue in `cloud/pools/`.
+See [Workers and games](#workers-and-games). Each write survives power
 loss, not just a process crash: a temporary file in the same directory is written,
 flushed and synced, renamed into place, and then the directory is synced. A new
 directory is synced into its parent. A crash at any point leaves the previous
@@ -2601,9 +2669,8 @@ against anything running as the controller host's shared account.
 - **What that leaves.** An agent that changes the dashboard could show one plan on
   the card and get the phone to sign another. If it changes only the dashboard, the
   launch still can't go beyond the launcher's own presets, `max_concurrent_workers`
-  games, the caps in
-  its settings, one batch at a time and one launch per confirmation. Any local
-  process can delete or flood inbox items, and anyone who reaches the dashboard can
+  machines, the pinned seed queues, the caps in its settings, one batch at a time
+  and one launch per confirmation. Any local process can delete or flood inbox items, and anyone who reaches the dashboard can
   ask for challenges. That can stop a launch, but never start one or change its
   terms. The provider and model keys stay readable by the account, as the command
   line needs today. The dashboard never reads them, as the tests' sentinel sweep

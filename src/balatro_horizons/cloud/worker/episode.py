@@ -161,6 +161,8 @@ class KindStages:
             arguments += ["--allow-paid",
                           "--max-episode-cost-usd", repr(job.max_episode_cost_usd),
                           "--max-batch-cost-usd", repr(job.max_batch_cost_usd)]
+            if getattr(job, "reasoning_effort", None):
+                arguments += ["--reasoning-effort", job.reasoning_effort]
             env = {KEY_VARIABLE: self.token, SOCKET_VARIABLE: str(self.socket)}
         if self.worker.seeded:
             if not self.base.regular(self.seed):

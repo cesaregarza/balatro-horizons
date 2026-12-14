@@ -476,3 +476,51 @@ test("every refusal a request can end with is said in plain words", async ({ pag
   await expect(panel.getByRole("button", { name: "Start 1 game" })).toBeVisible();
   expect(await page.evaluate((key) => sessionStorage.getItem(key), STORED)).toBeNull();
 });
+
+for (const width of [390, 1280]) {
+  test(`Cloud Workers signs two reasoning levels and shows queue history at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 880 });
+    const server = new Server();
+    await passkey(page, server);
+    await server.serve(page);
+    const agent = { preset: "guide", agent: "player", model: "example", per_game_cap_usd: 1 };
+    const variants = ["low", "medium"].map((effort) => ({ ...agent, effort }));
+    const benchmarks = { queues: [{ name: "paired", games: 5, max_model_cost_usd: 10 }],
+      agents: [{ ...agent, efforts: ["low", "medium"] }] };
+    const selection = { ...terms(PAID, 10, hex(), 0.1), run_ids: [],
+      benchmark: { workers: 3, games_per_agent: 5, variants, model_cap_usd: 10, model_reserve_usd: 10 } };
+    await page.route("**/api/cloud/launch/preview*", (route) =>
+      route.fulfill({ json: { ...server.preview(null, null), benchmarks } }));
+    await page.route("**/api/cloud/launch/benchmark", (route) =>
+      route.fulfill({ json: { request_id: hex(), preview_hash: hex(32), terms: selection, refusals: [] } }));
+    await page.route("**/api/cloud/status", (route) => route.fulfill({ json: { ...STATUS, benchmarks: [{
+      request_id: null, state: "complete", queue: "paired", created_at: STATUS.read_at, workers: 2, live: 0,
+      model_pending: false, exposure_usd: 0,
+      model_usd: 0.5, model_cap_usd: 1, infrastructure_usd: 0.04, variants,
+      games: [{ number: 1, seed_number: 1, worker: 1, variant: 0, state: "ended", outcome: "WIN",
+        actions: 12, last_progress_at: null, model_usd: 0.5, paid_calls: 8, started_at: STATUS.read_at, model_pending: false, import: "imported" }],
+    }] } }));
+    server.startAnswer = (body) => {
+      const result = { ...server.issued({ ...body, preset: "luna" }), terms: selection };
+      server.views.set(body.request_id, result);
+      return { status: 202, json: result };
+    };
+    await page.goto("/#cloud");
+    await expect(page.getByText("1 won · 0 lost · 0 active · $0.50 measured")).toBeVisible();
+    await page.getByText("Game records").click();
+    await expect(page.getByRole("cell", { name: "WIN" })).toBeVisible();
+    await page.getByLabel("Worker limit").fill("3");
+    await page.getByRole("checkbox", { name: /example · low/ }).check();
+    await page.getByRole("checkbox", { name: /example · medium/ }).check();
+    await expect(page.getByText("10 games · 3 workers")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.getByRole("button", { name: "Start benchmark" }).click();
+    await expect(page.getByText(/5 seeds × 2 agents/)).toBeVisible();
+    await page.getByRole("button", { name: "Confirm with your passkey" }).click();
+    await expect.poll(() => server.confirms.length).toBe(1);
+    expect(server.starts).toHaveLength(1);
+    expect(server.starts[0]).toMatchObject({ preset: "paired", count: 3, benchmark: {
+      model_cap: "10", variants: [{ preset: "guide", effort: "low" }, { preset: "guide", effort: "medium" }],
+    } });
+  });
+}

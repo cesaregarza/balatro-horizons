@@ -188,11 +188,13 @@ class LaunchPair(BaseModel):
     stake: str = Field(pattern=r"^[A-Z_]{1,32}$")
 
 
-class ModelRun(BaseModel):
+class ModelRun(LaterFields):
     """A model run's agent, its model and its two caps. Never the key or the token."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
+    LATER = ("reasoning_effort",)
+    reasoning_effort: str | None = None
     agent: str = Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
     model: str = Field(min_length=1, max_length=200)
     max_episode_cost_usd: float = Field(gt=0)
@@ -333,12 +335,13 @@ class RunRecord(LaterFields):
     LATER = ("kind", "harness", "beats_seen", "certificate", "certificate_used",
              "store_import", "episode_summary", "config", "model_run", "model_link",
              "model_spend", "batch_id", "seed_ref", "receipt", "classification",
-             "seeded_summary", "configuration", "soul_check", "games")
+             "seeded_summary", "configuration", "soul_check", "games", "pool_id")
 
     run_id: str
     # The worker's games, in the order it was given them. Unset on a record in the shape
     # before workers; empty on one that has had none, as an adopted orphan.
     games: list[GameId] | None = None
+    pool_id: GameId | None = None
     # The batch launched with the run, named by its first run, for a batch of two or more.
     # Unset, as on a run launched alone or recorded before batches, the run is its own.
     batch_id: str | None = Field(default=None, pattern=RUN_ID_PATTERN)
@@ -604,6 +607,18 @@ class Ledger:
             raise LedgerDamaged("LEDGER_DAMAGED")
         return game
 
+    def assigned(self, worker):
+        """All games still owned by this worker, in assignment order."""
+        if worker.games is None:
+            return [self.game_of(worker)]
+        assigned = []
+        for name in worker.games:
+            game = self.get_game(name)
+            if game is None or game.worker_id != worker.run_id:
+                raise LedgerDamaged("LEDGER_DAMAGED")
+            assigned.append(game)
+        return assigned
+
     def reread(self, game: GameRecord):
         """The game as the ledger holds it now: its saved file, or for the view of a run in
         the shape before workers, a fresh view of that run."""
@@ -680,8 +695,9 @@ class Ledger:
 
     @contextmanager
     def run_lock(self, run_id, wait_seconds=0.0):
-        """Held by a controller step, which holds no other lock, and by any other writer
-        that acts on a live run, so one writer at a time changes it. Only a writer holding
+        """Held by a controller step and any other writer acting on a live run. Pool
+        steps briefly take the ledger lock inside it to serialize claims and starts.
+        Only a writer holding
         no ledger lock may wait for it, so a step's network waits never hold up the ledger.
         The file is never deleted: a waiter may have it open, and would lock a file no one
         else sees."""

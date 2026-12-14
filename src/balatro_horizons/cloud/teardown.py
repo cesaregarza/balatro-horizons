@@ -280,6 +280,14 @@ class Teardown:
             game = None
         # The worker is verified gone and its proxy closed, so its marks can no longer change.
         judge_attempt(self.ledger.root, self.settings, game)
+        if record.pool_id:
+            # Earlier games were already copied and their proxies closed on reuse.
+            # Their final cleanup evidence becomes available at this same settlement.
+            for name in record.games[:-1]:
+                try:
+                    judge_attempt(self.ledger.root, self.settings, self.ledger.get_game(name))
+                except (OSError, ValueError):
+                    continue
         # Never retried: a crash before it leaves a settled run with no lookup recorded.
         lookup_ends = self.clock() + timedelta(seconds=LOOKUP_SECONDS)
         self.corroborate(record, self.until(lookup_ends))

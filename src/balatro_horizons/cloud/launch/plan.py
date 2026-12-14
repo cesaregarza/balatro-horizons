@@ -70,9 +70,11 @@ def preview_terms(settings, settings_sha256, name, count, runs, now, ledger_id, 
 
 
 def public_terms(terms):
-    """The terms as the browser sees them: everything but the config's path."""
+    """Keep source paths, private queue fingerprints and seeded game IDs off the page."""
     if terms is None:
         return None
+    if terms.get("benchmark"):
+        return {k: v for k, v in terms.items() if k != "sources"} | {"run_ids": []}
     return terms | {"preset": {key: value for key, value in terms["preset"].items()
                                if key != "config"}}
 
@@ -139,6 +141,10 @@ def build_plan(controller, settings, settings_sha256, request, request_id, ledge
     changed since the preview. The harness is packed as the batch will pack it, then the
     archive is removed: only a launch keeps one. A count over the setting is refused before
     any record is read or run ID expanded."""
+    if request.benchmark is not None:
+        from .benchmark import build
+        return build(controller, settings, settings_sha256, request, request_id, ledger_id,
+                     now, preview_hash)
     if request.count > settings.max_concurrent_workers:
         return None, ["CONCURRENCY_LIMIT"]
     records = controller.ledger.read()

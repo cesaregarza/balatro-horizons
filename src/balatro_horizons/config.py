@@ -249,6 +249,15 @@ class Config(Options):
         }
 
 
+def apply_effort(config, agent, effort):
+    """Use the identical validated settings in the proxy and frozen episode."""
+    if agent not in config.models:
+        raise ValueError("MODEL_AGENT_UNKNOWN")
+    current = config.models[agent]
+    settings = current.settings | {"reasoning_effort": effort}
+    config.models[agent] = ModelConfig.model_validate(current.model_dump() | {"settings": settings})
+
+
 def load_config(path=None, *, machine=None):
     """The config at `path`, with the machine file's environment fields merged in."""
     raw = yaml.safe_load(Path(path or ROOT / "configs/pilot.yaml").read_text())

@@ -73,6 +73,7 @@ class EpisodeChoice:
     # A seeded play batch's study policy: each run's game stops on The Soul, and one the
     # check reads clean to its end is attested for that policy. Unset, play is unchecked.
     soul_check: str | None = None
+    reasoning_effort: str | None = None
 
     @property
     def model(self):
@@ -175,6 +176,10 @@ def episode_model(config, choice):
     model = config.models.get(choice.agent)
     if model is None or model.provider != "openai":
         raise ChoiceRefused("MODEL_AGENT_UNKNOWN")
+    if choice.reasoning_effort is not None:
+        from balatro_horizons.config import apply_effort
+        apply_effort(config, choice.agent, choice.reasoning_effort)
+        model = config.models[choice.agent]
     limits = config.budgets.model_copy(update={
         "paid_calls_enabled": True, "max_episode_cost_usd": choice.max_episode_cost_usd,
         "max_batch_cost_usd": choice.max_batch_cost_usd})

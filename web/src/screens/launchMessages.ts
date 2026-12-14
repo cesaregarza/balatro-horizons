@@ -1,6 +1,11 @@
 // Plain words for each code the Start games panel can show. The code stays beside its words,
 // since the command line and the guides name it.
 const MESSAGES: Record<string, string> = {
+  BENCHMARK_SELECTION_INVALID: "Refresh the seed queue and agent choices.",
+  BENCHMARK_PLAN_INVALID: "The launcher could not verify the seed queue or one of the agent configurations.",
+  BENCHMARK_PANEL_INVALID: "The seed queue has changed or has the wrong number of distinct seeds.",
+  BENCHMARK_MODEL_CAP: "The selected games exceed the model budget.",
+  INVALID_BENCHMARK_WIDTH: "Reduce the worker count to fit the available games and cloud limit.",
   // The dashboard's answers.
   CLOUD_SETTINGS_INVALID: "The cloud settings file is missing or invalid.",
   CLOUD_LEDGER_UNREADABLE: "A cloud record on the server couldn't be read.",

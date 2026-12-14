@@ -3,7 +3,7 @@
 import json
 import secrets
 
-from balatro_horizons.config import load_config
+from balatro_horizons.config import apply_effort, load_config
 from balatro_horizons.harness.context.freeze import validate_choice
 from balatro_horizons.harness.launch_pair import config_pair
 from balatro_horizons.operator_client import operator_request
@@ -26,6 +26,8 @@ def apply_budget_flags(config, args):
 
 
 def run_episode(args, store, config):
+    if getattr(args, "reasoning_effort", None) is not None:
+        apply_effort(config, args.agent, args.reasoning_effort)
     service = make_service(store)
     seed = read_seed(args)
     given = {name: value for name, value in (("deck", args.deck), ("stake", args.stake))

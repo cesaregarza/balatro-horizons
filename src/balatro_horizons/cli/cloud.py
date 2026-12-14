@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 
-from balatro_horizons.cloud import alert
+from balatro_horizons.cloud import alert, pool
 from balatro_horizons.cloud.access import load_access
 from balatro_horizons.cloud.clearance import clear_unmatched
 from balatro_horizons.cloud.controller import Controller, seal_spend, utc_now
@@ -29,7 +29,7 @@ PROVIDER_FLAG_HELP = "Required for any call that can reach DigitalOcean and cost
 
 def configure_parser(parser):
     parser.description = (
-        "Run each game on a throwaway Droplet that is always deleted and verified gone. "
+        "Run games on bounded workers that are deleted and verified gone. "
         "Nothing calls DigitalOcean without --allow-provider-calls; the token is read from "
         "DIGITALOCEAN_TOKEN and is never printed or stored. A model run's key is read "
         "from OPENAI_API_KEY, kept on this machine, and never printed or stored. The phone "
@@ -38,13 +38,15 @@ def configure_parser(parser):
     operations = parser.add_subparsers(dest="cloud_operation", required=True)
     launch = operations.add_parser("launch", help="Start the controller and launch a batch")
     launch.add_argument("run_ids", nargs="+", metavar="RUN_ID",
-                        help="Each run of the batch, on a Droplet of its own; all take the "
+                        help="Each game in admission order, sharing the "
                              "options below")
+    launch.add_argument("--workers", type=int, help="Reuse this many workers across an "
+                        "ordered queue of seed-file games")
     launch.add_argument("--kind", choices=("play", "certify", "check"), default="play",
                         help="Run one harness episode, certify the Linux runtime, or check "
                              "a fixed seed's opening")
     launch.add_argument("--seed-file", type=Path,
-                        help="A check's private seed file on this machine, mode 0600")
+                        help="Private seed file for play or check, mode 0600")
     launch.add_argument("--slot", type=int, default=0,
                         help="The seed of --seed-file to check")
     launch.add_argument("--agent", default=DEFAULT_AGENT,
@@ -192,11 +194,15 @@ def launch_command(args, ledger, settings, provider):
     with ledger.controller_lock():
         controller.recover()
         # Each run's line is printed once its outcome is known, before supervision begins.
-        results = controller.launch_batch(args.run_ids, args.kind, choice, report=print_line)
+        options = {} if args.workers is None else {"workers": args.workers}
+        results = controller.launch_batch(args.run_ids, args.kind, choice,
+                                          report=print_line, **options)
         controller.supervise()
     # Any cleanup left unverified, or any other active alert, makes the launch a failure.
     status_code = show_status(ledger, settings)
     ok = all(result["outcome"] in ("launched", "duplicate") for result in results)
+    if ok and args.workers is not None:
+        ok = pool.read(ledger, args.run_ids[0]).state == "complete"
     return status_code or (0 if ok else 1)
 
 

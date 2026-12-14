@@ -3,6 +3,7 @@ import { cloudStatus, type CloudAlert, type CloudRun, type CloudStatus } from ".
 import { usePolling } from "../usePolling";
 import { when } from "./cloudFormat";
 import { ledgerWords } from "./launchMessages";
+import { BenchmarkHistory } from "./Benchmark";
 import { StartGames } from "./StartGames";
 import "./cloud-runs.css";
 
@@ -24,11 +25,12 @@ export function CloudRuns({ launches }: { launches: boolean }) {
     // A failed read replaces the report: an old list would read as the current one.
     (caught) => { setStatus(null); setFailure(caught instanceof Error ? caught.message : String(caught)); });
   return <>
-    <h1>Cloud runs</h1>
+    <h1>Cloud Workers</h1>
     {failure && <div role="alert" className="error"><p>{READ_FAILURES[failure] ?? "The cloud status could not be read."}</p><code>{failure}</code></div>}
     {!status && !failure && <p role="status">Reading the cloud records…</p>}
     {status && status.alerts.length > 0 && <section className="cloud-alerts" aria-label="Active alerts">{status.alerts.map((alert) => <Alert key={`${alert.code}-${alert.run_id}-${alert.droplet_id}`} alert={alert} />)}</section>}
     {launches && <StartGames />}
+    {status?.benchmarks?.length ? <BenchmarkHistory runs={status.benchmarks} launches={launches} /> : null}
     {status && <Report status={status} launches={launches} />}
   </>;
 }

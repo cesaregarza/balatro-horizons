@@ -162,14 +162,24 @@ def passed_over(run, outcome):
     return not run.start_sent or run.attempt == "unplayed" and outcome is not None
 
 
+def infrastructure(worker, game):
+    """Split a reused worker’s bill evenly in whole micro-dollars, in claim order.
+
+    Pool totals always use the original worker settlement, including workers with no game.
+    """
+    if worker.settled_usd is None or not worker.pool_id or len(worker.games) <= 1:
+        return worker.settled_usd
+    share, extra = divmod(round(worker.settled_usd * 1_000_000), len(worker.games))
+    return (share + int(worker.games.index(game.game_id) < extra)) / 1_000_000
+
+
 def priced(worker, game):
-    """The game's cost status, and its cost when that is measured: its worker's settled cost,
-    all of it while a worker plays one game, and its own model spend."""
+    """The game's own model spend and share of the settled worker bill."""
     status = cost_status(worker, game)
     if status != "measured":
         return status, None
     spend = game.model_spend
-    return status, worker.settled_usd + (spend.measured_usd if spend is not None else 0.0)
+    return status, infrastructure(worker, game) + (spend.measured_usd if spend is not None else 0.0)
 
 
 class Unplaced:
@@ -203,7 +213,7 @@ class Attempt:
     def __init__(self, worker, game, facts, condition, label, run=None, policy=None,
                  expected=None, found=True):
         self.run_id = game.game_id
-        self.started = worker.created_at
+        self.started = (game.start_sent_at if worker.pool_id else None) or worker.created_at
         self.condition, self.label = condition, label
         summary = game.seeded_summary
         self.outcome = summary.outcome if summary is not None else None
@@ -219,8 +229,7 @@ class Attempt:
         self.category = category(self.outcome, facts.reason)
         self.facts = facts
         self.game = game
-        # Its worker's settled cost, all of it while a worker plays one game, as priced().
-        self.settled_usd = worker.settled_usd
+        self.settled_usd = infrastructure(worker, game)
         self.cost_status, self.cost = priced(worker, game)
         self.reason = facts.reason
         self.evidence = evidence(self, policy) if policy is not None else None
@@ -383,10 +392,11 @@ class Report:
 
     def match_runs(self):
         attempts = defaultdict(list)
-        for worker in self.ledger.read().runs:
-            # An attempt is a game: the ledger's one accessor finds a worker's.
-            game = self.ledger.game_of(worker)
-            if game is None or game.kind != "play" or game.classification != "seeded":
+        records = self.ledger.read()
+        workers = {item.run_id: item for item in records.runs}
+        for game in records.games:
+            worker = workers.get(game.worker_id)
+            if worker is None or game.kind != "play" or game.classification != "seeded":
                 continue
             found = (self.match(worker, game) if self.policy is None
                      else self.place(worker, game))

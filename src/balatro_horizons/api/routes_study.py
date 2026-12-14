@@ -65,7 +65,7 @@ def live(ledger_root, worker, game, settings, now):
         model_spend_usd=None if spend is None else spend["measured_usd"],
         model_exposure_usd=None if spend is None else spend["exposure_usd"] + spend["open_usd"],
         model_cap_usd=None if model is None else model["cap_usd"],
-        infrastructure_usd=None if settings is None else round(
+        infrastructure_usd=None if settings is None or worker.pool_id else round(
             exposure_usd(worker, settings, now), 6))
 
 

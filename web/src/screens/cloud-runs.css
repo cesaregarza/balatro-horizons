@@ -78,3 +78,87 @@
 .launch-card h3 {
   margin-top: 0;
 }
+
+.bench-picker {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  min-width: 0;
+}
+.bench-inputs,
+.bench-results,
+.bench-variants {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 12px;
+}
+.bench-inputs label,
+.bench-variants small {
+  display: grid;
+  gap: 6px;
+  color: #b8c9dc;
+}
+.bench-inputs input,
+.bench-inputs select {
+  min-width: 0;
+  width: 100%;
+  min-height: 42px;
+}
+.bench-variants label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 8px;
+  border: 1px solid #3c516e;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.bench-variants input,
+.bench-record progress {
+  accent-color: #ebaa62;
+}
+.bench-variants label.picked {
+  border-color: #ebaa62;
+  background: #ebaa6212;
+}
+.bench-variants small {
+  margin-top: 3px;
+}
+.bench-quote,
+.bench-single,
+.bench-record {
+  margin: 16px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid #334359;
+}
+.bench-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.bench-record progress {
+  margin-top: 8px;
+  width: 100%;
+}
+.bench-results {
+  margin: 12px 0 16px;
+  overflow-wrap: anywhere;
+}
+.bench-results > div {
+  border-left: 2px solid #435971;
+  padding-left: 12px;
+  line-height: 1.6;
+}
+.bench-results small {
+  display: block;
+  color: #b8c9dc;
+}
+.bench-single summary,
+.bench-record summary {
+  cursor: pointer;
+  color: #ebaa62;
+  margin-bottom: 12px;
+}

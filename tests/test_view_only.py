@@ -27,11 +27,13 @@ BOOKKEEPING = {
     ("/api/operator/status", "post"), ("/api/operator/episodes", "post"),
     ("/api/explore/sessions", "post"), ("/api/explore/seek", "post"),
 }
-# What starting games from the dashboard adds: reads, and two routes that each file one item
-# for the launcher, which alone acts.
+# The launcher accepts previews, filed requests and owner-signed stops.
+# The API never talks to the provider.
 LAUNCH = {
     ("/api/cloud/launch/preview", "get"), ("/api/cloud/launch/requests/{request_id}", "get"),
     ("/api/cloud/launch/start", "post"), ("/api/cloud/launch/confirm", "post"),
+    ("/api/cloud/launch/benchmark", "post"), ("/api/cloud/launch/stop/{request_id}", "get"),
+    ("/api/cloud/launch/stop", "post"),
 }
 ORIGIN = "https://example.ts.net"
 LAUNCH_FLAGS = ("--cloud-config", str(DEFAULT_PATH), "--public-origin", ORIGIN, "--cloud-launch")
@@ -81,13 +83,14 @@ def test_view_only_mounts_exactly_the_routes_that_do_not_act(store, served):
     assert len(view_only) == 21
 
 
-def test_launches_add_exactly_their_four_routes(store, served):
+def test_launches_add_only_the_launch_and_benchmark_routes(store, served):
     plain = routes_of(view_only_app(store, served))
     served.clear()
     launches = routes_of(view_only_app(store, served, *LAUNCH_FLAGS))
-    assert launches == plain | LAUNCH and len(launches) == 25
+    assert launches == plain | LAUNCH
     assert {route for route in launches if route[1] != "get"} == BOOKKEEPING | {
-        ("/api/cloud/launch/start", "post"), ("/api/cloud/launch/confirm", "post")}
+        ("/api/cloud/launch/start", "post"), ("/api/cloud/launch/confirm", "post"),
+        ("/api/cloud/launch/benchmark", "post"), ("/api/cloud/launch/stop", "post")}
 
 
 def test_every_excluded_route_answers_404_or_405(store, served):

@@ -90,14 +90,19 @@ def seeded_refusals(settings, ledger_root, choice, size):
     return [], seeds[:size]
 
 
-def read_seeds(file):
+def read_seeds(file, *, expected=None):
     """The operator's seeds: a private regular file outside any repository, holding
     {"seeds": [...]} of non-empty strings."""
     require_private(file)
     if in_repository(Path(file)):
         raise ValueError("SEED_FILE_IN_REPOSITORY")
     try:
-        seeds = json.loads(Path(file).read_text())["seeds"]
+        import hashlib
+
+        data = Path(file).read_bytes()
+        if expected and hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError
+        seeds = json.loads(data)["seeds"]
     except (OSError, ValueError, KeyError, TypeError):
         raise ValueError("SEED_FILE_MALFORMED") from None
     if not isinstance(seeds, list) or not all(isinstance(seed, str) and seed for seed in seeds):
