@@ -168,6 +168,11 @@ for (const width of [390, 1280]) {
     await expect(agent).toContainText("$0.25 per game · 50% wins");
     await agent.click();
     await expect(graph.locator(".pareto-pin").first()).toHaveAttribute("aria-pressed", "true");
+    const pins = await graph.locator(".pareto-pin").evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).backgroundColor));
+    expect(pins[0]).not.toBe(pins[1]);
+    await expect(agent.locator(".pareto-number")).toHaveCSS("background-color", pins[0]);
+    await expect(low.locator(".score-rate strong")).toHaveCSS("color", pins[0]);
+    await expect(low.locator(".score-track span")).toHaveCSS("background-color", pins[0]);
     await expect(low).toContainText("66.7% win rate");
     await expect(low).toContainText("Wins on shared seeds1 / 2");
     await expect(low).toContainText("Mean ante6.5");
@@ -206,6 +211,8 @@ test("Pareto front groups tied points and distinguishes pending and dominated ag
   const graph = page.getByRole("figure", { name: "Pareto front" });
   await expect(graph.locator(".pareto-pin")).toHaveCount(2);
   await expect(graph.locator(".pareto-pin[data-front=true]")).toHaveCount(1);
+  await expect(graph.locator(".pareto-pin[data-front=true]")).toHaveCSS("background-image", /conic-gradient/);
+  await expect(graph.locator(".pareto-number").first()).toHaveCSS("background-image", /conic-gradient/);
   await expect(graph).toContainText("example · low");
   await expect(graph).toContainText("example · medium");
   await expect(graph).not.toContainText("example · max");
@@ -217,4 +224,28 @@ test("Pareto front groups tied points and distinguishes pending and dominated ag
   await expect(graph.locator(".pareto-pin")).toHaveCount(1);
   await expect(graph.locator(".pareto-x")).toHaveText("$0.00");
   await expect(graph.locator("svg")).toHaveCount(0);
+});
+
+test("model hues persist across releases and lighten with reasoning effort", async ({ page }) => {
+  await mockStudy(page, () => ({ body: study }), () => []);
+  const row = {
+    agent: "player", model: "gpt-6-luna", effort: "low", planned: 2, valid: 2, wins: 1,
+    game_losses: 1, other_endings: 0, synthetic: 0, win_rate: 0.5, paired_wins: 1,
+    mean_ante: 5, mean_rounds: 12, mean_actions: 87, model_usd: 1, model_pending: false,
+    paired_model_usd_per_game: 0.5, paired_win_rate: 0.5, on_frontier: true,
+  };
+  const rows = [row, { ...row, model: "gpt-5.6-luna" }, { ...row, effort: "high" },
+    ...["sol", "terra", "astra"].map((family) => ({ ...row, model: "gpt-6-" + family }))];
+  const launch = { created_at: study.computed_at, queue: "paired", state: "complete",
+    paired: 2, infrastructure_usd: 0.09, rows: rows.map((r, i) => ({ ...r, preset: "agent-" + i })) };
+  await page.route("**/api/cloud/scores", (route) => route.fulfill({ json: [launch] }));
+  await page.goto("/#study");
+  const rates = page.locator(".score-rate strong");
+  await expect(rates).toHaveCount(rows.length);
+  const colors = await rates.evaluateAll((items) => items.map((e) => getComputedStyle(e).color));
+  expect(colors[0]).toBe(colors[1]);
+  const [low, , high, ...others] = colors.map((color) => color.match(/[\d.]+/g)!.map(Number));
+  expect(high[0]).toBeGreaterThan(low[0]);
+  expect(high[2]).toBe(low[2]);
+  expect(new Set([low, ...others].map((color) => color[2])).size).toBe(4);
 });

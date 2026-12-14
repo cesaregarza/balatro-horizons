@@ -133,6 +133,12 @@ dominated if another costs no more and wins at least as often, with a strict
 improvement in at least one measure. Exact ties share a marker. Select a
 marker or an agent in the key to highlight the match.
 
+The launcher, worker history, chart and score cards use the same color for
+each model family and effort. Lighter shades indicate higher reasoning effort
+within a family. Heuristics use gray. Filled circles lie on the Pareto front
+and outlined squares mark dominated agents. Tied agents share a marker split
+between their colors.
+
 The chart needs two agents with settled costs on all shared games. It omits
 agents with missing or unsettled costs. A heuristic incurs zero model cost.
 Shared worker charges stay separate.

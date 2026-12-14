@@ -2,6 +2,7 @@ import { useState } from "react";
 import { benchmarkScores, type BenchmarkScore } from "../api/client";
 import { usePolling } from "../usePolling";
 import { money, when } from "./cloudFormat";
+import { agentStyle } from "./benchmarkColor";
 import { ParetoFront } from "./ParetoFront";
 
 const average = (value: number | null) => value === null ? "—" : value.toFixed(1);
@@ -31,7 +32,7 @@ export function BenchmarkScores() {
       {paired && " · Shared seeds scored by every agent · " + run.paired}</p>
     <ParetoFront key={run.created_at} run={run} />
     <div className="score-grid">
-      {run.rows.map((row) => <article className="score-card" key={row.preset + "/" + row.effort}>
+      {run.rows.map((row) => <article className="score-card" style={agentStyle(row)} key={row.preset + "/" + row.effort}>
         <h3>{[row.model ?? row.agent, row.effort].filter(Boolean).join(" · ")}</h3>
         <span className="muted">{row.preset}{row.model && " · " + row.agent}</span>
         <div className="score-rate"><strong>{row.win_rate === null ? "—" : percent.format(row.win_rate)}</strong> win rate</div>

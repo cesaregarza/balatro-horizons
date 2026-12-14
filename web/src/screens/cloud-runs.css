@@ -104,8 +104,10 @@
   width: 100%;
   min-height: 42px;
 }
+.bench-variants { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
 .bench-variants label {
   display: flex;
+  margin: 0;
   align-items: center;
   gap: 10px;
   padding: 14px;
@@ -114,13 +116,12 @@
   cursor: pointer;
   overflow-wrap: anywhere;
 }
-.bench-variants input,
-.bench-record progress {
-  accent-color: #ebaa62;
-}
+.bench-record progress { accent-color: #ebaa62; }
+.bench-variants input[type="checkbox"] { accent-color: var(--agent-color); margin: 0; }
+.bench-variants b, .bench-agent { color: var(--agent-color); }
 .bench-variants label.picked {
-  border-color: #ebaa62;
-  background: #ebaa6212;
+  border-color: var(--agent-color);
+  background: color-mix(in srgb, var(--agent-color) 8%, transparent);
 }
 .bench-variants small {
   margin-top: 3px;
@@ -147,8 +148,8 @@
   margin: 12px 0 16px;
   overflow-wrap: anywhere;
 }
-.bench-results > div {
-  border-left: 2px solid #435971;
+.bench-quote > div, .bench-results > div {
+  border-left: 3px solid var(--agent-color);
   padding-left: 12px;
   line-height: 1.6;
 }

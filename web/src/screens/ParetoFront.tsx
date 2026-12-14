@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { BenchmarkScore } from "../api/client";
+import { agentColor } from "./benchmarkColor";
 import { money } from "./cloudFormat";
 import "./pareto.css";
 
@@ -24,6 +25,13 @@ function points(rows: Row[]) {
   return [...groups.values()].sort((a, b) => a.cost - b.cost || b.rate - a.rate);
 }
 
+function markerPaint(rows: Row[]) {
+  const colors = [...new Set(rows.map(agentColor))];
+  if (colors.length === 1) return colors[0];
+  const slice = 100 / colors.length;
+  return "conic-gradient(" + colors.map((color, i) => color + " " + i * slice + "% " + (i + 1) * slice + "%").join(", ") + ")";
+}
+
 function tickSize(maximum: number) {
   if (!maximum) return 0;
   const scale = 10 ** Math.floor(Math.log10(maximum / 4));
@@ -41,7 +49,7 @@ export function ParetoFront({ run }: { run: BenchmarkScore }) {
   const step = tickSize(groups[groups.length - 1].cost);
   const plot = groups.map((point, i) => ({
     ...point, x: step ? 25 * point.cost / step : 50, y: 100 * (1 - point.rate),
-    number: i + 1, id: point.rows.map(label).join(", "),
+    number: i + 1, id: point.rows.map(label).join(", "), paint: markerPaint(point.rows),
   }));
   const front = plot.filter((p) => p.front);
   // The best observed result changes only at a measured price. Don't interpolate.
@@ -62,6 +70,7 @@ export function ParetoFront({ run }: { run: BenchmarkScore }) {
     </figcaption>
     <p>{step ? "The line shows the best win rate within each model budget" : "All plotted agents have zero model cost"}
       {" across " + run.paired + (run.paired === 1 ? " shared seed." : " shared seeds.")}
+      {" "}Within each model family, lighter shades mean higher effort.
       {priced < run.rows.length && " Agents with unsettled costs are omitted."}</p>
     <div className="pareto-body">
       <div className="pareto-chart">
@@ -70,19 +79,19 @@ export function ParetoFront({ run }: { run: BenchmarkScore }) {
           {ticks.map((t) => <div key={t} className="pareto-y" style={{ bottom: t * 25 + "%" }}><span>{t * 25}%</span></div>)}
           {(step ? ticks : [0]).map((t) => <div key={t} className="pareto-x" data-minor={t % 2 === 1} style={{ left: (step ? t * 25 : 50) + "%" }}><span>{price(t * step)}</span></div>)}
           {step > 0 && front.length > 0 && <svg aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none">
-            <path d={path + " V 100 H " + front[0].x + " Z"} fill="#65d7ad" opacity=".08" />
-            <path d={path} fill="none" stroke="#65d7ad" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+            <path d={path + " V 100 H " + front[0].x + " Z"} fill="#abc7e3" opacity=".08" />
+            <path d={path} fill="none" stroke="#abc7e3" strokeWidth="2" vectorEffect="non-scaling-stroke" />
           </svg>}
           {active && <div className="pareto-guide" style={{ left: active.x + "%", top: active.y + "%" }} />}
           {plot.map((p) => <button type="button" key={p.id} className="pareto-pin" {...controls(p)}
-            style={{ left: p.x + "%", top: p.y + "%" }}>{p.number}</button>)}
+            style={{ left: p.x + "%", top: p.y + "%", background: p.paint }}>{p.number}</button>)}
         </div>
         <div className="pareto-axis">Mean model cost per game (USD)</div>
       </div>
       <div className="pareto-agents">
         {plot.map((p) => <button type="button" key={p.id} {...controls(p)}>
-          <span className="pareto-number">{p.number}</span>
-          <span>{p.rows.map((row) => <strong key={label(row)}>{label(row)}</strong>)}
+          <span className="pareto-number" style={{ background: p.paint }}>{p.number}</span>
+          <span>{p.rows.map((row) => <strong key={label(row)} style={{ color: agentColor(row) }}>{label(row)}</strong>)}
             <span>{price(p.cost)} per game · {rate.format(p.rate)} wins</span>
           </span>
         </button>)}

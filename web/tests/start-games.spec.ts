@@ -514,6 +514,11 @@ for (const width of [390, 1280]) {
     await page.getByRole("checkbox", { name: /example · low/ }).check();
     await page.getByRole("checkbox", { name: /example · medium/ }).check();
     await expect(page.getByText("10 games · 3 workers")).toBeVisible();
+    const colors = await page.locator(".bench-variants b").evaluateAll((items) => items.map((item) => getComputedStyle(item).color));
+    expect(new Set(colors).size).toBe(2);
+    await expect(page.locator(".bench-variants input").first()).toHaveCSS("accent-color", colors[0]);
+    await expect(page.locator(".bench-results > div").first()).toHaveCSS("border-left-color", colors[0]);
+    await expect(page.locator(".bench-agent").first()).toHaveCSS("color", colors[0]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.getByRole("button", { name: "Start benchmark" }).click();
     await expect(page.getByText(/5 seeds × 2 agents/)).toBeVisible();

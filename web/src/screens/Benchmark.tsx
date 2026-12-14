@@ -4,6 +4,7 @@ import {
   type AgentRun, type BenchmarkCatalog, type BenchmarkRun, type LaunchTerms, type StartInput,
 } from "../api/client";
 import { signWithPasskey } from "../passkey";
+import { agentStyle } from "./benchmarkColor";
 import { money, when } from "./cloudFormat";
 import { launchMessage } from "./launchMessages";
 
@@ -15,7 +16,7 @@ export function BenchmarkSummary({ terms }: { terms: LaunchTerms }) {
   const b = terms.benchmark!;
   return <div className="bench-quote">
     <strong>{terms.preset.name} · {b.games_per_agent} seeds × {b.variants.length} agents · {b.workers} workers</strong>
-    {b.variants.map((v) => <div key={label(v)}>{label(v)} · {money(v.per_game_cap_usd)} per game</div>)}
+    {b.variants.map((v) => <div key={label(v)} style={agentStyle(v)}>{label(v)} · {money(v.per_game_cap_usd)} per game</div>)}
     <p>Model reservation {money(b.model_reserve_usd)} of {money(b.model_cap_usd)} · Infrastructure estimate {money(terms.infrastructure.batch_usd)}</p>
   </div>;
 }
@@ -87,7 +88,7 @@ export function BenchmarkPicker({ catalog, limit, busy, submit, previous }: Pick
     <div className="bench-variants">
       {available.map((agent) => {
         const id = label(agent);
-        return <label key={id} className={selected.includes(id) ? "picked" : ""}>
+        return <label key={id} style={agentStyle(agent)} className={selected.includes(id) ? "picked" : ""}>
           <input type="checkbox" aria-label={id} checked={selected.includes(id)} onChange={() => toggle(id)} />
           <span><b>{agent.model ?? agent.agent}{agent.effort && " · " + agent.effort}</b>
             <small>{agent.preset}{agent.model && " · " + agent.agent} · {money(agent.per_game_cap_usd)} per game</small></span>
@@ -147,7 +148,7 @@ function AgentResults({ run }: { run: BenchmarkRun }) {
     const losses = games.filter((game) => game.scored && game.outcome === "GAME_LOSS").length;
     const live = games.filter((game) => ["assigned", "started", "playing"].includes(game.state));
     const cost = games.reduce((total, game) => total + (game.model_usd ?? 0), 0);
-    return <div key={label(agent)}>
+    return <div key={label(agent)} style={agentStyle(agent)}>
       <strong>{label(agent)}</strong>
       <div>{wins} won · {losses} lost · {live.length} active · {money(cost)} measured</div>
       {live.map((game) => <small key={game.number}>Worker {game.worker} · Seed #{game.seed_number}
@@ -177,7 +178,7 @@ export function BenchmarkHistory({ runs, launches }: { runs: BenchmarkRun[]; lau
         <details><summary>Game records</summary>
           <div className="table-wrap"><table><thead><tr><th>Game</th><th>Seed #</th><th>Agent</th><th>Worker</th><th>Started</th><th>State</th><th>Result</th><th>Actions</th><th>Calls</th><th>Model cost</th><th>Import</th></tr></thead>
             <tbody>{run.games.map((g) => <tr key={g.number}><td>{g.number}</td><td>{g.seed_number}</td>
-              <td>{g.variant === null ? "—" : label(run.variants[g.variant])}</td><td>{g.worker ?? "—"}</td>
+              <td>{g.variant === null ? "—" : <span className="bench-agent" style={agentStyle(run.variants[g.variant])}>{label(run.variants[g.variant])}</span>}</td><td>{g.worker ?? "—"}</td>
               <td>{g.started_at ? when(g.started_at) : "—"}</td>
               <td>{g.state.replace(/_/g, " ")}</td><td>{g.outcome ?? g.result ?? "—"}{g.outcome && !g.scored && (g.evidence === "synthetic" ? " (synthetic)" : " (unscored)")}</td>
               <td>{g.actions ?? "—"}</td><td>{g.paid_calls ?? "—"}</td><td>{g.model_usd === null ? "—" : money(g.model_usd)}{g.model_pending && " pending"}</td><td>{g.import ?? "—"}</td></tr>)}</tbody>
