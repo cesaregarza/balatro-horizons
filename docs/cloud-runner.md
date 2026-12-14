@@ -119,10 +119,10 @@ a torn-down worker it covered that is still unjudged, by what the sealed file sa
 spend; a controller's tick seals its idle model runs; `bh cloud reconcile` and
 `bh cloud cancel` seal when they get the controller lock. A skipped seal judges nothing.
 This covers games recorded by this release: a record written before it is never judged
-again, judged or not. A written judgment never changes, and nothing is sent again. A live worker whose
-game file is missing or does not read is held as `LEDGER_DAMAGED`: the controller's
-step, a restart's recovery, the reconciler and the gate all stop on it, and nothing is
-deleted on a guess. The one exception is the shared stop after an error on the
+again, judged or not. A written judgment never changes, and nothing is sent again. A
+live worker whose game file is missing or does not read is held as `LEDGER_DAMAGED`: the
+controller's step, a restart's recovery, the reconciler and the gate all stop on it, and
+nothing is deleted on a guess. The one exception is the shared stop after an error on the
 supervising loop, which still tears every supervised worker down as `controller_error`,
 held workers included: a held worker stays supervised, though its step no longer runs.
 Status refuses to build its report, so `bh cloud alert` posts `CLOUD_LEDGER_UNREADABLE`.
