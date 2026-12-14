@@ -37,6 +37,9 @@
   .panel.score-panel { padding: 16px; }
   .study-score dt { font-size: 12px; }
   .study-score dl > div { display: flex; flex-direction: column; justify-content: space-between; }
+  .score-panel .pareto { display: flex; flex-direction: column; }
+  .score-panel .pareto-body { margin-top: 8px; }
+  .score-panel .pareto > p { order: 1; margin: 12px 0 0; }
   .score-panel .pareto-plot { min-height: 136px; }
 }
 .score-panel select { display: block; width: 100%; max-width: 28rem; margin-top: 6px; }

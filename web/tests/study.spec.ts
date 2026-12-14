@@ -140,6 +140,7 @@ for (const late of [{ body: study }, { status: 503, body: { error: "STUDY_VIEW_M
 }
 
 test("the first published study is visible without a queue and a zero win rate still plots", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   const report = { ...study, conditions: [{ ...condition, wins: 0, covered_games_win_rate: 0 }] };
   await mockStudy(page, () => ({ body: report }));
   await page.goto("/#study");
@@ -151,6 +152,7 @@ test("the first published study is visible without a queue and a zero win rate s
   await expect(scores).toContainText("$0.50 per game · 0% wins");
   await expect(scores).toContainText("model + worker cost");
   await expect(scores.locator(".pareto-pin")).toHaveCount(1);
+  await expect(scores.locator(".pareto-pin")).toBeInViewport({ ratio: 1 });
   await expect(scores.locator(".pareto-plot svg")).toHaveCount(0);
   await expect(scores).not.toContainText("Dominated");
   await expect(scores.getByRole("link", { name: /Cloud Workers/ })).toHaveAttribute("href", "#cloud");
