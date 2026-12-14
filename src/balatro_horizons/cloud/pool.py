@@ -1,0 +1,220 @@
+"""One ordered, bounded benchmark queue per launch.
+
+The controller lock has a single owner for the queue's lifetime. Its worker threads and
+Stop serialize claims and start fences with the ledger lock. Nothing resumes the cursor
+in another process. The interrupted queue and all unclaimed games remain as evidence.
+"""
+
+import hashlib
+from typing import Literal
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+from . import games
+from .durable import durable_json
+from .ledger import GameId, LedgerDamaged, json_files
+from .seeded import bind, private_root, seeded_run
+from .settings import Effort, PresetName
+
+
+class Event(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    at: AwareDatetime
+    action: str
+    worker: GameId | None = None
+    game: GameId | None = None
+    reason: str | None = None
+
+
+class Agent(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    preset: PresetName
+    agent: str = Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
+    model: str | None = Field(min_length=1, max_length=200)
+    effort: Effort | None
+    per_game_cap_usd: float = Field(ge=0)
+
+
+class Pool(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    order: list[GameId] = Field(min_length=1)
+    workers: list[GameId] = Field(min_length=1)
+    state: Literal["binding", "running", "draining", "stopped", "complete"] = "binding"
+    history: list[Event] = []
+    model_cap_usd: float | None
+    worker_reserve_usd: float
+    queue: PresetName | None = None
+    variants: list[Agent] = []
+    request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+
+    @property
+    def key(self):
+        return self.order[0]
+
+    def record(self, ledger, now, action, worker=None, game=None, reason=None):
+        self.history.append(Event(at=now, action=action, worker=worker, game=game, reason=reason))
+        durable_json(location(ledger, self.key), self.model_dump(mode="json"), private=True)
+
+    def stop(self, ledger, now, reason):
+        if self.state in ("binding", "running"):
+            self.state = "draining"
+            self.record(ledger, now, "stop", reason=reason)
+
+    def unclaimed(self):
+        taken = {e.game for e in self.history if e.action == "claim"}
+        return [name for name in self.order if name not in taken]
+
+
+def worker_ids(first, width):
+    # Stable, independent of the private panel, short enough for the SSH socket.
+    prefix = hashlib.sha256(first.encode()).hexdigest()[:20]
+    return [f"w-{prefix}-{n + 1}" for n in range(width)]
+
+
+def location(ledger, key):
+    return ledger.root / "pools" / f"{key}.json"
+
+
+def read(ledger, key):
+    pool = Pool.model_validate_json(location(ledger, key).read_bytes())
+    names = pool.order + pool.workers
+    claims = [e.game for e in pool.history if e.action == "claim"]
+    if (pool.key != key or not pool.history or len(set(names)) != len(names)
+            or claims != pool.order[:len(claims)]
+            or (pool.variants and len(pool.order) % len(pool.variants))):
+        raise LedgerDamaged("POOL_DAMAGED")
+    return pool
+
+
+def pools(ledger):
+    return [read(ledger, path.stem) for path in json_files(ledger.root / "pools")]
+
+
+def reserved(ledger, names):
+    wanted = set(names)
+    return any(wanted.intersection(p.order + p.workers) for p in pools(ledger))
+
+
+def interrupt(ledger, now):
+    """Called only with controller and ledger locks. A crash never starts a new game."""
+    for pool in pools(ledger):
+        if pool.state in ("complete", "stopped"):
+            continue
+        pool.stop(ledger, now, "CONTROLLER_RESTART")
+        # A crash can separate the game write from the worker's list update. Restore
+        # only that link, never a start. A claim alone has sent no game to the worker.
+        for claim in (event for event in pool.history if event.action == "claim"):
+            game = ledger.get_game(claim.game)
+            if game is None:
+                continue
+            worker = ledger.get(claim.worker)
+            if (worker is None or worker.pool_id != pool.key or worker.games is None
+                    or game.worker_id != worker.run_id or game.batch != pool.key):
+                raise LedgerDamaged("POOL_DAMAGED")
+            if game.game_id not in worker.games:
+                if game.state != "assigned" or game.start_sent_at or (
+                        worker.games and not ledger.game_of(worker).ended):
+                    raise LedgerDamaged("POOL_DAMAGED")
+                worker.games.append(game.game_id)
+                ledger.save(worker)
+                pool.record(ledger, now, "linked", worker.run_id, game.game_id)
+
+
+def settle(ledger, now):
+    """Account for every worker once and every game separately, including unfinished work."""
+    for pool in pools(ledger):
+        if pool.state in ("complete", "stopped"):
+            continue
+        workers = [ledger.get(name) for name in pool.workers]
+        if any(w is not None and w.live for w in workers):
+            continue
+        found = [ledger.get_game(name) for name in pool.order]
+        complete = pool.state == "running" and all(
+            g is not None and g.ended and g.result == "succeeded" and g.store_import == "imported"
+            and (g.model_run is None or cleared(g.model_spend)) for g in found)
+        pool.state = "complete" if complete else "stopped"
+        pool.record(ledger, now, pool.state)
+
+
+def cleared(spend):
+    return (spend is not None and spend.final and not spend.open_usd
+            and not spend.exposure_usd and not spend.reservation_exceeded)
+
+
+class Queue:
+    """Only the admitting controller has the prepared model and can assign games."""
+
+    def __init__(self, controller, order, workers, choice, shared, seeds, panel):
+        self.controller = controller
+        self.key = order[0]
+        self.panel = panel
+        self.choice = choice
+        self.harness, self.certificate, self.model, pair = shared
+        ledger, settings = controller.ledger, controller.settings
+        root = private_root(settings, ledger.root)
+        cap = choice.max_batch_cost_usd if panel is None else panel.model_cap
+        if panel is None:
+            model = self.model[0] if self.model else None
+            variants = [Agent(preset="cli", agent=choice.agent,
+                              model=model.model if model else None,
+                              effort=model.settings.get("reasoning_effort") if model else None,
+                              per_game_cap_usd=choice.max_episode_cost_usd or 0)]
+        else:
+            variants = panel.variants
+        pool = Pool(order=order, workers=workers, model_cap_usd=cap,
+                    request_id=None if panel is None else panel.request_id,
+                    queue=None if panel is None else panel.queue_name,
+                    variants=variants,
+                    worker_reserve_usd=settings.worst_case_usd)
+        pool.record(ledger, controller.clock(), "binding")
+        # Bind all inputs exactly once, before creating even the first machine.
+        for slot, (name, seed) in enumerate(zip(order, seeds, strict=True)):
+            if seeded_run(root, name) is not None:
+                raise ValueError("RUN_ID_EXISTS")
+            bind(root, name, slot, seed, pair if panel is None else panel.pairs[slot])
+        pool.state = "running"
+        pool.record(ledger, controller.clock(), "admitted")
+
+    def assign(self, worker):
+        """The caller owns the ledger lock and, after creation, the worker lock."""
+        ctl = self.controller
+        pool = read(ctl.ledger, self.key)
+        if worker.run_id not in pool.workers or worker.pool_id != self.key:
+            raise LedgerDamaged("POOL_DAMAGED")
+        now = ctl.clock()
+        if pool.state != "running" or worker.cancel_requested or now >= worker.deadline:
+            return None
+        waiting = pool.unclaimed()
+        if not waiting:
+            return None
+        name = waiting[0]
+        if ctl.ledger.get_game(name) is not None:
+            raise LedgerDamaged("POOL_DAMAGED")
+        from .model_run import DEFAULT_CONFIG
+
+        choice, model, model_run = self.choice, self.model, None
+        if self.panel is not None:
+            choice, model = self.panel.job(pool.order.index(name))
+        if model is not None:
+            model_run = ctl.models.prepare(name, choice, *model)
+        pool.record(ctl.ledger, now, "claim", worker.run_id, name)
+        game = games.assign(
+            ctl.ledger, name, worker.run_id, now, batch_id=self.key, harness=self.harness,
+            certificate_used=self.certificate, config=None if choice.config == DEFAULT_CONFIG
+            else choice.config, model_run=model_run, classification="seeded",
+            soul_check=choice.soul_check)
+        worker.games.append(name)
+        worker.worker_started_at = None
+        worker.move("provisioning", now)
+        ctl.ledger.save(worker)
+        return game
+
+    def advance(self, worker, game, reason):
+        ctl = self.controller
+        with ctl.ledger.lock(30):
+            pool = read(ctl.ledger, self.key)
+            pool.record(ctl.ledger, ctl.clock(), "end", worker.run_id, game.game_id, reason)
+            if reason != "import_pending" or (game.model_run and not cleared(game.model_spend)):
+                pool.stop(ctl.ledger, ctl.clock(), "GAME_FAILED")
+                return False
+            return self.assign(worker) is not None

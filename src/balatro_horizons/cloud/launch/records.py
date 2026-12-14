@@ -23,6 +23,7 @@ from balatro_horizons.storage.journal import digest
 
 from ..certificates import read_capped
 from ..durable import durable_json, sync_directory
+from ..settings import Effort, PresetName
 from .identity import strict_json
 
 EXPIRY = timedelta(minutes=5)
@@ -56,7 +57,19 @@ class Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class Variant(Model):
+    preset: PresetName
+    effort: Effort | None = None
+
+
+class Selection(Model):
+    variants: list[Variant] = Field(min_length=1)
+    # Digits survive the browser round trip unchanged.
+    model_cap: str = Field(pattern=r"^[0-9]{1,10}(\.[0-9]{1,6})?$")
+
+
 class LaunchRequest(Model):
+    benchmark: Selection | None = None
     preset: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")
     # The operator's setting bounds it, checked before any run ID is expanded.
     count: int = Field(ge=1, strict=True)
@@ -176,7 +189,8 @@ class LaunchFiles:
                 for path in sorted(self.paths.records.glob("*.json"))]
 
     def save(self, record):
-        durable_json(self.paths.record(record.request_id), record.model_dump(mode="json"))
+        durable_json(self.paths.record(record.request_id), record.model_dump(mode="json"),
+                     private=record.request.benchmark is not None)
 
     def item_names(self):
         """Every name in the inbox the path unit's glob matches, in order."""

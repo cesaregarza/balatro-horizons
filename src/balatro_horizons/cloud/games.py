@@ -101,9 +101,9 @@ def judge_settled(ledger, settings, runs=None, models=None):
         if worker.state != "torn_down" or worker.games is None:
             continue
         try:
-            game = ledger.game_of(worker)
+            assigned = ledger.assigned(worker)
         except LedgerDamaged:
             continue
-        if game is not None and models is not None and models.holds(game.game_id):
-            continue
-        judge_attempt(ledger.root, settings, game, sealed=True)
+        for game in assigned:
+            if models is None or not models.holds(game.game_id):
+                judge_attempt(ledger.root, settings, game, sealed=True)

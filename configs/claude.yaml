@@ -1,0 +1,50 @@
+# Pinned copies of the harness Claude presets. Paid execution stays off by default.
+# Use the same stake as configs/gpt6-luna-smoke.yaml for paired games.
+environment:
+  stake: WHITE
+models:
+  haiku:
+    provider: anthropic
+    model: claude-haiku-5-5
+    input_usd_per_million: 0.10
+    cached_input_usd_per_million: 0.01
+    cache_write_input_usd_per_million: 0.125
+    output_usd_per_million: 0.50
+    pricing_date: "2026-11-22"
+    settings: {reasoning_effort: medium}
+  sonnet:
+    provider: anthropic
+    model: claude-sonnet-5-5
+    input_usd_per_million: 2
+    cached_input_usd_per_million: 0.10
+    cache_write_input_usd_per_million: 2.5
+    output_usd_per_million: 10
+    pricing_date: "2026-11-22"
+    settings: {reasoning_effort: high}
+  opus:
+    provider: anthropic
+    model: claude-opus-5-5
+    input_usd_per_million: 4
+    cached_input_usd_per_million: 0.20
+    cache_write_input_usd_per_million: 5
+    output_usd_per_million: 20
+    pricing_date: "2026-11-22"
+    settings: {reasoning_effort: medium}
+  fable:
+    provider: anthropic
+    model: claude-fable-5-2
+    input_usd_per_million: 8
+    cached_input_usd_per_million: 0.20
+    cache_write_input_usd_per_million: 10
+    output_usd_per_million: 40
+    pricing_date: "2026-11-22"
+    settings: {reasoning_effort: high}
+  fable51:
+    provider: anthropic
+    model: claude-fable-5-1
+    input_usd_per_million: 10
+    cached_input_usd_per_million: 0.25
+    cache_write_input_usd_per_million: 12.5
+    output_usd_per_million: 50
+    pricing_date: "2026-11-22"
+    settings: {reasoning_effort: high}

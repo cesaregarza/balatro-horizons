@@ -4,7 +4,7 @@ import hashlib
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
@@ -18,6 +18,27 @@ ACCESS_PATH = ROOT / "private/cloud-access.yaml"
 TOKEN_VARIABLE = "DIGITALOCEAN_TOKEN"
 
 
+Effort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+
+class Benchmark(BaseModel):
+    """A generated queue, a pinned private file or a pinned results plan."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    plan_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    generate: bool = Field(default=False, strict=True)
+    sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    max_model_cost_usd: Decimal = Field(ge=0, allow_inf_nan=False)
+    games: int = Field(strict=True, ge=1)
+
+    @model_validator(mode="after")
+    def exact_budget(self):
+        if self.generate == (self.sha256 is not None) or (self.generate and self.plan_id):
+            raise ValueError("BENCHMARK_SOURCE_INVALID")
+        micro_usd(self.max_model_cost_usd)
+        return self
+
+
 class LaunchPreset(BaseModel):
     """A launch the dashboard may offer: an agent, a run config inside the harness, and
     whether it's paid. A paid preset names its model cap per game, in USD as the file's other
@@ -28,6 +49,7 @@ class LaunchPreset(BaseModel):
     agent: str = Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
     config: str = Field(min_length=1, max_length=900)
     paid: bool = False
+    reasoning_efforts: tuple[Effort, ...] = ()
     max_episode_cost_usd: Decimal | None = Field(default=None, gt=0, allow_inf_nan=False)
 
     @model_validator(mode="before")
@@ -43,6 +65,9 @@ class LaunchPreset(BaseModel):
     def cap_when_paid(self):
         if self.paid != (self.max_episode_cost_usd is not None):
             raise ValueError("LAUNCH_CAP_ONLY_WHEN_PAID")
+        if self.reasoning_efforts and (not self.paid or
+                len(set(self.reasoning_efforts)) != len(self.reasoning_efforts)):
+            raise ValueError("LAUNCH_EFFORTS_INVALID")
         if self.paid:
             micro_usd(self.max_episode_cost_usd)
         return self
@@ -104,6 +129,7 @@ class CloudSettings(BaseModel):
     seeded_root: Path | None = None
     # What the dashboard may start, by name; none unless the file names some.
     launch_presets: dict[PresetName, LaunchPreset] = {}
+    benchmarks: dict[PresetName, Benchmark] = {}
 
     @model_validator(mode="after")
     def game_fits_a_worker(self):

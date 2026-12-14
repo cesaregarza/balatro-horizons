@@ -8,11 +8,10 @@ SSH tunnel, with the run's token where the key would be.
 A paid request passes, in order: the token, compared in constant time; the run still
 admitting; the path and method; the size cap; the shape checks; an attempt ID never seen
 before; then a reservation of its worst case, recorded in the spend file before anything
-goes upstream. A request that sends reasoning back is reserved at the model's documented
-ceiling, and only if every reasoning item is one this run's completed responses returned.
-Any other request is reserved from the proxy's own count of it. The attempt then goes
-upstream once, with no retry. The stream is passed on as it arrives and read to its end,
-even once the worker has gone, and the attempt settles from its final usage.
+goes upstream. Claude calls reserve the configured input and output limits. OpenAI calls
+reserve the context ceiling for verified reasoning replay or use the controller's count.
+The proxy sends the attempt once and passes on the stream as it arrives. It reads to
+the end even if the worker has gone and settles the attempt from the final usage.
 
 A count call from the worker passes the same token, admission, path, size and shape checks
 and a rate limit, and goes upstream once with no reservation: counts are free.
@@ -34,16 +33,14 @@ from pathlib import Path
 
 import httpx
 
-from balatro_horizons.config import PROVIDER_TIMEOUT_SECONDS
-from balatro_horizons.harness.transport import openai_stream
+from balatro_horizons.config import INPUT_TOKEN_SAFETY_MARGIN, PROVIDER_TIMEOUT_SECONDS
+from balatro_horizons.harness.transport import anthropic, openai, runtime_type
+from balatro_horizons.harness.transport.base import ATTEMPT_HEADER
 from balatro_horizons.harness.transport.errors import ProviderFailure
-from balatro_horizons.harness.transport.openai import (
-    ATTEMPT_HEADER,
-    OpenAIResponsesRuntime,
-    usage_charges,
-)
 from balatro_horizons.harness.transport.sse import MAX_STREAM_BYTES, events, strict_json
+from balatro_horizons.results.screen import leaks
 
+from . import claude_checks
 from .model_checks import (
     UNSUPPORTED,
     Refused,
@@ -54,9 +51,6 @@ from .model_checks import (
 )
 from .model_spend import SpendRefused, ceiling_charges, count_charges, micro_usd
 
-UPSTREAM = "https://api.openai.com"
-RESPONSES = "/v1/responses"
-COUNT = RESPONSES + "/input_tokens"
 # The teardown's fence waits this long for an attempt in flight.
 FENCE_SECONDS = 10
 # Count calls forwarded for the worker in any window.
@@ -91,10 +85,17 @@ def encode(body):
 
 class ModelProxy:
     def __init__(self, book, model, limits, key, token, socket_path, *, upstream=None,
-                 monotonic=time.monotonic):
+                 monotonic=time.monotonic, private_seed=None):
         self.book, self.model, self.limits = book, model, limits
         self.key = key
-        self.bearer = ("Bearer " + token).encode("latin-1")
+        # Compare in the same JSON encoding even for punctuation in supplied panels.
+        self._private_seed = encode(private_seed)[1:-1].decode() if private_seed else None
+        self.runtime = runtime_type(model.provider)
+        self.claude = model.provider == "anthropic"
+        self.paid_path = httpx.URL(self.runtime.endpoint).path
+        self.count_path = httpx.URL(self.runtime.count_endpoint).path
+        self.auth_header = "x-api-key" if self.claude else "Authorization"
+        self.auth = self.runtime.headers(token)[self.auth_header].encode("latin-1")
         self.socket_path = Path(socket_path)
         self.upstream = upstream or upstream_client()
         self.monotonic = monotonic
@@ -172,18 +173,30 @@ class ModelProxy:
             self.answer(handler, refused.code, getattr(refused, "retry_after", None))
 
     def route(self, handler):
-        if not hmac.compare_digest(
-                handler.headers.get("Authorization", "").encode("latin-1"), self.bearer):
+        credentials = handler.headers.get_all(self.auth_header, [])
+        if len(credentials) != 1 or not hmac.compare_digest(
+                credentials[0].encode("latin-1"), self.auth):
             raise Refused("MODEL_TOKEN_REFUSED")
         self.book.gate()
-        if handler.path not in (RESPONSES, COUNT):
+        if handler.path not in (self.paid_path, self.count_path):
             raise Refused("MODEL_PATH_REFUSED")
         if handler.command != "POST":
             raise Refused("MODEL_METHOD_REFUSED")
         body = self.read_body(handler)
-        if handler.path == COUNT:
-            return self.count(handler, body)
-        return self.paid(handler, body)
+        # Check the decoded payload before even a free token count or reservation.
+        # Use the ordinary refusal so neither the suspect text nor a match is echoed.
+        if self._private_seed and leaks({"request": encode(body)}, [self._private_seed]):
+            raise Refused(UNSUPPORTED)
+        paid = handler.path == self.paid_path
+        if self.claude:
+            claude_checks.check_request(body, self.model, self.limits, self.book, paid=paid)
+        elif paid:
+            check_paid(body, self.model, self.limits)
+        else:
+            check_count(body, self.model)
+        if paid:
+            return self.paid(handler, body)
+        return self.count(handler, body)
 
     def read_body(self, handler):
         """The body, within the config's request bytes, as strict JSON: no repeated key and
@@ -204,7 +217,6 @@ class ModelProxy:
     def count(self, handler, body):
         """A worker's count call: its own shape, the rate limit, then upstream once, and the
         answer passed back as it came."""
-        check_count(body, self.model)
         now = self.monotonic()
         while self.counts and now - self.counts[0] >= COUNT_WINDOW_SECONDS:
             self.counts.popleft()
@@ -218,7 +230,6 @@ class ModelProxy:
 
     def paid(self, handler, body):
         """A paid request: its shape, its attempt, its reservation, then upstream once."""
-        check_paid(body, self.model, self.limits)
         attempt = handler.headers.get(ATTEMPT_HEADER, "")
         if not ATTEMPT_ID.fullmatch(attempt):
             raise Refused("MODEL_ATTEMPT_MISSING")
@@ -227,9 +238,14 @@ class ModelProxy:
         self.dispatch(handler, attempt, body)
 
     def reservation(self, body):
-        """The request's worst case in micro-dollars. One that sends reasoning back is held
-        at the documented ceiling, and only with every item one this run saw returned. Any
-        other is held at the proxy's own count, never one the worker supplies."""
+        """Bound the request in micro-dollars using controller limits and counts."""
+        if self.claude:
+            # Match the worker's margin and hold the full input allowance, including
+            # any five-minute cache writes. Counts never set the price of a replay.
+            tokens = self.own_count(body)
+            if tokens + INPUT_TOKEN_SAFETY_MARGIN > self.limits.max_input_tokens_per_call:
+                raise Refused("MODEL_INPUT_OVER_LIMIT")
+            return micro_usd(ceiling_charges(self.model, self.limits))
         items = reasoning_items(body)
         if items:
             charges = ceiling_charges(self.model, self.limits)
@@ -248,7 +264,7 @@ class ModelProxy:
 
     def own_count(self, body):
         """The provider's count of this request's count payload."""
-        response = self.upstream_count(OpenAIResponsesRuntime.count_payload(body))
+        response = self.upstream_count(self.runtime.count_payload(body))
         try:
             found = response.json() if response.status_code == 200 else None
         except ValueError:
@@ -263,7 +279,7 @@ class ModelProxy:
         self.book.count_call()
         # Nothing that can wait sits between the handoff and the send.
         try:
-            response = self.upstream.post(UPSTREAM + COUNT, headers=self.headers(),
+            response = self.upstream.post(self.runtime.count_endpoint, headers=self.headers(),
                                           content=encode(payload))
         except httpx.HTTPError:
             raise Refused("MODEL_COUNT_UNAVAILABLE") from None
@@ -279,7 +295,7 @@ class ModelProxy:
         # Nothing that can wait sits between the handoff and the send.
         relayed = False
         try:
-            with self.upstream.stream("POST", UPSTREAM + RESPONSES, headers=self.headers(),
+            with self.upstream.stream("POST", self.runtime.endpoint, headers=self.headers(),
                                       content=encode(body)) as response:
                 relay = Relay(response, handler, self.stopped)
                 relayed = relay.head()
@@ -298,21 +314,25 @@ class ModelProxy:
             self.book.measure(attempt, measured, digests)
 
     def read(self, response, relay):
-        """The attempt's measured cost and the digests of its reasoning items. The cost is
+        """The measured cost and digests for verifying later replay. The cost is
         None, leaving the attempt as exposure, for an error status, a body that isn't a
         stream, or a usage that can't be priced."""
         if response.status_code >= 400 or not event_stream(response):
             relay.drain()
             return None, []
-        result = openai_stream.assemble(events(relay, self.stopped))
+        result = self.runtime.assemble(events(relay, self.stopped))
         try:
             relay.drain()
         except Exception:
             # The final event has arrived; what trails it settles nothing.
             pass
-        charges = usage_charges(self.model, result)
-        digests = ([digest(item) for item in result["output"] if item.get("type") == "reasoning"]
-                   if result.get("status") == "completed" else [])
+        if self.claude:
+            charges = anthropic.usage_charges(self.model, result)
+            digests = [digest(result["content"])] if result["content"] else []
+        else:
+            charges = openai.usage_charges(self.model, result)
+            digests = ([digest(item) for item in result["output"] if item.get("type") == "reasoning"]
+                       if result.get("status") == "completed" else [])
         return (None if charges is None else micro_usd(charges)), digests
 
     def stopped(self):
@@ -321,7 +341,8 @@ class ModelProxy:
             raise ProviderFailure("MODEL_RUN_CLOSED")
 
     def headers(self):
-        return {"Authorization": "Bearer " + self.key, "Content-Type": "application/json"}
+        # No worker-supplied credentials, workspace, version or beta options go upstream.
+        return self.runtime.headers(self.key) | {"Content-Type": "application/json"}
 
     def answer(self, handler, code, retry_after=None):
         data = json.dumps({"code": code}).encode()

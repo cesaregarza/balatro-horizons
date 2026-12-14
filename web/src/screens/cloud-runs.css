@@ -78,3 +78,105 @@
 .launch-card h3 {
   margin-top: 0;
 }
+
+.bench-picker {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  min-width: 0;
+}
+.bench-inputs,
+.bench-results {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 12px;
+}
+.bench-inputs label {
+  display: grid;
+  gap: 6px;
+  color: #b8c9dc;
+}
+.bench-inputs input,
+.bench-inputs select {
+  min-width: 0;
+  width: 100%;
+  min-height: 42px;
+}
+.bench-variants { container-type: inline-size; }
+.bench-model {
+  display: grid;
+  grid-template-columns: minmax(210px, 30%) 1fr;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid #334359;
+  overflow-wrap: anywhere;
+}
+.bench-model strong { color: var(--agent-color); }
+.bench-efforts { display: flex; flex-wrap: wrap; gap: 6px; }
+.bench-variants label {
+  display: flex;
+  margin: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  min-width: 88px;
+  padding: 6px 10px;
+  font-size: 14px;
+  border-radius: 8px;
+  border: 1px solid #3c516e;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.bench-record progress { accent-color: #ebaa62; }
+.bench-variants input[type="checkbox"] { accent-color: var(--agent-color); margin: 0; }
+.bench-variants b, .bench-agent { color: var(--agent-color); }
+.bench-variants label.picked {
+  border-color: var(--agent-color);
+  background: color-mix(in srgb, var(--agent-color) 8%, transparent);
+}
+.bench-variants small { display: block; margin-top: 3px; color: #b8c9dc; }
+@container (max-width: 765px) {
+  .bench-model { grid-template-columns: 1fr; }
+  .bench-efforts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 90px), 1fr)); }
+  .bench-variants label { padding-inline: 4px; min-width: 0; }
+  .bench-variants label:only-child { justify-self: start; padding-inline: 14px; }
+}
+.bench-quote,
+.bench-single,
+.bench-record {
+  margin: 16px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid #334359;
+}
+.bench-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.bench-record progress {
+  margin-top: 8px;
+  width: 100%;
+}
+.bench-results {
+  margin: 12px 0 16px;
+  overflow-wrap: anywhere;
+}
+.bench-quote > div, .bench-results > div {
+  border-left: 3px solid var(--agent-color);
+  padding-left: 12px;
+  line-height: 1.6;
+}
+.bench-results small {
+  display: block;
+  color: #b8c9dc;
+}
+.bench-single summary,
+.bench-record summary {
+  cursor: pointer;
+  color: #ebaa62;
+  margin-bottom: 12px;
+}

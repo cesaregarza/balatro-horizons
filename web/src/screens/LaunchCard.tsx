@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { ApiError, confirmLaunch, type LaunchTerms, type LaunchView } from "../api/client";
 import { signWithPasskey } from "../passkey";
+import { BenchmarkSummary } from "./Benchmark";
 import { money, when } from "./cloudFormat";
 import { checkMessage, launchMessage } from "./launchMessages";
 
@@ -76,7 +77,10 @@ export function LaunchCard({ view, onChange }: { view: LaunchView; onChange: (vi
 
   return <section className="launch-card" aria-label="Confirmation card">
     <h3>{terms.count} {terms.count === 1 ? "game" : "games"} · plan {view.plan_code}</h3>
-    <dl className="cloud-facts">
+    {terms.benchmark ? <>
+      <BenchmarkSummary terms={terms} />
+      <p className="muted">Harness {terms.harness?.commit.slice(0, 12)} · {terms.infrastructure.region} · {terms.infrastructure.size} · up to {terms.infrastructure.max_worker_hours} hours per worker</p>
+    </> : <><dl className="cloud-facts">
       <dt>Games</dt><dd>{terms.count}</dd>
       <dt>Run IDs</dt><dd><code>{terms.run_ids.join(" ")}</code></dd>
       <dt>Preset</dt><dd>{terms.preset.name} · {terms.preset.agent}</dd>
@@ -87,7 +91,7 @@ export function LaunchCard({ view, onChange }: { view: LaunchView; onChange: (vi
       <dt>Plan code</dt><dd><code>{view.plan_code}</code></dd>
       <dt>Expires</dt><dd>{view.expires_at ? when(view.expires_at) : "—"}</dd>
     </dl>
-    <Spend terms={terms} />
+    <Spend terms={terms} /></>}
     {issued && last && <p className="muted">At {when(last.at)}, the launcher didn't act on a confirmation: {last.code === "OWNER_CONFIRMATION_INVALID" ? checkMessage(last.check) : launchMessage(last.code)} <code>{last.code}</code></p>}
     {issued && !view.options && <p><Reason code="OWNER_NOT_ENROLLED" /></p>}
     {message && <p role="alert" className="error">{message.words}{message.code && <> <code>{message.code}</code></>}</p>}

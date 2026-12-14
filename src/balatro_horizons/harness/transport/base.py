@@ -1,6 +1,9 @@
 """Shared HTTP mechanics and canonical operation decoding, without provider policy."""
 
+import json
 import os
+import re
+import uuid
 from abc import ABC, abstractmethod
 from copy import deepcopy
 
@@ -10,9 +13,57 @@ from balatro_horizons.config import PROVIDER_TIMEOUT_SECONDS
 from balatro_horizons.harness.contract import Context, Exchanges, RawOperation
 from balatro_horizons.harness.input_limits import InputCounter, check_request_bytes
 from balatro_horizons.harness.tool_interface import decode_tool
-from balatro_horizons.harness.transport.errors import ProtocolFailure, ProviderFailure, check_status
+from balatro_horizons.harness.transport.errors import (
+    ProtocolFailure,
+    ProviderFailure,
+    check_status,
+    retry_after,
+)
 from balatro_horizons.harness.transport.schema import validate_arguments
 from balatro_horizons.harness.transport.sse import events
+
+# With this set, both requests go through the model proxy at this unix socket, which holds
+# the key: the variable named by `key_name` then carries only the run's token.
+PROXY_SOCKET = "BH_MODEL_PROXY_SOCKET"
+PROXY_ORIGIN = "http://model-proxy"
+# Each paid send's own ID, so the proxy dispatches it once at most.
+ATTEMPT_HEADER = "X-Bh-Attempt"
+PROXY_REFUSAL = re.compile(r"MODEL_[A-Z_]{1,60}")
+
+
+def proxy_client(socket_path):
+    """A client for the model proxy's socket: no implicit retry, the provider's timeout, an
+    attempt ID on each paid send, and the proxy's refusals read into their codes."""
+    return httpx.Client(
+        transport=httpx.HTTPTransport(uds=socket_path, retries=0),
+        timeout=httpx.Timeout(PROVIDER_TIMEOUT_SECONDS), trust_env=False,
+        event_hooks={"request": [with_attempt], "response": [raise_refusal]},
+    )
+
+
+def paid(message):
+    return message.method == "POST" and message.url.path in ("/v1/responses", "/v1/messages")
+
+
+def with_attempt(request):
+    if paid(request):
+        request.headers[ATTEMPT_HEADER] = uuid.uuid4().hex
+
+
+def raise_refusal(response):
+    """A paid send the proxy refused fails with the proxy's code. A provider error relayed
+    through the proxy is left for the status check."""
+    if response.status_code < 400 or not paid(response.request):
+        return
+    response.read()
+    try:
+        body = json.loads(response.content)
+    except ValueError:
+        return
+    code = body.get("code") if isinstance(body, dict) and len(body) == 1 else None
+    if isinstance(code, str) and PROXY_REFUSAL.fullmatch(code):
+        raise ProviderFailure(code, response.status_code in (429, 503),
+                              retry_after=retry_after(response.headers))
 
 
 class Transport(ABC):
@@ -24,6 +75,10 @@ class Transport(ABC):
 
     def __init__(self, model, limits, client=None):
         self.model, self.limits = model.model_copy(deep=True), limits.model_copy(deep=True)
+        if socket_path := os.environ.get(PROXY_SOCKET):
+            client = client or proxy_client(socket_path)
+            self.endpoint = PROXY_ORIGIN + httpx.URL(self.endpoint).path
+            self.count_endpoint = PROXY_ORIGIN + httpx.URL(self.count_endpoint).path
         # Streaming bounds each stalled read, rather than waiting for a full generation.
         self.client = client or httpx.Client(
             timeout=httpx.Timeout(PROVIDER_TIMEOUT_SECONDS), trust_env=False,

@@ -131,6 +131,12 @@ def payload(ctx, exchanges):
     }
 
 
+def adaptive_settings(model):
+    effort = model.settings.get("reasoning_effort", MODELS[model.model].default_effort)
+    return {"thinking": {"type": "adaptive", "display": "summarized"},
+            "output_config": {"effort": effort}}
+
+
 def request_body(transport, ctx, exchanges):
     settings = transport.model.settings
     model = transport.model.model
@@ -144,9 +150,7 @@ def request_body(transport, ctx, exchanges):
         "stream": True,
     }
     if model in MODELS:
-        body["thinking"] = {"type": "adaptive", "display": "summarized"}
-        effort = settings.get("reasoning_effort", MODELS[model].default_effort)
-        body["output_config"] = {"effort": effort}
+        body.update(adaptive_settings(transport.model))
     if "thinking_budget" in settings:
         if settings["thinking_budget"] >= body["max_tokens"]:
             raise ProviderFailure("THINKING_BUDGET_MUST_BE_BELOW_OUTPUT_LIMIT")
@@ -175,26 +179,32 @@ def validate_config(model, limits):
             raise ProviderFailure("THINKING_BUDGET_MUST_BE_BELOW_OUTPUT_LIMIT")
 
 
-def usage_cost(model, response, reserved):
+def usage_charges(model, response):
+    """Token categories and rates for both the harness and the controller's spend file."""
     usage = response.get("usage") if isinstance(response, dict) else None
     totals = _usage_totals(usage)
     if totals is None:
-        return reserved
+        return None
     ordinary, output, cached, writes = totals
     ceiling = input_ceiling(model.model)
     if ceiling is not None and ordinary + cached + writes > ceiling:
-        return reserved  # This release does not configure the long-context tier.
+        return None  # This release does not configure the long-context tier.
     if model.cached_input_usd_per_million is None:
         if writes:
-            return reserved
-        return ((ordinary + cached) * model.input_usd_per_million
-                + output * model.output_usd_per_million) / 1_000_000
-    return (
-        ordinary * model.input_usd_per_million
-        + cached * model.cached_input_usd_per_million
-        + writes * model.cache_write_input_usd_per_million
-        + output * model.output_usd_per_million
-    ) / 1_000_000
+            return None
+        return [(ordinary + cached, model.input_usd_per_million),
+                (output, model.output_usd_per_million)]
+    return [(ordinary, model.input_usd_per_million),
+            (cached, model.cached_input_usd_per_million),
+            (writes, model.cache_write_input_usd_per_million),
+            (output, model.output_usd_per_million)]
+
+
+def usage_cost(model, response, reserved):
+    charges = usage_charges(model, response)
+    if charges is None:
+        return reserved
+    return sum(tokens * rate for tokens, rate in charges) / 1_000_000
 
 
 def _usage_totals(usage):

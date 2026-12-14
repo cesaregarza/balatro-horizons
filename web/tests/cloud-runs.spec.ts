@@ -34,11 +34,11 @@ test("phone cloud screen shows alerts first, absolute times and no sideways scro
   await page.setViewportSize({ width: 390, height: 844 });
   await mockCloud(page, () => ({ body: report }));
   await page.goto("/");
-  const cloudTab = page.getByRole("navigation").getByRole("button", { name: "Cloud runs", exact: true });
+  const cloudTab = page.getByRole("navigation").getByRole("button", { name: "Cloud Workers", exact: true });
   await expect(cloudTab).toBeVisible();
   await cloudTab.click();
   await expect(page).toHaveURL(/#cloud$/);
-  await expect(page.getByRole("heading", { name: "Cloud runs", level: 1 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Cloud Workers", level: 1 })).toBeVisible();
   const alert = page.getByRole("alert");
   await expect(alert).toContainText("Cleanup of run");
   await expect(alert).toContainText(/17:45:00 UTC/);

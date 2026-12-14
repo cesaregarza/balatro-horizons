@@ -24,6 +24,8 @@ from .seeded import private_root, save_run, seeded_run
 
 def judgment(game, run, spend):
     """This attempt's verdict and what it rests on."""
+    if not run.start_sent and game.start_sent_at is not None:
+        return "played", "start_evidence_disagrees"
     if not run.start_sent:
         return "unplayed", "start_never_sent"
     status = game.worker_status

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { ApiError, launchPreview, launchRequest, startLaunch, type LaunchPreview, type LaunchView } from "../api/client";
+import { ApiError, launchPreview, launchRequest, startLaunch, type LaunchPreview, type LaunchView, type StartInput } from "../api/client";
 import { usePolling } from "../usePolling";
+import { BenchmarkPicker } from "./Benchmark";
 import { money } from "./cloudFormat";
 import { LaunchCard, Reason, Spend } from "./LaunchCard";
 import { ledgerWords } from "./launchMessages";
@@ -25,7 +26,7 @@ const STATES: Record<string, string> = {
   interrupted: "Interrupted: the launcher stopped before the batch finished.",
 };
 
-type Started = { request_id: string; preset: string; count: number; preview_hash: string };
+type Started = StartInput;
 type Refusal = { code: string; reasons: string[] };
 
 // The request outlives a refresh, so the panel follows the same request and never files a second.
@@ -42,6 +43,7 @@ const Failure = ({ code }: { code: string }) => code ? <Reason code={code} /> : 
 
 export function StartGames() {
   const [started, setStarted] = useState<Started | null>(stored);
+  const [lastBenchmark, setLastBenchmark] = useState<Started | null>(null);
   const [unsent, setUnsent] = useState<Started | null>(null);
   const [view, setView] = useState<LaunchView | null>(null);
   const [preview, setPreview] = useState<LaunchPreview | null>(null);
@@ -99,6 +101,7 @@ export function StartGames() {
   }
   // The old preview goes too: its request ID may be the one just dropped.
   function drop(message: string) {
+    if (started?.benchmark) setLastBenchmark(started);
     store(null); setStarted(null); setUnsent(null); setView(null); setPreview(null); setRefusal(null); setNotice(message);
   }
   function choose(nextPreset: string, nextCount: number | null) {
@@ -131,8 +134,11 @@ export function StartGames() {
     void start({ request_id: preview.request_id, preset, count, preview_hash: hash });
   }
 
+  const catalog = preview?.benchmarks;
+  const benchmark = started?.benchmark || unsent?.benchmark;
+  const picker = preview && <Picker preview={preview} preset={preset} count={count} choose={choose} refusal={refusal} submitting={submitting} start={startPreview} />;
   return <section className="panel" aria-label="Start games">
-    <h2>Start games</h2>
+    <h2>{benchmark || (!following && catalog) ? "Run a benchmark" : "Start games"}</h2>
     {notice && <p role="status" className="notice">{notice}</p>}
     {readError !== null && <p role="alert" className="error">The launch state couldn't be read. <Failure code={readError} /></p>}
     {started ? <Following view={view} onChange={follow} onDone={() => drop("")} />
@@ -140,7 +146,14 @@ export function StartGames() {
         <p role="alert" className="error">Nothing has started, and the server didn't confirm the request was filed. Trying again sends the same request. <Failure code={refusal?.code ?? ""} /></p>
         <div className="actions"><button className="primary" disabled={submitting} onClick={() => void start(unsent)}>Try again</button><button disabled={submitting} onClick={() => drop("")}>Start over</button></div>
       </div>
-      : preview && <Picker preview={preview} preset={preset} count={count} choose={choose} refusal={refusal} submitting={submitting} start={startPreview} />}
+      : catalog && preview ? <>
+        <BenchmarkPicker catalog={catalog} limit={preview.slots} submit={start} busy={submitting} previous={lastBenchmark} />
+        {refusal && <p role="alert"><Reason code={refusal.code} /></p>}
+        <details className="bench-single"><summary>Start games without a seed queue</summary>{picker}</details>
+      </> : <>
+        {picker}
+        {preview && <p className="muted">For benchmarks, add a private seed queue under <code>benchmarks</code> in the cloud settings.</p>}
+      </>}
   </section>;
 }
 
@@ -187,7 +200,9 @@ function Following({ view, onChange, onDone }: { view: LaunchView | null; onChan
   // code, so their rows follow the same evidence. A refusal at admission owns no run: the
   // CREATE_UNRESOLVED it names is another run's, and keeps the gate's words.
   return <>
-    <p role="status">{pending ? CLEANUP_PENDING : STATES[view.state] ?? view.state}{ended && " Every run has ended."}</p>
+    <p role="status">{view.terms?.benchmark && view.state === "launched"
+      ? (ended ? "Workers closed. See Benchmarks for the results." : "Benchmark launched. Track games and workers below.")
+      : <>{pending ? CLEANUP_PENDING : STATES[view.state] ?? view.state}{ended && " Every run has ended."}</>}</p>
     {view.reconciliation_needed && <p role="alert" className="error"><Reason code="CLOUD_LAUNCH_RECONCILIATION_NEEDED" /></p>}
     {view.state === "refused" && <ul className="launch-refused" aria-label="Why it was refused">{view.reasons.map((code) => <li key={code}><Reason code={code} settled={view.create_cleanup_verified} /></li>)}</ul>}
     {view.terms && <LaunchCard view={view} onChange={onChange} />}

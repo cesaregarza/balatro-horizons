@@ -246,7 +246,32 @@ export type CloudRun = {
   reserved_usd: number;
   settled_usd: number | null;
 };
+export type Variant = { preset: string; effort: string | null };
+export type AgentChoice = { preset: string; agent: string; model: string | null; per_game_cap_usd: number; efforts: (string | null)[] };
+export type BenchmarkCatalog = {
+  queues: { name: string; games: number; max_model_cost_usd: number }[];
+  agents: AgentChoice[];
+};
+export type BenchmarkSelection = { variants: Variant[]; model_cap: string };
+export type AgentRun = Variant & Omit<AgentChoice, "efforts">;
+export type BenchmarkTerms = {
+  workers: number; games_per_agent: number; variants: AgentRun[];
+  model_cap_usd: number; model_reserve_usd: number;
+};
+export type BenchmarkRun = {
+  request_id: string | null; state: string; reason: string | null; created_at: string;
+  workers: number; live: number; model_usd: number; model_cap_usd: number | null;
+  infrastructure_usd: number; variants: AgentRun[]; queue: string | null;
+  model_pending: boolean; exposure_usd: number;
+  games: { number: number; seed_number: number; worker: number | null; variant: number | null; state: string;
+    result: string | null; import: string | null; outcome: string | null;
+    scored: boolean; evidence: "native" | "synthetic" | "excluded" | null;
+    actions: number | null; last_progress_at: string | null;
+    model_usd: number | null; started_at: string | null; model_pending: boolean;
+    paid_calls: number | null; exposure_usd: number | null }[];
+};
 export type CloudStatus = {
+  benchmarks?: BenchmarkRun[];
   read_at: string;
   ledger?: { id: string | null; state: string };
   launches: "ALLOWED" | "REFUSED";
@@ -255,6 +280,18 @@ export type CloudStatus = {
   inventory: { complete: boolean; checked_at: string } | null;
   budget_usd: { total: number; remaining: number; worst_case_per_run: number };
   runs: CloudRun[];
+};
+export type BenchmarkScore = {
+  queue: string | null; created_at: string; state: string; paired: number;
+  infrastructure_usd: number | null;
+  rows: (Pick<AgentRun, "preset" | "agent" | "model" | "effort"> & {
+    planned: number; valid: number; wins: number; game_losses: number; other_endings: number;
+    synthetic: number; win_rate: number | null; paired_wins: number;
+    paired_win_rate: number | null; paired_model_usd_per_game: number | null;
+    on_frontier: boolean | null;
+    mean_ante: number | null; mean_rounds: number | null; mean_actions: number | null;
+    model_usd: number | null; model_pending: boolean;
+  })[];
 };
 export type StudyListed = { plan_id: string; computed_at?: string; age_seconds?: number; stale?: boolean; error?: string };
 export type StudyLive = {
@@ -303,6 +340,7 @@ export type Study = {
 export type LaunchPreset = { name: string; agent: string; paid: boolean; per_game_cap_usd: number | null };
 export type LaunchCount = { count: number; refusals: string[]; shortfall_usd: number };
 export type LaunchTerms = {
+  benchmark?: BenchmarkTerms;
   count: number;
   run_ids: string[];
   preset: { name: string; agent: string; paid: boolean; per_game_cap_usd: number | null };
@@ -317,6 +355,7 @@ export type LaunchTerms = {
   certificate?: { generation: string; sha256: string } | null;
 };
 export type LaunchPreview = {
+  benchmarks?: BenchmarkCatalog;
   request_id: string;
   ledger: { id: string | null; state: string };
   owner_enrolled: boolean;
@@ -423,6 +462,7 @@ async function request<T>(path: string, method = "GET", body?: unknown, reviewTo
 
 export const bootstrap = () => request<Bootstrap>("/bootstrap");
 export const cloudStatus = () => request<CloudStatus>("/cloud/status");
+export const benchmarkScores = () => request<BenchmarkScore[]>("/cloud/scores");
 export const studyPlans = () => request<StudyListed[]>("/study");
 export const studyPlan = (planId: string) => request<Study>("/study/" + planId);
 export const launchPreview = (preset: string | null, count: number | null) => {
@@ -433,7 +473,15 @@ export const launchPreview = (preset: string | null, count: number | null) => {
   return request<LaunchPreview>("/cloud/launch/preview" + (text ? "?" + text : ""));
 };
 export const launchRequest = (requestId: string) => request<LaunchView>("/cloud/launch/requests/" + requestId);
-export const startLaunch = (input: { request_id: string; preset: string; count: number; preview_hash: string }) => request<LaunchView>("/cloud/launch/start", "POST", input);
+export type LaunchInput = { preset: string; count: number; benchmark?: BenchmarkSelection };
+export type StartInput = LaunchInput & { request_id: string; preview_hash: string };
+export const benchmarkPreview = (input: LaunchInput) =>
+  request<{ request_id: string; preview_hash: string; terms: LaunchTerms; refusals: string[] }>("/cloud/launch/benchmark", "POST", input);
+export const stopChallenge = (id: string) =>
+  request<{ expires_at: string; options: LaunchOptions }>("/cloud/launch/stop/" + id);
+export const stopBenchmark = (id: string, expires: string, assertion: Record<string, unknown>) =>
+  request<{ state: string }>("/cloud/launch/stop?expires=" + encodeURIComponent(expires), "POST", { request_id: id, assertion });
+export const startLaunch = (input: StartInput) => request<LaunchView>("/cloud/launch/start", "POST", input);
 export const confirmLaunch = (requestId: string, assertion: Record<string, unknown>) => request<LaunchView>("/cloud/launch/confirm", "POST", { request_id: requestId, assertion });
 export const listEpisodes = () => request<Episode[]>("/episodes");
 export const listOperatorEpisodes = (episodeIds: string[]) => request<OperatorEpisode[]>("/operator/episodes", "POST", { episode_ids: episodeIds });

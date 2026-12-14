@@ -14,6 +14,7 @@ import secrets
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 import yaml
@@ -22,7 +23,8 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from balatro_horizons.cloud import durable
+from balatro_horizons.cloud import durable, pool
+from balatro_horizons.cloud.launch import benchmark
 from balatro_horizons.cloud.launch.identity import IDENTIFIED, read_identity
 from balatro_horizons.cloud.launch.owner import confirmation_refusal, read_owner, request_options
 from balatro_horizons.cloud.launch.plan import (
@@ -33,6 +35,7 @@ from balatro_horizons.cloud.launch.plan import (
     usd,
 )
 from balatro_horizons.cloud.launch.records import (
+    EXPIRY,
     ITEM,
     OPEN_CHALLENGES,
     ConfirmItem,
@@ -42,12 +45,12 @@ from balatro_horizons.cloud.launch.records import (
     open_challenges,
     within_expiry,
 )
-from balatro_horizons.cloud.ledger import Ledger
+from balatro_horizons.cloud.ledger import Ledger, LedgerBusy
 from balatro_horizons.cloud.settings import read_settings, utc_now
 from balatro_horizons.storage.journal import digest
 
 from .middleware import require_operator
-from .models import LaunchConfirm, LaunchStart
+from .models import BenchmarkPreview, LaunchConfirm, LaunchStart
 
 router = APIRouter(dependencies=[Depends(require_operator)])
 BODY_BYTES = 1 << 16
@@ -150,6 +153,7 @@ class Reading:
         return {
             "request_id": request_id, "ledger": {"id": self.ledger_id, "state": self.ledger_state},
             "owner_enrolled": self.owner is not None, "slots": slots,
+            **({"benchmarks": benchmark.catalog(self.settings)} if self.settings.benchmarks else {}),
             "presets": [{"name": name, "agent": value.agent, "paid": value.paid,
                          "per_game_cap_usd": usd(value.episode_micro_usd) if value.paid else None}
                         for name, value in sorted(presets.items())],
@@ -209,7 +213,8 @@ class Reading:
             "plan_code": record.plan_hash and record.plan_hash[:8],
             "expires_at": record.terms and record.terms["expires_at"],
             "options": request_options(self.owner, record.terms, self.now) if issued else None,
-            "runs": [run.model_dump(mode="json") for run in record.runs],
+            "runs": [] if record.request.benchmark else
+                [run.model_dump(mode="json") for run in record.runs],
         }
 
 
@@ -249,6 +254,28 @@ def request_state(request: Request, request_id: str):
     return answer(work)
 
 
+def benchmark_quote(reading, body, request_id):
+    try:
+        item = LaunchStart(request_id=request_id, preset=body.preset, count=body.count,
+                           benchmark=body.benchmark, preview_hash="0" * 64)
+        terms, reasons = benchmark.quote(reading.settings, reading.settings_sha256,
+                                         reading.records, reading.now, reading.ledger_id, item)
+    except (OSError, KeyError, ValueError, yaml.YAMLError):
+        raise refused(400, "BENCHMARK_SELECTION_INVALID") from None
+    return {"request_id": request_id, "terms": public_terms(terms),
+            "refusals": reading.common_refusals() + reasons, "preview_hash": digest(terms)}
+
+
+@router.post("/api/cloud/launch/benchmark")
+async def benchmark_preview(request: Request):
+    try:
+        body = await body_of(request, BenchmarkPreview)
+    except Refusal as refusal:
+        return JSONResponse(refusal.body, status_code=refusal.status)
+    return await run_in_threadpool(answer, lambda: benchmark_quote(
+        Reading(request.app.state.launch), body, secrets.token_hex(16)))
+
+
 @router.post("/api/cloud/launch/start")
 async def start(request: Request):
     """File the prepare item, once: an existing request first, then busy, then the plan."""
@@ -272,6 +299,15 @@ def filed_start(binding, body):
             return synced(reading, request_id)
         if reading.busy():
             raise refused(409, "CLOUD_LAUNCH_BUSY")
+        if body.benchmark is not None:
+            quote = benchmark_quote(reading, body, request_id)
+            if quote["preview_hash"] != body.preview_hash:
+                raise refused(409, "CLOUD_LAUNCH_PLAN_CHANGED")
+            if reasons := quote["refusals"]:
+                raise refused(409, reasons[0], reasons=reasons)
+            item = PrepareItem(ledger_id=reading.ledger_id, **body.model_dump())
+            filed(reading, request_id, "prepare", item)
+            return JSONResponse(reading.view(request_id), status_code=202)
         if body.preset not in reading.settings.launch_presets:
             raise refused(409, "CLOUD_LAUNCH_PLAN_CHANGED")
         reading.require_count(body.count)
@@ -289,7 +325,7 @@ def filed_start(binding, body):
 
 
 def terms_of(request):
-    return request.preset, request.count, request.preview_hash
+    return request.preset, request.count, request.preview_hash, request.benchmark
 
 
 def waiting_request(reading, request_id):
@@ -367,3 +403,56 @@ def filed_confirm(binding, body):
         filed(reading, request_id, "confirm",
               ConfirmItem(request_id=request_id, assertion=body.assertion))
         return JSONResponse(reading.view(request_id), status_code=202)
+
+
+def stop_terms(reading, request_id, expires):
+    record = reading.launches.get(request_id)
+    if not (record and record.unfinished and record.terms and record.request.benchmark
+            and record.terms["ledger_id"] == reading.ledger_id and reading.owner):
+        raise refused(409, "BENCHMARK_NOT_RUNNING")
+    return {"action": "stop", "request_id": request_id, "plan_hash": record.plan_hash,
+            "ledger_id": reading.ledger_id, "expires_at": expires}
+
+
+@router.get("/api/cloud/launch/stop/{request_id}")
+def stop_options(request: Request, request_id: str):
+    def work():
+        reading = Reading(request.app.state.launch)
+        expires = (reading.now + EXPIRY).isoformat()
+        terms = stop_terms(reading, request_id, expires)
+        return {"expires_at": expires, "options": request_options(reading.owner, terms, reading.now)}
+    return answer(work)
+
+
+@router.post("/api/cloud/launch/stop")
+async def stop(request: Request, expires: str):
+    try:
+        body = await body_of(request, LaunchConfirm)
+    except Refusal as refusal:
+        return JSONResponse(refusal.body, status_code=refusal.status)
+    return await run_in_threadpool(answer, lambda: stop_queue(request.app.state.launch, body, expires))
+
+
+def stop_queue(binding, body, expires):
+    reading = Reading(binding)
+    terms = stop_terms(reading, body.request_id, expires)
+    try:
+        if not reading.now < datetime.fromisoformat(expires) <= reading.now + EXPIRY:
+            raise ValueError
+    except (ValueError, TypeError):
+        raise refused(409, "CLOUD_LAUNCH_EXPIRED") from None
+    if confirmation_refusal(reading.owner, binding.origin, binding.rp_id, terms, body.assertion):
+        raise refused(403, "OWNER_CONFIRMATION_INVALID")
+    try:
+        with reading.ledger.lock(2):
+            key = reading.launches[body.request_id].run_ids[0]
+            target = pool.read(reading.ledger, key)
+            if target.request_id != body.request_id:
+                raise refused(409, "BENCHMARK_NOT_RUNNING")
+            if target.state == "running":
+                target.record(reading.ledger, reading.now, "stop_authorized",
+                              reason=assertion_digest(body.assertion))
+                target.stop(reading.ledger, reading.now, "OWNER_STOP")
+            return {"state": target.state}
+    except (OSError, ValueError, LedgerBusy):
+        raise refused(409, "BENCHMARK_STOP_UNCONFIRMED") from None

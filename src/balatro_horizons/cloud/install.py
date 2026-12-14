@@ -12,6 +12,7 @@ starts, and may take no more than that time.
 
 import json
 import math
+import re
 import shlex
 from dataclasses import dataclass
 from datetime import timedelta
@@ -19,7 +20,9 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from . import games
+from balatro_horizons.results.screen import leaks
+
+from . import games, pool
 from .certificates import CERTIFICATE, generation_file
 from .durable import durable_json
 from .harness import harness_path
@@ -137,7 +140,10 @@ def boot_timeout_reason(record):
 
 def boot_deadline(record, settings):
     """When the boot timeout ends. Like the run deadline, it holds from that instant on."""
-    return record.created_at + timedelta(seconds=settings.boot_timeout_seconds)
+    start = record.created_at
+    if record.pool_id and record.games and len(record.games) > 1:
+        start = record.history[-1].at
+    return start + timedelta(seconds=settings.boot_timeout_seconds)
 
 
 def stop_reason(record, settings, now):
@@ -221,7 +227,7 @@ class WorkerLink:
             seed = seeded_bound_seed(self.settings, self.ledger_root, game.game_id)
         except (OSError, ValueError):
             return True
-        return seed.encode() in data or seed in status.model_dump_json()
+        return leaks({"wire": data, "status": status.model_dump_json().encode()}, [seed])
 
 
 class Install:
@@ -237,7 +243,10 @@ class Install:
         self.models = models
 
     def step(self, worker, game):
-        if worker.worker_started_at is not None:
+        # An opening check can retry with its original binding. A lost SSH reply
+        # for a game must never dispatch that game a second time.
+        if worker.worker_started_at is not None or (
+                game.kind != "check" and game.start_sent_at is not None):
             return self.check_worker(worker, game)
         droplet, gone = self.read_droplet(worker, game)
         if gone:
@@ -277,16 +286,25 @@ class Install:
             # Only the process that recorded a model game holds its key and token.
             return Progress(failure="model_link_unavailable")
         try:
-            for step, command, stdin, timeout in self.install_calls(game):
+            reused = bool(worker.pool_id and len(worker.games) > 1)
+            proof = None
+            if reused:
+                proof = self.reset(worker, game)
+                if proof is None:
+                    return Progress(failure="reset_unverified")
+            # Send and screen the same binding even if a private file later changes.
+            seed, configuration = (self.seeded_pair(game) if game.classification == "seeded"
+                                   else (None, game.configuration))
+            calls = self.install_calls(game, reused=reused, seed=seed)
+            for step, command, stdin, timeout in calls:
                 stop, left = self.time_left(worker, game)
                 if stop:
                     return Progress(failure=stop)
                 reply = self.call(worker, command, stdin=stdin, timeout=min(timeout, left))
                 if not reply.ok:
+                    if reused:
+                        return Progress(failure="reuse_push_failed")
                     return self.failed_call(worker, game, step, reply)
-            # Read before the start is recorded, so a seed that can't be read starts nothing.
-            configuration = (self.seeded_pair(game)[1] if game.classification == "seeded"
-                             else game.configuration)
         except SeedRefUnavailable:
             # Raised as the seed's push or the start is built, so none of it was sent and
             # the worker was not started.
@@ -294,8 +312,15 @@ class Install:
         stop, _ = self.time_left(worker, game)
         if stop:
             return Progress(failure=stop)
-        if game.start_sent_at is None:
-            # Once only: a start sent again keeps the game's first limit.
+        if worker.pool_id:
+            with self.ledger.lock(30):
+                current = pool.read(self.ledger, worker.pool_id)
+                if current.state != "running":
+                    return Progress(failure="pool_stopped")
+                games.start(self.ledger, self.settings, worker, game, self.clock())
+                current.record(self.ledger, game.start_sent_at, "start", worker.run_id,
+                               game.game_id)
+        else:
             games.start(self.ledger, self.settings, worker, game, self.clock())
         if game.classification == "seeded":
             try:
@@ -304,13 +329,13 @@ class Install:
                 # Unrecorded, a start could be sent and its game later judged unplayed.
                 return Progress(failure="start_unrecorded")
         if game.model_run is not None:
-            failure = self.models.open(worker, game)
+            failure = self.models.open(worker, game, private_seed=seed)
             if failure:
                 return Progress(failure=failure)
         stop, left = self.time_left(worker, game)
         if stop:
             return Progress(failure=stop)
-        reply = self.call(worker, self.start_of(worker, game, configuration), stdin=None,
+        reply = self.call(worker, self.start_of(worker, game, configuration, proof), stdin=None,
                           timeout=min(CALL_SECONDS, left))
         if not reply.ok:
             return self.failed_call(worker, game, "start", reply)
@@ -318,12 +343,40 @@ class Install:
         self.ledger.save(worker)
         return Progress()
 
-    def install_calls(self, game):
+    def reset(self, worker, game):
+        """Use the same transient unit name so reset cannot overlap the previous job."""
+        stop, left = self.time_left(worker, game)
+        if stop:
+            return None
+        command = shlex.join([
+            "systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+            f"--unit=bh-worker-{worker.run_id}", "--property=UMask=0077",
+            f"--property=RuntimeMaxSec={max(1, math.floor(left))}",
+            "/usr/bin/python3", "-I", f"{WORKER_DIR}/worker.py", "reset", game.game_id,
+            str(game.assignment), worker.run_id, worker.games[-2]])
+        reply = self.call(worker, command, stdin=None, timeout=left)
+        lines = reply.stdout.splitlines()
+        if not reply.ok or not lines or not re.fullmatch(rb"[0-9a-f]{64}", lines[-1]):
+            return None
+        proof = lines[-1].decode()
+        with self.ledger.lock(30):
+            current = pool.read(self.ledger, worker.pool_id)
+            if current.state != "running":
+                return None
+            current.record(self.ledger, self.clock(), "reset", worker.run_id, game.game_id, proof)
+        return proof
+
+    def install_calls(self, game, *, reused=False, seed=None):
         """The pinned probe, the worker's files, the bundle, the harness, a play or check
         game's certificate, a check game's seed and a model game's token. The game's own
         files go in its directory."""
         bundle = self.link.access.bundle
         directory = game_directory(game.game_id)
+        if not reused:
+            yield from self.machine_calls(game, bundle)
+        yield from self.game_calls(game, bundle, directory, seed)
+
+    def machine_calls(self, game, bundle):
         yield "probe", "true", None, CALL_SECONDS
         seeded = game.classification == "seeded"
         # A seeded play job deletes what its seed reached with the check job's cleanup.
@@ -335,6 +388,8 @@ class Install:
         # A batch's games share the archive, named after its first game.
         yield ("push_harness", push_command(HARNESS_NAME),
                harness_path(self.ledger.root, game.batch), BUNDLE_SECONDS)
+
+    def game_calls(self, game, bundle, directory, seed):
         certificate = game.certificate_used
         if certificate is not None:
             yield ("push_certificate", push_command(CERTIFICATE_NAME, directory),
@@ -346,10 +401,9 @@ class Install:
             seed = bound_seed(self.ledger.root, game.seed_ref)
             yield ("push_seed", push_command(SEED_NAME, directory),
                    json.dumps({"seeds": [seed]}).encode(), CALL_SECONDS)
-        if seeded:
-            # As a check game's, on stdin and on every attempt, read through its private
-            # record, which keeps its pair too. Unreadable, nothing is started.
-            seed, _ = self.seeded_pair(game)
+        elif game.classification == "seeded":
+            if seed is None:
+                seed, _ = self.seeded_pair(game)
             yield ("push_seed", push_command(SEED_NAME, directory),
                    json.dumps({"seeds": [seed]}).encode(), CALL_SECONDS)
         if game.model_run is not None:
@@ -363,7 +417,7 @@ class Install:
         except (OSError, ValueError):
             raise SeedRefUnavailable from None
 
-    def start_of(self, worker, game, configuration):
+    def start_of(self, worker, game, configuration, proof=None):
         """The detached start, built just before it is sent: the game ends by its own limit,
         and the unit by its worker's deadline. Never 0, which several systemd timeouts read
         as no limit: under a second left still ends in one."""
@@ -371,7 +425,8 @@ class Install:
         seconds = max(1, math.floor((worker.deadline - self.clock()).total_seconds()))
         return start_command(self.link.access.bundle, game.deadline, game.kind, game.harness,
                              game.certificate_used, game.config, game.model_run, seeded,
-                             configuration, game.soul_check, game=game, seconds=seconds)
+                             configuration, game.soul_check, game=game, seconds=seconds,
+                             reset_sha256=proof)
 
     def check_worker(self, worker, game):
         stop, left = self.time_left(worker, game)
@@ -439,7 +494,7 @@ def push_command(name, directory=WORKER_DIR):
 
 def start_command(bundle, deadline, kind, harness, certificate=None, config=None,
                   model_run=None, seeded=False, configuration=None, soul_check=None, *,
-                  game, seconds):
+                  game, seconds, reset_sha256=None):
     """One detached unit, named for the worker and ending `seconds` from now, at its
     worker's deadline: setup, then only once setup exits 0, the game, which ends by its own
     `deadline`. The game names its game ID, assignment and worker ID, the job's kind, the
@@ -453,6 +508,8 @@ def start_command(bundle, deadline, kind, harness, certificate=None, config=None
     described = ["--game-id", identity["game_id"], "--assignment", str(identity["assignment"]),
                  "--worker-id", identity["worker_id"], "--kind", kind,
                  "--harness-bytes", str(harness.bytes), "--harness-sha256", harness.sha256]
+    if reset_sha256:
+        described += ["--reset-sha256", reset_sha256]
     if certificate is not None:
         described += ["--certificate-bytes", str(certificate.bytes),
                       "--certificate-sha256", certificate.sha256]
@@ -462,6 +519,10 @@ def start_command(bundle, deadline, kind, harness, certificate=None, config=None
         described += ["--agent", model_run.agent,
                       "--max-episode-cost-usd", repr(model_run.max_episode_cost_usd),
                       "--max-batch-cost-usd", repr(model_run.max_batch_cost_usd)]
+        if model_run.provider != "openai":
+            described += ["--model-provider", model_run.provider]
+        if model_run.reasoning_effort:
+            described += ["--reasoning-effort", model_run.reasoning_effort]
     if seeded:
         described.append("--seeded")
     if configuration is not None:
@@ -475,6 +536,8 @@ def start_command(bundle, deadline, kind, harness, certificate=None, config=None
             "--bundle-sha256", bundle.sha256, "--deadline", deadline.isoformat()]
     script = (f"{shlex.join(setup)} >> {shlex.quote(WORKER_DIR + '/setup.log')} 2>&1"
               f" && exec {shlex.join(play)} >> {shlex.quote(directory + '/worker.log')} 2>&1")
+    if reset_sha256:
+        script = f"exec {shlex.join(play)} >> {shlex.quote(directory + '/worker.log')} 2>&1"
     unit = shlex.join([
         "systemd-run", f"--unit=bh-worker-{game.worker_id}", "--collect",
         "--property=UMask=0077", f"--property=RuntimeMaxSec={seconds}", "/bin/sh", "-c", script,

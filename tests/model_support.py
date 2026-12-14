@@ -72,7 +72,7 @@ UNIT = 100_000
 
 
 def harness_body(model, limits):
-    """A decision's first request, as the harness's OpenAI runtime builds it."""
+    """A decision's first request, as the harness's runtime builds it."""
     return DirectProvider(model, limits).request(context(project(FakeGame().observe_private())),
                                                  [])
 
@@ -160,7 +160,7 @@ class Provider:
     def __call__(self, request):
         self.requests.append(request)
         self.on_disk.append(None if self.spend_file is None else read_spend(self.spend_file))
-        if request.url.path.endswith("/input_tokens"):
+        if request.url.path.endswith(("/input_tokens", "/count_tokens")):
             answer = self.counts.pop(0) if self.counts else 100
             if isinstance(answer, int):
                 return httpx.Response(200, json={"object": "response.input_tokens",
@@ -172,11 +172,11 @@ class Provider:
         return answer(request) if callable(answer) else answer
 
     def paid(self):
-        return [request for request in self.requests if request.url.path == "/v1/responses"]
+        return [request for request in self.requests if request.url.path in ("/v1/responses", "/v1/messages")]
 
     def counted(self):
         return [request for request in self.requests
-                if request.url.path == "/v1/responses/input_tokens"]
+                if request.url.path.endswith(("/input_tokens", "/count_tokens"))]
 
 
 class World:
@@ -227,8 +227,13 @@ def post_to(socket_path, body, *, path="/v1/responses", token=FAKE_TOKEN, attemp
             headers=()):
     """A request from the worker's side of a proxy's socket, read whole. A paid request
     carries a fresh attempt ID unless `attempt` names one, or is False for none."""
-    sent = {} if token is None else {"Authorization": "Bearer " + token}
-    if path == "/v1/responses" and attempt is not False:
+    sent = {}
+    if token is not None:
+        if path.startswith("/v1/messages"):
+            sent["x-api-key"] = token
+        else:
+            sent["Authorization"] = "Bearer " + token
+    if path in ("/v1/responses", "/v1/messages") and attempt is not False:
         sent["X-Bh-Attempt"] = attempt or uuid.uuid4().hex
     with httpx.Client(transport=httpx.HTTPTransport(uds=str(socket_path)),
                       timeout=30) as client:
@@ -355,8 +360,11 @@ class Droplet:
         arguments = list(argv[1:])
         config = arguments.index("--config") + 1
         arguments[config] = str(ROOT / os.path.relpath(arguments[config], cwd))
-        for name in ("OPENAI_API_KEY", "BH_MODEL_PROXY_SOCKET"):
-            self.monkeypatch.setenv(name, env[name])
+        for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "BH_MODEL_PROXY_SOCKET"):
+            if name in env:
+                self.monkeypatch.setenv(name, env[name])
+            else:
+                self.monkeypatch.delenv(name, raising=False)
         beat()
         return main([*arguments, "--offline"])
 

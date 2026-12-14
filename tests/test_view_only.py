@@ -27,11 +27,13 @@ BOOKKEEPING = {
     ("/api/operator/status", "post"), ("/api/operator/episodes", "post"),
     ("/api/explore/sessions", "post"), ("/api/explore/seek", "post"),
 }
-# What starting games from the dashboard adds: reads, and two routes that each file one item
-# for the launcher, which alone acts.
+# The launcher accepts previews, filed requests and owner-signed stops.
+# The API never talks to the provider.
 LAUNCH = {
     ("/api/cloud/launch/preview", "get"), ("/api/cloud/launch/requests/{request_id}", "get"),
     ("/api/cloud/launch/start", "post"), ("/api/cloud/launch/confirm", "post"),
+    ("/api/cloud/launch/benchmark", "post"), ("/api/cloud/launch/stop/{request_id}", "get"),
+    ("/api/cloud/launch/stop", "post"),
 }
 ORIGIN = "https://example.ts.net"
 LAUNCH_FLAGS = ("--cloud-config", str(DEFAULT_PATH), "--public-origin", ORIGIN, "--cloud-launch")
@@ -75,19 +77,20 @@ def test_view_only_mounts_exactly_the_routes_that_do_not_act(store, served):
     flag_off = routes_of(create_app(store.root, Config()))
     view_only = routes_of(view_only_app(store, served))
     assert view_only == flag_off - ABSENT
-    assert ("/api/cloud/status", "get") in view_only
+    assert {("/api/cloud/status", "get"), ("/api/cloud/scores", "get")} <= view_only
     assert {("/api/study", "get"), ("/api/study/{plan_id}", "get")} <= view_only
     assert {route for route in view_only if route[1] != "get"} == BOOKKEEPING
-    assert len(view_only) == 21
+    assert len(view_only) == 22
 
 
-def test_launches_add_exactly_their_four_routes(store, served):
+def test_launches_add_only_the_launch_and_benchmark_routes(store, served):
     plain = routes_of(view_only_app(store, served))
     served.clear()
     launches = routes_of(view_only_app(store, served, *LAUNCH_FLAGS))
-    assert launches == plain | LAUNCH and len(launches) == 25
+    assert launches == plain | LAUNCH
     assert {route for route in launches if route[1] != "get"} == BOOKKEEPING | {
-        ("/api/cloud/launch/start", "post"), ("/api/cloud/launch/confirm", "post")}
+        ("/api/cloud/launch/start", "post"), ("/api/cloud/launch/confirm", "post"),
+        ("/api/cloud/launch/benchmark", "post"), ("/api/cloud/launch/stop", "post")}
 
 
 def test_every_excluded_route_answers_404_or_405(store, served):

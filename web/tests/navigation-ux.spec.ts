@@ -43,7 +43,7 @@ function overhang(tab: Locator) {
   });
 }
 
-for (const [hash, name] of [["#models/connection", "Models & budgets"], ["#cloud", "Cloud runs"]]) {
+for (const [hash, name] of [["#models/connection", "Models & budgets"], ["#cloud", "Cloud Workers"]]) {
   test(`a direct load of ${hash} on a phone shows the whole ${name} tab`, async ({ page }) => {
     await page.setViewportSize(PHONE);
     await page.goto(`/${hash}`);
@@ -87,7 +87,7 @@ test("switching tabs through the URL on a phone puts the page back where it was"
   }), saved)).toBe(saved);
   // Through the URL, not a click: a click first scrolls the page up to the tab row.
   await page.evaluate(() => { window.location.hash = "#cloud"; });
-  await expect(page.getByRole("heading", { name: "Cloud runs", level: 1 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Cloud Workers", level: 1 })).toBeVisible();
   await page.evaluate(() => { window.location.hash = "#runs"; });
   await expect(heading).toBeVisible();
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(saved);

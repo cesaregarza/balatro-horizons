@@ -1,7 +1,8 @@
 # Cloud runner
 
-The cloud runner runs each game on a throwaway DigitalOcean Droplet, one per
-admitted run. In this slice the controller checks its access, creates the Droplet
+The cloud runner uses disposable DigitalOcean Droplets. [Benchmarks](#benchmark-queues)
+reuse a worker across games. In an ordinary batch each game gets its own worker.
+The controller checks its access, creates the Droplet
 with a host key it pinned in advance, and installs and starts the worker over SSH.
 A play run, the default, runs one harness episode with the heuristic agent and no
 model, under the run gate and the certificate the launch checked. A model run plays
@@ -17,17 +18,15 @@ hold new launches. Recovery while the controller is down needs the reconciler, w
 must run separately; see [Cleanup timer and phone alert](#cleanup-timer-and-phone-alert).
 
 The laptop and desktop native path is unchanged. The package lives in
-`src/balatro_horizons/cloud/`, outside the execution manifest. A model run's
-changes to the harness's OpenAI runtime are inside it;
-[restore compatibility](restore-compatibility.md#openai-runtime-behind-the-cloud-model-proxy-no-migration)
-records them.
+`src/balatro_horizons/cloud/`, outside the execution manifest. The [shared Claude and OpenAI transport](restore-compatibility.md#claude-and-openai-cloud-transport)
+is part of that manifest.
 
 ## Commands
 
 | Command | Provider calls | Purpose |
 | --- | --- | --- |
 | `bh cloud status` | none | Ledger, launch gate, budget, the last inventory read and active alerts. Exits 1 while an alert is active. |
-| `bh cloud launch RUN_ID [RUN_ID ...] --allow-provider-calls [--kind KIND] [--config CONFIG] [--deck DECK] [--stake STAKE] [--agent AGENT --allow-paid --max-episode-cost-usd USD --max-batch-cost-usd USD] [--access-config FILE]` | yes | Start the controller, re-evaluate existing runs and the owned inventory, run the preflight, launch a batch of one or more runs, each on a Droplet of its own, supervise until every run is torn down, then import any pending store. See [Batches](#batches). `KIND` is `play`, the default, which runs one harness episode, `certify`, or `check` (with `--seed-file FILE` and `--slot N`); see [The episode](#the-episode), [Certification job](#certification-job) and [Fixed-seed opening checks](#fixed-seed-opening-checks). A play run's episode runs `CONFIG`, a path inside the harness, `configs/smoke.yaml` unless named, with the deck and stake its config names unless `--deck` or `--stake` replaces one; see [Deck and stake](#deck-and-stake). Any `AGENT` but `heuristic` makes a model run, which needs `--allow-paid` and both caps; see [Model runs](#model-runs). Prints one line for each run named. Exits nonzero if any line is neither `launched` nor `duplicate`, or if any alert is active at the end. |
+| `bh cloud launch RUN_ID [RUN_ID ...] --allow-provider-calls [--kind KIND] [--seed-file FILE --workers N] [--config CONFIG] [--deck DECK] [--stake STAKE] [--agent AGENT --allow-paid --max-episode-cost-usd USD --max-batch-cost-usd USD] [--access-config FILE]` | yes | Start the controller, re-evaluate existing runs and the owned inventory, run the preflight, launch a batch of one or more runs, using [reusable workers](#benchmark-queues) for seeded play with `--workers N`, supervise until every run is torn down, then import any pending store. See [Batches](#batches). `KIND` is `play`, the default, which runs one harness episode, `certify`, or `check` (with `--seed-file FILE` and `--slot N`); see [The episode](#the-episode), [Certification job](#certification-job) and [Fixed-seed opening checks](#fixed-seed-opening-checks). A play run's episode runs `CONFIG`, a path inside the harness, `configs/smoke.yaml` unless named, with the deck and stake its config names unless `--deck` or `--stake` replaces one; see [Deck and stake](#deck-and-stake). Any `AGENT` but `heuristic` makes a model run, which needs `--allow-paid` and both caps; see [Model runs](#model-runs). Prints each machine outcome as it becomes known. Exits nonzero if any line is neither `launched` nor `duplicate`, or if any alert is active at the end. |
 | `bh cloud cancel RUN_ID [--allow-provider-calls]` | only with the flag | Without the flag, record the request for the controller. With it, also tear down now, then seal any model run's spend that no proxy holds; see [The spend file](#the-spend-file). |
 | `bh cloud reconcile --allow-provider-calls [--ledger-id ID]` | yes | Tear down expired runs and orphans, look for the Droplets of unresolved creates, and verify each, then seal any model run's spend that no proxy holds. Safe from a timer while the controller is down. Given `--ledger-id`, it first refuses any other ledger, or one minted for a controller other than the settings' `controller_id`; see [Cleanup timer and phone alert](#cleanup-timer-and-phone-alert). |
 | `bh cloud alert --ledger-id ID --cloud-config FILE` | none | Post the active alerts to the phone when they change. The URL and the token come from `BH_ALERT_URL` and `BH_ALERT_TOKEN`. See [The phone alert](#the-phone-alert). |
@@ -72,9 +71,9 @@ model, seed reference, status, archive copy, import and result, in
 `cloud/games/<game_id>.json`. Every ownership path, creation, teardown, the reconciler,
 clearance and the gate, reads workers alone, so in that code "run" means a worker, and
 its run tag `bh-run:<run_id>` names the worker. A game holds no money and no create
-field. In this release a worker plays one game, and both take the run's ID; readers
-still go from a game to its worker by its `worker_id`, and from a worker to its game by
-its `games` list.
+field. In a benchmark, the worker has its own ID and its `games` list records every
+assignment in order. Each game names the machine in `worker_id`. Ordinary launches
+use the same ID for the worker and game.
 
 Two deadlines bound them. A worker lives `max_worker_hours` from its create, and its
 reservation covers that whole lifetime. Unset, as in settings written before this
@@ -91,7 +90,10 @@ because it belongs to one game.
 Each step that writes both records has an order, and a crash between the two writes
 reads one way:
 
-- **Admission** writes the game, `assigned`, then the worker, then sends the create. A
+- **Benchmark admission** binds every seed privately, records each worker before
+  creating it and assigns a game only after the create resolves. A claim precedes
+  the game record and then the worker list update. Recovery can finish that link.
+- **Ordinary admission** writes the game, `assigned`, then the worker, then sends the create. A
   game still `assigned`, with no `start_sent_at`, whose worker record never came had no
   Droplet: status lists it under `not_admitted`, the launch request counts it refused,
   and the next reconcile or restart ends it as `refused`. It holds and deletes nothing.
@@ -128,9 +130,8 @@ held workers included: a held worker stays supervised, though its step no longer
 Status refuses to build its report, so `bh cloud alert` posts `CLOUD_LEDGER_UNREADABLE`.
 
 With the controller down, a worker whose game has ended stays up until its worker
-deadline, when the reconciler tears it down: that deadline is the backstop. While a
-worker plays one game the controller tears it down as soon as the game ends, so this
-only matters when the controller is not running.
+deadline, when the reconciler tears it down: that deadline is the backstop. A running
+controller tears down a free worker as soon as it has no further assignment.
 
 A record written before this release has no `games` key and holds its one game's
 fields itself. Its game fields are never rewritten: its game is read through a read-only
@@ -265,8 +266,8 @@ it reads the pins.
 It runs as two invocations, which the controller's one detached unit,
 `bh-worker-<run_id>`, starts in turn: `worker.py setup --worker-id <id>` once, then,
 only once setup exits 0, `worker.py game` with the game's ID, its assignment and the
-worker's ID, then the job's arguments. One game runs on each worker: the game and the
-worker are both named for the run, and its one assignment is the first. Setup writes
+worker's ID, then the job's arguments. On reuse the controller runs the reset first
+and starts the next game directly after it verifies the reset. Setup writes
 `setup.json` and `setup.log` in the worker's directory. Each game writes its own status
 and log in a root-only directory of its own, `/var/lib/bh-worker/games/<game_id>/`,
 beside everything else the game alone reads or reports: its certificate, a seeded or
@@ -849,9 +850,103 @@ prints the Droplets' IDs under `unverifiable` and exits 1. The known-run teardow
 which runs before the sweep in the same pass, is unchanged. To diagnose the cause,
 see [The cleanup token](#the-cleanup-token).
 
+## Benchmark queues
+
+Open **Cloud Workers**, choose the queue, select one or more agent and reasoning
+combinations and set the worker limit. Confirm the quoted plan once with the
+owner passkey. With three seeds and two choices A and B the order is A1, B1, A2,
+B2, A3, B3. The next free worker takes the next entry. Completion order and which
+machine plays which game can vary. No other batch can add work to these machines.
+
+For a Claude and GPT comparison, copy the desired `launch_presets` and
+`benchmarks` entries from the [mixed provider example](../configs/cloud-benchmark.example.yaml)
+into your launcher settings. Keep your controller identity and infrastructure limits.
+Set `seeded_root` to your private directory. The example pairs White Stake games
+with the same deck and includes five Claude agents from [claude.yaml](../configs/claude.yaml).
+Use `fable` for 5.2 and `fable51` for 5.1. The other names are `sonnet`, `opus`
+and `haiku`. Review the pinned prices and example caps before enabling paid work.
+
+Give the launcher `ANTHROPIC_API_KEY` for Claude and `OPENAI_API_KEY` for GPT.
+For a Claude key that needs a workspace, supply `ANTHROPIC_WORKSPACE_ID`
+there too. A Claude-only queue needs no OpenAI credential. The launcher checks
+every selected provider before creating the first worker.
+
+In the existing [dashboard launcher](#launches-from-the-dashboard) settings, add
+the following keys or merge them with the existing values. The numbers are examples.
+Use a private directory outside both the repository and the dashboard data directory.
+Set its mode to 0700. With `generate: true`, the controller draws the seeds on
+first preparation and saves them in `generated/paired.json` with mode 0600.
+Further launches of that queue reuse the same ordered seeds. Keep that file
+for reproducibility and choose a new queue name for a fresh draw.
+
+```yaml
+seeded_root: /absolute/path/to/private-root
+max_concurrent_workers: 4
+launch_presets:
+  baseline:
+    agent: heuristic
+    config: configs/smoke.yaml
+  luna:
+    agent: luna6
+    config: configs/gpt6-luna-smoke.yaml
+    paid: true
+    max_episode_cost_usd: 1
+    reasoning_efforts: [low, medium]
+  sonnet:
+    agent: sonnet
+    config: configs/claude.yaml
+    paid: true
+    max_episode_cost_usd: 1
+    reasoning_efforts: [low, medium, high, xhigh, max]
+benchmarks:
+  paired:
+    games: 3
+    generate: true
+    max_model_cost_usd: 6
+```
+
+The browser sees the queue name, count and ordinal positions. Each worker receives
+only the seed for its current game over SSH stdin. The controller blocks a model
+request containing that seed before sending it upstream, including token counts.
+Once the launcher issues the first passkey challenge, a changed or missing
+generated queue blocks further launches under that name. Restore the original
+file or use a new name.
+
+For an existing panel, replace `generate: true` with `sha256` set to the lowercase
+SHA256 of the exact bytes of `queues/paired.json` in the private root. The file
+must have mode 0600 and contain a JSON object with a `seeds` array of `games`
+distinct strings. For a results plan, use `plan_id` with `sha256` set to the
+hash of its public `plan.json`. The launcher checks the private commitment
+and takes the primary seeds in order with their decks and study policy. This
+imports the input list only. Each selected agent gets one pass. A plan's reserves,
+replicates and conditions do not generate additional games.
+
+Each preset selects a config and agent in the same pinned harness checkout. A paid
+preset shows its configured reasoning level unless it lists alternatives. The
+launcher checks all configs, the certificate and each model's pricing and caps.
+Model reservation is the sum of all selected per-game caps times the seed count.
+It must fit both the entered cap and the queue limit. Infrastructure reserves
+one worker lifetime per requested machine. Set `max_worker_hours` to bound its
+total lifetime across games. An empty queue triggers immediate teardown.
+
+For a single agent on the CLI, add `--seed-file FILE --workers N` to
+`bh cloud launch` and supply one game ID per seed in order. The existing
+`--allow-provider-calls` and paid model requirements apply. Without `--workers`
+the ordinary batch rules below apply.
+
+The ledger stores the order, claims, reset proofs, starts, endings and stops in
+`cloud/pools/`. Each game's private binding, result, spend and imported store
+remain separate. The results report splits each worker's settled cost evenly
+among its assignments, allocating any extra micro-dollars in claim order. The
+dashboard counts each worker once. On reuse the controller closes the old model
+link and verifies cleanup before sending the next game's inputs. It installs the
+machine dependencies once. The worker rebuilds the game environment from the
+pinned archives. A failed reset stops the queue. A restart reconciles outstanding
+work without replaying games or starting the rest of the queue.
+
 ## Batches
 
-`bh cloud launch` takes one or more run IDs, and the runs it names are one batch:
+An ordinary `bh cloud launch` takes one or more run IDs, and the runs it names are one batch:
 each runs on a Droplet of its own, and all take the same kind, config, agent and
 caps. A batch is admitted or refused as a whole, but it is not atomic: once the
 creates begin, the runs already created stay, whatever happens to the rest.
@@ -1072,7 +1167,8 @@ run.
 A model run is a play run whose episode a model plays. Its provider key never leaves
 the controller. The launch's process holds it in the run's model proxy, and the
 worker reaches the proxy through an SSH tunnel with the run's token, which only that
-proxy accepts. Only OpenAI models run this way.
+proxy accepts. A single worker can alternate between OpenAI Responses and Claude
+Messages. Each assignment gets a fresh socket, token and spend record.
 
 ### The launch
 
@@ -1086,25 +1182,28 @@ refuses it. Those that need the harness run after the pack, before the certifica
 | `EPISODE_OPTIONS_NEED_PLAY` | A certify launch names a config, an agent, paid execution or a cap. |
 | `CONFIG_OUTSIDE_HARNESS` | The config's path could leave the harness: it is absolute, or a part is empty, `..` or starts with a dot. Once the harness is packed, also a config that is not a regular file in it, or is over 1 MiB. |
 | `MODEL_RUN_NOT_PAID` | A model run without `--allow-paid` or without both caps, or with a batch cap below its episode cap times the runs in the batch, in whole micro-dollars; or a heuristic run with either. |
-| `MODEL_AGENT_UNKNOWN` | The agent is not a name of letters, digits, `_` and `-`, or the config has no OpenAI model by that name. |
+| `MODEL_AGENT_UNKNOWN` | The agent is not a name of letters, digits, `_` and `-`, or the config has no such agent, or the Claude ID is outside the [declared presets](harness.md#claude). |
 | `PAID_EXECUTION_NOT_AUTHORIZED` | A cap the harness refuses: not positive, not finite or over 1,000,000. |
-| `MODEL_KEY_MISSING` | `OPENAI_API_KEY` is unset or empty in the controller's environment. |
+| `MODEL_KEY_MISSING` | The controller lacks the selected provider's key. |
+| `REASONING_UNAVAILABLE` | The selected effort is unavailable for this model. |
+| `CLAUDE_LONG_CONTEXT_PRICING_NOT_CONFIGURED` | The configured input limit exceeds the Claude preset's priced range. |
 | `MODEL_SOCKET_PATH_TOO_LONG` | The proxy's socket, `cloud/model/<run_id>/proxy.sock` under the data directory, would be over 107 bytes, the most a unix socket binds. |
 | `CONFIG_INVALID` | The config does not load as `bh run` loads it, or leaves a cap `uncapped`. |
 | `EPISODE_CAP_BELOW_RESERVATION` | The episode cap is below the harness's own per-call reservation, or below the proxy's ceiling for a request that sends reasoning back. |
-| `MODEL_REASONING_REPLAY_UNBOUNDED` | The model reasons, but has no context window to bound a request that sends its reasoning back. A model saved from the dashboard has none, so it runs only with `reasoning_effort: none`. |
+| `MODEL_REASONING_REPLAY_UNBOUNDED` | An OpenAI model uses reasoning without a priced context window to bound replay. |
 
 A heuristic run may name a config too, and the path, config and certificate checks
 apply to it. The harness's own paid checks run with the run's caps and refuse with
 their own codes. The run records its config, unless it is the smoke config, and as
-`model_run` a model run's agent, model and two caps. The key and the token are never
+`model_run` a model run's agent, provider, model, reasoning effort and two caps.
+Records with no provider field use OpenAI for backward compatibility. The key and the token are never
 recorded.
 
 ### The key, the token and the tunnel
 
-The launch's process reads the key from `OPENAI_API_KEY` and makes the run's token,
-32 random bytes in hex. Neither is written down, put in an argument list, printed or
-logged. After the certificate, the install pushes the token on stdin to the
+The launcher reads `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` according to the
+packed config. It generates a game token from 32 random bytes encoded in hex.
+The launcher keeps both in memory and out of command arguments and logs. After the certificate, the install pushes the token on stdin to the
 root-only `model-token` in the game's directory. Just before the start, the process
 starts the run's proxy on its socket, owner-only in an owner-only directory, then the
 tunnel: `ssh -N` with the run's pinned options, `-o ExitOnForwardFailure=yes` and
@@ -1117,10 +1216,10 @@ On the Droplet, the `model_link` stage runs between `certificate` and `episode`.
 fails, with nothing sent, when the socket is missing, is not a socket (a link to
 one included), is not the worker's own or is open to anyone else, or when the
 token file is missing, a link, or not 64 lowercase hex characters. The episode's
-`bh run` then has `--allow-paid` and the run's two caps, with `OPENAI_API_KEY` set
-to the token and `BH_MODEL_PROXY_SOCKET` to the socket. With that variable set, the
-harness's OpenAI runtime sends its count calls and its paid requests through the
-socket, each paid send with an `X-Bh-Attempt` ID of its own. Only root can open the
+`bh run` then has `--allow-paid` and the run's two caps. The worker sets just
+the selected provider's key variable to the game token and `BH_MODEL_PROXY_SOCKET`
+to the socket. The harness sends both counts and paid requests through the socket.
+Each paid send carries a fresh `X-Bh-Attempt` ID. Only root can open the
 socket, so the game's run user can't.
 
 A tunnel the launch's process finds gone once the worker has started is noted once
@@ -1130,12 +1229,18 @@ and the run ends as its worker reports.
 ### What the proxy forwards
 
 The proxy serves one request at a time, and logs no body, header, key or token. A
-request must carry the run's token as its bearer, compared in constant time; be a
-`POST` to `/v1/responses` or `/v1/responses/input_tokens`; have a `Content-Length`
-within the config's request bytes and no transfer encoding; and be a strict JSON
-object. A paid request must then be exactly what the harness sends for the run's
-model. Each top-level field is in one of two classes, and any other field is
-refused:
+request must carry the game token, compared in constant time. It accepts only
+a `POST` with a bounded `Content-Length`, no transfer encoding and a strict JSON
+object. The controller chooses the upstream address and builds all headers.
+
+**Claude** uses `x-api-key` on `/v1/messages` and `/v1/messages/count_tokens`.
+The proxy checks the model, adaptive thinking, effort, inline text and tools,
+and five-minute cache markers. Assistant turns must match a digest the proxy
+recorded from an earlier response in this game. Paid requests must stream at the configured output limit
+and request the standard tier. The controller supplies its own workspace header.
+
+**OpenAI** uses a bearer token on `/v1/responses` and `/v1/responses/input_tokens`.
+Each top-level field is in one of two classes. The proxy refuses any other field.
 
 - **Counted**, in the payload the count endpoint counts, so the proxy's own count
   covers it: `model`, `input`, `tools`, `tool_choice`, `parallel_tool_calls` and
@@ -1152,12 +1257,11 @@ refuses server-held context, compaction items, remote assets such as images and
 files, built-in tools and any separately billed feature. A count call from the
 worker must be exactly the count payload, the counted fields alone. Count calls are
 free: they reserve nothing, and at most 30 a minute go upstream from each run's
-proxy. Every proxy uses the one key, so a batch of N model runs shares its rate
-limits and can send 30N count calls a minute.
+proxy. Simultaneous games on one provider share that key's rate limits.
 
 | Code | Status | Refused when |
 | --- | --- | --- |
-| `MODEL_TOKEN_REFUSED` | 401 | The bearer is not the run's token. |
+| `MODEL_TOKEN_REFUSED` | 401 | The request lacks the correct token for this game and provider. |
 | `MODEL_PATH_REFUSED`, `MODEL_METHOD_REFUSED` | 404, 405 | Another path, or another method. |
 | `MODEL_REQUEST_TOO_LARGE` | 413 | Over the config's request bytes. |
 | `MODEL_REQUEST_UNSUPPORTED` | 400 | Not the harness's shape, or not strict JSON. |
@@ -1177,7 +1281,15 @@ Before a paid request goes upstream, the proxy reserves its worst case, R, in wh
 micro-dollars, always rounded up, and writes it to the run's spend file. It admits
 the request only while measured spend, exposure, every open reservation and R fit
 under the episode cap, rounded down to a micro-dollar, and refuses it otherwise with
-`MODEL_RUN_CAP`. Each request has one of two bounds:
+`MODEL_RUN_CAP`.
+
+For **Claude**, the controller counts the exact Messages payload itself and
+includes the same input safety margin as the worker. It reserves the full
+configured input allowance at the highest input rate, including cache writes,
+plus the output cap. Final usage prices ordinary input, cache reads, cache
+writes and output separately. Incomplete or unpriced usage retains the reservation.
+
+For **OpenAI**, each request has one of two bounds.
 
 - **The count path**, for a request that sends no reasoning back. The proxy counts
   the request itself through the count endpoint, just before it is sent, and never
@@ -1302,10 +1414,9 @@ launch and not shown.
 
 ## Launches from the dashboard
 
-With launches on, the dashboard's Cloud runs tab can start from 1 game up to
-`max_concurrent_workers`, each launch
-confirmed with the owner's passkey; the [dashboard guide](dashboard.md#start-games)
-describes the panel. The dashboard holds no key and never calls the provider. It
+With launches on, the dashboard's Cloud Workers tab offers [benchmark queues](#benchmark-queues)
+and ordinary launches of up to `max_concurrent_workers` games.
+The [dashboard guide](dashboard.md#start-games) covers passkey confirmation. The dashboard holds no key and never calls the provider. It
 previews a launch from the ledger and the settings file with the controller's own
 admission checks, and files requests in an inbox. The launcher, a separate user
 service of the dashboard's account, is the only process that acts on them, and only
@@ -1454,10 +1565,10 @@ identity, with no lock and no inbox: it prints the ledger ID, and exits 1 on a
 mismatch.
 
 **Environment.** The launcher reads `DIGITALOCEAN_TOKEN` only with provider calls
-on, as `bh cloud launch` does. A paid preset needs `OPENAI_API_KEY` in either mode,
-the dry run included: without it the preset is refused `MODEL_KEY_MISSING`, and when
-a model run's proxy socket path wouldn't fit, `MODEL_SOCKET_PATH_TOO_LONG`, at the
-prepare and again at the take. The dashboard needs neither key in any mode.
+on, as `bh cloud launch` does. In both modes, including dry runs, each paid preset
+needs its own provider's key. Preparation and confirmation both check for missing
+keys (`MODEL_KEY_MISSING`) and excessive socket paths (`MODEL_SOCKET_PATH_TOO_LONG`).
+The dashboard needs no provider credentials.
 
 **Units.** The repository ships no unit files; the deploy writes them. A user service
 of the dashboard's account runs `bh cloud launcher`, with the keys in its own
@@ -1811,9 +1922,10 @@ files count as gone on: `worker_report` when the final status arrived and every 
 settled by the verified teardown alone, as for any run; a clean report never settles it,
 and a teardown that isn't verified leaves the run `cleanup_unverified`.
 
-**Sizing a batch.** The batch's count is checked against `max_concurrent_workers`, the
-seed file's length against the count, and the batch's worst case against the ceiling,
-before anything is read; see [Budget](#budget). Keep the setting within the account's
+**Sizing a batch.** The machine count must fit `max_concurrent_workers`.
+For a [benchmark queue](#benchmark-queues) this is the requested worker count.
+For an ordinary batch this is the number of games. The seed file must hold a seed
+for each requested position. See [Budget](#budget) for the infrastructure check. Keep the setting within the account's
 Droplet limit and the model key's rate limits. A game that runs out of provider retries
 after its boundary ends, and its seed counts as played.
 
@@ -2136,7 +2248,7 @@ when it was found if that time is missing or unparseable.
 
 ### Status in the dashboard
 
-The dashboard's Cloud runs tab shows the same report. `bh cloud status` and
+The dashboard's Cloud Workers tab shows the same report. `bh cloud status` and
 `GET /api/cloud/status` call one function, so the alerts, refusals, budget and
 per-run costs cannot disagree. That holds when both read the same data directory and
 settings file at the same time: a run can turn overdue between two reads. A report
@@ -2164,7 +2276,7 @@ and a negative or non-finite amount all count as unreadable
 (`CLOUD_LEDGER_UNREADABLE`), so
 `bh cloud status` fails with an error on a damaged ledger instead of printing an
 empty report. It builds no provider client and reads no token. See the
-[dashboard](dashboard.md#cloud-runs) for the screen, its read-per-request behavior,
+[dashboard](dashboard.md#cloud-workers) for the screen, its read-per-request behavior,
 error codes and view-only serving mode.
 
 ## Cleanup timer and phone alert
@@ -2492,8 +2604,9 @@ expands any run ID, and refuses a larger one with `CLOUD_LAUNCH_COUNT_INVALID`.
 
 ## Ledger
 
-The ledger holds one JSON file per worker in `cloud/runs/` and one per game in
-`cloud/games/`; see [Workers and games](#workers-and-games). Each write survives power
+The ledger holds one JSON file per worker in `cloud/runs/`, one per game in
+`cloud/games/` and one per benchmark queue in `cloud/pools/`.
+See [Workers and games](#workers-and-games). Each write survives power
 loss, not just a process crash: a temporary file in the same directory is written,
 flushed and synced, renamed into place, and then the directory is synced. A new
 directory is synced into its parent. A crash at any point leaves the previous
@@ -2601,9 +2714,8 @@ against anything running as the controller host's shared account.
 - **What that leaves.** An agent that changes the dashboard could show one plan on
   the card and get the phone to sign another. If it changes only the dashboard, the
   launch still can't go beyond the launcher's own presets, `max_concurrent_workers`
-  games, the caps in
-  its settings, one batch at a time and one launch per confirmation. Any local
-  process can delete or flood inbox items, and anyone who reaches the dashboard can
+  machines, the pinned seed queues, the caps in its settings, one batch at a time
+  and one launch per confirmation. Any local process can delete or flood inbox items, and anyone who reaches the dashboard can
   ask for challenges. That can stop a launch, but never start one or change its
   terms. The provider and model keys stay readable by the account, as the command
   line needs today. The dashboard never reads them, as the tests' sentinel sweep

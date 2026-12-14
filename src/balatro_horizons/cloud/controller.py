@@ -19,7 +19,7 @@ import yaml
 
 from balatro_horizons.harness.opening_check import require_gold
 
-from . import games
+from . import games, pool
 from .certificates import CertificateRefused, selected_certificate
 from .channel import SshChannel
 from .creation import CreateResolver, definite_rejection, never_acted
@@ -44,7 +44,7 @@ from .install import (
     game_stop_reason,
     unbound,
 )
-from .ledger import RUN_ID_PATTERN, LaunchPair, LedgerBusy, LedgerDamaged, ModelRun, RunRecord
+from .ledger import RUN_ID_PATTERN, LaunchPair, LedgerBusy, LedgerDamaged, RunRecord
 from .model_run import (
     DEFAULT_CONFIG,
     ChoiceRefused,
@@ -106,22 +106,27 @@ def seal_spend(ledger, runs, models=None):
         if record.state in SUPERVISED_STATES:
             continue
         try:
-            game = ledger.game_of(record)
-            if (game is None or game.model_run is None
-                    or (models is not None and models.holds(game.game_id))):
-                continue
-            spend = final_spend(ledger.root, game)
-            if spend is not None and game.model_spend is not None:
-                # Refusals only grow, and a proxy's own snapshot may hold one no write landed.
-                kept = game.model_spend.refusals
-                spend.refusals = {code: max(count, kept.get(code, 0))
-                                  for code, count in (kept | spend.refusals).items()}
-            if spend is not None and spend != game.model_spend:
-                game.model_spend = spend
-                ledger.save_game(game)
-                sealed.append(game.game_id)
+            assigned = ledger.assigned(record)
         except Exception:
             unsealed.append(record.run_id)
+            continue
+        for game in assigned:
+            try:
+                if (game is None or game.model_run is None
+                        or (models is not None and models.holds(game.game_id))):
+                    continue
+                spend = final_spend(ledger.root, game)
+                if spend is not None and game.model_spend is not None:
+                    # Refusals only grow, and a proxy's own snapshot may hold one no write landed.
+                    kept = game.model_spend.refusals
+                    spend.refusals = {code: max(count, kept.get(code, 0))
+                                      for code, count in (kept | spend.refusals).items()}
+                if spend is not None and spend != game.model_spend:
+                    game.model_spend = spend
+                    ledger.save_game(game)
+                    sealed.append(game.game_id)
+            except Exception:
+                unsealed.append(game.game_id)
     return {"sealed": sealed, "unsealed": unsealed}
 
 
@@ -159,22 +164,27 @@ class Controller:
         self.home = Homecoming(ledger, self.link, settings, clock)
         # Each run's step in flight, one a run at most, and the error each failed run's
         # step was contained with: that run gets no further steps.
+        self.queue = None
         self.steps = {}
         self.failures = {}
 
     def launch(self, run_id, kind="play", choice=None):
         return self.launch_batch([run_id], kind, choice)[0]
 
-    def launch_batch(self, run_ids, kind="play", choice=None, report=None):
-        """Launch the runs in `run_ids`, all with the same kind and choice. The batch is
-        admitted as a whole before anything is recorded, then each run is created in turn.
-        One result a run, in order, each given to `report` as soon as it is known. Any
+    def launch_batch(self, run_ids, kind="play", choice=None, report=None, *, workers=None,
+                     panel=None):
+        """Admit a batch, then report each machine as soon as its create resolves.
+        With a worker count, run IDs name the queued games and workers have distinct IDs. Any
         error that escapes tears every supervised run down, as on the shared loop, so no
         run created here is left unsupervised, and is then raised."""
         for run_id in run_ids:
             require_run_id(run_id)
         choice = choice or EpisodeChoice()
-        reasons, seeds = self.front_refusals(run_ids, kind, choice)
+        if workers is not None and (kind != "play" or not is_seeded(kind, choice)
+                                    or not 1 <= workers <= len(run_ids)):
+            reasons, seeds = ["INVALID_BENCHMARK_WIDTH"], None
+        else:
+            reasons, seeds = self.front_refusals(run_ids, kind, choice, workers, panel)
         if reasons:
             results = [refused(run_id, reasons) for run_id in run_ids]
             for result in results if report is not None else ():
@@ -185,7 +195,11 @@ class Controller:
             # A failed create's teardown, and an orphan's in the admission sweep, run under
             # the ledger lock; their tag samples are written once it is let go.
             with self.teardown.held_samples(), self.ledger.lock(LOCK_WAIT_SECONDS):
-                for result in self.batch_results(run_ids, kind, choice, seeds):
+                if workers is None:
+                    batch = self.batch_results(run_ids, kind, choice, seeds)
+                else:
+                    batch = self.pool_results(run_ids, choice, workers, seeds, panel)
+                for result in batch:
                     results.append(result)
                     if report is not None:
                         report(result)
@@ -195,7 +209,7 @@ class Controller:
             raise
         return results
 
-    def front_refusals(self, run_ids, kind, choice):
+    def front_refusals(self, run_ids, kind, choice, workers=None, panel=None):
         """The refusals that need no record read, ledger lock, pack, create or call, all
         before any of those: the batch's IDs and kind, its choice, its count and worst case,
         then a seeded batch's root and seeds, read once here and returned."""
@@ -203,13 +217,47 @@ class Controller:
             return ["RUN_ID_REPEATED"], None
         if kind in ("certify", "check") and len(run_ids) > 1:
             return [f"{kind.upper()}_TAKES_ONE_RUN"], None
-        reason = self.choice_refusal(run_ids, kind, choice)
+        if panel is not None:
+            reasons = panel.refusals(self, run_ids)
+            if reasons:
+                return reasons, None
+        reason = None if panel else self.choice_refusal(run_ids, kind, choice)
         if reason:
             return [reason], None
-        reasons = arithmetic_refusals(self.settings, kind, choice, len(run_ids))
+        reasons = arithmetic_refusals(self.settings, kind, choice, workers or len(run_ids))
         if reasons or not is_seeded(kind, choice):
             return reasons, None
+        if panel is not None:
+            return [], panel.seeds
         return seeded_refusals(self.settings, self.ledger.root, choice, len(run_ids))
+
+    def pool_results(self, order, choice, width, seeds, panel):
+        """Reserve machines by width and paid calls by the full ordered game count."""
+        machines = pool.worker_ids(order[0], width)
+        names = order + machines
+        reasons = self.batch_refusals(names, [self.ledger.get(n) for n in names], width)
+        if not reasons and len(set(names)) != len(names):
+            reasons = ["RUN_ID_REPEATED"]
+        if not reasons:
+            reason, shared = self.pack(order[0], "play", choice)
+            if reason:
+                reasons = [reason]
+            elif panel is not None:
+                reasons = panel.check(self, shared)
+        if reasons:
+            yield refused(order[0], reasons)
+            return
+        self.queue = pool.Queue(self, order, machines, choice, shared, seeds, panel)
+        launched = []
+        for name in machines:
+            result = self.create(name, "play", choice, shared, order[0], launched, pooled=True)
+            yield result
+            if result["outcome"] != "launched":
+                if result["outcome"] == "create_unresolved":
+                    pool.read(self.ledger, order[0]).stop(self.ledger, self.clock(),
+                                                          "CREATE_UNRESOLVED")
+                break
+            launched.append(name)
 
     def batch_results(self, run_ids, kind, choice, seeds=None):
         """Each run's result, in order. A batch whose runs are all recorded already reports
@@ -239,18 +287,19 @@ class Controller:
                 reasons = result.get("reasons") or [result["outcome"].upper()]
             yield result
 
-    def batch_refusals(self, run_ids, existing):
+    def batch_refusals(self, run_ids, existing, width=None):
         """Why the batch can't launch as a whole, once its front checks passed: a run ID
         recorded as a worker or a game, a run still under supervision, or the admission
         checks for all its runs."""
-        if any(existing) or any(map(self.ledger.get_game, run_ids)):
+        if (any(existing) or any(map(self.ledger.get_game, run_ids))
+                or pool.reserved(self.ledger, run_ids)):
             return ["RUN_ID_EXISTS"]
         # A run still supervised, such as a running run the launch's recovery kept, gets no
         # step until the creates end, and their checks count only the batch's own runs, so
         # the batch is refused before anything is read or created.
         if any(record.state in SUPERVISED_STATES for record in self.ledger.runs()):
             return ["RECOVERED_RUN_LIVE"]
-        return self.admission_refusals(len(run_ids))
+        return self.admission_refusals(width or len(run_ids))
 
     def choice_refusal(self, run_ids, kind, choice):
         """The episode choice's own checks for a batch of these runs, then each model run's
@@ -276,6 +325,12 @@ class Controller:
                 or preflight_refusals(self.provider, self.settings, self.access)
                 + self.checkout.refusals())
 
+    def checked_model(self, config, choice):
+        model = episode_model(config, choice)
+        if model:
+            self.models.key_for(model[0])
+        return model
+
     def pack(self, run_id, kind, choice):
         """Pack the harness once for the batch, named after its first run; for a play batch,
         load the episode's config from it, check a model run's model, and read the selected
@@ -294,7 +349,7 @@ class Controller:
                 config = episode_config(packed, choice.config)
                 if kind == "check":
                     check_config(packed, choice.config)
-                model = episode_model(config, choice)
+                model = self.checked_model(config, choice)
                 # Resolved once for the batch: each flag replaces its half of the config's.
                 deck = choice.deck or config.environment.deck
                 stake = choice.stake or config.environment.stake
@@ -308,7 +363,8 @@ class Controller:
                 return str(refusal), None
         return None, (harness, certificate, model, pair)
 
-    def create(self, run_id, kind, choice, shared, batch_id=None, earlier=(), seed=None):
+    def create(self, run_id, kind, choice, shared, batch_id=None, earlier=(), seed=None,
+               pooled=False):
         """Pin a fresh host key, persist the run, and create its Droplet. `earlier` names the
         runs this batch created before it, which get no step until the creates end. Only the
         key and the create are bounded: before the key, both their time limits and a poll
@@ -327,12 +383,12 @@ class Controller:
             pin_host_key(known_hosts_path(self.ledger.root, run_id), host_key)
         except (HostKeyError, OSError):
             return refused(run_id, ["HOST_KEY_UNAVAILABLE"])
+        if pooled:
+            record = self.new_worker(run_id, [], self.clock(), batch_id)
+            return self.provision(record, None, host_key, earlier)
         model_run = None
         if model is not None:
-            self.models.prepare(run_id, *model)
-            model_run = ModelRun(agent=choice.agent, model=model[0].model,
-                                 max_episode_cost_usd=choice.max_episode_cost_usd,
-                                 max_batch_cost_usd=choice.max_batch_cost_usd)
+            model_run = self.models.prepare(run_id, choice, *model)
         # A check always names its config, as its worker needs it.
         config_path = (None if choice.config == DEFAULT_CONFIG and kind != "check"
                        else choice.config)
@@ -348,6 +404,10 @@ class Controller:
         record, game = self.persist_new(run_id, kind, harness, certificate, config_path,
                                         model_run, batch_id, seed_ref, seed is not None,
                                         None if seed is not None else pair, choice.soul_check)
+        return self.provision(record, game, host_key, earlier)
+
+    def provision(self, record, game, host_key, earlier):
+        run_id = record.run_id
         if earlier and self.too_near(earlier, REQUEST_SECONDS):
             return self.close_unsent(record, game, "DEADLINE_TOO_NEAR")
         try:
@@ -358,6 +418,8 @@ class Controller:
             return self.create_failed(record, game, error, deferred=bool(earlier))
         record.remember(droplet.id)
         self.ledger.save(record)
+        if record.pool_id:
+            game = self.queue.assign(record)
         return created("launched", record, game)
 
     def send_create(self, spec, earlier):
@@ -431,14 +493,17 @@ class Controller:
             certificate_used=certificate, config=config, model_run=model_run,
             seed_ref=seed_ref, classification="seeded" if seeded else "ordinary",
             configuration=configuration, soul_check=soul_check)
+        return self.new_worker(run_id, [game.game_id], now), game
+
+    def new_worker(self, run_id, assigned, now, pool_id=None):
         record = RunRecord(
-            run_id=run_id, games=[game.game_id], state="provisioning", created_at=now,
+            run_id=run_id, games=assigned, pool_id=pool_id, state="provisioning", created_at=now,
             deadline=now + timedelta(hours=self.settings.worker_hours),
             reserved_usd=self.settings.worst_case_usd, create_attempted_at=now,
         )
         record.move("provisioning", now)
         self.ledger.save(record)
-        return record, game
+        return record
 
     def spec(self, run_id, host_key):
         return DropletSpec(
@@ -571,9 +636,13 @@ class Controller:
         return self.end(record, game, reason) if reason else record
 
     def end(self, record, game, reason):
-        """End the game, then tear its worker down, both by `reason`: in this release a
-        worker plays one game."""
+        """A free worker takes the next game without waiting for any peer."""
         games.end(self.ledger, game, reason, self.clock())
+        if (record.pool_id and self.queue is not None and record.pool_id == self.queue.key
+                and not record.cancel_requested):
+            self.close_link(record)
+            if self.queue.advance(record, self.ledger.get_game(game.game_id), reason):
+                return record
         return self.resolver.tear_down(record, reason)
 
     def teardown_reason(self, record, game):
@@ -714,6 +783,7 @@ class Controller:
         # The tag samples of its teardowns are written once the ledger lock is let go.
         with self.teardown.held_samples(), self.ledger.lock(LOCK_WAIT_SECONDS):
             # A live worker whose game can't be read stops recovery before anything ends.
+            pool.interrupt(self.ledger, self.clock())
             self.ledger.check_games()
             for record in self.ledger.runs():
                 if not record.live:
@@ -734,6 +804,8 @@ class Controller:
             # write or a spend file not yet final left out after a worker settled.
             games.judge_settled(self.ledger, self.settings, models=self.models)
         self.home.import_stores()
+        with self.ledger.lock(LOCK_WAIT_SECONDS):
+            pool.settle(self.ledger, self.clock())
 
     def abandon_provisioning(self, record):
         """Never adopt a half-made worker: its boot was not observed."""
@@ -755,6 +827,9 @@ class Controller:
             if self.models is not None:
                 self.models.close_all()
         self.home.import_stores()
+        with self.ledger.lock(LOCK_WAIT_SECONDS):
+            pool.settle(self.ledger, self.clock())
+        self.queue = None
         if self.failures:
             raise next(iter(self.failures.values()))
 
@@ -768,6 +843,9 @@ class Controller:
         own time bound, and is tried once. The first error, in the order the teardowns
         began, is raised once every teardown and step has ended, and a run whose teardown
         failed is left as it stands, for the reconciler."""
+        if self.queue is not None:
+            with self.ledger.lock(LOCK_WAIT_SECONDS):
+                pool.read(self.ledger, self.queue.key).stop(self.ledger, self.clock(), "ABANDON")
         if self.models is not None:
             self.models.fence()
         teardowns = {}

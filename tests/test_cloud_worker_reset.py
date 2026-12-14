@@ -671,3 +671,24 @@ def test_the_key_count_is_read_again_until_the_kernel_collects_it(machine, layou
         assert sum(sleeps) >= 15
     else:
         assert (code, status["state"]) == (0, "finished") and len(sleeps) >= polls
+
+
+@pytest.mark.parametrize("tamper", [False, True])
+def test_controller_reset_before_inputs_and_bound_proof(machine, layout, capsys, tamper):
+    assert run(machine, layout, deadline=DEADLINE)[0] == 0
+    left = leave_what_a_game_user_could_write(machine, layout)
+    controller_reset = worker.Worker(machine, layout, machine.clock)
+    assert worker.reset_for_next(controller_reset, ["g2", "1", "g1", "g1"]) == 0
+    proof = capsys.readouterr().out.strip().splitlines()[-1]
+    assert not lingering(left)
+    assert not (layout.game_dir / "certificate.json").exists()
+    assert proof == hashlib.sha256((layout.game_dir / "reset.json").read_bytes()).hexdigest()
+    bind(layout, "g2")
+    if tamper:
+        (layout.game_dir / "reset.json").write_text("{}")
+    code, final, _ = run(machine, layout, setup=False, worker_id="g1", deadline=DEADLINE,
+                         episode=["--reset-sha256", proof])
+    if tamper:
+        assert code != 0 and final["stage"] == "reset"
+    else:
+        assert (code, final["state"]) == (0, "finished")

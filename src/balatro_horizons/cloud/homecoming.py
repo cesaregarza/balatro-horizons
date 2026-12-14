@@ -14,7 +14,8 @@ the ledger root.
 from contextlib import ExitStack
 
 from balatro_horizons.harness.opening_check import OUTCOMES
-from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES
+from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES, VALID_GAME_OUTCOMES
+from balatro_horizons.results.screen import leaks
 from balatro_horizons.storage.journal import Store
 
 from .certificates import store_certificate
@@ -61,7 +62,37 @@ class Unclassified(Exception):
     """The run's artifacts have nowhere they may go."""
 
 
-def typed_summary(store_root, episode):
+def evidence(store, episode, game, seed):
+    """A score must belong to the selected native agent, configuration and seed."""
+    manifest = store.manifest(episode)
+    if manifest.get("evidence_kind") == "SYNTHETIC_TEST":
+        return "synthetic"
+    model = game.model_run
+    agent = model.agent if model else "heuristic"
+    if (manifest.get("evidence_kind") != "NATIVE" or manifest.get("agent") != agent
+            or manifest.get("evaluation_eligible") is not True or manifest.get("assistance")
+            or manifest.get("parent_episode_id") or manifest.get("synthetic_accounting_only")
+            or store.manifest(episode, private=True).get("seed") != seed):
+        return "excluded"
+    if model:
+        try:
+            config = manifest["config"]["models"][agent]
+            effort = config.get("settings", {}).get("reasoning_effort")
+            if (config["model"] != model.model or effort != model.reasoning_effort
+                    or config.get("provider", "openai") != model.provider):
+                return "excluded"
+        except (KeyError, TypeError, AttributeError):
+            return "excluded"
+    return "native"
+
+
+# A string that happens to match the format of a terminal code can itself be a seed.
+PUBLIC_OUTCOMES = VALID_GAME_OUTCOMES | {
+    "INFRASTRUCTURE_FAILURE", "INVALID_EVALUATION", "OPERATOR_ABORT", "CAMPAIGN_INTERRUPTED",
+    "SOUL_STOP", "SOUL_CHECK_UNREADABLE"}
+
+
+def typed_summary(store_root, episode, *, benchmark_game=None, secrets=()):
     """A seeded run's summary as the ledger may keep it: the outcome and actions its terminal
     summary names, and the ante and round its last observation shows."""
     store = Store(store_root, private=True)
@@ -75,10 +106,16 @@ def typed_summary(store_root, episode):
     def count(value):
         return value if isinstance(value, int) and not isinstance(value, bool) else None
 
-    return SeededSummary(outcome=terminal_code(summary.get("outcome")),
-                         ante=count(progress.get("ante")),
-                         rounds=count(progress.get("round_number")),
-                         actions=count(summary.get("committed_actions")))
+    outcome = terminal_code(summary.get("outcome"))
+    result = SeededSummary(outcome=outcome if outcome in PUBLIC_OUTCOMES else None,
+                           ante=count(progress.get("ante")),
+                           rounds=count(progress.get("round_number")),
+                           actions=count(summary.get("committed_actions")))
+    if benchmark_game is not None:
+        result.evidence = evidence(store, episode, benchmark_game, secrets[0])
+    if leaks({"summary": result.model_dump_json().encode()}, secrets):
+        raise Unclassified
+    return result
 
 
 class Homecoming:
@@ -212,16 +249,21 @@ class Homecoming:
         try:
             run.episode = episode
             save_run(root, run)
-            summary = typed_summary(stores_path(root) / name, episode.episode_id)
+            try:
+                secrets = (bound_seed(root, run.seed_ref), run.seed_ref)
+            except ValueError:
+                # The private import succeeded. Publish no values we cannot screen.
+                secrets, summary = None, SeededSummary()
+            else:
+                worker = self.ledger.get(game.worker_id)
+                summary = typed_summary(
+                    stores_path(root) / name, episode.episode_id, secrets=secrets,
+                    benchmark_game=game if worker and worker.pool_id else None)
+        except Unclassified:
+            return {"store_import": UNCLASSIFIED}
         except Exception:
             # The store is in place, but what the game keeps of it isn't: import again.
             return {"store_import": "directory_sync_failed"}
-        # The facts are screened for the game's seed, read from the binding the controller
-        # made; a binding that can't be read leaves them unwritten.
-        try:
-            secrets = (bound_seed(root, run.seed_ref), run.seed_ref)
-        except Exception:
-            secrets = None
         requested = game.model_run.model if game.model_run is not None else None
         record_facts(self.ledger.root, stores_path(root) / name, episode.episode_id,
                      name, secrets, requested, game.soul_check)

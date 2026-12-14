@@ -23,6 +23,7 @@ import yaml
 
 from balatro_horizons.storage.journal import digest
 
+from .. import pool
 from ..access import AccessError
 from ..ledger import Ledger, LedgerBusy, exclusive, never_admitted
 from ..model_run import EpisodeChoice
@@ -184,7 +185,7 @@ class Launcher:
         self.files.remove_item(name)
 
     def new_record(self, item):
-        request = LaunchRequest(preset=item.preset, count=item.count,
+        request = LaunchRequest(preset=item.preset, count=item.count, benchmark=item.benchmark,
                                 preview_hash=item.preview_hash)
         return LaunchRecord(request_id=item.request_id, request=request, state="issued")
 
@@ -238,7 +239,17 @@ class Launcher:
         never finished counts as refused. Unresolved, as while any other game has no worker
         record, which is damage, it is left as it is."""
         found = {}
-        for run_id in record.run_ids:
+        names = record.run_ids
+        if names and pool.location(self.ledger, names[0]).exists():
+            current = pool.read(self.ledger, names[0])
+            if current.request_id != record.request_id or current.state not in (
+                    "complete", "stopped"):
+                return False
+            names = current.workers
+        elif any(item.outcome == "launched" for item in record.runs) and record.request.benchmark:
+            # A pool is durable before any create. Losing it cannot prove cleanup.
+            return False
+        for run_id in names:
             game = self.ledger.get_game(run_id)
             worker = self.ledger.get(run_id if game is None else game.worker_id)
             if worker is not None:
@@ -478,8 +489,18 @@ class Launcher:
         until every run it recorded is torn down."""
         plan = record.terms["plan"]
         controller.checkout = PinnedCheckout(controller.checkout, plan["harness"])
-        results = controller.launch_batch(plan["run_ids"], "play", choice_from(plan),
-                                          report=lambda result: self.outcome(record, result))
+        options = {}
+        if "benchmark" in plan:
+            from .benchmark import Panel
+
+            panel = Panel(controller.settings, self.ledger, plan)
+            choice = panel.choices[0]
+            options = {"panel": panel, "workers": plan["benchmark"]["workers"]}
+        else:
+            choice = choice_from(plan)
+        results = controller.launch_batch(plan["run_ids"], "play", choice,
+                                          report=lambda result: self.outcome(record, result),
+                                          **options)
         if not any(result["outcome"] == "launched" for result in results):
             first = results[0]
             self.files.save(self.refused(record,

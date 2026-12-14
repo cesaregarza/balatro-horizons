@@ -89,6 +89,14 @@ rewritten. No upgrade group admits them: no production checkpoint was recorded
 under `append_only_decision_v1` (the newest native run predates it), so a
 migration would have no consumer.
 
+### Claude and OpenAI cloud transport
+
+The shared transport in `harness/transport/base.py` now routes both runtimes
+through the game socket. The Claude and OpenAI transport modules also changed.
+These files contribute to execution identity. No historical fingerprints,
+protocols or checkpoint admission rules change. An earlier run still needs
+its original compatible source or a separately verified receipt.
+
 ### OpenAI runtime behind the cloud model proxy: no migration
 
 A cloud model run reaches its provider through the controller's model proxy (see

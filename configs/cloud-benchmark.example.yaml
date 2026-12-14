@@ -1,0 +1,51 @@
+# Opt-in example. Keep your controller ID, worker limits and infrastructure budget.
+# Use an existing owner-only directory outside the checkout and dashboard data.
+controller_id: horizons-main
+seeded_root: /absolute/path/to/private-root
+max_concurrent_workers: 4
+infrastructure_budget_usd: 10
+benchmarks:
+  paired:
+    generate: true
+    games: 3
+    max_model_cost_usd: 30
+launch_presets:
+  baseline:
+    agent: heuristic
+    config: configs/smoke.yaml
+  luna:
+    agent: luna6
+    config: configs/gpt6-luna-smoke.yaml
+    paid: true
+    max_episode_cost_usd: 1
+    reasoning_efforts: [none, low, medium, high, xhigh, max]
+  haiku:
+    agent: haiku
+    config: configs/claude.yaml
+    paid: true
+    max_episode_cost_usd: 1
+    reasoning_efforts: &efforts [low, medium, high, xhigh, max]
+  sonnet:
+    agent: sonnet
+    config: configs/claude.yaml
+    paid: true
+    max_episode_cost_usd: 1
+    reasoning_efforts: *efforts
+  opus:
+    agent: opus
+    config: configs/claude.yaml
+    paid: true
+    max_episode_cost_usd: 2
+    reasoning_efforts: *efforts
+  fable:
+    agent: fable
+    config: configs/claude.yaml
+    paid: true
+    max_episode_cost_usd: 3
+    reasoning_efforts: *efforts
+  fable51:
+    agent: fable51
+    config: configs/claude.yaml
+    paid: true
+    max_episode_cost_usd: 3
+    reasoning_efforts: *efforts

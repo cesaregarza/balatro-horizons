@@ -14,6 +14,8 @@ overdue_after_minutes: 30
 retry_base_seconds: 2
 retry_max_seconds: 60
 poll_seconds: 15
+# For reusable workers, private seed queues and model choices see
+# docs/cloud-runner.md#benchmark-queues.
 # What the dashboard may start, by name. A paid preset names its cap per game in USD, and
 # the batch's cap is that times the count.
 launch_presets:

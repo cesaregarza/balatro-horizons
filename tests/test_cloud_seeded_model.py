@@ -72,10 +72,10 @@ def engine_reports(monkeypatch, seed=None, soul=False):
     monkeypatch.setattr(FakeGame, "observe_private", observing)
 
 
-def started(cloud, root, links, tmp_path, upstream):
+def started(cloud, root, links, tmp_path, upstream, *, agent="luna6", config=LUNA):
     """Launch r1 as a seeded model run and tick until its worker reports the episode
     started; the controller."""
-    choice = EpisodeChoice("luna6", LUNA, True, 1.0, 5.0,
+    choice = EpisodeChoice(agent, config, True, 1.0, 5.0,
                            seed_file=seed_file(tmp_path, SEEDS[:1]))
     controller = cloud.controller(models=links, channel=None)
     assert controller.launch("r1", choice=choice)["outcome"] == "launched"
@@ -134,6 +134,25 @@ def test_no_request_forwarded_upstream_names_the_seed_and_the_boundary_comes_fir
     assert SEEDS[0] not in shown
     assert SEEDS[0] not in (cloud.root / "runs" / "r1.json").read_text()
     assert SEEDS[0] not in (cloud.root / "games" / "r1.json").read_text()
+
+
+def test_proxy_refuses_a_seed_in_either_payload_before_even_counting(seeded, tmp_path, upstream):
+    from model_support import harness_body, post_to
+
+    from balatro_horizons.harness.transport.openai import OpenAIResponsesRuntime
+
+    cloud, root, links = seeded()
+    controller = started(cloud, root, links, tmp_path, upstream)
+    proxy = links.links["r1"].proxy
+    body = harness_body(proxy.model, proxy.limits)
+    body["input"].append({"role": "user", "content": "unexpected " + SEEDS[0].lower()})
+    for path, payload in [("/v1/responses", body),
+                          ("/v1/responses/input_tokens", OpenAIResponsesRuntime.count_payload(body))]:
+        reply = post_to(proxy.socket_path, payload, token=links.token("r1"), path=path)
+        assert reply.status_code == 400 and reply.json() == {"code": "MODEL_REQUEST_UNSUPPORTED"}
+    assert not upstream.requests
+    assert SEEDS[0].lower() not in upstream.spend_file.read_text().lower()
+    controller.cancel("r1", now=True)
 
 
 def test_an_engine_that_starts_another_seed_ends_the_run_before_any_model_request(

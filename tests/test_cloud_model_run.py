@@ -72,8 +72,8 @@ from balatro_horizons.harness.transport.openai import OpenAIResponsesRuntime
 KEYED = {"OPENAI_API_KEY": FAKE_KEY}
 PREFLIGHT_READS = {"list", "ssh_key", "firewall", "sizes"}
 MODEL = EpisodeChoice("luna6", LUNA, True, 1.0, 5.0)
-MODEL_RUN = ModelRun(agent="luna6", model="gpt-6-luna", max_episode_cost_usd=1.0,
-                     max_batch_cost_usd=5.0)
+MODEL_RUN = ModelRun(agent="luna6", model="gpt-6-luna", reasoning_effort="medium",
+                     max_episode_cost_usd=1.0, max_batch_cost_usd=5.0)
 COUNT_PATH = "/v1/responses/input_tokens"
 LUNA_TEXT = (ROOT / LUNA).read_text()
 
@@ -256,7 +256,7 @@ REFUSALS = {
                            "PAID_EXECUTION_NOT_AUTHORIZED"),
     "unknown-agent": (keyed, model(agent="luna7"), "MODEL_AGENT_UNKNOWN"),
     "agent-not-a-name": (keyed, model(agent="luna6;true"), "MODEL_AGENT_UNKNOWN"),
-    "not-openai": (packing({"configs/other.yaml": ANTHROPIC}),
+    "undeclared-claude": (packing({"configs/other.yaml": ANTHROPIC}),
                    model(config="configs/other.yaml"), "MODEL_AGENT_UNKNOWN"),
     "parent-path": (keyed, model(config="../configs/gpt6-luna-smoke.yaml"),
                     "CONFIG_OUTSIDE_HARNESS"),
@@ -415,7 +415,7 @@ def test_a_model_runs_install_pushes_its_token_on_stdin_then_opens_its_tunnel_an
     command = game_arguments(start[1][-1])
     assert command[command.index("--certificate-sha256") + 2:command.index("--bundle-name")] == [
         "--config", LUNA, "--agent", "luna6", "--max-episode-cost-usd", "1.0",
-        "--max-batch-cost-usd", "5.0"]
+        "--max-batch-cost-usd", "5.0", "--reasoning-effort", "medium"]
     job = worker.parse_job(command)
     assert (job.config, job.agent, job.max_episode_cost_usd, job.max_batch_cost_usd) == (
         LUNA, "luna6", 1.0, 5.0)
