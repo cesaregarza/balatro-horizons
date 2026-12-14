@@ -80,12 +80,13 @@ export function BenchmarkHistory({ runs, launches }: { runs: BenchmarkRun[]; lau
     {runs.map((run) => {
       const done = run.games.filter((g) => g.state === "ended").length;
       const waiting = run.games.filter((g) => g.state === "queued").length;
+      const unstarted = run.games.filter((g) => g.state === "not_run").length;
       return <article className="bench-record" key={run.request_id ?? run.created_at}>
         <div className="bench-heading"><strong>{run.queue && run.queue + " · "}
           {run.stake && gameChoiceLabel(run.stake) + " Stake · "}{done} / {run.games.length} games · {run.state}</strong>
           <span className="muted">{when(run.created_at)}</span></div>
         <progress aria-label="Games ended" value={done} max={run.games.length} />
-        <p>{run.live} of {run.workers} workers live · {waiting} queued · Model {money(run.model_usd)}
+        <p>{run.live} of {run.workers} workers live · {unstarted ? `${unstarted} never started` : `${waiting} queued`} · Model {money(run.model_usd)}
           {run.model_cap_usd !== null && " of " + money(run.model_cap_usd)}
           {run.cap_scope === "run" && " shared run cap"}
           {run.model_pending && " measured so far"}{run.exposure_usd > 0 && " · Held " + money(run.exposure_usd)}
@@ -93,6 +94,8 @@ export function BenchmarkHistory({ runs, launches }: { runs: BenchmarkRun[]; lau
         {run.archived ? <p className="muted">Archived · Excluded from scores</p> : <AgentResults run={run} />}
         {run.reason && <p role="status">{run.reason === "MODEL_RUN_CAP"
           ? "The next model call would exceed the run cap. Remaining games were skipped."
+          : run.reason.startsWith("RESET_")
+          ? <>Worker cleanup could not be verified. New assignments stopped. <code>{run.reason}</code></>
           : run.reason.replace(/_/g, " ")}</p>}
         {launches && run.request_id && run.state === "running" && <Stop id={run.request_id} />}
         <details><summary>Game records</summary>

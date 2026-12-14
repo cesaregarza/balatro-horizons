@@ -760,7 +760,7 @@ def parse_job(argv):
     return job
 
 
-def reset_for_next(worker, arguments):
+def reset_for_next(worker, arguments, module=None):
     """Invoked by root before the controller sends any new game input."""
     game, number, machine, previous = arguments
     if not all(RUN_ID.fullmatch(x) for x in (game, machine, previous)) or int(number) < 1:
@@ -775,7 +775,7 @@ def reset_for_next(worker, arguments):
     layout.game_dir.mkdir(mode=0o700)
     worker.status |= identity(worker.job)
     worker.begin("reset")
-    reset = load_beside("reset").Reset(worker, sys.modules[__name__])
+    reset = (module or load_beside("reset")).Reset(worker, sys.modules[__name__])
     reset.run()
     proof = (layout.game_dir / "reset.json").read_bytes()
     print(hashlib.sha256(proof).hexdigest())
@@ -792,7 +792,14 @@ def main(argv=None, *, machine=None, layout=None):
     try:
         mode, *rest = argv or [None]
         if mode == "reset":
-            return reset_for_next(worker, rest)
+            # A reset has no game job or archive. Report a bounded refusal to the
+            # waiting controller before it retires this machine.
+            module = load_beside("reset")
+            try:
+                return reset_for_next(worker, rest, module)
+            except Exception as error:
+                print(module.refusal(error), flush=True)
+                return 1
         if mode not in FIRST_STAGES:
             raise StageFailed("bad arguments")
         job = parse_setup(rest) if mode == "setup" else parse_job(rest)

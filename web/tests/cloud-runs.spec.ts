@@ -90,6 +90,23 @@ test("busy slots only block new launches and live calls and moves are separate",
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
+test("draining after a failed reset distinguishes untouched games", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const ended = { state: "ended", number: 1, seed_number: 1, variant: null };
+  await mockCloud(page, () => ({ body: { ...quiet, benchmarks: [{
+    state: "draining", queue: "full", stake: "GOLD", created_at: report.read_at, workers: 2, live: 1,
+    reason: "RESET_PROOF_UNITS", model_usd: 0, model_cap_usd: 30, infrastructure_usd: 0.1,
+    variants: [], games: [ended, { ...ended, state: "not_run", number: 2, seed_number: 2 }],
+  }] } }));
+  await page.goto("/#cloud");
+  const history = page.getByRole("region", { name: "Benchmark history" });
+  await expect(history).toContainText("Gold Stake · 1 / 2 games");
+  await expect(history).toContainText("1 never started");
+  await expect(history).toContainText("New assignments stopped.");
+  await expect(history).toContainText("RESET_PROOF_UNITS");
+  await expect(history).not.toContainText("queued");
+});
+
 test("nothing recorded is said plainly while launches and the budget still show", async ({ page }) => {
   await mockCloud(page, () => ({ body: quiet }));
   await page.goto("/#cloud");

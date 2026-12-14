@@ -20,12 +20,13 @@ class Transport(FakeTransport):
         self.starts = []
         self.resets = []
         self.fail_reset = False
+        self.reset_output = b"f" * 64
 
     def run(self, argv, **options):
         command = argv[-1]
         if "worker.py reset " in command:
             self.resets.append(command)
-            return finished(argv, int(self.fail_reset), stdout=b"f" * 64)
+            return finished(argv, int(self.fail_reset), stdout=self.reset_output)
         if "worker.py game " in command:
             self.starts.append(command)
         if command.startswith("cat ") and "status.json" in command:
@@ -87,11 +88,33 @@ def test_lost_start_reply_does_not_resend_a_benchmark_game(tmp_path):
 def test_reset_failure_never_pushes_the_next_seed(tmp_path):
     cloud, ctl, order = setup(tmp_path, 1, 3)
     cloud.transport.fail_reset = True
+    cloud.transport.reset_output = b"private console text\nRESET_PROOF_KERNEL_KEYS\n"
     ctl.supervise()
     assert len(cloud.transport.starts) == 1
     assert cloud.transport.steps().count("push_seed") == 1
     assert cloud.ledger.get_game(order[1]).result == "reset_unverified"
-    assert pool.read(cloud.ledger, order[0]).state == "stopped"
+    stopped = pool.read(cloud.ledger, order[0])
+    assert stopped.state == "stopped"
+    assert [e.reason for e in stopped.history if e.action == "reset_failed"] == [
+        "RESET_PROOF_KERNEL_KEYS"]
+    assert "private console" not in stopped.model_dump_json()
+    from balatro_horizons.cloud.status import status_report
+
+    report = status_report(cloud.ledger, cloud.settings, ctl.clock())
+    assert report["benchmarks"][0]["reason"] == "RESET_PROOF_KERNEL_KEYS"
+    assert [g["state"] for g in report["benchmarks"][0]["games"]] == ["ended", "not_run", "not_run"]
+
+
+def test_an_unknown_reset_message_cannot_reach_the_ledger(tmp_path):
+    cloud, ctl, order = setup(tmp_path, 1, 2)
+    cloud.transport.fail_reset = True
+    cloud.transport.reset_output = b"RESET_PROOF_" + SEEDS[0].encode()
+    ctl.supervise()
+    stopped = pool.read(cloud.ledger, order[0])
+    assert [e.reason for e in stopped.history if e.action == "reset_failed"] == [
+        "RESET_UNVERIFIED"]
+    assert SEEDS[0] not in stopped.model_dump_json()
+    assert len(cloud.transport.starts) == 1
 
 
 def test_restart_before_first_send_stops_without_resend(tmp_path):

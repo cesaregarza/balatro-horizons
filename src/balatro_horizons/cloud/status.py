@@ -112,6 +112,21 @@ def action_count(game):
     return max(game.actions_seen, latest) or None
 
 
+def pool_stop_reason(pool):
+    """Give the first stop its own preceding cause, ignoring later teardown failures."""
+    failures = {}
+    reason = None
+    for event in pool.history:
+        if event.action == "reset_failed":
+            failures[event.game] = event.reason
+        if event.action == "end":
+            reason = (failures.get(event.game, "RESET_UNVERIFIED")
+                      if event.reason == "reset_unverified" else None)
+        if event.action == "stop":
+            return reason if event.reason == "GAME_FAILED" and reason else event.reason
+    return None
+
+
 def pool_rows(ledger, records, settings, now):
     """All attempts, in plan order. The machine bill appears once per physical worker."""
     from .pool import pools
@@ -127,10 +142,12 @@ def pool_rows(ledger, records, settings, now):
         machines = {name: i for i, name in enumerate(pool.workers, 1)}
         costs = [exposure_usd(worker, settings, now) for worker in owners]
         rows = []
+        stop = pool_stop_reason(pool)
         for i, name in enumerate(pool.order):
             game = games.get(name)
-            last = pool.state in ("stopped", "complete")
-            state = "not_run" if last else "queued"
+            state = "queued" if pool.state in ("binding", "running") else "not_run"
+            if game:
+                state = "not_run" if game.ended and not game.start_sent_at else game.state
             model = model_of(ledger.root, game) if game and game.model_run else None
             spend = model and model.get("spend")
             summary = game and game.seeded_summary
@@ -138,7 +155,7 @@ def pool_rows(ledger, records, settings, now):
                 "number": i + 1, "worker": machines.get(game.worker_id) if game else None,
                 "seed_number": i // max(1, len(pool.variants)) + 1,
                 "variant": i % len(pool.variants) if pool.variants else None,
-                "state": game.state if game else state,
+                "state": state,
                 "result": game.result if game else None,
                 "outcome": summary.outcome if summary else None,
                 "evidence": summary.evidence if summary else None,
@@ -157,7 +174,7 @@ def pool_rows(ledger, records, settings, now):
         yield {"state": pool.state, "created_at": pool.history[0].at.isoformat(),
                "request_id": pool.request_id, "stake": pool.stake, "archived": retired,
                "workers": len(pool.workers), "live": sum(w.live for w in owners),
-               "reason": next((e.reason for e in pool.history if e.action == "stop"), None),
+               "reason": stop,
                "queue": pool.queue, "variants": [v.model_dump() for v in pool.variants],
                "games": rows, "model_pending": any(r["model_pending"] for r in rows),
                "exposure_usd": round(sum(r["exposure_usd"] or 0 for r in rows), 6),

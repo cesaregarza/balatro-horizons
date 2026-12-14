@@ -73,6 +73,39 @@ SYSV = {"shm": ("shmid", "--shmem-id"), "sem": ("semid", "--semaphore-id"),
 ESCAPED = re.compile(r"\\([0-7]{3})")
 
 
+# The controller and the standalone worker share this closed vocabulary. Never
+# persist remote console output, paths, account names or exception text.
+PROOFS = ("units", "processes", "user", "group", "home", "harness", "staging",
+          "owned_entries", "owned_mounts", "message_queues", "sysv_objects", "kernel_keys",
+          "display_socket", "display_lock", "earlier_games")
+REFUSALS = {
+    **{f"reset unproved: {name}": f"RESET_PROOF_{name.upper()}" for name in PROOFS},
+    "reset drain failed: processes": "RESET_PROCESSES_REMAIN",
+    "reset boundary: owned mount": "RESET_OWNED_MOUNT",
+    "reset boundary: display not a file": "RESET_DISPLAY_BOUNDARY",
+    "reset boundary: earlier game not a plain directory": "RESET_GAME_BOUNDARY",
+    **{f"reset boundary: mount under {name}": f"RESET_MOUNT_UNDER_{name.upper()}"
+       for name in ("home", "harness", "staging", "owned", "earlier")},
+    "previous game not finished": "RESET_PREVIOUS_GAME",
+    "bad arguments": "RESET_ARGUMENTS",
+    "game user mismatch": "RESET_ACCOUNT_MISMATCH",
+    "lookup": "RESET_ACCOUNT_LOOKUP",
+    "filesystem": "RESET_FILESYSTEM",
+    "other": "RESET_UNVERIFIED",
+}
+
+
+def refusal(error):
+    if isinstance(error, OSError):
+        return REFUSALS["filesystem"]
+    message = str(error)
+    if message.startswith("game user mismatch:"):
+        return REFUSALS["game user mismatch"]
+    if message.startswith("getent "):
+        return REFUSALS["lookup"]
+    return REFUSALS.get(message, REFUSALS["other"])
+
+
 class Reset:
     def __init__(self, worker, base):
         self.worker = worker

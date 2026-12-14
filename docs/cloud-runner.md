@@ -427,6 +427,12 @@ closed status. A check that fails, such as `pgrep`'s, fails it by its own reason
 Either way the run ends `worker_reset_failed`: the worker is retired, never given
 another game.
 
+On a reused worker, the controller checks the reset before delivering the
+next input. A missing or failed proof stops assignment and retires that
+worker. The ledger retains the failed check as a fixed code in a
+`reset_failed` event. The dashboard counts a game whose start was never
+sent as unstarted, including an assignment that failed this check.
+
 Not proved: what the left-out filesystem types hold, for the reasons in the table;
 abstract Unix sockets and file locks, which end with the processes that hold them, as
 the processes proof shows; a mount root makes between the table's read and the deletion
