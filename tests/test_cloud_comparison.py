@@ -165,3 +165,45 @@ def test_a_restart_never_replaces_an_attempt_whose_import_is_pending(tmp_path, m
     chained(case, pending=True)
     with pytest.raises(ValueError, match="SCORE_COMPARISON_MISMATCH"):
         score(case)
+
+
+# The receipt digest that the published comparison's format gives this case. A receipt
+# already on a dashboard must verify without being published again.
+RECEIPT_DIGEST = "06d9239bf73330e7c90d23e12307547412734d960f30b0c46835946aeee6a69e"
+
+
+def unlinked(case):
+    """Another manual queue's attempt at the failed position ended with no result, and the
+    selection maps the failure straight to the replay without naming it."""
+    middle = case.replay.model_copy(update={"game_id": "middle-4", "worker_id": "worker-2"})
+    ended_with_no_result(middle)
+    case.games[middle.game_id] = middle
+    seeded.bind(case.root, middle.game_id, 0, SEEDS[0], case.pair)
+    record = seeded.seeded_run(case.root, middle.game_id)
+    record.start_sent = True
+    seeded.save_run(case.root, record)
+    case.history.append((case.manual.model_copy(update={"order": [middle.game_id],
+                                                       "workers": ["worker-2"]}), False))
+
+
+@pytest.mark.parametrize("intermediate", [False, True])
+def test_a_published_receipt_keeps_its_digest(tmp_path, monkeypatch, intermediate):
+    case = restart_case(tmp_path, monkeypatch)
+    if intermediate:
+        unlinked(case)
+    choice = comparison.selected(case.ledger, case.settings, case.history, case.games,
+                                 case.workers, case.archive, case.selection)
+    proof = comparison.Published.attest(choice, case.games, case.study)
+    assert proof.digest == RECEIPT_DIGEST
+    assert proof.columns[-1] == [case.replay.game_id]
+    result = score(case)
+    assert result["paired"] == 1 and [r["model_usd"] for r in result["rows"]] == [0.2, 0.3]
+
+
+def test_a_redo_pool_is_never_a_comparison_source(tmp_path, monkeypatch):
+    case = restart_case(tmp_path, monkeypatch)
+    choice = comparison.selected(case.ledger, case.settings, case.history, case.games,
+                                 case.workers, case.archive, case.selection)
+    choice.sources[0].redo_of = case.old.game_id
+    with pytest.raises(ValueError, match="SCORE_COMPARISON_REDO_SOURCE"):
+        comparison.Published.attest(choice, case.games, case.study)
