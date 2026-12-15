@@ -24,15 +24,20 @@ function label(row: PlotRow, compact = false) {
 }
 const price = (value: number) => value > 0 && value < 0.000001 ? "$" + value.toExponential(1) : cents(value);
 const low = (row: PlotRow) => row.low ?? row.cost!;
+// A held amount in plain decimals with two significant digits, never in exponent form.
+const increment = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD",
+  maximumSignificantDigits: 2 }).format;
 // Both ends of a range with the fewest digits, up to six places, that still tell them apart.
-// Ends that agree to six places show as one number.
+// Ends that differ past six places show the low end plus the held increment, so a held charge
+// never reads as an exact price; only equal ends show one number.
 function span(from: number, to: number) {
+  if (from === to) return price(to);
   for (let digits = 2; digits <= 6; digits++) {
     const format = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD",
       minimumFractionDigits: digits, maximumFractionDigits: digits }).format;
     if (format(from) !== format(to)) return digits === 2 ? price(from) + "–" + price(to) : format(from) + "–" + format(to);
   }
-  return price(to);
+  return cents(from) + " + " + increment(to - from) + " held";
 }
 const perGame = (row: PlotRow) => span(low(row), row.cost!) + " per game";
 // Each distinct range at a point, with the agents it belongs to when they differ.

@@ -13,7 +13,8 @@
   Scores and Cloud Workers even when its record has no start time, as older
   records don't.
 - A cost range whose ends round to the same cents shows enough digits to keep
-  both ends apart.
+  both ends apart. Ends that still agree at six places show the low end plus
+  the held increment.
 
 ## 2026-12-11 — The Linux bundle's isolation file in the repository
 
