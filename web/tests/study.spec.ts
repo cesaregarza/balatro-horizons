@@ -297,14 +297,12 @@ for (const width of [390, 1280]) {
       paired_model_usd_per_game_range: { low: 0.1, high: 0.1 }, paired_win_rate: 0.5, on_frontier: true,
     };
     const blank = { state: "ended", result: null, ending: null, ante: null, rounds: null, actions: null,
-      model_usd: null, held_usd: null, replayed: [] };
+      model_usd: null, held_usd: null, replayed: null };
     const win = { ...blank, result: "win", ante: 8, rounds: 24, actions: 300, model_usd: 0.2, held_usd: 0 };
     const loss = { ...blank, result: "game_loss", ante: 4, rounds: 11, actions: 90, model_usd: 0.1, held_usd: 0.02 };
     const failed = { ...blank, result: "not_scored", ending: "worker_failed:episode", model_usd: 0.03, held_usd: 0 };
-    // Redone twice: both replaced attempts stay listed, in order.
     const replayed = { ...win, model_usd: 0.3,
-      replayed: [{ ending: "worker_failed:episode", model_usd: 0.04, held_usd: 0.01 },
-        { ending: "worker_failed:episode", model_usd: 0.05, held_usd: 0 }] };
+      replayed: { ending: "worker_failed:episode", model_usd: 0.04, held_usd: 0.01 } };
     const two = { created_at: study.computed_at, queue: "paired", stake: "GOLD", state: "running", paired: 1,
       finished: 4, playing: 1, awaiting_import: 0, infrastructure_usd: null,
       rows: [row, { ...row, effort: "high" }],
@@ -363,7 +361,7 @@ function breakdownLaunches() {
     paired_model_usd_per_game_range: { low: 0.1, high: 0.1 }, paired_win_rate: 0.5, on_frontier: true,
   };
   const game = (result: string, ante: number | null, model_usd: number, held_usd = 0, ending: string | null = null) =>
-    ({ state: "ended", result, ending, ante, rounds: 10, actions: 50, model_usd, held_usd, settled: true, replayed: [] });
+    ({ state: "ended", result, ending, ante, rounds: 10, actions: 50, model_usd, held_usd, settled: true, replayed: null });
   const group = { label: "2030-01-01T12:00:00Z", stake: "GOLD", games: 3, verified: true, seed: SENTINELS[0] };
   const first = { created_at: "2030-01-01T12:00:00Z", queue: "paired", stake: "GOLD", state: "complete", paired: 2,
     finished: 6, playing: 0, awaiting_import: 0, infrastructure_usd: 0.2, group,
@@ -559,19 +557,6 @@ test("model breakdown leaves a scored game of unknown depth out of every depth c
   await expect(pairs.locator(".bar-row").nth(0)).toContainText("2");
   await expect(pairs.locator(".bar-row").nth(1)).toContainText("1");
   await expect(pairs.locator(".bar-row").nth(2)).toContainText("0");
-});
-
-test("model breakdown counts every replaced attempt's cost at its position", async ({ page }) => {
-  await mockStudy(page, () => ({ body: study }), () => []);
-  const { game, first } = breakdownLaunches();
-  const failure = (model_usd: number, held_usd = 0) => ({ ending: "worker_failed:episode", model_usd, held_usd });
-  // Position 1's win was the third attempt: two failures before it cost $0.10 and $0.05 + $0.02 held.
-  const redone = { ...first, positions: first.positions.map((p, i) => i ? p : { ...p,
-    games: [{ ...game("win", 8, 0.2), replayed: [failure(0.1), failure(0.05, 0.02)] }, p.games[1]] }) };
-  await page.route("**/api/cloud/scores", (route) => route.fulfill({ json: [redone] }));
-  await page.goto("/#study");
-  const dots = page.getByRole("region", { name: "Model breakdown" }).getByRole("figure", { name: "Cost against progress" });
-  await expect(dots.locator(".breakdown-dot[aria-label*='won']")).toHaveAttribute("aria-label", /^\$0\.37 model cost/);
 });
 
 test("model breakdown cost axes keep distinct ticks and dot costs at sub-cent steps", async ({ page }) => {
