@@ -89,7 +89,7 @@ def run_cli(arguments):
         return stop.code
 
 
-@pytest.mark.parametrize("command", [["launch", "r1"], ["reconcile"]])
+@pytest.mark.parametrize("command", [["launch", "r1"], ["reconcile"], ["stage"]])
 def test_provider_commands_require_the_explicit_flag(paths, monkeypatch, capsys, command):
     flags, ledger, _ = paths
 

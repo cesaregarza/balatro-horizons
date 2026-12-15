@@ -49,7 +49,7 @@ Settings live in `configs/cloud.yaml`, not `config.py`; pass another file with
 Operations owns the controller's SSH key, the firewall and the game bundle, and
 sets up the key and the firewall once; no run creates either. Their values live in
 `private/cloud-access.yaml`, which git ignores, or in the file `--access-config`
-names. Only `launch` reads them, so `status`, `cancel` and `reconcile`, and with
+names. Only `launch` and `stage` read them, so `status`, `cancel` and `reconcile`, and with
 them every teardown path, work without the file. A missing file refuses the launch
 with `CLOUD_ACCESS_MISSING`, and an unreadable or invalid one, including one with an
 unknown field, with `CLOUD_ACCESS_INVALID`.
@@ -61,6 +61,36 @@ unknown field, with `CLOUD_ACCESS_INVALID`.
 | `firewall_id` | The firewall that covers the owner tag. |
 | `bundle.path` | The absolute path of the game bundle on the controller host. |
 | `bundle.name`, `bundle.bytes`, `bundle.sha256` | The bundle's descriptor. |
+
+### Private NYC3 worker cache
+
+The controller can serve the game bundle and the release's Git archive from a
+private DigitalOcean Space in NYC3. It uses the origin directly. Leave the CDN
+off, object permissions private and file listing restricted. Use a dedicated
+bucket. Keep the bucket keys in the controller's secret store.
+
+1. Install the controller with `uv sync --locked --no-dev --group spaces`.
+   Worker environments omit this group.
+2. Before activating a clean release, give only the staging process a temporary
+   bucket-scoped read/write key. Inject `BH_WORKER_SPACES` as a JSON object with
+   `bucket`, `key_id` and `secret` from the secret store. Run
+   `bh cloud stage --cloud-config PATH --access-config PATH --allow-provider-calls`
+   in the release. It checks the bundle, packs the same commit as launch, skips
+   matching objects under `worker/v1/<sha256>` and checks that anonymous HEAD
+   requests are denied. Revoke the writer after staging.
+3. Give only the launcher a **read-only** key for that bucket in the same
+   variable. A fresh worker receives a signed GET for each archive over pinned
+   SSH stdin. Each URL lasts two minutes. The worker checks the exact byte
+   count and SHA256 before replacing a file and checks again before unpacking.
+   A cache miss, invalid download or timeout falls back to the original SSH
+   transfer within the remaining boot deadline. Without the variable or outside
+   NYC3, the controller uses SSH directly.
+
+The private `cloud/transfers/<worker_id>/` directory records each archive's
+latest fetch outcome, expected bytes and elapsed seconds. Reusing a worker
+doesn't fetch the archives again. Seeds, certificates, tokens and result
+archives stay on their existing SSH paths. Staging creates no Droplets and
+starts no games.
 
 ## Workers and games
 
@@ -167,8 +197,9 @@ only on a quiescent ledger, and roll back only while no record has `games`.
    [SSH and the host key](#ssh-and-the-host-key).
 5. **Install.** Once the Droplet is `active` and has a public IPv4 address, the
    controller connects over SSH. It pushes the worker program, its reset, the stages
-   both jobs share, the job's own stages and the pins, then the bundle, the harness,
-   and into the game's directory a play run's certificate and a model run's token. It
+   both jobs share, the job's own stages and the pins. The bundle and harness come
+   from the [private cache](#private-nyc3-worker-cache) or over SSH. The controller
+   pushes a play run's certificate and a model run's token into the game's directory. It
    records the game's start and its limit, opens a model run's link to its proxy,
    then starts the worker detached with `systemd-run`, setup then the game in one unit
    that ends at the worker's deadline, the game ending at its own, so no tick waits on

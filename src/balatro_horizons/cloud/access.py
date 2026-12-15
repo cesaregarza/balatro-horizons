@@ -1,7 +1,7 @@
 """The values operations owns: the controller's SSH key, the firewall and the bundle.
 
-They live in a git-ignored file, never in the repository. Only `bh cloud launch` loads
-them, so status, cancel and reconcile, and with them every teardown, work without it.
+They live in a git-ignored file. Launch and release staging load them. Status, cancel
+and reconcile, and with them every teardown, work without it.
 """
 
 from pathlib import Path
