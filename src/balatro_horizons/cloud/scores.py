@@ -22,8 +22,10 @@ from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES, VALID_GAM
 
 from .comparison import Published, Selection, published, require, selected
 from .continuation import reports, scored_attempts
+from .durable import durable_json
 from .ledger import GameId, Ledger
 from .pool import cleared, closed_charge
+from .reconcile import RECONCILE_LOCK_WAIT_SECONDS
 from .run_facts import MODEL_ID, load_facts
 from .seeded import bound_seed, marked_root, seeded_run
 from .settings import load_settings
@@ -345,6 +347,16 @@ def prepare_comparison(ledger, settings, selection_path):
     match = selected(ledger, settings, history, games, workers, archive, selection)
     combined(ledger, match)
     return Published.attest(match, games, selection.study)
+
+
+def publish_comparison(ledger, settings, selection_path, wait_seconds=RECONCILE_LOCK_WAIT_SECONDS):
+    """Publish under the ledger lock, from the snapshot through the receipt write, so no redo
+    can be admitted in between. Nothing is written until every check passes, and the write
+    replaces the receipt whole, so a refusal leaves the published one as it was."""
+    with ledger.lock(wait_seconds):
+        proof = prepare_comparison(ledger, settings, selection_path)
+        durable_json(ledger.root / "score-comparison.json", proof.model_dump(), private=True)
+    return proof
 
 
 def benchmark_scores(data_dir, settings_path=None):

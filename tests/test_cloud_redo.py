@@ -82,7 +82,7 @@ def finish(ledger, name, outcome, actions):
     ledger.save_game(game)
 
 
-def redo(launch, created_at, positions, spends=(), during=None, **options):
+def redo(launch, created_at, positions, spends=(), during=None, started=None, **options):
     from balatro_horizons.cli.cloud import launch_controller
     from balatro_horizons.cloud.access import load_access
     from balatro_horizons.cloud.retry import retry_dnf
@@ -102,8 +102,14 @@ def redo(launch, created_at, positions, spends=(), during=None, **options):
         supervise()
 
     ctl.supervise = charged
+    def start():
+        # The redo has passed its early checks and is about to admit its pool.
+        if started:
+            started()
+        return ctl
+
     return retry_dnf(launch.ledger, settings, created_at, positions, ctl.clock(),
-                     start=lambda: ctl, **options)
+                     start=start, **options)
 
 
 def redone(ledger):
@@ -570,3 +576,89 @@ def test_a_receipt_naming_other_sources_admits_a_redo(stopped):
                                      columns=[["a"], ["b"]]))
     assert redo(launch, created_at, [1], check=True)["outcome"] == "eligible"
     assert redo(launch, created_at, [1], spends=[150_000], check=False)["outcome"] == "launched"
+
+
+def records(ledger):
+    """The ledger's pool, machine and game records, and the published receipt. Admission
+    also refreshes the inventory and packs the harness, which records nothing of a run."""
+    places = [ledger.root / "pools", ledger.runs_dir, ledger.games_dir]
+    found = {path: path.read_bytes() for place in places for path in sorted(place.glob("*.json"))}
+    receipt = ledger.root / "score-comparison.json"
+    return found | ({receipt: receipt.read_bytes()} if receipt.exists() else {})
+
+
+def run_receipt(launch, original, created_at):
+    """A receipt over the run that the dashboard verifies, with its first failure covered by
+    a manual restart."""
+    from balatro_horizons.cloud.comparison import Published
+    from balatro_horizons.cloud.retry import run_view
+
+    ledger = launch.ledger
+    replay = manual_restart(launch, original)
+    view, games, _ = run_view(ledger, ledger.read(), created_at)
+    proof = Published(sources=[view.key, view.key], study=None, study_effort=None,
+                      columns=[list(view.order), [replay.game_id, *view.order[1:]]])
+    proof.digest = proof.fingerprint([view, view], games)
+    return proof
+
+
+def test_a_publication_after_a_redos_early_check_refuses_its_admission(stopped):
+    launch, original, created_at = stopped
+    ledger = launch.ledger
+    proof = run_receipt(launch, original, created_at)
+    published_bytes = {}
+
+    def publication():
+        # A publication completes, under the ledger lock, between the redo's early check and
+        # its admission.
+        with ledger.lock():
+            publish(ledger, proof)
+        published_bytes.update(records(ledger))
+
+    with pytest.raises(ValueError, match="^REDO_SOURCE_PUBLISHED$"):
+        redo(launch, created_at, [1], check=False, started=publication)
+    # No pool, machine or game record was written after the publication.
+    assert published_bytes and records(ledger) == published_bytes
+    assert verified(launch).columns[-1][0].game_id == proof.columns[-1][0]
+
+
+def selection_file(tmp, launches):
+    from balatro_horizons.cloud.comparison import Selection
+
+    path = tmp / "selection.json"
+    path.write_text(Selection(launches=launches).model_dump_json())
+    return path
+
+
+def test_a_publication_holds_the_ledger_lock_and_a_refused_one_keeps_the_receipt(stopped, tmp_path):
+    from balatro_horizons.cloud.comparison import Published
+    from balatro_horizons.cloud.ledger import LedgerBusy
+    from balatro_horizons.cloud.retry import run_view
+    from balatro_horizons.cloud.scores import publish_comparison
+    from balatro_horizons.cloud.settings import read_settings
+
+    launch, original, created_at = stopped
+    ledger = launch.ledger
+    settings, _ = read_settings(launch.settings_path)
+    # A receipt for another selection is already published.
+    publish(ledger, Published(sources=["another-run"], study=None, study_effort=None,
+                              columns=[["a"], ["b"]]))
+    receipt = (ledger.root / "score-comparison.json").read_bytes()
+    view, _, _ = run_view(ledger, ledger.read(), created_at)
+    selection = selection_file(tmp_path, [view.key])
+    # Publication can't read or write while another writer holds the ledger.
+    with ledger.lock(), pytest.raises(LedgerBusy):
+        publish_comparison(ledger, settings, selection, wait_seconds=0)
+    assert (ledger.root / "score-comparison.json").read_bytes() == receipt
+    refused = []
+
+    def publication():
+        # The redo's pool is written and its run is live again: publishing it refuses.
+        with pytest.raises(ValueError):
+            publish_comparison(ledger, settings, selection, wait_seconds=0)
+        refused.append((ledger.root / "score-comparison.json").read_bytes())
+
+    assert redo(launch, created_at, [1], spends=[150_000], check=False,
+                during=publication)["outcome"] == "launched"
+    assert refused == [receipt]
+    assert (ledger.root / "score-comparison.json").read_bytes() == receipt
