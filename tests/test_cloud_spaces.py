@@ -3,7 +3,9 @@
 import hashlib
 import io
 import json
+import logging
 import stat
+from contextlib import closing
 from types import SimpleNamespace
 from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
@@ -24,6 +26,53 @@ def configured(monkeypatch):
     monkeypatch.setenv(spaces.VARIABLE, json.dumps(CONFIG))
 
 
+class Anonymous:
+    """Unsigned requests to the bucket, answered by a fake transport: 403 unless `status` or
+    `answers` say otherwise. A GET's body raises if anything reads it."""
+
+    def __init__(self, monkeypatch, status=403, answers=None):
+        self.status, self.answers, self.requests = status, answers or {}, []
+        client = spaces.httpx.Client
+        transport = spaces.httpx.MockTransport(self.answer)
+
+        def fake(**options):
+            return client(transport=transport, **options)
+
+        def one(method):
+            def call(url, *, headers=None, **client_options):
+                with fake(**client_options) as each:
+                    return each.request(method, url, headers=headers)
+            return call
+
+        # Nothing reaches the network, whichever httpx entry point the code uses.
+        monkeypatch.setattr(spaces.httpx, "Client", fake)
+        for method in ("head", "get"):
+            monkeypatch.setattr(spaces.httpx, method, one(method.upper()))
+
+    def answer(self, request):
+        self.requests.append(request)
+        assert "authorization" not in request.headers and "X-Amz" not in str(request.url)
+        assert request.url.host == CONFIG["bucket"] + ".nyc3.digitaloceanspaces.com"
+        operation = (request.method, request.url.path.lstrip("/"), request.url.query.decode())
+        if request.method == "GET" and operation[1]:
+            assert request.headers["range"] == "bytes=0-0"
+        status = self.answers.get(operation[::2] if operation[1] else operation, self.status)
+        if request.method == "HEAD":
+            return spaces.httpx.Response(status)
+        return spaces.httpx.Response(status, stream=Unread())
+
+    def operations(self):
+        return [(r.method, r.url.path.lstrip("/"), r.url.query.decode()) for r in self.requests]
+
+    def keys(self):
+        return list(dict.fromkeys(key for _, key, _ in self.operations() if key))
+
+
+class Unread(spaces.httpx.SyncByteStream):
+    def __iter__(self):
+        raise AssertionError("an anonymous check read a response body")
+
+
 def test_stage_is_private_and_skips_matching_archives(tmp_path, monkeypatch, capsys):
     cloud = Cloud(tmp_path / "cloud")
     access = tmp_path / "access.yaml"
@@ -31,14 +80,17 @@ def test_stage_is_private_and_skips_matching_archives(tmp_path, monkeypatch, cap
     monkeypatch.setattr(spaces, "Checkout", lambda: cloud.wiring()["checkout"])
     client = Mock()
     monkeypatch.setattr(spaces, "publisher", lambda: (CONFIG["bucket"], client))
-    anon = Mock(return_value=SimpleNamespace(status_code=403))
-    monkeypatch.setattr(spaces.httpx, "head", anon)
+    anon = Anonymous(monkeypatch)
     client.head_object.side_effect = ClientError(
         {"ResponseMetadata": {"HTTPStatusCode": 404}, "Error": {"Code": "404"}}, "HeadObject")
     args = ["cloud", "stage", "--access-config", str(access), "--allow-provider-calls"]
     assert main(args) == 0
     assert json.loads(capsys.readouterr().out) == {"bundle": "uploaded", "harness": "uploaded"}
-    assert anon.call_count == 3
+    # The bucket's listing, then a HEAD and a ranged GET of each archive, all unsigned.
+    assert anon.operations() == [("GET", "", "list-type=2"),
+                                 *[(method, key, "") for key in anon.keys() for method in
+                                   ("HEAD", "GET")]]
+    assert len(anon.keys()) == 2
     objects = {}
     for call in client.put_object.call_args_list:
         data = call.kwargs
@@ -50,7 +102,7 @@ def test_stage_is_private_and_skips_matching_archives(tmp_path, monkeypatch, cap
     client.head_object.side_effect = lambda **params: objects[params["Key"]]
     assert main(args) == 0
     assert json.loads(capsys.readouterr().out) == {"bundle": "cached", "harness": "cached"}
-    anon.return_value.status_code = 200
+    anon.status = 200
     assert main(args) == 1
     assert json.loads(capsys.readouterr().out) == {"error": "SPACES_STAGE_FAILED"}
     assert client.put_object.call_count == 2
@@ -123,3 +175,80 @@ def test_worker_replaces_only_verified_bytes(tmp_path, monkeypatch, configured, 
         assert stat.S_IMODE(target.stat().st_mode) == 0o600
     assert connect.call_count == int(case != "host")
     assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize("readable", [("GET", "", "list-type=2"), ("GET", ""), ("HEAD", "")],
+                         ids=["bucket-listing", "object-get", "object-head"])
+def test_stage_fails_unless_anonymous_listing_and_reads_are_each_denied(tmp_path, monkeypatch,
+                                                                         capsys, readable):
+    cloud = Cloud(tmp_path / "cloud")
+    access = tmp_path / "access.yaml"
+    access.write_text(json.dumps(cloud.access_file()))
+    monkeypatch.setattr(spaces, "Checkout", lambda: cloud.wiring()["checkout"])
+    client = Mock()
+    monkeypatch.setattr(spaces, "publisher", lambda: (CONFIG["bucket"], client))
+    client.head_object.side_effect = ClientError(
+        {"ResponseMetadata": {"HTTPStatusCode": 404}, "Error": {"Code": "404"}}, "HeadObject")
+    # HEAD alone was the old check: an object GET that succeeds must fail staging too.
+    status = 206 if readable == ("GET", "") else 200
+    Anonymous(monkeypatch, answers={readable: status})
+    args = ["cloud", "stage", "--access-config", str(access), "--allow-provider-calls"]
+    assert main(args) == 1
+    assert json.loads(capsys.readouterr().out) == {"error": "SPACES_STAGE_FAILED"}
+
+
+SENSITIVE = ("CanonicalRequest", "StringToSign", "Signature", "X-Amz-Signature",
+             "Authorization", CONFIG["secret"])
+
+
+def debug_everywhere(caplog):
+    """The SDK's loggers at DEBUG, as a debugging operator might leave them."""
+    for name in ("botocore", "botocore.auth", "botocore.endpoint", "urllib3"):
+        caplog.set_level(logging.DEBUG, logger=name)
+    return {name: logging.getLogger(name).level for name in ("botocore", "botocore.auth")}
+
+
+def assert_sealed(caplog, levels):
+    shown = "\n".join(record.getMessage() for record in caplog.records)
+    assert not [word for word in SENSITIVE if word in shown], shown[:500]
+    assert {name: logging.getLogger(name).level for name in levels} == levels
+
+
+def test_signing_a_worker_read_logs_nothing_sensitive_even_at_sdk_debug(tmp_path, configured,
+                                                                        caplog):
+    levels = debug_everywhere(caplog)
+    bundle = Cloud(tmp_path / "cloud").wiring()["access"].bundle
+    signed = json.loads(spaces.ticket("nyc3", bundle.name, bundle))
+    assert "X-Amz-Signature" in signed["url"]
+    assert_sealed(caplog, levels)
+
+
+def test_staging_requests_log_nothing_sensitive_even_at_sdk_debug(tmp_path, configured, caplog,
+                                                                  monkeypatch):
+    from botocore.awsrequest import AWSResponse
+    from botocore.httpsession import URLLib3Session
+
+    sent = []
+
+    class Raw:
+        def stream(self, *args, **kwargs):
+            yield b""
+
+    def send(session, request):
+        sent.append(request)
+        status = 404 if request.method == "HEAD" else 200
+        return AWSResponse(request.url, status, {"Content-Length": "0"}, Raw())
+
+    monkeypatch.setattr(URLLib3Session, "send", send)
+    Anonymous(monkeypatch)
+    data = b"synthetic archive"
+    path = tmp_path / "archive.tar.gz"
+    path.write_bytes(data)
+    archive = SimpleNamespace(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+    levels = debug_everywhere(caplog)
+    bucket, client = spaces.publisher()
+    with closing(client):
+        assert spaces.publish(client, bucket, archive, path) == "uploaded"
+    assert [request.method for request in sent] == ["HEAD", "PUT"]
+    assert all("authorization" in {name.lower() for name in r.headers} for r in sent)
+    assert_sealed(caplog, levels)

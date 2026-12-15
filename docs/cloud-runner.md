@@ -76,8 +76,9 @@ bucket. Keep the bucket keys in the controller's secret store.
    `bucket`, `key_id` and `secret` from the secret store. Run
    `bh cloud stage --cloud-config PATH --access-config PATH --allow-provider-calls`
    in the release. It checks the bundle, packs the same commit as launch, skips
-   matching objects under `worker/v1/<sha256>` and checks that anonymous HEAD
-   requests are denied. Revoke the writer after staging.
+   matching objects under `worker/v1/<sha256>` and checks that each anonymous
+   operation is denied: listing the bucket, and a HEAD and a one-byte GET of each
+   archive. It never reads a response body. Revoke the writer after staging.
 3. Give only the launcher a **read-only** key for that bucket in the same
    variable. A fresh worker receives a signed GET for each archive over pinned
    SSH stdin. Each URL lasts two minutes. The worker checks the exact byte
@@ -85,6 +86,10 @@ bucket. Keep the bucket keys in the controller's secret store.
    A cache miss, invalid download or timeout falls back to the original SSH
    transfer within the remaining boot deadline. Without the variable or outside
    NYC3, the controller uses SSH directly.
+
+While it signs a request, staging or launching, the controller holds the SDK's
+`botocore` and `urllib3` loggers and every logger under them at WARNING. Their DEBUG
+records would hold the canonical request, the string to sign and the signature.
 
 The private `cloud/transfers/<worker_id>/` directory records each archive's
 latest fetch outcome, expected bytes and elapsed seconds. Reusing a worker

@@ -2,10 +2,12 @@
 
 import hashlib
 import json
+import logging
 import os
 import re
 import tempfile
-from contextlib import closing
+import threading
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import httpx
@@ -17,6 +19,29 @@ REGION = "nyc3"
 HOST = f"{REGION}.digitaloceanspaces.com"
 VARIABLE = "BH_WORKER_SPACES"
 LIFETIME = 120
+# The SDK and its HTTP library log canonical requests, strings to sign, signatures and
+# signed headers at DEBUG.
+SDK_LOGGERS = ("botocore", "urllib3")
+_sealing = threading.Lock()
+
+
+@contextmanager
+def sealed_sdk_logs():
+    """Hold the SDK's loggers and every logger under them at WARNING, so no record of a
+    signing step is ever made, whatever level an operator set. One block at a time, so
+    each restores exactly the levels it found."""
+    with _sealing:
+        names = [name for name in list(logging.root.manager.loggerDict)
+                 if any(name == top or name.startswith(top + ".") for top in SDK_LOGGERS)]
+        loggers = [logging.getLogger(name) for name in {*SDK_LOGGERS, *names}]
+        levels = [logger.level for logger in loggers]
+        for logger in loggers:
+            logger.setLevel(logging.WARNING)
+        try:
+            yield
+        finally:
+            for logger, level in zip(loggers, levels, strict=True):
+                logger.setLevel(level)
 
 
 def credentials():
@@ -42,7 +67,9 @@ def ticket(region, name, archive):
 
         bucket, key, secret = credentials()
         request = AWSRequest(method="GET", url=f"https://{bucket}.{HOST}/{object_key(archive)}")
-        S3SigV4QueryAuth(Credentials(key, secret), "s3", REGION, expires=LIFETIME).add_auth(request)
+        with sealed_sdk_logs():
+            S3SigV4QueryAuth(Credentials(key, secret), "s3", REGION,
+                             expires=LIFETIME).add_auth(request)
         return json.dumps({"url": request.url, "name": name, "bytes": archive.bytes,
                            "sha256": archive.sha256}).encode()
     except Exception:
@@ -65,9 +92,16 @@ def publisher():
 
 
 def require_private(bucket, path=""):
-    response = httpx.head(f"https://{bucket}.{HOST}/{path}", trust_env=False, timeout=10)
-    if response.status_code != 403:
-        raise ValueError("SPACES_PRIVACY_UNVERIFIED")
+    """Unsigned, each operation the bucket must deny: listing the bucket, or a HEAD and a
+    one-byte GET of an object. No body is ever read, and no redirect followed."""
+    checks = ([("GET", "?list-type=2", {})] if not path else
+              [("HEAD", path, {}), ("GET", path, {"Range": "bytes=0-0"})])
+    with httpx.Client(trust_env=False, timeout=10, follow_redirects=False) as client:
+        for method, target, headers in checks:
+            with client.stream(method, f"https://{bucket}.{HOST}/{target}",
+                               headers=headers) as response:
+                if response.status_code != 403:
+                    raise ValueError("SPACES_PRIVACY_UNVERIFIED")
 
 
 def publish(client, bucket, archive, path):
@@ -76,7 +110,8 @@ def publish(client, bucket, archive, path):
 
     target = {"Bucket": bucket, "Key": object_key(archive)}
     try:
-        info = client.head_object(**target)
+        with sealed_sdk_logs():
+            info = client.head_object(**target)
     except ClientError as error:
         if error.response["ResponseMetadata"]["HTTPStatusCode"] != 404:
             raise
@@ -90,8 +125,9 @@ def publish(client, bucket, archive, path):
         body = source.read(archive.bytes + 1)
     if len(body) != archive.bytes or hashlib.sha256(body).hexdigest() != archive.sha256:
         raise ValueError("ARCHIVE_MISMATCH")
-    client.put_object(**target, ACL="private", CacheControl="private, no-store",
-                      Metadata={"sha256": archive.sha256}, Body=body)
+    with sealed_sdk_logs():
+        client.put_object(**target, ACL="private", CacheControl="private, no-store",
+                          Metadata={"sha256": archive.sha256}, Body=body)
     require_private(bucket, target["Key"])
     return "uploaded"
 
