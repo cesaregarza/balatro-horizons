@@ -219,17 +219,21 @@ class Panel:
         self.stake = terms["stake"]
         self.continuation_of = continuation_of
         inputs, policy, source, fingerprint = panel_inputs(settings, ledger, name, create=create)
+        self.decks = [row.get("deck") for row in inputs]
+        self.prefix = []
         if continuation_of is not None:
             count, remainder = divmod(len(terms["run_ids"]), len(self.variants))
             if remainder or not 0 < count < len(inputs):
                 raise ValueError("BENCHMARK_CONTINUATION_INVALID")
+            # The suffix alone is dispatched. Retain the private prefix until every
+            # variant's default deck has been resolved from its packed config.
+            self.prefix = [row["seed"] for row in inputs[:-count] for _ in self.variants]
             inputs = inputs[-count:]
-        self.decks = [row.get("deck") for row in inputs]
         self.seeds = [row["seed"] for row in inputs for _ in self.variants]
         self.choices = [
             replace(self.choice(settings.launch_presets[v["preset"]], len(inputs)),
                     seed_file=source, reasoning_effort=v["effort"], soul_check=policy,
-                    deck=self.decks[0])
+                    deck=inputs[0].get("deck"))
             for v in self.variants]
         self.models = []
         self.pairs = []
@@ -282,7 +286,8 @@ class Panel:
                                      stake=choice.stake) for deck in self.decks])
         if self.expected is not None and self.expected != self.sources:
             return ["CLOUD_LAUNCH_PLAN_CHANGED"]
-        self.pairs = [pair for group in zip(*pairs, strict=True) for pair in group]
+        ordered = [pair for group in zip(*pairs, strict=True) for pair in group]
+        self.pairs = ordered[len(self.prefix):]
         for pair in sorted({(item.deck, item.stake) for item in self.pairs}):
             if selected_certificate(root, controller.access.bundle.sha256, harness,
                                     pair) != certificate:
@@ -290,7 +295,8 @@ class Panel:
         if self.continuation_of is not None:
             from ..continuation import eligible
 
-            if not eligible(controller, self, harness, certificate):
+            bindings = list(zip(self.prefix + self.seeds, ordered, strict=True))
+            if not eligible(controller, self, harness, certificate, bindings):
                 return ["BENCHMARK_CONTINUATION_INVALID"]
         return []
 

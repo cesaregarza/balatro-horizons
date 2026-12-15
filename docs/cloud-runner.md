@@ -1053,7 +1053,9 @@ work without replaying games or starting the rest of the queue.
 An operator can explicitly continue a stopped manual benchmark with a new
 pool for the unstarted positions. The controller accepts only a complete
 suffix of the same private queue after every prior worker has settled. It
-checks the recorded starts, private assignments, imported games, harness,
+compares the full ordered seed, deck and stake assignments with the private
+records of every earlier pool, including completed positions. It checks
+the recorded starts, imported games, harness,
 certificate, stake, agent settings and remaining shared budget before
 creating a worker. Each pool retains its own claims and bills. Cloud Workers
 and Study & Scores show the original positions once, with the combined cost
@@ -1061,7 +1063,8 @@ and the original run cap. Retiring either pool hides the whole scorecard.
 An ordinary launch or controller restart never requests a continuation.
 
 For shared-budget benchmarks, a worker that fails during play retires.
-Peers may continue if the controller saw committed moves, copied the
+Peers may continue if the controller saw committed moves (including moves
+first reported in the terminal status), copied the
 episode and closed the charge. A later continuation requires an imported
 native result and proof of play for that position. Infrastructure failures
 remain visible in the game history and contribute costs, but earn no score.

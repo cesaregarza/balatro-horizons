@@ -1,6 +1,7 @@
 """One signed model budget across parallel games. Only synthetic provider traffic."""
 
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -15,17 +16,41 @@ from balatro_horizons.cloud.model_spend import RunBudget, SpendBook, SpendRefuse
 VARIANTS = [{"preset": "luna", "effort": level} for level in ("low", "medium")]
 
 
-@pytest.mark.parametrize("held", [0, 17_634])
-def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(
-        monkeypatch, capsys, held):
-    import json
-
+def manual_batch(launch, token, cap, prior=None, *, stake="GOLD", skip=0, change_seed=False):
     from seeded_support import SEEDS
 
     from balatro_horizons.cli.cloud import launch_controller
     from balatro_horizons.cloud.access import load_access
     from balatro_horizons.cloud.launch.benchmark import Panel, quote
     from balatro_horizons.cloud.launch.records import PrepareItem
+    from balatro_horizons.cloud.settings import read_settings
+
+    ledger = launch.ledger
+    settings, sha = read_settings(launch.settings_path)
+    ctl = launch_controller(ledger, launch.provider, settings, load_access(launch.access_path))
+    request = PrepareItem(preset="fixed", count=1, stake=stake, preview_hash="0" * 64,
+                          request_id=token * 32, ledger_id=launch.ledger_id,
+                          benchmark={"variants": VARIANTS[:1], "model_cap": cap,
+                                     "cap_scope": "run"})
+    terms, reasons = quote(settings, sha, ledger.read(), ctl.clock(), launch.ledger_id, request)
+    assert not reasons
+    names = terms["run_ids"] = terms["run_ids"][skip:]
+    plan = Panel(settings, ledger, terms, continuation_of=prior)
+    plan.request_id = None
+    if change_seed:
+        plan.seeds[0] = SEEDS[0]
+    result, = ctl.launch_batch(names, choice=plan.choices[0], workers=1, panel=plan)
+    return ctl, result
+
+
+@pytest.mark.parametrize("held", [0, 17_634])
+def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(
+        monkeypatch, capsys, held):
+    import hashlib
+    import json
+
+    from seeded_support import SEEDS
+
     from balatro_horizons.cloud.ledger import LedgerDamaged, SeededSummary
     from balatro_horizons.cloud.retry import retry_dnf
     from balatro_horizons.cloud.scores import benchmark_scores
@@ -34,26 +59,11 @@ def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(
     from balatro_horizons.cloud.status import status_report
 
     with TemporaryDirectory() as short:
-        launch, _ = deployment(Path(short), monkeypatch, capsys, allow_run_cap=True)
+        launch, queue_path = deployment(Path(short), monkeypatch, capsys, allow_run_cap=True)
         ledger = launch.ledger
-        settings, sha = read_settings(launch.settings_path)
+        settings, _ = read_settings(launch.settings_path)
 
-        def manual(token, cap, prior=None, *, stake="GOLD", skip=0, change_seed=False):
-            ctl = launch_controller(ledger, launch.provider, settings, load_access(launch.access_path))
-            request = PrepareItem(preset="fixed", count=1, stake=stake, preview_hash="0" * 64,
-                                  request_id=token * 32, ledger_id=launch.ledger_id,
-                                  benchmark={"variants": VARIANTS[:1], "model_cap": cap,
-                                             "cap_scope": "run"})
-            terms, reasons = quote(settings, sha, ledger.read(), ctl.clock(), launch.ledger_id, request)
-            assert not reasons
-            names = terms["run_ids"] = terms["run_ids"][skip:]
-            plan = Panel(settings, ledger, terms, continuation_of=prior)
-            plan.request_id = None
-            if change_seed:
-                plan.seeds[0] = SEEDS[0]
-            result, = ctl.launch_batch(names, choice=plan.choices[0], workers=1, panel=plan)
-            return ctl, result
-
+        manual = partial(manual_batch, launch)
         launch.transport.fail_reset = True
         first, result = manual("a", "2")
         assert result["outcome"] == "launched"
@@ -84,6 +94,15 @@ def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(
                                     ("1.65", 1, {"change_seed": True})]:
             _, refused = manual("b", cap, parent.key, skip=skip, **options)
             assert refused["reasons"] == ["BENCHMARK_CONTINUATION_INVALID"]
+        # Replace only the scored seed and repin that queue under its original name.
+        original, config = queue_path.read_bytes(), launch.settings_path.read_text()
+        queue_path.write_text(json.dumps({"seeds": [SEEDS[4], *SEEDS[1:3]]}))
+        digest = hashlib.sha256(queue_path.read_bytes()).hexdigest()
+        launch.settings_path.write_text(config.replace(settings.benchmarks["fixed"].sha256, digest))
+        _, refused = manual("b", "1.65", parent.key, skip=1)
+        assert refused.get("reasons") == ["BENCHMARK_CONTINUATION_INVALID"], refused
+        queue_path.write_bytes(original)
+        launch.settings_path.write_text(config)
         assert len(launch.creates()) == 1
         second, result = manual("c", "1.65", parent.key, skip=1)
         assert result["outcome"] == "launched", result
@@ -161,6 +180,42 @@ def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(
             benchmark_scores(launch.data)
 
 
+def test_second_continuation_checks_the_first_pools_deck(monkeypatch, capsys):
+    from balatro_horizons.cloud.launch import benchmark
+    from balatro_horizons.cloud.seeded import run_start
+    from balatro_horizons.cloud.settings import load_settings
+
+    with TemporaryDirectory() as short:
+        launch, _ = deployment(Path(short), monkeypatch, capsys, allow_run_cap=True)
+        manual = partial(manual_batch, launch)
+        launch.transport.fail_reset = True
+        first, _ = manual("a", "2")
+        first.supervise()
+        original, = pool.pools(launch.ledger)
+        second, _ = manual("b", "2", original.key, skip=1)
+        second.supervise()
+        prior, = [p for p in pool.pools(launch.ledger) if p.continuation_of]
+        launch.transport.fail_reset = False
+        settings = load_settings(launch.settings_path)
+        _, pair = run_start(settings, launch.ledger.root, original.key)
+        read = benchmark.panel_inputs
+
+        def changed_deck(*args, **kwargs):
+            inputs, *rest = read(*args, **kwargs)
+            inputs[0]["deck"] = "RED" if pair.deck != "RED" else "BLUE"
+            return inputs, *rest
+
+        with monkeypatch.context() as patch:
+            patch.setattr(benchmark, "panel_inputs", changed_deck)
+            _, refused = manual("c", "2", prior.key, skip=2)
+            assert refused["reasons"] == ["BENCHMARK_CONTINUATION_INVALID"]
+        assert len(launch.creates()) == 2
+        final, result = manual("d", "2", prior.key, skip=2)
+        assert result["outcome"] == "launched"
+        final.supervise()
+        assert len(launch.transport.starts) == 3
+
+
 def test_only_a_sealed_fully_charged_reservation_can_advance(tmp_path):
     from types import SimpleNamespace
 
@@ -186,21 +241,35 @@ def test_only_a_sealed_fully_charged_reservation_can_advance(tmp_path):
 @pytest.mark.parametrize("moves, remaining", [(0, 4), (99, 0)])
 def test_failed_episode_retires_only_its_worker_after_play_and_copy(monkeypatch, capsys,
                                                                    moves, remaining):
+    import json
+
     class FailedEpisode(Controller):
         def supervise(self):
             # Observe the failure before the peer can claim a third game.
-            first = pool.read(self.ledger, self.queue.key).workers[0]
-            for _ in range(3):
-                assert self.step(first) is None
-            assert not self.ledger.get(first).live
-            super().supervise()
+            first, peer = pool.read(self.ledger, self.queue.key).workers
+            original = self.transport.run
 
-        def teardown_reason(self, record, game):
-            reason = super().teardown_reason(record, game)
-            if reason == "import_pending" and game.game_id == self.queue.key:
-                game.actions_seen = moves
-                return "worker_failed:episode"
-            return reason
+            def terminal(argv, **kwargs):
+                reply = original(argv, **kwargs)
+                if f"/games/{self.queue.key}/status.json" in argv[-1]:
+                    status = json.loads(reply.stdout)
+                    if self.ledger.get(first).state == "provisioning":
+                        status.update(state="running", actions=0)
+                        del status["evidence_archive"]
+                    else:
+                        status.update(state="failed", actions=moves)
+                    reply.stdout = json.dumps(status).encode()
+                return reply
+
+            monkeypatch.setattr(self.transport, "run", terminal)
+            assert self.step(first) is None
+            assert self.step(first) is None
+            assert self.ledger.get_game(self.queue.key).actions_seen == 0
+            assert self.step(first) is None
+            assert not self.ledger.get(first).live
+            assert self.ledger.get(peer).live
+            assert self.ledger.get_game(self.queue.key).actions_seen == moves
+            super().supervise()
 
     with TemporaryDirectory() as short:
         launch, _ = deployment(Path(short), monkeypatch, capsys, allow_run_cap=True)
