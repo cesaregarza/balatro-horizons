@@ -113,10 +113,11 @@ export function BenchmarkHistory({ runs, launches }: { runs: BenchmarkRun[]; lau
           : run.reason.replace(/_/g, " ")}</p>}
         {launches && run.request_id && run.state === "running" && <Stop id={run.request_id} />}
         <details><summary>Game records</summary>
-          {run.games.map((game) => game.previous && <p key={game.number}>
-            Game #{game.number} · First attempt · Worker {game.previous.worker} · Infrastructure failure after {game.previous.actions} actions
-            {" · "}{game.previous.paid_calls} calls · {money(game.previous.model_usd)} measured
-          </p>)}
+          {run.games.flatMap((game) => (game.previous ?? []).map((attempt, i) => <p key={game.number + "-" + i}>
+            Game #{game.number} · {i ? "Attempt " + (i + 1) : "First attempt"} · Worker {attempt.worker}
+            {" · "}{attempt.outcome === null ? (attempt.ending ?? "ended").replace(/_/g, " ") + ", no result" : "Infrastructure failure"}
+            {" after "}{attempt.actions} actions · {attempt.paid_calls} calls · {money(attempt.model_usd)} measured
+          </p>))}
           <div className="table-wrap"><table><thead><tr><th>Game</th><th>Seed #</th><th>Agent</th><th>Worker</th><th>Started</th><th>State</th><th>Result</th><th>Actions</th><th>Calls</th><th>Model cost</th><th>Import</th></tr></thead>
             <tbody>{run.games.map((g) => <tr key={g.number}><td>{g.number}</td><td>{g.seed_number}</td>
               <td>{g.variant === null ? "—" : <span className="bench-agent" style={agentStyle(run.variants[g.variant])}>{label(run.variants[g.variant])}</span>}</td><td>{g.worker ?? "—"}</td>

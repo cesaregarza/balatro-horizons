@@ -271,9 +271,10 @@ export type BenchmarkRun = {
   infrastructure_usd: number; variants: AgentRun[]; queue: string | null;
   model_pending: boolean; exposure_usd: number; cap_scope: "game" | "run";
   games: { number: number; seed_number: number; worker: number | null; variant: number | null; state: string;
-    // The replaced attempts at this position, oldest first.
-    previous?: { worker: number; outcome: string; actions: number; paid_calls: number;
-      model_usd: number; exposure_usd: number }[];
+    // The replaced attempts at this position, oldest first. An attempt with no result has no
+    // outcome and is named by how it ended.
+    previous?: { worker: number; outcome: string | null; ending: string | null; actions: number;
+      paid_calls: number; model_usd: number; exposure_usd: number }[];
     result: string | null; import: string | null; outcome: string | null;
     scored: boolean; evidence: "native" | "synthetic" | "excluded" | null;
     actions: number | null; last_progress_at: string | null;
