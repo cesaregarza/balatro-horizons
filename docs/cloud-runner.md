@@ -1096,8 +1096,9 @@ both attempts in Game records and charges both against the run budget.
 On the controller, run `bh cloud publish-comparison --cloud-config FILE
 --data-dir DIR --selection FILE` with a private JSON selection. The
 selection names private runs, so it must be an owner-only regular file
-(mode 0600, not a link); anything else is refused with
-`SCORE_SELECTION_NOT_PRIVATE` before it is read. Its
+(mode 0600, not a link or a pipe), checked and read through one open;
+anything else is refused with `SCORE_SELECTION_NOT_PRIVATE` before it is
+parsed. The receipt is read the same way. Its
 `launches` list names closed, single-agent pool keys in column order.
 Each launch must cover the same distinct games in the same order with the
 same model, agent and stake, at a different reasoning effort. An optional

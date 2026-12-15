@@ -23,9 +23,9 @@ from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES, VALID_GAM
 from .comparison import (
     Published,
     Selection,
-    owner_only,
     protocol,
     published,
+    read_private,
     require,
     selected,
 )
@@ -348,10 +348,9 @@ def snapshot(ledger):
 
 def prepare_comparison(ledger, settings, selection_path):
     """Check the entire comparison, including native scoring, before publishing anything."""
-    if not owner_only(selection_path):
-        raise ValueError("SCORE_SELECTION_NOT_PRIVATE")
+    data = read_private(selection_path, "SCORE_SELECTION_NOT_PRIVATE")
     archive, games, _, history = snapshot(ledger)
-    selection = Selection.model_validate_json(selection_path.read_bytes())
+    selection = Selection.model_validate_json(data)
     match = selected(ledger, settings, history, games, archive, selection)
     combined(ledger, match)
     return Published.attest(match, games, selection.study)

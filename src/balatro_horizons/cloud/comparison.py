@@ -4,6 +4,7 @@ The selection names records, never outcomes, prices, model names or seeds. It ha
 effect on admission, launch history, paid attempts, or the published study.
 """
 
+import errno
 import hashlib
 import json
 import os
@@ -53,12 +54,29 @@ def require(ok):
         raise ValueError("SCORE_COMPARISON_MISMATCH")
 
 
-def owner_only(path):
-    """Whether the path is a regular file, not a link, that only its owner, this user, can
-    read or write. A selection and a receipt both name private runs."""
-    info = path.lstat()
-    return (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
-            and stat.S_IMODE(info.st_mode) == 0o600)
+def read_private(path, code):
+    """The bytes of a regular file, not a link, that only its owner, this user, can read or
+    write. A selection and a receipt both name private runs. The file is checked and read
+    through one open, so a file swapped in after the check is never read. A pipe can't
+    block the open. A missing file raises FileNotFoundError; anything else refuses with
+    the caller's code."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise ValueError(code) from None
+        raise
+    try:
+        info = os.fstat(fd)
+        if not (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                and stat.S_IMODE(info.st_mode) == 0o600):
+            raise ValueError(code)
+        chunks = []
+        while chunk := os.read(fd, 1 << 16):
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
 
 
 def binding(root, name, *, untouched=False):
@@ -311,9 +329,8 @@ class Published(BaseModel):
 def published(ledger, history, games, archive):
     """Dashboard only. Check the controller's receipt against the current ledger, without
     opening the private root. The score reader still checks every result and soul policy."""
-    path = ledger.root / "score-comparison.json"
-    require(owner_only(path))
-    proof = Published.model_validate_json(path.read_bytes())
+    data = read_private(ledger.root / "score-comparison.json", "SCORE_COMPARISON_MISMATCH")
+    proof = Published.model_validate_json(data)
     visible = {v.key: v for v, hidden in history if not hidden}
     sources = [visible[name] for name in proof.sources]
     require(proof.digest == proof.fingerprint(sources, games))
