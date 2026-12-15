@@ -120,7 +120,7 @@ def stopped(monkeypatch, capsys):
         yield launch, original, original.history[0].at.isoformat()
 
 
-def test_redos_of_a_stopped_run_fill_their_positions_and_keep_the_failed_spend(stopped, capsys):
+def test_redos_of_a_stopped_run_fill_their_positions_and_cloud_workers_keeps_the_failed_spend(stopped, capsys):
     from seeded_support import SEEDS
 
     from balatro_horizons.cloud.scores import benchmark_scores
@@ -132,7 +132,7 @@ def test_redos_of_a_stopped_run_fill_their_positions_and_keep_the_failed_spend(s
     checked = redo(launch, created_at, [1, 3], check=True)
     assert checked["outcome"] == "eligible" and checked["positions"] == [1, 3]
     assert not redone(ledger)
-    result = redo(launch, created_at, [1, 3], check=False)
+    result = redo(launch, created_at, [1, 3], spends=[40_000, 30_000], check=False)
     assert result["outcome"] == "launched" and result["positions"] == [1, 3], result
     tail, = redone(ledger)
     # The redo pool keeps the signed run's link, spends only what the run had left, and
@@ -144,19 +144,19 @@ def test_redos_of_a_stopped_run_fill_their_positions_and_keep_the_failed_spend(s
     finish(ledger, tail.order[0], "WIN", 60)
     finish(ledger, tail.order[1], "GAME_LOSS", 70)
 
+    # Scores price the scored game at each position; Cloud Workers keeps every attempt.
     score, = benchmark_scores(launch.data)
     row, = score["rows"]
-    assert row["planned"] == 3 and row["valid"] == 3 and row["wins"] == 1 and row["retries"] == 2
-    assert row["model_usd"] == pytest.approx(0.6)
+    assert row["planned"] == 3 and row["valid"] == 3 and row["wins"] == 1 and "retries" not in row
+    assert row["model_usd"] == pytest.approx(0.04 + 0.2 + 0.03)
     games = [p["games"][0] for p in score["positions"]]
     assert [g["result"] for g in games] == ["win", "game_loss", "game_loss"]
     assert [g["actions"] for g in games] == [60, 30, 70]
-    assert games[0]["replayed"] == [{"ending": "worker_failed:episode", "model_usd": 0.3, "held_usd": 0.0}]
-    assert games[1]["replayed"] == []
-    assert games[2]["replayed"] == [{"ending": "worker_failed:episode", "model_usd": 0.1, "held_usd": 0.0}]
+    assert [g["model_usd"] for g in games] == [0.04, 0.2, 0.03]
+    assert not any("replayed" in g for g in games)
     settings, _ = read_settings(launch.settings_path)
     status, = status_report(ledger, settings, original.history[-1].at)["benchmarks"]
-    assert len(status["games"]) == 3 and status["model_usd"] == pytest.approx(0.6)
+    assert len(status["games"]) == 3 and status["model_usd"] == pytest.approx(0.6 + 0.07)
     assert [len(g.get("previous", [])) for g in status["games"]] == [1, 0, 1]
     assert status["games"][0]["previous"][0]["actions"] == 40
     shown = str([checked, result, score, status]) + capsys.readouterr().out
@@ -170,6 +170,17 @@ def test_a_redo_never_spends_past_what_the_run_has_left(stopped):
             redo(launch, created_at, [1], check=False, **options)
     assert not redone(launch.ledger)
     assert redo(launch, created_at, [1], check=True, model_cap_usd=1.4)["outcome"] == "eligible"
+
+
+def attempts(launch, position):
+    """Cloud Workers' earlier attempts at a one-based position, oldest first."""
+    from balatro_horizons.cloud.settings import read_settings
+    from balatro_horizons.cloud.status import status_report
+
+    settings, _ = read_settings(launch.settings_path)
+    now = max(p.history[-1].at for p in pool.pools(launch.ledger))
+    status, = status_report(launch.ledger, settings, now)["benchmarks"]
+    return status["games"][position - 1].get("previous", [])
 
 
 def test_a_failed_redo_is_redone_and_its_position_shows_the_last_attempt(stopped):
@@ -192,8 +203,8 @@ def test_a_failed_redo_is_redone_and_its_position_shows_the_last_attempt(stopped
     score, = benchmark_scores(launch.data)
     position = score["positions"][0]["games"][0]
     assert (position["result"], position["actions"]) == ("win", 90)
-    assert [a["model_usd"] for a in position["replayed"]] == [0.3, 0.15]
-    assert score["rows"][0]["retries"] == 3
+    assert [(a["outcome"], a["model_usd"]) for a in attempts(launch, 1)] == [
+        ("INFRASTRUCTURE_FAILURE", 0.3), ("INFRASTRUCTURE_FAILURE", 0.15)]
 
 
 def test_redo_is_refused_for_more_than_one_agent(monkeypatch, capsys):
@@ -240,11 +251,10 @@ def test_an_attempt_that_ended_with_no_result_is_replaced(stopped):
     finish(ledger, second.order[0], "GAME_LOSS", 90)
     score, = benchmark_scores(launch.data)
     position = score["positions"][0]["games"][0]
-    assert (position["result"], position["actions"]) == ("game_loss", 90)
-    assert position["replayed"] == [
-        {"ending": "worker_failed:episode", "model_usd": 0.3, "held_usd": 0.0},
-        {"ending": "worker_reset_failed", "model_usd": 0.15, "held_usd": 0.0}]
-    assert score["rows"][0]["model_usd"] == pytest.approx(0.3 + 0.15 + 0.2 + 0.1 + 0.05 + 0.02)
+    assert (position["result"], position["actions"], position["model_usd"]) == ("game_loss", 90, 0.02)
+    # Cloud Workers lists the attempt with no result by how it ended, with its spend.
+    assert [(a["outcome"], a["ending"], a["model_usd"]) for a in attempts(launch, 1)] == [
+        ("INFRASTRUCTURE_FAILURE", None, 0.3), (None, "worker_reset_failed", 0.15)]
 
 
 def test_an_attempt_whose_import_is_still_pending_is_never_replaced(stopped):
