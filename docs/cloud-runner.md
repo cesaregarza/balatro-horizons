@@ -1093,8 +1093,9 @@ both attempts in Game records and charges both against the run budget.
 
 ### Comparing completed runs
 
-An operator can put a private `score-comparison.json` in the ledger root.
-Its `launches` list names closed, single-agent pool keys in column order.
+On the controller, run `bh cloud publish-comparison --cloud-config FILE
+--data-dir DIR --selection FILE` with a private JSON selection. Its
+`launches` list names closed, single-agent pool keys in column order.
 Each launch must cover the same distinct games in the same order with the
 same model, agent and stake, at a different reasoning effort. An optional
 `restarts` object maps failed game IDs to the imported games from separate
@@ -1103,12 +1104,19 @@ The reader checks the private inputs, harness, certificate, policy and
 model settings. It cannot start a game or edit a launch.
 
 An optional `study` names one archived study to include as a column.
-The reader pairs its successful games by private seed, deck and stake,
+The controller pairs its successful games by private seed, deck and stake,
 checks native eligibility against the retained manifests, and reads the
 actual effort there. The study's agent alias stays in the original records.
 The combined display uses the matching launches' name. Missing, duplicate
-or unverified games leave the original launch cards in place. Removing
-the selection restores those cards without changing any records.
+or unverified games block publication.
+
+Publication writes only an owner-readable `score-comparison.json` receipt
+in the ledger. It contains the ordered game IDs, source references, the
+verified study effort and a digest of the selected ledger records. The
+dashboard verifies that digest and scores the games from the ledger. It
+needs no access to the private root for this comparison. If a source
+is retired, the receipt disappears or a record changes, the dashboard
+falls back to the individual launch cards. No game or bill is rewritten.
 
 ## Batches
 

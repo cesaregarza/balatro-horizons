@@ -4,7 +4,10 @@ The selection names records, never outcomes, prices, model names or seeds. It ha
 effect on admission, launch history, paid attempts, or the published study.
 """
 
+import hashlib
 import json
+import os
+import stat
 from typing import NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -16,6 +19,7 @@ from .homecoming import manifest_evidence
 from .ledger import GameId, GameRecord
 from .pool import Agent, Pool
 from .seeded import bound_seed, marked_root, seeded_run
+from .settings import Effort
 from .stores import stores_path
 
 
@@ -112,16 +116,9 @@ def launch_column(root, source, games, keys, extra):
     return column
 
 
-def selected(ledger, settings, reports, games, archive):
-    """Return the source launches and verified, position-ordered columns, or no selection."""
-    try:
-        raw = (ledger.root / "score-comparison.json").read_bytes()
-    except FileNotFoundError:
-        return None
-    if settings is None:
-        return None
+def selected(ledger, settings, reports, games, archive, selection):
+    """Controller only. Verify the private inputs and recover the recorded effort."""
     root = marked_root(settings, ledger.root)
-    selection = Selection.model_validate_json(raw)
     visible = {view.key: view for view, hidden in reports if not hidden}
     sources = [visible[name] for name in selection.launches]
     manual = {name for v in visible.values() if not v.variants and v.state in ("complete", "stopped")
@@ -146,4 +143,65 @@ def selected(ledger, settings, reports, games, archive):
         variants.insert(0, variant)
         columns.insert(0, column)
     require(len({v.effort for v in variants}) == len(variants) >= 2)
+    return Comparison(sources, variants, columns)
+
+
+class Published(BaseModel):
+    """The controller attests to a match. No seeds, seed hashes, manifests or prices."""
+    model_config = ConfigDict(extra="forbid")
+    sources: list[GameId] = Field(min_length=1)
+    columns: list[list[GameId]] = Field(min_length=2)
+    study: str | None
+    study_effort: Effort | None
+    digest: str = ""
+
+    def fingerprint(self, sources, games):
+        # Only the selected records matter. A new launch cannot invalidate old results.
+        h = hashlib.sha256(self.model_dump_json(exclude={"digest"}).encode())
+        for source in sources:
+            h.update(source.model_dump_json().encode())
+        names = {name for column in self.columns for name in column}
+        names.update(name for source in sources for name in source.order)
+        for name in sorted(names):
+            h.update(games[name].model_dump_json().encode())
+        return h.hexdigest()
+
+    @classmethod
+    def attest(cls, comparison, games, study):
+        record = cls(sources=[v.key for v in comparison.sources], study=study,
+                     study_effort=comparison.variants[0].effort if study else None,
+                     columns=[[g.game_id for g in column] for column in comparison.columns])
+        record.digest = record.fingerprint(comparison.sources, games)
+        return record
+
+
+def published(ledger, history, games, archive):
+    """Dashboard only. Check the controller's receipt against the current ledger, without
+    opening the private root. The score reader still checks every result and soul policy."""
+    path = ledger.root / "score-comparison.json"
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+            and stat.S_IMODE(info.st_mode) == 0o600)
+    proof = Published.model_validate_json(path.read_bytes())
+    visible = {v.key: v for v, hidden in history if not hidden}
+    sources = [visible[name] for name in proof.sources]
+    require(proof.digest == proof.fingerprint(sources, games))
+    variants = [v.variants[0] for v in sources]
+    columns = [[games[name] for name in column] for column in proof.columns]
+    require(len(columns) == len(variants) + int(proof.study is not None)
+            and all(len(c) == len(sources[0].order) for c in columns))
+    manual = {name for v in visible.values() if not v.variants for name in v.order}
+    for v, column in zip(sources, columns[-len(sources):], strict=True):
+        allowed = set(v.order) | set(replacements(v).values()) | manual
+        require(all(game.game_id in allowed for game in column))
+    if proof.study:
+        require(proof.study in archive.studies and proof.study_effort)
+        study = []
+        for game in columns[0]:
+            run = game.model_run.model_copy(update={"reasoning_effort": proof.study_effort})
+            summary = game.seeded_summary.model_copy(update={"evidence": "native"})
+            study.append(game.model_copy(update={"model_run": run, "seeded_summary": summary}))
+        columns[0] = study
+        variants.insert(0, variants[0].model_copy(update={"agent": study[0].model_run.agent,
+                                                         "effort": proof.study_effort}))
     return Comparison(sources, variants, columns)

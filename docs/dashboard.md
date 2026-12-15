@@ -162,10 +162,13 @@ two agents with settled costs on all shared games. It omits agents with
 missing or unsettled costs. A heuristic incurs zero model cost.
 Queue charts keep worker charges separate.
 
-Measured model spend on the score cards includes unscored attempts. Worker cost counts each
-machine once and appears after settlement. `GET /api/cloud/scores` reads only
-the ledger and public facts. It returns aggregates without individual game,
-worker or seed identifiers.
+The score cards price scored games. The full bill, including failed
+attempts, stays in Cloud Workers. The controller can also
+[publish a comparison](cloud-runner.md#comparing-completed-runs) across
+matched launches and a previous study. This presents one column per effort
+even when the dashboard cannot access the private root. Worker costs stay
+with their launches. `GET /api/cloud/scores` returns aggregate and per-position
+results without game, worker or seed identifiers.
 
 ### Published studies
 

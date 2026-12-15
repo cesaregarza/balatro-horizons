@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES, VALID_GAME_OUTCOMES
 
-from .comparison import require, selected
+from .comparison import Published, Selection, published, require, selected
 from .continuation import replacements, reports
 from .ledger import GameId, Ledger
 from .pool import cleared, closed_charge
@@ -305,22 +305,38 @@ def group(launches, keys):
                            "games": len(launch["positions"]), "verified": key is not None}
 
 
-def benchmark_scores(data_dir, settings_path=None):
-    ledger = Ledger(data_dir / "cloud")
+def snapshot(ledger):
     archive = ScoreArchive.read(ledger.root)
     records = ledger.read()
     games = {g.game_id: g for g in records.games}
     workers = {w.run_id: w for w in records.runs}
     history = reports(ledger, games, workers, archive.pools)
+    return archive, games, workers, history
+
+
+def prepare_comparison(ledger, settings, selection_path):
+    """Check the entire comparison, including native scoring, before publishing anything."""
+    archive, games, _, history = snapshot(ledger)
+    selection = Selection.model_validate_json(selection_path.read_bytes())
+    match = selected(ledger, settings, history, games, archive, selection)
+    combined(ledger, match)
+    return Published.attest(match, games, selection.study)
+
+
+def benchmark_scores(data_dir, settings_path=None):
+    ledger = Ledger(data_dir / "cloud")
+    archive, games, workers, history = snapshot(ledger)
     shown = [p for p, hidden in history if p.variants and not hidden]
     settings = read_cloud_settings(settings_path)
     try:
-        selection = selected(ledger, settings, history, games, archive)
-        cards = combined(ledger, selection) if selection else {}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        cards = combined(ledger, published(ledger, history, games, archive))
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
         # Never substitute an unverified comparison for the original launch scores.
         cards = {}
     shown = [p for p in shown if p.key not in cards or cards[p.key] is not None]
     launches = [cards.get(p.key) or compare(ledger, p, games, workers) for p in shown]
-    group(launches, [settings and panel_key(settings, ledger.root, p) for p in shown])
+    # A published panel is internally matched even when the dashboard is sandboxed.
+    # Never join it to a different panel without independent proof of equality.
+    group(launches, [object() if p.key in cards else settings and panel_key(settings, ledger.root, p)
+                     for p in shown])
     return launches

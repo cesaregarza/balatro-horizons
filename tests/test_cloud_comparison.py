@@ -53,11 +53,11 @@ def test_comparison_matches_the_study_alias_and_a_manual_restart(tmp_path, monke
     view.state, view.order, view.variants = "stopped", [failed.game_id], view.variants[1:]
     manual = view.model_copy(update={"order": [replay.game_id], "variants": []})
     history = [(view, False), (manual, False)]
-    (ledger.root / "score-comparison.json").write_text(json.dumps({
-        "launches": [view.key], "restarts": {failed.game_id: replay.game_id}, "study": study}))
+    selection = comparison.Selection(launches=[view.key],
+                                      restarts={failed.game_id: replay.game_id}, study=study)
 
     def card():
-        choice = comparison.selected(ledger, settings, history, games, archive)
+        choice = comparison.selected(ledger, settings, history, games, archive, selection)
         return combined(ledger, choice)[view.key]
 
     result = card()
@@ -68,6 +68,22 @@ def test_comparison_matches_the_study_alias_and_a_manual_restart(tmp_path, monke
     assert not (store / "index.sqlite3").exists()
     for secret in (SEEDS[0], study, episode, "player", failed.game_id, replay.game_id):
         assert secret not in json.dumps(result)
+
+    choice = comparison.selected(ledger, settings, history, games, archive, selection)
+    proof = comparison.Published.attest(choice, games, study)
+    assert SEEDS[0] not in proof.model_dump_json()
+    receipt = ledger.root / "score-comparison.json"
+    receipt.write_text(proof.model_dump_json())
+    receipt.chmod(0o600)
+    with monkeypatch.context() as patch:
+        patch.setattr(comparison, "seeded_run", lambda *_: pytest.fail("dashboard read a seed"))
+        assert combined(ledger, comparison.published(ledger, history, games, archive))[view.key] == result
+    with pytest.raises(ValueError):
+        comparison.published(ledger, history, games, ScoreArchive(studies=[], pools=[]))
+    replay.seeded_summary.ante = 5
+    with pytest.raises(ValueError):
+        comparison.published(ledger, history, games, archive)
+    replay.seeded_summary.ante = 8
 
     # No cherry-picking a second attempt, or substituting a different private binding.
     failed.seeded_summary.outcome = "GAME_LOSS"
