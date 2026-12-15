@@ -173,3 +173,29 @@ def test_named_revision_fills_only_infrastructure_and_untouched_slots(tmp_path):
     seeded.save_run(root, gap)
     with pytest.raises(ValueError):
         publish()
+
+
+def test_a_selection_must_be_an_owner_only_regular_file_before_it_is_read(tmp_path):
+    from balatro_horizons.cloud.ledger import Ledger
+    from balatro_horizons.cloud.scores import prepare_comparison
+
+    ledger = Ledger(tmp_path / "data" / "cloud")
+    ledger.root.mkdir(parents=True)
+    private = tmp_path / "selection.json"
+    private.write_text(comparison.Selection(launches=["missing-1"]).model_dump_json())
+    private.chmod(0o600)
+    shared = tmp_path / "shared.json"
+    shared.write_bytes(private.read_bytes())
+    shared.chmod(0o640)
+    link = tmp_path / "link.json"
+    link.symlink_to(private)
+    root = tmp_path / "bindings"
+    root.mkdir(mode=0o700)
+    seeded.confirm_marker(root)
+    settings = SimpleNamespace(seeded_root=root)
+    for path in (shared, link, root):
+        with pytest.raises(ValueError, match="SCORE_SELECTION_NOT_PRIVATE"):
+            prepare_comparison(ledger, settings, path)
+    # The owner-only file is read: it then fails only because it names no launch.
+    with pytest.raises(KeyError):
+        prepare_comparison(ledger, settings, private)
