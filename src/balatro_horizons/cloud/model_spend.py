@@ -83,7 +83,7 @@ class Attempt(BaseModel):
 
 class Spend(LaterFields):
     model_config = ConfigDict(extra="forbid")
-    LATER = ("boundary",)
+    LATER = ("boundary", "refusal_checks")
 
     run_id: str
     model: str
@@ -92,6 +92,8 @@ class Spend(LaterFields):
     upstream_calls: dict[Literal["paid", "count"], int] = Field(
         default_factory=lambda: {"paid": 0, "count": 0})
     refusals: dict[str, int] = Field(default_factory=dict)
+    # Which check refused a request, by its fixed name: never any of the request's text.
+    refusal_checks: dict[str, int] = {}
     reservation_exceeded: bool = False
     reasoning_digests: list[str] = Field(default_factory=list)
     # A seeded run's boundary: written before the first request of any kind goes upstream.
@@ -128,7 +130,8 @@ def totals(spend):
         cap_usd=spend.cap_micro_usd / 1e6, measured_usd=states["measured"] / 1e6,
         exposure_usd=states["exposure"] / 1e6, open_usd=states["open"] / 1e6,
         paid_calls=spend.upstream_calls["paid"], count_calls=spend.upstream_calls["count"],
-        refusals=dict(spend.refusals), reservation_exceeded=spend.reservation_exceeded,
+        refusals=dict(spend.refusals), refusal_checks=dict(spend.refusal_checks),
+        reservation_exceeded=spend.reservation_exceeded,
         final=spend.final)
 
 
@@ -247,11 +250,13 @@ class SpendBook:
                                                       reserved_micro_usd=reservation)
             self._write()
 
-    def refuse(self, code):
+    def refuse(self, code, check=None):
         with self._lock:
             if self.spend.final:
                 return
             self.spend.refusals[code] = self.spend.refusals.get(code, 0) + 1
+            if check is not None:
+                self.spend.refusal_checks[check] = self.spend.refusal_checks.get(check, 0) + 1
             self._write()
 
     def count_call(self):
