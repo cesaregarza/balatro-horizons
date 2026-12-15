@@ -1063,8 +1063,8 @@ records of every earlier pool, including completed positions. It checks
 the recorded starts, imported games, harness,
 certificate, stake, agent settings and remaining shared budget before
 creating a worker. Each pool retains its own claims and bills. Cloud Workers
-and Study & Scores show the original positions once, with the combined cost
-and the original run cap. Retiring either pool hides the whole scorecard.
+shows the combined cost against the original run cap. Study & Scores counts
+each position once. Retiring either pool hides the whole scorecard.
 An ordinary launch or controller restart never requests a continuation.
 
 For shared-budget benchmarks, a worker that fails during play retires.
@@ -1086,8 +1086,10 @@ The controller assigns the new attempt at the back of the live queue. Its
 private binding reuses the original seed, deck and stake. The queue retains
 the original attempt and records a fresh game ID under the same worker
 deadlines and remaining model budget. A duplicate request for that
-position is refused. Both attempts contribute costs, including on paired
-positions, and only the replacement is eligible for a score.
+position is refused. A restart replaces the failed attempt in Study & Scores.
+Model spend on the scorecard covers scored games only. The Pareto chart
+prices the same games used for the paired win rate. Cloud Workers keeps
+both attempts in Game records and charges both against the run budget.
 
 ## Batches
 

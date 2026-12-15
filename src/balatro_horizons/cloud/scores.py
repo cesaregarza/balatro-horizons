@@ -52,16 +52,13 @@ def scored(root, game, variant):
     return True
 
 
-def paired_cost(games, paired, earlier=None):
-    """Mean model cost per game on exactly the scored positions behind the paired win rate,
-    earlier attempts included, as a range: measured spend alone, then with the charges held
-    for calls no usage priced. None until every attempt's spend is settled: final, with
-    nothing open and no reservation exceeded."""
+def paired_cost(games, paired):
+    """Price exactly the scored games behind the paired win rate, including their holds."""
     if not paired:
         return None
     measured = held = 0
-    attempts = [games[i] for i in paired] + [g for i, g in (earlier or {}).items() if i in paired]
-    for game in attempts:
+    for index in paired:
+        game = games[index]
         if game.model_run is None:  # Heuristic, with no model calls.
             continue
         most = closed_charge(game.model_spend)
@@ -89,12 +86,12 @@ def mark_frontier(rows):
         row["on_frontier"] = score == best
 
 
-def column(variant, games, valid, paired, earlier):
+def column(variant, games, valid, paired):
     paired_wins = sum(valid[index].outcome == "WIN" for index in paired)
     summaries = list(valid.values())
     wins = sum(s.outcome == "WIN" for s in summaries)
     losses = sum(s.outcome == "GAME_LOSS" for s in summaries)
-    spend = [g.model_spend for g in [*games, *earlier.values()] if g and g.model_run]
+    spend = [games[i].model_spend for i in valid if games[i].model_run]
     measured = [s.measured_usd for s in spend if s]
 
     def mean(field):
@@ -111,9 +108,8 @@ def column(variant, games, valid, paired, earlier):
                          and g.seeded_summary.evidence == "synthetic"),
         "win_rate": wins / len(summaries) if summaries else None,
         "paired_wins": paired_wins, "paired_win_rate": paired_wins / len(paired) if paired else None,
-        "paired_model_usd_per_game_range": paired_cost(games, paired, earlier),
+        "paired_model_usd_per_game_range": paired_cost(games, paired),
         "on_frontier": None,
-        "retries": len(earlier),
         "held_usd": round(sum(s.exposure_usd for s in spend if s), 6),
         "mean_ante": mean("ante"), "mean_rounds": mean("rounds"), "mean_actions": mean("actions"),
         "model_usd": round(sum(measured), 6) if measured or not variant.model else None,
@@ -140,7 +136,7 @@ def spend_of(game):
             "held_usd": spend.exposure_usd if spend else None}
 
 
-def game_entry(game, scored_summary, earlier, open_launch):
+def game_entry(game, scored_summary, open_launch):
     """One agent's game at one position. Position is its only key: no seed, deck, game or
     worker ID, and no link. A position that never started is queued only while its launch
     can still start it, and is otherwise not run, as the Cloud Workers status reads it."""
@@ -162,17 +158,14 @@ def game_entry(game, scored_summary, earlier, open_launch):
         "ending": ending(game) if game and result in ("other", "not_scored") else None,
         "ante": summary.ante if summary else None, "rounds": summary.rounds if summary else None,
         "actions": summary.actions if summary else None, **spend_of(game),
-        "replayed": None if earlier is None else {"ending": ending(earlier), **spend_of(earlier)},
     }
 
 
-def positions(columns, valid, earlier, open_launch):
-    """Each position in launch order, with every agent's game there. A replayed position
-    shows its last attempt and the one before it, and still counts once."""
+def positions(columns, valid, open_launch):
+    """One game per agent and position. Cloud Workers keeps the attempt history."""
     return [{"position": j + 1,
-             "games": [game_entry(entries[j], results.get(j), previous.get(j), open_launch)
-                       for entries, results, previous in zip(columns, valid, earlier,
-                                                             strict=True)]}
+             "games": [game_entry(entries[j], results.get(j), open_launch)
+                       for entries, results in zip(columns, valid, strict=True)]}
             for j in range(len(columns[0]))]
 
 
@@ -181,17 +174,16 @@ def compare(ledger, pool, games, workers):
     # order, queue name, worker or any identifier derived from the seed.
     width = len(pool.variants)
     retries = replacements(pool)
-    columns, valid, earlier = [], [], []
+    columns, valid = [], []
     for i, variant in enumerate(pool.variants):
         names = pool.order[i::width]
         entries = [games.get(retries.get(name, name)) for name in names]
-        earlier.append({j: games[name] for j, name in enumerate(names) if name in retries})
         columns.append(entries)
         valid.append({j: game.seeded_summary for j, game in enumerate(entries)
                       if scored(ledger.root, game, variant)})
     paired = set.intersection(*(set(v) for v in valid))
-    rows = [column(v, entries, results, paired, previous)
-            for v, entries, results, previous in zip(pool.variants, columns, valid, earlier, strict=True)]
+    rows = [column(v, entries, results, paired)
+            for v, entries, results in zip(pool.variants, columns, valid, strict=True)]
     mark_frontier(rows)
     assigned = [game for entries in columns for game in entries if game]
     costs = []
@@ -208,7 +200,7 @@ def compare(ledger, pool, games, workers):
         "paired": len(paired), "stake": pool.stake,
         "infrastructure_usd": round(sum(costs), 6) if len(costs) == len(pool.workers) else None,
         "rows": rows,
-        "positions": positions(columns, valid, earlier, pool.state in ("binding", "running")),
+        "positions": positions(columns, valid, pool.state in ("binding", "running")),
     }
 
 

@@ -41,13 +41,11 @@ def test_scores_pair_only_shared_valid_positions_and_show_coverage(tmp_path):
         game.seeded_summary = SeededSummary(evidence="native", outcome=outcome, ante=i + 1,
                                             actions=10 * i, rounds=None)
         if i >= 4:
-            game.model_spend.measured_usd = 0.7  # unpaired, still part of total spend
+            game.model_spend.measured_usd = 0.7  # unpaired, scored only for low
         if i == 5:
             game.soul_check = "no-soul-v1"  # no marker, so position 3 isn't paired
         ledger.save_game(game)
 
-    assert paired_cost([ledger.get_game(order[0])], {0}, {0: ledger.get_game(order[4])}) == {
-        "low": 0.8, "high": 0.8}
     with TestClient(create_app(data, view_only=True)) as client:
         path = "/api/cloud/scores"
         assert client.get(path).status_code == 403
@@ -64,7 +62,7 @@ def test_scores_pair_only_shared_valid_positions_and_show_coverage(tmp_path):
         assert low["mean_ante"] == 3 and low["mean_actions"] == 20 and low["mean_rounds"] is None
         assert high["valid"] == 2 and high["win_rate"] == 0.5 and high["game_losses"] == 1
         assert high["paired_wins"] == low["paired_wins"] == 1
-        assert low["model_usd"] == high["model_usd"] == 0.9
+        assert low["model_usd"] == 0.9 and high["model_usd"] == 0.2
         assert low["paired_win_rate"] == high["paired_win_rate"] == 0.5
         # Every paired game cleared: the two ends are equal.
         assert low["paired_model_usd_per_game_range"] == {"low": 0.1, "high": 0.1}
@@ -155,9 +153,7 @@ def test_the_front_ranks_overlapping_ranges_on_their_high_end():
     assert (a["on_frontier"], b["on_frontier"], c["on_frontier"]) == (False, True, True)
 
 
-GAME_FIELDS = {"state", "result", "ending", "ante", "rounds", "actions", "model_usd", "held_usd",
-               "replayed"}
-REPLAY_FIELDS = {"ending", "model_usd", "held_usd"}
+GAME_FIELDS = {"state", "result", "ending", "ante", "rounds", "actions", "model_usd", "held_usd"}
 
 
 def per_game_launch(tmp_path):
@@ -215,7 +211,7 @@ def test_each_position_lists_every_agents_game_from_the_ledger_once(tmp_path):
 
     ledger, view, games = per_game_launch(tmp_path)
     result = compare(ledger, view, games, {})
-    ended = {"state": "ended", "replayed": None}
+    ended = {"state": "ended"}
     assert result["positions"] == [
         {"position": 1, "games": [
             ended | {"result": "win", "ending": None, "ante": 8, "rounds": 24, "actions": 300,
@@ -225,24 +221,40 @@ def test_each_position_lists_every_agents_game_from_the_ledger_once(tmp_path):
         {"position": 2, "games": [
             ended | {"result": "other", "ending": "AGENT_ABORT", "ante": 2, "rounds": 5,
                      "actions": 40, "model_usd": 0.05, "held_usd": 0},
-            # Replayed: once, with the replay's game and the failed attempt's ending and cost.
+            # A replacement looks exactly like an ordinary game.
             {"state": "ended", "result": "win", "ending": None, "ante": 8, "rounds": 25,
-             "actions": 310, "model_usd": 0.3, "held_usd": 0,
-             "replayed": {"ending": "worker_failed:episode", "model_usd": 0.04,
-                          "held_usd": 0.01}}]},
+             "actions": 310, "model_usd": 0.3, "held_usd": 0}]},
         {"position": 3, "games": [
             ended | {"result": "not_scored", "ending": "worker_failed:episode", "ante": None,
                      "rounds": None, "actions": None, "model_usd": 0.03, "held_usd": 0},
             {"state": "playing", "result": None, "ending": None, "ante": None, "rounds": None,
-             "actions": None, "model_usd": 0.01, "held_usd": 0, "replayed": None}]},
+             "actions": None, "model_usd": 0.01, "held_usd": 0}]},
         {"position": 4, "games": [
             {"state": "queued", "result": None, "ending": None, "ante": None, "rounds": None,
-             "actions": None, "model_usd": 0.0, "held_usd": 0, "replayed": None},
+             "actions": None, "model_usd": 0.0, "held_usd": 0},
             {"state": "queued", "result": None, "ending": None, "ante": None, "rounds": None,
-             "actions": None, "model_usd": None, "held_usd": None, "replayed": None}]},
+             "actions": None, "model_usd": None, "held_usd": None}]},
     ]
     # The cards read the same games: the replay's position counts once.
     assert [row["valid"] for row in result["rows"]] == [2, 2]
+
+
+def test_restart_scores_like_a_clean_game_even_with_held_charges(tmp_path):
+    from balatro_horizons.cloud.scores import compare
+
+    ledger, view, games = per_game_launch(tmp_path)
+    result = compare(ledger, view, games, {})
+    row = result["rows"][1]
+    assert row["model_usd"] == 0.4 and row["held_usd"] == 0.02
+    assert row["paired_model_usd_per_game_range"] == {"low": 0.2, "high": 0.21}
+    assert row["win_rate"] == 0.5 and row["mean_actions"] == 200
+    clean = view.model_copy(update={"history": view.history[:1]})
+    assert compare(ledger, clean, {**games, "game-4": games["replay-4"]}, {}) == result
+    # An unclaimed replacement must not fall back to the DNF or its spend.
+    del games["replay-4"]
+    queued = compare(ledger, view, games, {})
+    assert queued["positions"][1]["games"][1]["state"] == "queued"
+    assert queued["rows"][1]["valid"] == 1 and queued["rows"][1]["model_usd"] == 0.1
 
 
 def test_per_game_entries_hold_only_the_listed_fields_and_no_identifier(tmp_path):
@@ -254,7 +266,6 @@ def test_per_game_entries_hold_only_the_listed_fields_and_no_identifier(tmp_path
         assert set(entry) == {"position", "games"}
         for each in entry["games"]:
             assert set(each) == GAME_FIELDS
-            assert each["replayed"] is None or set(each["replayed"]) == REPLAY_FIELDS
     shown = json.dumps(result["positions"])
     for name in [*games, "worker-1", "GOLD", str(ledger.root)]:
         assert name not in shown
@@ -264,8 +275,7 @@ def test_a_position_that_never_started_is_queued_only_while_the_launch_can_start
     from balatro_horizons.cloud.scores import compare
 
     ledger, view, games = per_game_launch(tmp_path)
-    unstarted = {"result": None, "ending": None, "ante": None, "rounds": None, "actions": None,
-                 "replayed": None}
+    unstarted = {"result": None, "ending": None, "ante": None, "rounds": None, "actions": None}
     # Still running: the assigned game and the unclaimed slot will be played.
     queued = compare(ledger, view, games, {})["positions"][3]["games"]
     assert [g["state"] for g in queued] == ["queued", "queued"]

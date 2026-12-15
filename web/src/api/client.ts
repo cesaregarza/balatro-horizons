@@ -297,7 +297,6 @@ export type PositionGame = {
   result: "win" | "game_loss" | "other" | "not_scored" | null; ending: string | null;
   ante: number | null; rounds: number | null; actions: number | null;
   model_usd: number | null; held_usd: number | null;
-  replayed: { ending: string | null; model_usd: number | null; held_usd: number | null } | null;
 };
 export type BenchmarkScore = {
   stake: string | null;
@@ -306,7 +305,7 @@ export type BenchmarkScore = {
   infrastructure_usd: number | null;
   rows: (Pick<AgentRun, "preset" | "agent" | "model" | "effort"> & {
     planned: number; valid: number; wins: number; game_losses: number; other_endings: number;
-    retries?: number; held_usd?: number;
+    held_usd?: number;
     synthetic: number; win_rate: number | null; paired_wins: number;
     paired_win_rate: number | null;
     // Measured spend alone, then with charges held for calls no usage priced.

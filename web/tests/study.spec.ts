@@ -222,7 +222,8 @@ for (const width of [390, 1280]) {
     await expect(low).toContainText("Mean ante6.5");
     await expect(low).toContainText("$1.25");
     await expect(low).toContainText("Synthetic games excluded · 1");
-    await expect(low).toContainText("Each position counts once");
+    await expect(scores).toContainText("Each position counts once");
+    await expect(low).not.toContainText("Retries");
     await expect(scores.getByRole("article").last()).toContainText("Wins on shared seeds2 / 2");
     expect(await page.locator("html").innerHTML()).not.toContain(SENTINELS[0]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -327,7 +328,8 @@ for (const width of [390, 1280]) {
     await expect(rows.nth(1).locator("td").nth(0)).toContainText("Not scored · worker_failed:episode");
     const again = rows.nth(1).locator("td").nth(1);
     await expect(again).toContainText("Win");
-    await expect(again).toContainText("Replayed · first attempt worker_failed:episode, $0.04 + $0.01 held");
+    await expect(again).toContainText("$0.30");
+    await expect(again).not.toContainText(/Replayed|first attempt|worker_failed|\$0\.04/);
     await expect(rows.nth(2).locator("td").nth(0)).toContainText("Playing");
     await expect(rows.nth(2).locator("td").nth(1)).toContainText("Queued");
     // The table comes after the agent cards, which are unchanged.

@@ -76,7 +76,6 @@ function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolea
         {row.win_rate !== null && <div className="score-track"><span style={{ width: row.win_rate * 100 + "%" }} /></div>}
         <dl>
           <dt>Scored games</dt><dd>{row.valid} / {row.planned}</dd>
-          {!!row.retries && <><dt>Retries</dt><dd>{row.retries}</dd></>}
           <dt>Wins</dt><dd>{row.wins}</dd>
           <dt>Game losses</dt><dd>{row.game_losses}</dd>
           <dt>Agent or budget stops</dt><dd>{row.other_endings}</dd>
@@ -84,15 +83,14 @@ function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolea
           <dt>Mean ante</dt><dd>{average(row.mean_ante)}</dd>
           <dt>Mean rounds</dt><dd>{average(row.mean_rounds)}</dd>
           <dt>Mean actions</dt><dd>{average(row.mean_actions)}</dd>
-          <dt>Model spend</dt><dd>{row.model_usd === null ? "—" : money(row.model_usd)}{row.model_pending && !closed && " so far"}</dd>
+          <dt>Scored model spend</dt><dd>{row.model_usd === null ? "—" : money(row.model_usd)}{row.model_pending && !closed && " so far"}</dd>
           {!!row.held_usd && <><dt>Held for unpriced calls</dt><dd>{money(row.held_usd)}</dd></>}
         </dl>
         {row.synthetic > 0 && <small>Synthetic games excluded · {row.synthetic}</small>}
-        {!!row.retries && <small>Each position counts once. Costs include earlier attempts.</small>}
       </article>)}
     </div>
     <p className="muted">Scores update after import. Only verified native games count. Agent failures and budget stops count as non-wins.
-      {paired && " Shared seeds include only positions scored by every agent."} Model spend includes all measured attempts.</p>
+      {paired && " Shared seeds include only positions scored by every agent."} Each position counts once. <a href="#cloud">Cloud Workers</a> shows the full bill.</p>
     <GamesByPosition run={run} />
   </>;
 }
@@ -106,13 +104,11 @@ const spent = (cost: { model_usd: number | null; held_usd: number | null }) => c
 function GameCell({ game }: { game: PositionGame }) {
   const reached = [game.ante !== null && "Ante " + game.ante, game.rounds !== null && game.rounds + " rounds",
     game.actions !== null && game.actions + " actions"].filter(Boolean).join(" · ");
-  const replay = game.replayed;
   return <td>
     <strong>{(game.state === "not_run" ? [STATES.not_run, "not scored", game.ending]
       : [game.result ? RESULTS[game.result] : STATES[game.state], game.ending]).filter(Boolean).join(" · ")}</strong>
     {reached && <div>{reached}</div>}
     {spent(game) && <div>{spent(game)}</div>}
-    {replay && <small>Replayed · first attempt {[replay.ending ?? "ended", spent(replay)].filter(Boolean).join(", ")}</small>}
   </td>;
 }
 
