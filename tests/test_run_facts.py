@@ -181,6 +181,11 @@ def test_the_knowledge_condition_is_one_a_config_can_name_or_unknown():
         RunFacts(run_id="r1", knowledge_condition="some-other-guide")
 
 
+def test_a_proxy_refusal_is_kept_as_the_reason(tmp_path):
+    cloud, _, _ = imported(tmp_path, archive(reason="MODEL_REQUEST_UNSUPPORTED"))
+    assert load_facts(cloud.root, "r1").reason == "MODEL_REQUEST_UNSUPPORTED"
+
+
 @pytest.mark.parametrize("reason", ["SOMETHING_NEW_ENTIRELY", "not a code"])
 def test_a_reason_outside_the_known_codes_is_stored_as_unknown_and_never_as_given(
         tmp_path, reason):

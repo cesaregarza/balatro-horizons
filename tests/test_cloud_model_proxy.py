@@ -38,6 +38,7 @@ from runner_support import episode_spending
 from test_boundary import project
 
 from balatro_horizons.cloud import model_proxy
+from balatro_horizons.cloud.ledger import ModelSpend
 from balatro_horizons.cloud.model_checks import digest
 from balatro_horizons.cloud.model_proxy import upstream_client
 from balatro_horizons.cloud.model_spend import (
@@ -97,41 +98,48 @@ def user_blocks(*blocks):
     return {"role": "user", "content": list(blocks)}
 
 
-# Each is refused before anything goes upstream: no count and no call.
+# Each is refused before anything goes upstream: no count and no call. The worker gets only
+# the code; the spend file names the check.
 BODY_REFUSALS = {
-    "server-held-context": lambda body: body | {"previous_response_id": "resp_1"},
-    "conversation": lambda body: body | {"conversation": "conv_1"},
-    "stored-prompt": lambda body: body | {"prompt": {"id": "pmpt_1"}},
-    "instructions": lambda body: body | {"instructions": "elsewhere"},
-    "worker-count": lambda body: body | {"input_tokens": 1},
-    "missing-field": lambda body: without(body, "stream"),
-    "model": lambda body: body | {"model": "gpt-6-sol"},
-    "stream": lambda body: body | {"stream": False},
-    "store": lambda body: body | {"store": True},
-    "tier": lambda body: body | {"service_tier": "priority"},
-    "truncation": lambda body: body | {"truncation": "auto"},
-    "output-over-cap": lambda body: body | {"max_output_tokens": 10_001},
-    "output-missing": lambda body: without(body, "max_output_tokens"),
-    "built-in-tool": lambda body: body | {"tools": [*body["tools"],
-                                                    {"type": "web_search", "name": "search"}]},
-    "image": lambda body: with_input(body, user_blocks(
-        {"type": "input_image", "image_url": "https://example.invalid/a.png"})),
-    "file": lambda body: with_input(body, user_blocks({"type": "input_file", "file_id": "file_1"})),
-    "item-reference": lambda body: with_input(body, {"type": "item_reference", "id": "msg_1"}),
-    "compaction": lambda body: with_input(body, {"type": "compaction", "encrypted_content": "x"}),
-    "annotated-text": lambda body: with_input(body, {
+    "server-held-context": ("request_fields",
+                            lambda body: body | {"previous_response_id": "resp_1"}),
+    "conversation": ("request_fields", lambda body: body | {"conversation": "conv_1"}),
+    "stored-prompt": ("request_fields", lambda body: body | {"prompt": {"id": "pmpt_1"}}),
+    "instructions": ("request_fields", lambda body: body | {"instructions": "elsewhere"}),
+    "worker-count": ("request_fields", lambda body: body | {"input_tokens": 1}),
+    "missing-field": ("request_fields", lambda body: without(body, "stream")),
+    "model": ("model", lambda body: body | {"model": "gpt-6-sol"}),
+    "stream": ("stream", lambda body: body | {"stream": False}),
+    "store": ("store", lambda body: body | {"store": True}),
+    "tier": ("service_tier", lambda body: body | {"service_tier": "priority"}),
+    "truncation": ("truncation", lambda body: body | {"truncation": "auto"}),
+    "output-over-cap": ("max_output_tokens", lambda body: body | {"max_output_tokens": 10_001}),
+    "output-missing": ("request_fields", lambda body: without(body, "max_output_tokens")),
+    "built-in-tool": ("tools", lambda body: body | {"tools": [
+        *body["tools"], {"type": "web_search", "name": "search"}]}),
+    "image": ("user_block_type", lambda body: with_input(body, user_blocks(
+        {"type": "input_image", "image_url": "https://example.invalid/a.png"}))),
+    "file": ("user_block_type", lambda body: with_input(body, user_blocks(
+        {"type": "input_file", "file_id": "file_1"}))),
+    "item-reference": ("input_item_type", lambda body: with_input(
+        body, {"type": "item_reference", "id": "msg_1"})),
+    "compaction": ("input_item_type", lambda body: with_input(
+        body, {"type": "compaction", "encrypted_content": "x"})),
+    "annotated-text": ("assistant_block_annotations", lambda body: with_input(body, {
         "type": "message", "role": "assistant",
-        "content": [{"type": "output_text", "text": "a", "annotations": [{"url": "u"}]}]}),
-    "other-include": lambda body: body | {"include": ["file_search_call.results"]},
+        "content": [{"type": "output_text", "text": "a", "annotations": [{"url": "u"}]}]})),
+    "other-include": ("include", lambda body: body | {"include": ["file_search_call.results"]}),
 }
 
 
-@pytest.mark.parametrize("change", BODY_REFUSALS.values(), ids=BODY_REFUSALS)
-def test_a_request_outside_the_harness_shapes_is_refused_and_nothing_goes_upstream(ten, change):
+@pytest.mark.parametrize(("check", "change"), BODY_REFUSALS.values(), ids=BODY_REFUSALS)
+def test_a_request_outside_the_harness_shapes_is_refused_and_nothing_goes_upstream(ten, check,
+                                                                                   change):
     assert code_of(ten.post(change(harness_body(TEN, TEN_LIMITS)))) == (
         400, {"code": "MODEL_REQUEST_UNSUPPORTED"})
     assert ten.provider.requests == [] and attempts(ten) == {}
     assert ten.spend().refusals == {"MODEL_REQUEST_UNSUPPORTED": 1}
+    assert ten.spend().refusal_checks == {check: 1}
 
 
 def test_the_harness_shapes_pass_with_the_key_in_place_of_the_token_and_no_attempt_header(ten):
@@ -187,6 +195,41 @@ def test_the_path_method_size_and_framing_are_checked_and_nothing_goes_upstream(
                                                                                status, code):
     assert status_and_code(ten.raw(data)) == (status, code)
     assert ten.provider.requests == []
+
+
+RAW_CHECKS = {"no-length": "body_framing", "chunked": "body_framing",
+              "not-an-object": "body_not_object", "repeated-key": "body_json"}
+
+
+@pytest.mark.parametrize(("name", "check"), RAW_CHECKS.items(), ids=RAW_CHECKS)
+def test_a_refused_body_names_its_check_in_the_spend_file(ten, name, check):
+    data, _, code = RAW_REFUSALS[name]
+    ten.raw(data)
+    assert ten.spend().refusals == {code: 1}
+    assert ten.spend().refusal_checks == {check: 1}
+
+
+def test_a_refusals_check_is_a_closed_name_and_never_request_text(ten):
+    marker = "unexpected_item_kind_7f3a"
+    body = with_input(harness_body(TEN, TEN_LIMITS), {"type": marker, "text": marker})
+    assert code_of(ten.post(body)) == (400, {"code": "MODEL_REQUEST_UNSUPPORTED"})
+    assert ten.spend().refusal_checks == {"input_item_type": 1}
+    assert marker not in ten.path.read_text()
+    assert totals(ten.spend()).refusal_checks == {"input_item_type": 1}
+
+
+def test_sealing_keeps_each_refusal_and_check_the_proxys_own_snapshot_held():
+    from balatro_horizons.cloud.controller import with_kept_refusals
+
+    spend = {"cap_usd": 1.0, "measured_usd": 0.0, "exposure_usd": 0.0, "open_usd": 0.0,
+             "paid_calls": 0, "count_calls": 0}
+    kept = ModelSpend(**spend, refusals={"MODEL_REQUEST_UNSUPPORTED": 2},
+                      refusal_checks={"model": 2})
+    found = ModelSpend(**spend, refusals={"MODEL_REQUEST_UNSUPPORTED": 1, "MODEL_COUNT_RATE": 1},
+                       refusal_checks={"model": 1, "tools": 1})
+    assert with_kept_refusals(found, kept) == ModelSpend(
+        **spend, refusals={"MODEL_REQUEST_UNSUPPORTED": 2, "MODEL_COUNT_RATE": 1},
+        refusal_checks={"model": 2, "tools": 1})
 
 
 def test_a_paid_request_needs_an_attempt_id_and_one_already_recorded_is_never_sent_again(ten):
@@ -579,6 +622,7 @@ def test_phase_is_restricted_to_known_values_on_assistant_messages(ten):
             assert code_of(ten.post(payload, path=path)) == (
                 400, {"code": "MODEL_REQUEST_UNSUPPORTED"})
     assert not ten.provider.requests and not attempts(ten)
+    assert ten.spend().refusal_checks == {"message_phase": 8}
 
 
 def test_a_worker_count_call_has_its_own_schema_reserves_nothing_and_goes_upstream_once(ten):
