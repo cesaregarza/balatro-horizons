@@ -47,9 +47,9 @@ export function BenchmarkScores({ study, loadingStudy }: { study?: Study | null;
 function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolean }) {
   const paired = run.rows.length > 1;
   const closed = run.state === "complete" || run.state === "stopped";
-  const held = run.rows.some((row) => row.held_usd);
-  const points = run.rows.map((row) => ({ ...row, cost: row.paired_model_usd_per_game,
-    rate: row.paired_win_rate, front: row.on_frontier }));
+  // Plot and rank each agent at the high end of its cost range.
+  const points = run.rows.map((row) => ({ ...row, cost: row.paired_model_usd_per_game_range?.high ?? null,
+    low: row.paired_model_usd_per_game_range?.low ?? null, rate: row.paired_win_rate, front: row.on_frontier }));
   const priced = points.filter((p) => p.cost != null && p.rate != null);
   const budget = priced.every((p) => p.cost === 0) ? "All plotted agents have zero model cost"
     : "The line shows the best win rate within each model budget";
@@ -66,8 +66,7 @@ function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolea
     </p>}
     <ParetoFront rows={points} axis="Mean model cost per game (USD)"
       note={note + (priced.length < points.length ? " Agents with unsettled costs are omitted." : "")}
-      empty={closed && held ? "A model call has no confirmed price. The cost chart needs exact prices."
-        : paired ? "Waiting for scored games on shared seeds and settled model costs."
+      empty={paired ? "Waiting for scored games on shared seeds and settled model costs."
         : "The first point appears after a scored game has a settled cost. Include two agents to see the front."} />
     <div className="score-grid">
       {run.rows.map((row) => <article className="score-card" style={agentStyle(row)} key={row.preset + "/" + row.effort}>

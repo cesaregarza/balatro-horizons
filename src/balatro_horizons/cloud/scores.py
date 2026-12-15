@@ -9,7 +9,7 @@ from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES, VALID_GAM
 
 from .continuation import replacements, reports
 from .ledger import GameId, Ledger
-from .pool import cleared
+from .pool import cleared, closed_charge
 from .run_facts import MODEL_ID, load_facts
 
 
@@ -52,27 +52,38 @@ def scored(root, game, variant):
 
 
 def paired_cost(games, paired, earlier=None):
-    """Mean model cost on exactly the scored positions behind the paired win rate."""
+    """Mean model cost per game on exactly the scored positions behind the paired win rate,
+    earlier attempts included, as a range: measured spend alone, then with the charges held
+    for calls no usage priced. None until every attempt's spend is settled: final, with
+    nothing open and no reservation exceeded."""
     if not paired:
         return None
-    measured = 0
+    measured = held = 0
     attempts = [games[i] for i in paired] + [g for i, g in (earlier or {}).items() if i in paired]
     for game in attempts:
         if game.model_run is None:  # Heuristic, with no model calls.
             continue
-        if not cleared(game.model_spend):
+        most = closed_charge(game.model_spend)
+        if most is None:
             return None
         # Sum in the proxy's whole micro-dollars so equal costs tie in any order.
-        measured += round(game.model_spend.measured_usd * 1_000_000)
-    return measured / (1_000_000 * len(paired))
+        spent = round(game.model_spend.measured_usd * 1_000_000)
+        measured, held = measured + spent, held + most - spent
+    per_game = 1_000_000 * len(paired)
+    return {"low": measured / per_game, "high": (measured + held) / per_game}
 
 
 def mark_frontier(rows):
-    """Cheapest first, best at a given price first. Keep exact ties together."""
-    priced = [row for row in rows if row["paired_model_usd_per_game"] is not None]
+    """Cheapest first, best at a given price first, on the high end of each cost range, so a
+    held charge never makes a model look cheaper than it might be. Keep exact ties
+    together."""
+    def cost(row):
+        return row["paired_model_usd_per_game_range"]["high"]
+
+    priced = [row for row in rows if row["paired_model_usd_per_game_range"] is not None]
     best = (-1, 0)
-    for row in sorted(priced, key=lambda r: (r["paired_model_usd_per_game"], -r["paired_wins"])):
-        score = (row["paired_wins"], -row["paired_model_usd_per_game"])
+    for row in sorted(priced, key=lambda r: (cost(r), -r["paired_wins"])):
+        score = (row["paired_wins"], -cost(row))
         best = max(best, score)
         row["on_frontier"] = score == best
 
@@ -99,7 +110,8 @@ def column(variant, games, valid, paired, earlier):
                          and g.seeded_summary.evidence == "synthetic"),
         "win_rate": wins / len(summaries) if summaries else None,
         "paired_wins": paired_wins, "paired_win_rate": paired_wins / len(paired) if paired else None,
-        "paired_model_usd_per_game": paired_cost(games, paired, earlier), "on_frontier": None,
+        "paired_model_usd_per_game_range": paired_cost(games, paired, earlier),
+        "on_frontier": None,
         "retries": len(earlier),
         "held_usd": round(sum(s.exposure_usd for s in spend if s), 6),
         "mean_ante": mean("ante"), "mean_rounds": mean("rounds"), "mean_actions": mean("actions"),

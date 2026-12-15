@@ -4,8 +4,9 @@ import { agentColor, modelFamily } from "./benchmarkColor";
 import { money } from "./cloudFormat";
 import "./pareto.css";
 
+// `cost` places the point; a lower `low` means the cost is a range up to `cost`.
 export type PlotRow = Pick<AgentRun, "model" | "agent" | "preset" | "effort"> & {
-  cost: number | null; rate: number | null; front: boolean | null;
+  cost: number | null; low?: number | null; rate: number | null; front: boolean | null;
 };
 type Point = { cost: number; rate: number; front: boolean | null; rows: PlotRow[] };
 const rate = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
@@ -15,8 +16,16 @@ function label(row: PlotRow, compact = false) {
   return [row.model ?? row.agent, row.effort, redundant ? null : row.preset].filter(Boolean).join(" · ");
 }
 const price = (value: number) => value > 0 && value < 0.000001 ? "$" + value.toExponential(1) : money(value);
+const low = (row: PlotRow) => row.low ?? row.cost!;
+const perGame = (row: PlotRow) => (low(row) < row.cost! ? price(low(row)) + "–" : "") + price(row.cost!) + " per game";
+// Each distinct range at a point, with the agents it belongs to when they differ.
+function ranges(p: Point, compact = false) {
+  const shown = [...new Set(p.rows.map(perGame))];
+  return shown.length === 1 ? shown
+    : p.rows.map((row) => label(row, compact) + ": " + perGame(row));
+}
 
-// Exact ties share a marker and keep every name in the key.
+// Agents at the same plotted point share a marker and keep every name and range in the key.
 function points(rows: PlotRow[]) {
   const groups = new Map<string, Point>();
   for (const row of rows) {
@@ -28,6 +37,13 @@ function points(rows: PlotRow[]) {
     groups.set(key, point);
   }
   return [...groups.values()].sort((a, b) => a.cost - b.cost || b.rate - a.rate);
+}
+
+function Ranges({ point }: { point: Point }) {
+  const lines = ranges(point, true);
+  const wins = rate.format(point.rate) + " wins";
+  return lines.length === 1 ? <span>{lines[0]} · {wins}</span>
+    : <>{lines.map((line) => <span key={line}>{line}</span>)}<span>{wins}</span></>;
 }
 
 function markerPaint(rows: PlotRow[]) {
@@ -62,7 +78,7 @@ export function ParetoFront({ rows, axis, note, empty }: PlotProps) {
   const active = plot.find((p) => p.id === (hover ?? selected));
   const controls = (p: typeof plot[number]) => ({
     "aria-pressed": p.id === selected,
-    "aria-label": [p.id, price(p.cost) + " per game", rate.format(p.rate) + " wins",
+    "aria-label": [p.id, ...ranges(p), rate.format(p.rate) + " wins",
       ranked && (p.front ? "On Pareto front" : "Dominated")].filter(Boolean).join(", "),
     "data-front": ranked ? p.front : undefined, "data-active": p === active,
     onMouseEnter: () => setHover(p.id), onMouseLeave: () => setHover(null),
@@ -97,7 +113,8 @@ export function ParetoFront({ rows, axis, note, empty }: PlotProps) {
         {plot.map((p) => <button type="button" key={p.id} {...controls(p)}>
           <span className="pareto-number" style={{ background: p.paint }}>{p.number}</span>
           <span>{p.rows.map((row) => <strong key={label(row)} style={{ color: agentColor(row) }}>{label(row, true)}</strong>)}
-            <span>{price(p.cost)} per game · {rate.format(p.rate)} wins</span>
+            <Ranges point={p} />
+            {p.rows.some((row) => low(row) < row.cost!) && <small>High end includes held charges</small>}
           </span>
         </button>)}
       </div>
