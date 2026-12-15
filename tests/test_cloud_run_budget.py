@@ -145,6 +145,20 @@ def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(
                     with pytest.raises(ValueError, match=f"^{code}$"):
                         retry(1)
                     ledger.save_game(live)
+                # A source of the published comparison refuses before anything is queued.
+                # The receipt names every pool, so the run's own key among them.
+                receipt = ledger.root / "score-comparison.json"
+                receipt.write_text(json.dumps({
+                    "sources": [p.key for p in pool.pools(ledger)], "columns": [["a"], ["b"]],
+                    "study": None, "study_effort": None, "digest": ""}))
+                receipt.chmod(0o600)
+                queue = {path.name: path.read_bytes() for path in (ledger.root / "pools").iterdir()}
+                for check in (True, False):
+                    with pytest.raises(ValueError, match="^REDO_SOURCE_PUBLISHED$"):
+                        retry(1, check=check)
+                assert {path.name: path.read_bytes()
+                        for path in (ledger.root / "pools").iterdir()} == queue
+                receipt.unlink()
                 assert retry(1, check=True)["outcome"] == "eligible"
                 assert retry(1) == {"outcome": "queued", "ahead": 1, "positions": [1],
                                     "stake": "GOLD", "new_workers": 0}

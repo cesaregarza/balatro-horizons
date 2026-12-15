@@ -472,3 +472,94 @@ def test_a_default_config_recorded_as_none_is_the_default_path():
     terms = ("agent", "provider", "model", "low", None, harness, certificate)
     assert launch_terms(None, *terms) == launch_terms(DEFAULT_CONFIG, *terms)
     assert launch_terms("configs/other.yaml", *terms) != launch_terms(None, *terms)
+
+
+def ledger_bytes(ledger):
+    """Every record in the ledger. Taking a lock may create its empty lock file, which holds
+    no record."""
+    return {path: path.read_bytes() for path in sorted(ledger.root.rglob("*"))
+            if path.is_file() and path.suffix != ".lock"}
+
+
+def manual_restart(launch, original):
+    """A manual queue that replayed the run's first failure, as a published comparison may
+    cover it."""
+    from datetime import timedelta
+
+    ledger = launch.ledger
+    failed = ledger.get_game(original.order[0])
+    replay = failed.model_copy(update={"game_id": "replay-1", "batch_id": None,
+                                       "worker_id": "manual-worker"})
+    replay.seeded_summary = replay.seeded_summary.model_copy(update={"outcome": "WIN"})
+    ledger.save_game(replay)
+    at = original.history[-1].at + timedelta(minutes=1)
+    queue = pool.Pool(order=[replay.game_id], workers=["manual-worker"], state="stopped",
+                      history=[pool.Event(at=at, action="binding")], model_cap_usd=None,
+                      worker_reserve_usd=0.0)
+    queue.save(ledger)
+    return replay
+
+
+def publish(ledger, proof, mode=0o600):
+    receipt = ledger.root / "score-comparison.json"
+    receipt.write_text(proof.model_dump_json())
+    receipt.chmod(mode)
+
+
+def verified(launch):
+    """The dashboard's own check of the published receipt against the ledger as it stands."""
+    from balatro_horizons.cloud.comparison import published
+    from balatro_horizons.cloud.scores import snapshot
+
+    archive, games, _, history = snapshot(launch.ledger)
+    return published(launch.ledger, history, games, archive)
+
+
+def test_a_redo_of_a_published_source_is_refused_and_the_receipt_still_verifies(stopped):
+    from balatro_horizons.cloud.comparison import Published
+    from balatro_horizons.cloud.retry import run_view
+
+    launch, original, created_at = stopped
+    ledger = launch.ledger
+    replay = manual_restart(launch, original)
+    view, games, _ = run_view(ledger, ledger.read(), created_at)
+    # Two columns over the one run, the second covering its first failure by the restart.
+    proof = Published(sources=[view.key, view.key], study=None, study_effort=None,
+                      columns=[list(view.order), [replay.game_id, *view.order[1:]]])
+    proof.digest = proof.fingerprint([view, view], games)
+    publish(ledger, proof)
+    assert verified(launch).columns[-1][0].game_id == replay.game_id
+    before = ledger_bytes(ledger)
+    for check in (True, False):
+        with pytest.raises(ValueError, match="^REDO_SOURCE_PUBLISHED$"):
+            redo(launch, created_at, [1], check=check)
+        assert ledger_bytes(ledger) == before
+    assert verified(launch).columns[-1][0].game_id == replay.game_id
+
+
+def test_an_unreadable_receipt_refuses_a_redo(stopped):
+    from balatro_horizons.cloud.comparison import Published
+
+    launch, original, created_at = stopped
+    ledger = launch.ledger
+    other = Published(sources=["another-run"], study=None, study_effort=None,
+                      columns=[["a"], ["b"]])
+    publish(ledger, other, mode=0o644)
+    before = ledger_bytes(ledger)
+    for check in (True, False):
+        with pytest.raises(ValueError, match="^REDO_PUBLISHED_UNREADABLE$"):
+            redo(launch, created_at, [1], check=check)
+    assert ledger_bytes(ledger) == before
+    (ledger.root / "score-comparison.json").write_text("{not a receipt")
+    with pytest.raises(ValueError, match="^REDO_PUBLISHED_UNREADABLE$"):
+        redo(launch, created_at, [1], check=True)
+
+
+def test_a_receipt_naming_other_sources_admits_a_redo(stopped):
+    from balatro_horizons.cloud.comparison import Published
+
+    launch, original, created_at = stopped
+    publish(launch.ledger, Published(sources=["another-run"], study=None, study_effort=None,
+                                     columns=[["a"], ["b"]]))
+    assert redo(launch, created_at, [1], check=True)["outcome"] == "eligible"
+    assert redo(launch, created_at, [1], spends=[150_000], check=False)["outcome"] == "launched"
