@@ -127,12 +127,17 @@ def pool_stop_reason(pool):
     return None
 
 
-def attempt(game, number, role, machines):
+def attempt(game, number, role, machines, never_started=False):
     """A position's attempt other than the one it shows, by its number at that position and its
     role: replaced by the shown attempt, or an extra after it. Its imported outcome, how it
-    ended when it has none, or its state while it plays."""
+    ended when it has none, its state while it plays, or that it never started."""
     from .scores import ending
 
+    if never_started:
+        return {"attempt": number, "role": role,
+                "worker": machines.get(game.worker_id) if game else None, "state": None,
+                "outcome": None, "ending": "never_started", "actions": 0, "paid_calls": 0,
+                "model_usd": 0.0, "exposure_usd": 0.0}
     summary, spend = game.seeded_summary, game.model_spend
     return {"attempt": number, "role": role, "worker": machines[game.worker_id], "state": game.state,
             "outcome": summary.outcome if summary else None,
@@ -145,8 +150,8 @@ def attempt(game, number, role, machines):
 
 def pool_rows(ledger, records, settings, now):
     """All attempts, in plan order. The machine bill appears once per physical worker."""
-    from .continuation import chains, reports, scored_attempts
-    from .scores import ScoreArchive, scored
+    from .continuation import chains, reports, scored_attempts, void
+    from .scores import ScoreArchive, played, scored
 
     archive = ScoreArchive.read(ledger.root)
 
@@ -163,7 +168,7 @@ def pool_rows(ledger, records, settings, now):
             game = games.get(shown[name])
             state = "queued" if pool.state in ("binding", "running") else "not_run"
             if game:
-                state = "not_run" if game.ended and not game.start_sent_at else game.state
+                state = "not_run" if game.ended and not played(game) else game.state
             model = model_of(ledger.root, game) if game and game.model_run else None
             spend = model and model.get("spend")
             summary = game and game.seeded_summary
@@ -194,8 +199,10 @@ def pool_rows(ledger, records, settings, now):
                 tried = [name, *later[name]]
                 scored_at = tried.index(shown[name])
                 rows[-1]["previous"] = [
-                    attempt(games[a], n + 1, "replaced" if n < scored_at else "extra", machines)
-                    for n, a in enumerate(tried) if n != scored_at and a in games]
+                    attempt(games.get(a), n + 1, "replaced" if n < scored_at else "extra", machines,
+                            void(pool, games, workers, a))
+                    for n, a in enumerate(tried)
+                    if n != scored_at and (a in games or void(pool, games, workers, a))]
         attempts = rows + [p for r in rows for p in r.get("previous", [])]
         yield {"state": pool.state, "created_at": pool.history[0].at.isoformat(),
                "request_id": pool.request_id, "stake": pool.stake, "archived": retired,

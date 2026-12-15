@@ -83,7 +83,7 @@ function AgentResults({ run }: { run: BenchmarkRun }) {
     const waiting = games.filter((game) => game.result === "import_pending").length;
     const live = games.filter((game) => ACTIVE.includes(game.state));
     // A redo still playing beside the attempt its position shows is active work too.
-    const extras = games.flatMap((game) => game.previous ?? []).filter((attempt) => ACTIVE.includes(attempt.state));
+    const extras = games.flatMap((game) => game.previous ?? []).filter((attempt) => attempt.state !== null && ACTIVE.includes(attempt.state));
     const scored = games.filter((game) => game.scored);
     const cost = scored.reduce((total, game) => total + (game.model_usd ?? 0), 0);
     return <div key={label(agent)} style={agentStyle(agent)}>
@@ -135,10 +135,12 @@ export function BenchmarkHistory({ runs, launches }: { runs: BenchmarkRun[]; lau
         {launches && run.request_id && run.state === "running" && <Stop id={run.request_id} />}
         <details><summary>Game records</summary>
           {run.games.flatMap((game) => (game.previous ?? []).map((attempt) => <p key={game.number + "-" + attempt.attempt}>
-            Game #{game.number} · {attempt.attempt === 1 ? "First attempt" : "Attempt " + attempt.attempt} · Worker {attempt.worker}
-            {" · "}{attemptResult(attempt)}
-            {" after "}{attempt.actions} actions · {attempt.paid_calls} calls · {money(attempt.model_usd)} measured
-            {" · "}{attemptRole(attempt)}
+            Game #{game.number} · {attempt.attempt === 1 ? "First attempt" : "Attempt " + attempt.attempt}
+            {attempt.worker !== null && " · Worker " + attempt.worker}
+            {" · "}{attempt.ending === "never_started" ? "Never started"
+              : <>{attemptResult(attempt)}
+                {" after "}{attempt.actions} actions · {attempt.paid_calls} calls · {money(attempt.model_usd)} measured
+                {" · "}{attemptRole(attempt)}</>}
           </p>))}
           <div className="table-wrap"><table><thead><tr><th>Game</th><th>Seed #</th><th>Agent</th><th>Worker</th><th>Started</th><th>State</th><th>Result</th><th>Actions</th><th>Calls</th><th>Model cost</th><th>Import</th></tr></thead>
             <tbody>{run.games.map((g) => <tr key={g.number}><td>{g.number}</td><td>{g.seed_number}</td>

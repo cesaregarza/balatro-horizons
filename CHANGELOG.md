@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-15 — Large tool follow-ups
+
+- New requests use the provider stream size limit so encrypted reasoning
+  can travel back with tool results. Explicit and saved limits, input
+  token checks and spending caps still apply.
+- A controller-verified comparison can finish a drained launch on a
+  named harness revision. Scores labels the revision for each game,
+  shows each revision's count and marks incomplete comparisons as partial.
+
 ## 2026-12-15 — Benchmark restarts
 
 - A worker failure followed by a restart counts as one game. Study & Scores
@@ -10,9 +19,21 @@
   `max_dnf_redos_per_position` times (2 unless set; 0 turns it off). The
   redo replaces the failure only if the import confirms it; a real result
   stands and the redo becomes an extra attempt in Cloud Workers.
+- A restart stopped before its game existed is shown as never started and
+  leaves the position open to another restart within what the run has left.
+  A restart on a running run refuses when the live pool's settings differ
+  from the failed game's.
+- A run that's a source of the published comparison can't be restarted.
+  Changing a published comparison means publishing it again.
 - A private selection can bring completed runs and a matching earlier study
   into a single scorecard and model breakdown. Each position must have a
   verified native result at every reasoning level.
+- A game with a spend record or an imported result counts as played in Study &
+  Scores and Cloud Workers even when its record has no start time, as older
+  records don't.
+- A cost range whose ends round to the same cents shows enough digits to keep
+  both ends apart. Ends that still agree at six places show the low end plus
+  the held increment.
 
 ## 2026-12-11 — The Linux bundle's isolation file in the repository
 

@@ -20,6 +20,7 @@ from ..harness import harness_path
 from ..ledger import LaunchPair
 from ..model_run import (
     CONFIG_PATH,
+    DEFAULT_CONFIG,
     ChoiceRefused,
     cap_micro_usd,
     episode_config,
@@ -224,6 +225,7 @@ class Panel:
         self.redo_of = redo and redo["of"]
         self.positions = redo["positions"] if redo else []
         self.redone = redo and redo["inputs"]
+        self.pinned = redo and redo["terms"]
         if redo:
             if not all(1 <= p <= len(inputs) for p in self.positions):
                 raise ValueError("RETRY_POSITION_INVALID")
@@ -288,6 +290,11 @@ class Panel:
                 "config": choice.config,
                 "sha256": hashlib.sha256(packed_config(archive, choice.config)).hexdigest()})
             model = controller.checked_model(config, choice)
+            if self.redo_of and (not model or self.pinned != launch_terms(
+                    choice.config, choice.agent, model[0].provider, model[0].model,
+                    model[0].settings.get("reasoning_effort"), model[0].tool_history,
+                    harness, certificate)):
+                return ["REDO_CONFIG_DRIFT"]
             if (model[0].model if model else None) != expected["model"]:
                 return ["CLOUD_LAUNCH_PLAN_CHANGED"]
             self.models.append(model)
@@ -314,6 +321,17 @@ class Panel:
     def job(self, index):
         variant = index % len(self.choices)
         return self.choices[variant], self.models[variant]
+
+
+def launch_terms(config, agent, provider, model, effort, tool_history, harness, certificate):
+    """What a game was launched with, as a redo of it must be: the packed config and its
+    agent, the model's provider, ID, reasoning effort and tool-history mode, the harness
+    commit and native fingerprint, and the certificate. The commit fixes the config's bytes.
+    A game records the default config as no config, so both read as the default's path."""
+    return {"config": config or DEFAULT_CONFIG, "agent": agent, "provider": provider, "model": model,
+            "effort": effort, "tool_history": tool_history,
+            "harness": [harness.commit, harness.native_fingerprint],
+            "certificate": certificate_terms(certificate)}
 
 
 def certificate_terms(cert):

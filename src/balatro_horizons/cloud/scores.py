@@ -156,13 +156,22 @@ def settled(game):
     return bool(game) and (game.model_run is None or closed_charge(game.model_spend) is not None)
 
 
+def played(game):
+    """Whether an ended game was played: it has a record only a started game can have, a start
+    timestamp, a spend record or an imported result. Some games predate the start timestamp.
+    Only displays read this; anything that grants a redo or a continuation still requires the
+    start timestamp."""
+    return (game.start_sent_at is not None or game.model_spend is not None
+            or (game.store_import == "imported" and game.seeded_summary is not None))
+
+
 def game_entry(game, scored_summary, open_launch):
     """One agent's game at one position. Position is its only key: no seed, deck, game or
     worker ID, and no link. A position that never started is queued only while its launch
     can still start it, and is otherwise not run, as the Cloud Workers status reads it."""
     if game is None or game.state == "assigned":
         state = "queued" if open_launch else "not_run"
-    elif game.ended and game.start_sent_at is None:
+    elif game.ended and not played(game):
         state = "not_run"
     elif not game.ended:
         state = "playing"
@@ -220,7 +229,7 @@ def compare(ledger, pool, games, workers):
                 costs.append(worker.settled_usd)
     return {
         "created_at": pool.history[0].at.isoformat(), "queue": pool.queue, "state": pool.state,
-        "finished": sum(g.ended and g.start_sent_at is not None for g in assigned),
+        "finished": sum(g.ended and played(g) for g in assigned),
         "playing": sum(g.state == "playing" for g in assigned),
         "awaiting_import": sum(g.ended and g.import_pending for g in assigned),
         "stake": pool.stake,
@@ -230,16 +239,31 @@ def compare(ledger, pool, games, workers):
 
 
 def combined(ledger, selection):
-    sources, variants, columns = selection
+    sources, variants, columns, revisions = selection
     anchor = max(sources, key=lambda view: view.history[0].at)
     scores = summarize(ledger, variants, columns, False)
-    require(scores["paired"] == len(anchor.order))
+    # The controller alone may mark a verified, unresolved gap on a revised launch.
+    # Every selected attempt must still score, including every game on the old revision.
+    offset = len(columns) - len(sources)
+    for i, (entries, row) in enumerate(zip(columns, scores["rows"], strict=True)):
+        revision = revisions.get(sources[i - offset].key) if i >= offset else None
+        require(row["valid"] == (sum(g is not None for g in entries) if revision else len(entries)))
+        if revision:
+            counts = {revision.before: 0, revision.after: 0}
+            for game, position in zip(entries, scores["positions"], strict=True):
+                if game:
+                    commit = game.harness.commit
+                    counts[commit] += 1
+                    position["games"][i]["harness_revision"] = commit[:9]
+            row["harness_revisions"] = [{"revision": c[:9], "games": n} for c, n in counts.items()]
+    finished = sum(row["valid"] for row in scores["rows"])
     for row in scores["rows"]:
         row["agent"] = anchor.variants[0].agent
     card = {
         "combined": True, "created_at": anchor.history[0].at.isoformat(),
-        "queue": anchor.queue, "stake": anchor.stake, "state": "complete",
-        "finished": scores["paired"] * len(columns), "playing": 0, "awaiting_import": 0,
+        "queue": anchor.queue, "stake": anchor.stake,
+        "state": "complete" if scores["paired"] == len(anchor.order) else "stopped",
+        "finished": finished, "playing": 0, "awaiting_import": 0,
         "infrastructure_usd": None, **scores,
     }
     # A combined card occupies the newest source's place in both Scores and the charts.

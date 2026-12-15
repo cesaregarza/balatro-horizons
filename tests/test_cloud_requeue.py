@@ -158,9 +158,10 @@ def test_a_redo_no_worker_can_take_stops_the_run_and_the_operator_can_still_redo
     assert physical.state == "stopped" and len(physical.workers) == 1
     assert [e.reason for e in physical.history if e.action == "stop"] == ["REDO_WORKER_REFUSED"]
     assert ledger.get_game(queued) is None
-    # The position shows its failed original; the redo that never started adds nothing.
+    # The position shows its failed original; the redo that never started is void, kept on
+    # record as never started.
     fail(ledger, original, 7)
-    assert [(a["outcome"], a["actions"]) for a in attempts(live, 1)] == []
+    assert [(a["attempt"], a["ending"]) for a in attempts(live, 1)] == [(2, "never_started")]
     _, games = scores(live)
     assert games[0]["result"] == "not_scored"
     result = operator_redo(live, physical.history[0].at.isoformat(), [1], spends=[20_000],
@@ -170,7 +171,8 @@ def test_a_redo_no_worker_can_take_stops_the_run_and_the_operator_can_still_redo
     finish(ledger, tail.order[0], "WIN", 33)
     _, games = scores(live)
     assert (games[0]["result"], games[0]["actions"]) == ("win", 33)
-    assert [a["outcome"] for a in attempts(live, 1)] == ["INFRASTRUCTURE_FAILURE"]
+    assert [(a["outcome"], a["ending"]) for a in attempts(live, 1)] == [
+        ("INFRASTRUCTURE_FAILURE", None), (None, "never_started")]
 
 
 def test_a_continuation_numbers_its_redo_by_the_run_position(tmp_path):

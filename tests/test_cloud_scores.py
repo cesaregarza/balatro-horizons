@@ -178,9 +178,11 @@ def per_game_launch(tmp_path):
                             model_run=ModelRun(agent="sample", model="example",
                                                reasoning_effort=effort, max_episode_cost_usd=1,
                                                max_batch_cost_usd=8))
-        record.model_spend = ModelSpend(cap_usd=1, measured_usd=measured, exposure_usd=held,
-                                        open_usd=0, paid_calls=1, count_calls=1,
-                                        final=state == "ended")
+        # Nothing is reserved before a game starts, so an assigned game has no spend record.
+        if state != "assigned":
+            record.model_spend = ModelSpend(cap_usd=1, measured_usd=measured, exposure_usd=held,
+                                            open_usd=0, paid_calls=1, count_calls=1,
+                                            final=state == "ended")
         if outcome:
             record.seeded_summary = SeededSummary(evidence=evidence, outcome=outcome, ante=ante,
                                                   rounds=rounds, actions=actions)
@@ -234,7 +236,7 @@ def test_each_position_lists_every_agents_game_from_the_ledger_once(tmp_path):
              "actions": None, "model_usd": 0.01, "held_usd": 0, "settled": False}]},
         {"position": 4, "games": [
             {"state": "queued", "result": None, "ending": None, "ante": None, "rounds": None,
-             "actions": None, "model_usd": 0.0, "held_usd": 0, "settled": False},
+             "actions": None, "model_usd": None, "held_usd": None, "settled": False},
             {"state": "queued", "result": None, "ending": None, "ante": None, "rounds": None,
              "actions": None, "model_usd": None, "held_usd": None, "settled": False}]},
     ]
@@ -303,7 +305,7 @@ def test_a_position_that_never_started_is_queued_only_while_the_launch_can_start
         never = compare(ledger, view, games, {})["positions"][3]["games"]
         # Final and unplayed: not run and not scored, with no ending or charge made up for it.
         assert never[0] == unstarted | {"state": "not_run", "result": "not_scored",
-                                        "model_usd": 0.0, "held_usd": 0}, closed
+                                        "model_usd": None, "held_usd": None}, closed
         assert never[1] == unstarted | {"state": "not_run", "result": "not_scored",
                                         "model_usd": None, "held_usd": None}, closed
 
@@ -313,7 +315,8 @@ def test_a_game_that_ended_before_it_started_is_not_run_under_its_own_reason(tmp
 
     ledger, view, games = per_game_launch(tmp_path)
     reset = games["game-5"]
-    reset.result, reset.start_sent_at = "worker_reset_failed", None
+    # It never started, so nothing was reserved for it either.
+    reset.result, reset.start_sent_at, reset.model_spend = "worker_reset_failed", None, None
     entry = compare(ledger, view, games, {})["positions"][2]["games"][0]
     assert (entry["state"], entry["result"], entry["ending"]) == (
         "not_run", "not_scored", "worker_reset_failed")
@@ -483,3 +486,29 @@ def test_the_grouped_response_holds_no_seed_binding_or_panel_digest(tmp_path):
     assert len(set(digests)) == 1 and None not in digests
     for secret in [*SEEDS, *refs, *decks, *digests, *order, *names, str(root), str(settings)]:
         assert secret not in response.text
+
+
+def test_an_imported_result_from_before_start_timestamps_reads_as_played(tmp_path):
+    """Some imported games predate the start timestamp. Their result shows as played, in
+    the state and in the finished count, and nothing is written to their records."""
+    from balatro_horizons.cloud.scores import compare
+
+    ledger, view, games = per_game_launch(tmp_path)
+    before = compare(ledger, view, games, {})
+    loss = games["game-2"]
+    loss.start_sent_at = None
+    record = loss.model_dump_json()
+    result = compare(ledger, view, games, {})
+    entry = result["positions"][0]["games"][1]
+    assert (entry["state"], entry["result"], entry["ante"]) == ("ended", "game_loss", 4)
+    assert result["finished"] == before["finished"]
+    assert loss.model_dump_json() == record
+    # A worker failure with no timestamp still spent money, so it was played, and is unscored.
+    failed = games["game-5"]
+    failed.start_sent_at = None
+    entry = compare(ledger, view, games, {})["positions"][2]["games"][0]
+    assert (entry["state"], entry["result"], entry["model_usd"]) == ("ended", "not_scored", 0.03)
+    # With no timestamp, no spend record and no import, it was never played.
+    failed.model_spend, failed.store_import = None, None
+    entry = compare(ledger, view, games, {})["positions"][2]["games"][0]
+    assert entry["state"] == "not_run"

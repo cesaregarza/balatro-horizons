@@ -62,6 +62,19 @@ def test_spaces_fetches_once_per_machine_and_never_receives_game_inputs(tmp_path
     assert all(cloud.ledger.get_game(name).store_import == "imported" for name in order)
 
 
+def test_cloud_workers_reads_an_imported_result_without_a_start_timestamp_as_played(tmp_path):
+    from balatro_horizons.cloud.status import status_report
+
+    cloud, ctl, order = setup(tmp_path, 1, 2)
+    ctl.supervise()
+    game = cloud.ledger.get_game(order[0])
+    assert game.seeded_summary is not None and game.store_import == "imported"
+    game.start_sent_at = None
+    cloud.ledger.save_game(game)
+    report = status_report(cloud.ledger, cloud.settings, ctl.clock())
+    assert [g["state"] for g in report["benchmarks"][0]["games"]] == ["ended", "ended"]
+
+
 def test_free_worker_pulls_without_peer_barrier(tmp_path):
     cloud, ctl, order = setup(tmp_path, 2, 5)
     first, slower = pool.read(cloud.ledger, order[0]).workers

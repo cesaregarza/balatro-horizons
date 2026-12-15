@@ -264,7 +264,7 @@ export type BenchmarkTerms = {
   workers: number; games_per_agent: number; variants: AgentRun[];
   model_cap_usd: number; model_reserve_usd: number; cap_scope: "game" | "run"; minimum_cap_usd: number;
 };
-export type Attempt = { attempt: number; role: "replaced" | "extra"; worker: number; state: string; outcome: string | null;
+export type Attempt = { attempt: number; role: "replaced" | "extra"; worker: number | null; state: string | null; outcome: string | null;
   ending: string | null; actions: number; paid_calls: number; model_usd: number; exposure_usd: number };
 
 export type BenchmarkRun = {
@@ -275,8 +275,8 @@ export type BenchmarkRun = {
   model_pending: boolean; exposure_usd: number; cap_scope: "game" | "run";
   games: { number: number; seed_number: number; worker: number | null; variant: number | null; state: string;
     // The position's other attempts, by their number there: each one replaced, and each redo
-    // whose original's result stood. One with no result is named by how it ended, and one
-    // still playing by its state.
+    // whose original's result stood. One with no result is named by how it ended, one still
+    // playing by its state, and one that never started has no machine.
     previous?: Attempt[];
     result: string | null; import: string | null; outcome: string | null;
     scored: boolean; evidence: "native" | "synthetic" | "excluded" | null;
@@ -298,6 +298,7 @@ export type CloudStatus = {
 };
 // One agent's game at one launch position; the position is its only key.
 export type PositionGame = {
+  harness_revision?: string;
   state: "queued" | "playing" | "awaiting_import" | "ended" | "not_run";
   result: "win" | "game_loss" | "other" | "not_scored" | null; ending: string | null;
   ante: number | null; rounds: number | null; actions: number | null;
@@ -312,6 +313,7 @@ export type BenchmarkScore = {
   queue: string | null; created_at: string; state: string; paired: number;
   infrastructure_usd: number | null;
   rows: (Pick<AgentRun, "preset" | "agent" | "model" | "effort"> & {
+    harness_revisions?: { revision: string; games: number }[];
     planned: number; valid: number; wins: number; game_losses: number; other_endings: number;
     held_usd?: number;
     synthetic: number; win_rate: number | null; paired_wins: number;

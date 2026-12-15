@@ -1102,8 +1102,12 @@ approval, replace `--check` with `--allow-provider-calls --allow-paid`.
 
 Each redo replays the failed attempt's exact inputs: the same private seed,
 deck and stake, agent, model and effort, harness, certificate and soul
-check. Every check runs in process, and the output names only positions and
-check codes. A position's last attempt may be replaced when it is a
+check. A redo of a stopped run also launches with the terms the failed game
+recorded, not the preset as it now reads: the same packed config, provider
+and tool-history mode. Any drift refuses it as `REDO_CONFIG_DRIFT` before
+anything is created. The `--check` dry run doesn't pack the harness, so it
+can't see this drift. Every check runs in process, and the output names only
+positions and check codes. A position's last attempt may be replaced when it is a
 settled, imported infrastructure failure, or when it ended with no result:
 its machine is torn down, verified gone and settled, its charge is closed,
 and it has no import, done or still to run. Any other attempt is refused,
@@ -1111,7 +1115,13 @@ so a pending or scored attempt is never replaced and no late import can
 score a position twice.
 
 On a running run, the controller assigns each redo at the back of the live
-queue, under the same worker deadlines and the remaining model budget.
+queue, under the same worker deadlines and the remaining model budget. Every
+named position is checked first and all are queued in one write, so one
+ineligible position refuses the whole request and leaves the queue as it
+was. The live pool must run with the terms each failed game recorded, read
+from the pool's first game, with no config recorded meaning the default
+config. A mismatch refuses the request as `REDO_CONFIG_DRIFT`, and terms that
+can't be read from either record refuse it as `REDO_TERMS_UNKNOWN`.
 
 On a stopped run, the command takes the controller lock and acts as the
 controller. It creates one worker in a new pool that plays only the named
@@ -1121,21 +1131,38 @@ model cap is what the run has left: the run cap less every attempt's
 maximum charge, held charges included. Its machine cap is the run's
 infrastructure cap less every settled machine. `--model-cap-usd` and
 `--infrastructure-cap-usd` may ask for less, never more. Any unsettled
-charge or machine refuses the redo. A run with a redo, automatic or not, is
-never continued.
+charge or machine refuses the redo. The new pool's first write already names
+every position it redoes, so an interrupted admission leaves either no redo
+or a whole one. A run with a redo, automatic or not, is never continued. A run
+that is a source of the published comparison refuses every operator redo,
+check included, as `REDO_SOURCE_PUBLISHED`, and a receipt that fails its file
+checks or doesn't parse refuses as `REDO_PUBLISHED_UNREADABLE`: changing a
+published comparison is a re-publication, never a side effect of a redo.
+
+A redo stopped before its attempt ran is void, once the next controller has
+recovered its pool. Its attempt counts as void only when all of these hold:
+its pool is stopped or complete with no live worker; no start was ever sent
+or recorded for it; it has no spend record, or a closed one with nothing
+measured or held; and it has no import, done or pending. A void attempt
+stays on record and never counts as an attempt at its position, so the
+attempt before it can be redone again. It spends nothing from the run's
+caps, and its machine counts against them only when a record of it exists.
+Until its pool is recovered, the attempt is uncertain and a new redo of that
+position is refused.
 
 Study & Scores shows one attempt per position: the first one a redo may not
-replace, or the last one played when every attempt may be replaced. While a
-failed game's import is pending, its position shows that game. When the import
-confirms an infrastructure failure, the redo takes the position. When it finds
-a real result, the original stands and the redo is an extra attempt that earns
-no score. A redo that never started adds no attempt. Model spend on the
-scorecard covers scored games only, and the Pareto chart prices the same games
-used for the paired win rate. Cloud Workers lists each other attempt under Game
-records by its number at the position, as replaced or as an extra that is not
-scored, and an extra with a result of its own says the first result stands. An
-attempt with no result is listed by how it ended, and one still playing by its
-state and among the active games. Every attempt counts against the run budget. A failed redo can be redone the same way.
+replace, or the last one that counts when every attempt may be replaced.
+While a failed game's import is pending, its position shows that game. When
+the import confirms an infrastructure failure, the redo takes the position.
+When it finds a real result, the original stands and the redo is an extra
+attempt that earns no score. Model spend on the scorecard covers scored games
+only, and the Pareto chart prices the same games used for the paired win
+rate. Cloud Workers lists each other attempt under Game records by its number
+at the position, as replaced or as an extra that is not scored, and an extra
+with a result of its own says the first result stands. An attempt with no
+result is listed by how it ended, one still playing by its state and among
+the active games, and a void attempt as never started. Every attempt counts
+against the run budget. A failed redo can be redone the same way.
 
 ### Comparing completed runs
 
@@ -1153,6 +1180,16 @@ result, with its machine settled and no import done or still to run.
 The reader checks the private inputs, harness, certificate, policy and
 model settings. It cannot start a game or edit a launch.
 
+When an operator approves finishing a drained launch on a new harness,
+`revisions` maps that launch key to `before` and `after` full Git commit IDs.
+Use `restarts` only for an imported infrastructure failure or a position
+whose private binding, start history and spending records prove it never
+started. The native fingerprint, certificate, inputs and player must match.
+Completed games stay on their original revision. Scores shows the revision
+counts and labels each scored position. Until all gaps have replacements,
+the card says partial and the chart compares only shared scored positions.
+Without a named revision change, the original strict comparison rules apply.
+
 An optional `study` names one archived study to include as a column.
 The controller pairs its successful games by private seed, deck and stake,
 checks native eligibility against the retained manifests, and reads the
@@ -1162,7 +1199,7 @@ or unverified games block publication.
 
 Publication writes only an owner-readable `score-comparison.json` receipt
 in the ledger. It contains the ordered game IDs, source references, the
-verified study effort and a digest of the selected ledger records. The
+verified study effort, any approved revisions and a digest of the selected ledger records. The
 dashboard verifies that digest and scores the games from the ledger. It
 needs no access to the private root for this comparison. If a source
 is retired, the receipt disappears or a record changes, the dashboard

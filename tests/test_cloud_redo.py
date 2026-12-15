@@ -82,7 +82,7 @@ def finish(ledger, name, outcome, actions):
     ledger.save_game(game)
 
 
-def redo(launch, created_at, positions, spends=(), **options):
+def redo(launch, created_at, positions, spends=(), during=None, **options):
     from balatro_horizons.cli.cloud import launch_controller
     from balatro_horizons.cloud.access import load_access
     from balatro_horizons.cloud.retry import retry_dnf
@@ -93,8 +93,12 @@ def redo(launch, created_at, positions, spends=(), **options):
     supervise = ctl.supervise
 
     def charged():
-        live = [w for p in redone(launch.ledger) for w in p.workers if launch.ledger.get(w).live]
+        # A machine whose creation never finished has no record.
+        live = [w for p in redone(launch.ledger) for w in p.workers
+                if (record := launch.ledger.get(w)) and record.live]
         charge(ctl, live[0], list(spends))
+        if during:
+            during()
         supervise()
 
     ctl.supervise = charged
@@ -267,3 +271,302 @@ def test_an_attempt_whose_import_is_still_pending_is_never_replaced(stopped):
     with pytest.raises(ValueError, match="RETRY_ATTEMPT_UNSETTLED"):
         redo(launch, created_at, [1], check=False)
     assert pool_bytes(ledger) == before
+
+
+def views_at(root, key):
+    """The run views a ledger copied at `root` reads, and the original run's redo mapping."""
+    from balatro_horizons.cloud.continuation import chains, reports
+    from balatro_horizons.cloud.ledger import Ledger
+    from balatro_horizons.cloud.scores import ScoreArchive
+
+    ledger = Ledger(root)
+    records = ledger.read()
+    games = {g.game_id: g for g in records.games}
+    workers = {w.run_id: w for w in records.runs}
+    views = reports(ledger, games, workers, ScoreArchive.read(root).pools)
+    view, = [v for v, _ in views if v.key == key]
+    return {name: len(later) for name, later in chains(view).items()}
+
+
+def test_an_interrupted_redo_admission_reads_as_before_or_as_the_whole_redo(stopped, tmp_path,
+                                                                            monkeypatch):
+    import shutil
+
+    from balatro_horizons.cloud import seeded
+
+    launch, original, created_at = stopped
+    root = launch.ledger.root
+    copies = []
+
+    def files_only(folder, names):
+        return [n for n in names if not (Path(folder) / n).is_file() and not (Path(folder) / n).is_dir()]
+
+    def stopping_after(write):
+        # A process killed here leaves exactly what was on disk: copy it, then go on.
+        def written(*args, **options):
+            write(*args, **options)
+            copies.append(tmp_path / f"after-{len(copies)}")
+            shutil.copytree(root, copies[-1], symlinks=True, ignore=files_only)
+        return written
+
+    with monkeypatch.context() as patch:
+        for module in (pool, seeded):
+            patch.setattr(module, "durable_json", stopping_after(module.durable_json))
+        assert redo(launch, created_at, [1, 3], spends=[150_000, 50_000],
+                    check=False)["outcome"] == "launched"
+    assert copies
+    whole = {original.order[0]: 1, original.order[2]: 1}
+    for copy in copies:
+        assert views_at(copy, original.key) in ({}, whole), copy.name
+
+
+def test_a_redo_launches_only_with_the_originals_recorded_terms(stopped):
+    from cloud_support import HEAD_FILES, packed
+    from model_support import LUNA
+
+    launch, original, created_at = stopped
+    ledger = launch.ledger
+    # Another packed config of the same commit, with the same model: the same harness,
+    # certificate, model and pair.
+    other = "configs/variant.yaml"
+    launch.git.archive = packed(HEAD_FILES | {
+        other: HEAD_FILES[LUNA] + b"# A second config at the same commit.\n"})
+    text = launch.settings_path.read_text()
+    drifted = text.replace(f"config: {LUNA}", f"config: {other}")
+    assert drifted != text
+    launch.settings_path.write_text(drifted)
+    before, creates = pool_bytes(ledger), len(launch.creates())
+    with pytest.raises(ValueError, match="^REDO_CONFIG_DRIFT$"):
+        redo(launch, created_at, [1], check=False)
+    assert pool_bytes(ledger) == before and len(launch.creates()) == creates
+    launch.settings_path.write_text(text)
+    launch.git.archive = packed(HEAD_FILES)
+    assert redo(launch, created_at, [1], spends=[150_000], check=False)["outcome"] == "launched"
+
+
+class Killed(BaseException):
+    """The controller's process stopped here: nothing after this point runs."""
+
+
+def interrupted(launch, created_at, positions, *, recover=True):
+    """A redo admitted and then stopped before its machine or any game exists. The next
+    controller to start recovers what it left, unless `recover` is false."""
+    from balatro_horizons.cli.cloud import launch_controller
+    from balatro_horizons.cloud.access import load_access
+    from balatro_horizons.cloud.retry import retry_dnf
+    from balatro_horizons.cloud.settings import read_settings
+
+    settings, _ = read_settings(launch.settings_path)
+
+    def controller():
+        return launch_controller(launch.ledger, launch.provider, settings,
+                                 load_access(launch.access_path))
+
+    ctl = controller()
+
+    def killed(*args, **options):
+        raise Killed
+
+    ctl.create = killed
+    with pytest.raises(Killed):
+        retry_dnf(launch.ledger, settings, created_at, positions, ctl.clock(),
+                  start=lambda: ctl, check=False)
+    if recover:
+        with launch.ledger.controller_lock():
+            controller().recover()
+
+
+def position_one(launch):
+    from balatro_horizons.cloud.scores import benchmark_scores
+
+    score, = benchmark_scores(launch.data)
+    return score["positions"][0]["games"][0]
+
+
+def test_a_redo_stopped_before_its_game_exists_leaves_the_position_redoable(stopped):
+    launch, original, created_at = stopped
+    ledger = launch.ledger
+    before = position_one(launch)
+    interrupted(launch, created_at, [1])
+    void, = redone(ledger)
+    assert void.state in ("stopped", "complete") and ledger.get_game(void.order[0]) is None
+    # The attempt stays on record as never started; the failure before it still stands.
+    assert position_one(launch) == before
+    assert [(a["attempt"], a["outcome"], a["ending"]) for a in attempts(launch, 1)] == [
+        (2, None, "never_started")]
+    # One more redo is admitted, on what the run had left: the void attempt cost nothing.
+    seen = []
+    result = redo(launch, created_at, [1], spends=[150_000], check=False,
+                  during=lambda: seen.append(attempts(launch, 1)))
+    assert result["outcome"] == "launched", result
+    # While the next redo runs, the attempt that has no record still reads as never started.
+    assert [(a["attempt"], a["outcome"], a["ending"]) for a in seen[0]] == [
+        (1, "INFRASTRUCTURE_FAILURE", None), (2, None, "never_started")]
+    second, = [p for p in redone(ledger) if p.key != void.key]
+    assert second.model_cap_usd == pytest.approx(2 - 0.6)
+    finish(ledger, second.order[0], "WIN", 60)
+    assert position_one(launch)["result"] == "win"
+    assert [(a["attempt"], a["outcome"], a["ending"]) for a in attempts(launch, 1)] == [
+        (1, "INFRASTRUCTURE_FAILURE", None), (2, None, "never_started")]
+
+
+def test_an_attempt_is_void_only_when_it_demonstrably_never_ran(stopped):
+    from balatro_horizons.cloud.continuation import void
+    from balatro_horizons.cloud.ledger import GameRecord, ModelSpend
+    from balatro_horizons.cloud.retry import run_view
+
+    launch, original, created_at = stopped
+    ledger = launch.ledger
+    interrupted(launch, created_at, [1], recover=False)
+    # Until a controller recovers it, the redo's pool is open and its attempt uncertain:
+    # the open pool has no controller to queue on, and its attempt counts as made.
+    with pytest.raises(ValueError, match="NO_LIVE_CONTROLLER|RETRY_RUN_ACTIVE|RETRY_ALREADY_RECORDED"):
+        redo(launch, created_at, [1], check=True)
+    with ledger.controller_lock():
+        from balatro_horizons.cli.cloud import launch_controller
+        from balatro_horizons.cloud.access import load_access
+        from balatro_horizons.cloud.settings import read_settings
+
+        settings, _ = read_settings(launch.settings_path)
+        launch_controller(ledger, launch.provider, settings,
+                          load_access(launch.access_path)).recover()
+    view, games, workers = run_view(ledger, ledger.read(), created_at)
+    name = redone(ledger)[0].order[0]
+    assert void(view, games, workers, name)
+    worker = redone(ledger)[0].workers[0]
+    unstarted = GameRecord(game_id=name, worker_id=worker, state="assigned")
+    assert void(view, games | {name: unstarted}, workers, name)
+    started = view.model_copy(update={"history": view.history + [
+        view.history[-1].model_copy(update={"action": "start", "game": name, "worker": worker})]})
+    assert not void(started, games, workers, name)
+    for change in ({"start_sent_at": view.history[-1].at}, {"store_import": "imported"},
+                   {"results_copy": "copied"},
+                   {"model_spend": ModelSpend(cap_usd=1, measured_usd=0.01, exposure_usd=0,
+                                              open_usd=0, paid_calls=1, count_calls=0,
+                                              final=True)},
+                   {"model_spend": ModelSpend(cap_usd=1, measured_usd=0, exposure_usd=0,
+                                              open_usd=0, paid_calls=0, count_calls=0)}):
+        game = unstarted.model_copy(update=change)
+        assert not void(view, games | {name: game}, workers, name), change
+    # Until the attempt's own pool has closed, nothing about it is settled.
+    open_pool = [e for e in view.history if not (e.action in ("stopped", "complete")
+                                                 and e.at >= view.history[-1].at)]
+    assert not void(view.model_copy(update={"history": open_pool}), games, workers, name)
+    # A machine still live could yet start it.
+    machine = next(workers[w] for w in view.workers if workers.get(w))
+    on = unstarted.model_copy(update={"worker_id": machine.run_id})
+    assert void(view, games | {name: on}, workers, name)
+    live = machine.model_copy(update={"state": "running"})
+    assert live.live
+    assert not void(view, games | {name: on}, workers | {machine.run_id: live}, name)
+
+
+def test_a_default_config_recorded_as_none_is_the_default_path():
+    from types import SimpleNamespace
+
+    from balatro_horizons.cloud.launch.benchmark import launch_terms
+    from balatro_horizons.cloud.model_run import DEFAULT_CONFIG
+
+    harness = SimpleNamespace(commit="a" * 40, native_fingerprint="b" * 64)
+    certificate = SimpleNamespace(generation="g1", sha256="c" * 64)
+    terms = ("agent", "provider", "model", "low", None, harness, certificate)
+    assert launch_terms(None, *terms) == launch_terms(DEFAULT_CONFIG, *terms)
+    assert launch_terms("configs/other.yaml", *terms) != launch_terms(None, *terms)
+
+
+def ledger_bytes(ledger):
+    """Every record in the ledger. Taking a lock may create its empty lock file, which holds
+    no record."""
+    return {path: path.read_bytes() for path in sorted(ledger.root.rglob("*"))
+            if path.is_file() and path.suffix != ".lock"}
+
+
+def manual_restart(launch, original):
+    """A manual queue that replayed the run's first failure, as a published comparison may
+    cover it."""
+    from datetime import timedelta
+
+    ledger = launch.ledger
+    failed = ledger.get_game(original.order[0])
+    replay = failed.model_copy(update={"game_id": "replay-1", "batch_id": None,
+                                       "worker_id": "manual-worker"})
+    replay.seeded_summary = replay.seeded_summary.model_copy(update={"outcome": "WIN"})
+    ledger.save_game(replay)
+    at = original.history[-1].at + timedelta(minutes=1)
+    queue = pool.Pool(order=[replay.game_id], workers=["manual-worker"], state="stopped",
+                      history=[pool.Event(at=at, action="binding")], model_cap_usd=None,
+                      worker_reserve_usd=0.0)
+    queue.save(ledger)
+    return replay
+
+
+def publish(ledger, proof, mode=0o600):
+    receipt = ledger.root / "score-comparison.json"
+    receipt.write_text(proof.model_dump_json())
+    receipt.chmod(mode)
+
+
+def verified(launch):
+    """The dashboard's own check of the published receipt against the ledger as it stands."""
+    from balatro_horizons.cloud.comparison import published
+    from balatro_horizons.cloud.scores import snapshot
+
+    archive, games, _, history = snapshot(launch.ledger)
+    return published(launch.ledger, history, games, archive)
+
+
+def test_a_redo_of_a_published_source_is_refused_and_the_receipt_still_verifies(stopped):
+    from balatro_horizons.cloud.comparison import Published, Revision
+    from balatro_horizons.cloud.retry import run_view
+
+    launch, original, created_at = stopped
+    ledger = launch.ledger
+    replay = manual_restart(launch, original)
+    view, games, _ = run_view(ledger, ledger.read(), created_at)
+    # Two columns over the one run, the second covering its first failure by the restart.
+    proof = Published(sources=[view.key, view.key], study=None, study_effort=None,
+                      columns=[list(view.order), [replay.game_id, *view.order[1:]]])
+    proof.digest = proof.fingerprint([view, view], games)
+    publish(ledger, proof)
+    assert verified(launch).columns[-1][0].game_id == replay.game_id
+    before = ledger_bytes(ledger)
+    for check in (True, False):
+        with pytest.raises(ValueError, match="^REDO_SOURCE_PUBLISHED$"):
+            redo(launch, created_at, [1], check=check)
+        assert ledger_bytes(ledger) == before
+    assert verified(launch).columns[-1][0].game_id == replay.game_id
+    # A source published with a named harness revision is published all the same.
+    revised = Published(sources=[view.key], study=None, study_effort=None,
+                        revisions={view.key: Revision(before="b" * 40, after="d" * 40)},
+                        columns=[list(view.order), list(view.order)])
+    publish(ledger, revised)
+    with pytest.raises(ValueError, match="^REDO_SOURCE_PUBLISHED$"):
+        redo(launch, created_at, [1], check=True)
+
+
+def test_an_unreadable_receipt_refuses_a_redo(stopped):
+    from balatro_horizons.cloud.comparison import Published
+
+    launch, original, created_at = stopped
+    ledger = launch.ledger
+    other = Published(sources=["another-run"], study=None, study_effort=None,
+                      columns=[["a"], ["b"]])
+    publish(ledger, other, mode=0o644)
+    before = ledger_bytes(ledger)
+    for check in (True, False):
+        with pytest.raises(ValueError, match="^REDO_PUBLISHED_UNREADABLE$"):
+            redo(launch, created_at, [1], check=check)
+    assert ledger_bytes(ledger) == before
+    (ledger.root / "score-comparison.json").write_text("{not a receipt")
+    with pytest.raises(ValueError, match="^REDO_PUBLISHED_UNREADABLE$"):
+        redo(launch, created_at, [1], check=True)
+
+
+def test_a_receipt_naming_other_sources_admits_a_redo(stopped):
+    from balatro_horizons.cloud.comparison import Published
+
+    launch, original, created_at = stopped
+    publish(launch.ledger, Published(sources=["another-run"], study=None, study_effort=None,
+                                     columns=[["a"], ["b"]]))
+    assert redo(launch, created_at, [1], check=True)["outcome"] == "eligible"
+    assert redo(launch, created_at, [1], spends=[150_000], check=False)["outcome"] == "launched"

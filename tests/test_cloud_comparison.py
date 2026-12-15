@@ -86,6 +86,8 @@ def test_comparison_matches_the_study_alias_and_a_manual_restart(tmp_path, monke
     choice = comparison.selected(ledger, settings, history, games, case.workers, archive, selection)
     proof = comparison.Published.attest(choice, games, study)
     assert SEEDS[0] not in proof.model_dump_json()
+    # A receipt already published must keep verifying: no record is rewritten for display.
+    assert proof.digest == "06d9239bf73330e7c90d23e12307547412734d960f30b0c46835946aeee6a69e"
     receipt = ledger.root / "score-comparison.json"
     receipt.write_text(proof.model_dump_json())
     receipt.chmod(0o600)
@@ -165,3 +167,119 @@ def test_a_restart_never_replaces_an_attempt_whose_import_is_pending(tmp_path, m
     chained(case, pending=True)
     with pytest.raises(ValueError, match="SCORE_COMPARISON_MISMATCH"):
         score(case)
+
+
+# The receipt digest that the published comparison's format gives this case. A receipt
+# already on a dashboard must verify without being published again.
+RECEIPT_DIGEST = "06d9239bf73330e7c90d23e12307547412734d960f30b0c46835946aeee6a69e"
+
+
+def unlinked(case):
+    """Another manual queue's attempt at the failed position ended with no result, and the
+    selection maps the failure straight to the replay without naming it."""
+    middle = case.replay.model_copy(update={"game_id": "middle-4", "worker_id": "worker-2"})
+    ended_with_no_result(middle)
+    case.games[middle.game_id] = middle
+    seeded.bind(case.root, middle.game_id, 0, SEEDS[0], case.pair)
+    record = seeded.seeded_run(case.root, middle.game_id)
+    record.start_sent = True
+    seeded.save_run(case.root, record)
+    case.history.append((case.manual.model_copy(update={"order": [middle.game_id],
+                                                       "workers": ["worker-2"]}), False))
+
+
+@pytest.mark.parametrize("intermediate", [False, True])
+def test_a_published_receipt_keeps_its_digest(tmp_path, monkeypatch, intermediate):
+    case = restart_case(tmp_path, monkeypatch)
+    if intermediate:
+        unlinked(case)
+    choice = comparison.selected(case.ledger, case.settings, case.history, case.games,
+                                 case.workers, case.archive, case.selection)
+    proof = comparison.Published.attest(choice, case.games, case.study)
+    assert proof.digest == RECEIPT_DIGEST
+    assert proof.columns[-1] == [case.replay.game_id]
+    result = score(case)
+    assert result["paired"] == 1 and [r["model_usd"] for r in result["rows"]] == [0.2, 0.3]
+
+
+def test_a_redo_pool_is_never_a_comparison_source(tmp_path, monkeypatch):
+    case = restart_case(tmp_path, monkeypatch)
+    choice = comparison.selected(case.ledger, case.settings, case.history, case.games,
+                                 case.workers, case.archive, case.selection)
+    choice.sources[0].redo_of = case.old.game_id
+    with pytest.raises(ValueError, match="SCORE_COMPARISON_REDO_SOURCE"):
+        comparison.Published.attest(choice, case.games, case.study)
+
+
+def test_named_revision_fills_only_infrastructure_and_untouched_slots(tmp_path):
+    ledger, view, games = per_game_launch(tmp_path / "data")
+    ledger.root.mkdir(parents=True)
+    root = tmp_path / "bindings"
+    root.mkdir(mode=0o700)
+    seeded.confirm_marker(root)
+    settings = SimpleNamespace(seeded_root=root)
+    archive = ScoreArchive(studies=[], pools=[])
+    pair = LaunchPair(deck="RED", stake="GOLD")
+    first = Harness(bytes=12, sha256="a" * 64, commit="b" * 40, native_fingerprint="c" * 64)
+    second = first.model_copy(update={"commit": "d" * 40, "sha256": "e" * 64})
+    games["game-4"].results_copy = "copied"
+    games["game-4"].seeded_summary.actions = 4
+    games["game-4"].seeded_summary.evidence = "native"
+    games["ref-3"] = games["game-1"].model_copy(update={"game_id": "ref-3"})
+    games["new-3"] = games["replay-4"].model_copy(update={"game_id": "new-3"})
+    reference = view.model_copy(update={"order": ["game-1", "game-3", "ref-3"], "state": "complete",
+                                      "history": view.history[:1], "variants": view.variants[:1]})
+    revised = reference.model_copy(update={"order": ["game-2", "game-4", "gap"], "state": "stopped",
+                                           "variants": view.variants[1:]})
+    manual = reference.model_copy(update={"order": ["replay-4", "new-3"], "variants": []})
+    history = [(p, False) for p in (reference, revised, manual)]
+    for p, offset in [(reference, 0), (revised, 0), (manual, 1)]:
+        for slot, name in enumerate(p.order):
+            seeded.bind(root, name, slot, SEEDS[slot + offset], pair)
+            if name != "gap":
+                games[name].harness = second if p is manual else first
+                record = seeded.seeded_run(root, name)
+                record.start_sent = True
+                seeded.save_run(root, record)
+    selection = comparison.Selection(launches=[reference.key, revised.key],
+                                      restarts={"game-4": "replay-4"})
+
+    def publish():
+        match = comparison.selected(ledger, settings, history, games, {}, archive, selection)
+        proof = comparison.Published.attest(match, games, None)
+        receipt = ledger.root / "score-comparison.json"
+        receipt.write_text(proof.model_dump_json())
+        receipt.chmod(0o600)
+        read = comparison.published(ledger, history, games, archive)
+        result = combined(ledger, read)[reference.key]
+        assert result == combined(ledger, match)[reference.key]
+        assert all(secret not in json.dumps(result) for secret in [*SEEDS, *manual.order])
+        return result
+
+    with pytest.raises(ValueError):
+        publish()
+    selection.revisions[revised.key] = comparison.Revision(before=first.commit, after=second.commit)
+    result = publish()
+    assert (result["state"], result["finished"], result["paired"]) == ("stopped", 5, 2)
+    assert result["rows"][1]["valid"] == 2
+    selection.restarts["gap"] = "new-3"
+    result = publish()
+    assert (result["state"], result["finished"], result["paired"]) == ("complete", 6, 3)
+    assert result["rows"][1]["harness_revisions"] == [
+        {"revision": first.commit[:9], "games": 1}, {"revision": second.commit[:9], "games": 2}]
+    assert result["positions"][2]["games"][1]["harness_revision"] == second.commit[:9]
+    assert games["game-4"].seeded_summary.outcome == "INFRASTRUCTURE_FAILURE"
+    assert "gap" not in games
+    selection.restarts["game-2"] = "new-3"
+    with pytest.raises(ValueError):
+        publish()
+    del selection.restarts["game-2"]
+    games["new-3"].harness = second.model_copy(update={"native_fingerprint": "f" * 64})
+    with pytest.raises(ValueError):
+        publish()
+    games["new-3"].harness = second
+    gap = seeded.seeded_run(root, "gap")
+    gap.start_sent = True
+    seeded.save_run(root, gap)
+    with pytest.raises(ValueError):
+        publish()

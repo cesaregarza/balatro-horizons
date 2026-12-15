@@ -5,6 +5,7 @@ import json
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 
+import yaml
 from seeded_support import private_root, settings_of
 
 from balatro_horizons.cloud.harness import HarnessRefused
@@ -35,6 +36,17 @@ CONDITIONS = [
               harness_commit=COMMIT, max_episode_cost_usd=1.0, max_batch_cost_usd=5.0),
     Condition(name="heuristic", agent="heuristic", harness_commit=COMMIT),
 ]
+
+
+def historical_configs(tmp_path):
+    """Reproduce the pre-worker and v1 plans with their original transport default."""
+    root = tmp_path / "historical"
+    (root / "configs").mkdir(parents=True)
+    for condition in CONDITIONS:
+        config = yaml.safe_load((ROOT / condition.config).read_bytes())
+        config.setdefault("budgets", {}).setdefault("max_request_bytes", 262_144)
+        (root / condition.config).write_text(yaml.safe_dump(config))
+    return root
 
 
 class Reversing:
@@ -76,7 +88,7 @@ class World:
     """A plan over SEEDS, labelled in reverse (S01 is the last seed), and its runs."""
 
     def __init__(self, tmp_path, monkeypatch, conditions=CONDITIONS, replicates=1,
-                 seeds=SEEDS, inputs=None, policy=None):
+                 seeds=SEEDS, inputs=None, policy=None, config_root=ROOT):
         monkeypatch.setattr(results_plan.secrets, "SystemRandom", Reversing)
         monkeypatch.setattr(results_report, "Checkout", Clean)
         self.root = private_root(tmp_path)
@@ -90,7 +102,7 @@ class World:
         self.decks = {item["seed"]: item["deck"] for item in inputs or []}
         with refused_as_assertion(policy is not None):
             self.plan = make_plan(self.data, self.settings, conditions, replicates,
-                                  panel=panel, checkout=Clean())
+                                  root=config_root, panel=panel, checkout=Clean())
         self.start = datetime.fromisoformat(self.plan["created_at"])
         self.conditions = {item["name"]: item for item in self.plan["conditions"]}
         self.ledger = Ledger(self.data / "cloud")

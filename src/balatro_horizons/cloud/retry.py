@@ -8,8 +8,9 @@ failed attempt's exact inputs, and spends only what the run has left.
 import secrets
 from decimal import Decimal
 
-from .continuation import chains, recorded, replaceable, reports, scored_attempts
-from .launch.benchmark import Panel, certificate_terms, panel_inputs
+from .comparison import receipt
+from .continuation import chains, recorded, replaceable, reports, scored_attempts, void
+from .launch.benchmark import Panel, certificate_terms, launch_terms, panel_inputs
 from .launch.plan import PinnedCheckout
 from .ledger import LedgerBusy
 from .model_run import cap_micro_usd
@@ -172,6 +173,24 @@ def requeue(ledger, settings, pool, queue, game, now):
     return queue_redo(ledger, settings, pool, position, seed, pair, now)
 
 
+def recorded_terms(pool, games):
+    """The launch terms every one of the games recorded, which must be one set: the tool-
+    history mode comes from their pool, everything else from each game. A game that lacks a
+    term can't show what it ran with, so it refuses."""
+    tool_history = pool.variants[0].tool_history
+    terms = []
+    for game in games:
+        run = game and game.model_run
+        if run is None or game.harness is None or game.certificate_used is None:
+            raise ValueError("REDO_TERMS_UNKNOWN")
+        terms.append(launch_terms(game.config, run.agent, run.provider, run.model,
+                                  run.reasoning_effort, tool_history, game.harness,
+                                  game.certificate_used))
+    if any(other != terms[0] for other in terms):
+        raise ValueError("REDO_CONFIG_DRIFT")
+    return terms[0]
+
+
 def unused_balance(ledger, view, games):
     """What the run has left: its model cap less every attempt's maximum charge, and its
     infrastructure cap less every settled machine. An unsettled charge refuses."""
@@ -180,8 +199,13 @@ def unused_balance(ledger, view, games):
     family = [p for p in pools(ledger) if set(p.workers) <= set(view.workers)]
     if any(p.state not in ("stopped", "complete") for p in family):
         raise ValueError("RETRY_RUN_ACTIVE")
+    workers = {name: ledger.get(name) for name in view.workers}
+    # A void attempt was never started or charged, and a machine with no record was never
+    # created: a pool of only void attempts spent nothing.
+    spent = [p for p in family
+             if not all(void(view, games, workers, name) for name in p.order)]
     model = cap_micro_usd(view.model_cap_usd)
-    for game in (games.get(name) for p in family for name in p.order):
+    for game in (games.get(name) for p in spent for name in p.order):
         # A game that ended unstarted opened no proxy, so nothing could be charged to it.
         if game and game.model_run and (game.start_sent_at or game.model_spend or not game.ended):
             cost = closed_charge(game.model_spend)
@@ -189,7 +213,8 @@ def unused_balance(ledger, view, games):
                 raise ValueError("RETRY_ATTEMPT_UNSETTLED")
             model -= cost
     infrastructure = Decimal(str(view.infrastructure_cap_usd))
-    for worker in (ledger.get(name) for name in view.workers):
+    for worker in (workers[name] for p in family for name in p.workers
+                   if p in spent or workers[name] is not None):
         if (not worker or worker.state != "torn_down" or not worker.verified_at
                 or worker.settled_usd is None):
             raise ValueError("RETRY_ATTEMPT_UNSETTLED")
@@ -225,9 +250,11 @@ def redo_stopped(ledger, settings, view, games, workers, positions, *, check, st
                  model_cap_usd=None, infrastructure_cap_usd=None):
     """Replay a stopped run's failures in a new pool, as the controller, to its teardown."""
     with ledger.lock(30):
+        unpublished(ledger, view)
         sources = [games[last_attempt(view, games, workers, position)] for position in positions]
         inputs = [verified_input(ledger, settings, view, games, workers, source.game_id, position)
                   for source, position in zip(sources, positions, strict=True)]
+        pinned = recorded_terms(view, sources)
         model, infrastructure = caps(settings, unused_balance(ledger, view, games),
                                      model_cap_usd, infrastructure_cap_usd)
     summary = {"positions": positions, "stake": view.stake, "new_workers": 1}
@@ -236,7 +263,8 @@ def redo_stopped(ledger, settings, view, games, workers, positions, *, check, st
     ids = ["r-" + secrets.token_hex(9) for _ in positions]
     terms = redo_terms(view, ids, model, infrastructure, sources[0].certificate_used)
     panel = Panel(settings, ledger, terms,
-                  redo={"of": view.key, "positions": positions, "inputs": inputs})
+                  redo={"of": view.key, "positions": positions, "inputs": inputs,
+                        "terms": pinned})
     controller = start()
     controller.recover()
     harness = sources[0].harness
@@ -250,19 +278,56 @@ def redo_stopped(ledger, settings, view, games, workers, positions, *, check, st
 
 
 def redo_live(ledger, settings, view, games, workers, positions, now, *, check):
-    """Serialize with claim and stop. Never rewrite the first attempt or increase any cap."""
+    """Serialize with claim and stop. Never rewrite the first attempt or increase any cap.
+    Every position is checked before anything is written, and all of them are queued in one
+    write, so a request is queued whole or not at all."""
     pool = active_queue(ledger, view, workers)
+    unpublished(ledger, view)
+    root = private_root(settings, ledger.root)
+    # The queue's first game shows what the live pool runs with; each redo must match it.
+    first = games.get(pool.key)
+    if first is None:
+        raise ValueError("REDO_TERMS_UNKNOWN")
+    running = recorded_terms(pool, [first])
+    inputs = []
     for position in positions:
         name = last_attempt(view, games, workers, position)
         if name != view.order[position - 1]:
             raise ValueError("RETRY_ALREADY_RECORDED")
         if name in pool.order:
             raise ValueError("RETRY_REQUIRES_IMPORTED_DNF")
-        seed, pair = verified_input(ledger, settings, pool, games, workers, name, position)
-        if not check:
-            queue_redo(ledger, settings, pool, position, seed, pair, now)
-    return {"positions": positions, "stake": pool.stake, "outcome": "eligible" if check else "queued",
-            "ahead": len(pool.unclaimed()) - int(not check) * len(positions), "new_workers": 0}
+        if recorded_terms(view, [games.get(name)]) != running:
+            raise ValueError("REDO_CONFIG_DRIFT")
+        inputs.append(verified_input(ledger, settings, pool, games, workers, name, position))
+    if check:
+        return {"positions": positions, "stake": pool.stake, "outcome": "eligible",
+                "ahead": len(pool.unclaimed()), "new_workers": 0}
+    new = ["r-" + secrets.token_hex(9) for _ in positions]
+    if len(set(new)) != len(new) or any(
+            reserved(ledger, [name]) or name in games or ledger.get(name)
+            or seeded_run(root, name) or spend_path(ledger.root, name).exists() for name in new):
+        raise ValueError("RUN_ID_EXISTS")
+    for slot, (name, (seed, pair)) in enumerate(zip(new, inputs, strict=True), len(pool.order)):
+        bind(root, name, slot, seed, pair)
+    pool.order += new
+    pool.retry(ledger, now, zip(new, positions, strict=True))
+    # The reply reads back what was written.
+    queued = read(ledger, pool.key)
+    redone = {e.game: int(e.reason) for e in queued.history if e.action == "retry"}
+    return {"positions": [redone[name] for name in new], "stake": queued.stake,
+            "outcome": "queued", "ahead": len(queued.unclaimed()) - len(new), "new_workers": 0}
+
+
+def unpublished(ledger, view):
+    """A redo joins the run it redoes, and the published comparison hashes each source run,
+    so a redo of a source would silently invalidate it. Changing a published comparison is
+    a re-publication of its own, so a source refuses, as does a receipt that can't be read."""
+    try:
+        proof = receipt(ledger)
+    except (OSError, ValueError) as error:
+        raise ValueError("REDO_PUBLISHED_UNREADABLE") from error
+    if proof is not None and view.key in proof.sources:
+        raise ValueError("REDO_SOURCE_PUBLISHED")
 
 
 def retry_dnf(ledger, settings, created_at, positions, now, *, check, start=None,
