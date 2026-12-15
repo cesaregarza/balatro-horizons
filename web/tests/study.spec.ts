@@ -377,6 +377,23 @@ function breakdownLaunches() {
   return { game, first, second, alone };
 }
 
+test("combined results show one card per effort and no fictitious worker bill", async ({ page }) => {
+  await mockStudy(page, () => ({ body: study }), () => []);
+  const { first, game } = breakdownLaunches();
+  const combined = { ...first, combined: true, paired: 3, infrastructure_usd: null,
+    positions: first.positions.map(({ position }) => ({ position,
+      games: [game("game_loss", 3, 0.1), game("game_loss", 4, 0.2)] })) };
+  await page.route("**/api/cloud/scores", route => route.fulfill({ json: [combined] }));
+  await page.goto("/#study");
+  const scores = page.getByRole("region", { name: "Benchmark scores" });
+  await expect(scores).toContainText("Combined benchmark");
+  await expect(scores).toContainText("6 games scored across 2 reasoning levels");
+  await expect(scores).not.toContainText("Worker cost pending");
+  await expect(scores.locator(".score-card")).toHaveCount(2);
+  await expect(scores.getByRole("table").locator("tbody tr")).toHaveCount(3);
+  await expect(page.locator(".breakdown-dot")).toHaveCount(6);
+});
+
 for (const width of [390, 1280]) {
   test(`model breakdown compares every agent on one stake and game set at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });

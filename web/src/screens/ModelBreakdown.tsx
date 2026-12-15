@@ -51,7 +51,7 @@ function groupsOf(runs: BenchmarkScore[]) {
     const group: Group = groups.get(run.group.label) ?? { ...run.group, series: [] };
     run.rows.forEach((row, i) => group.series.push({
       id: run.created_at + "/" + i, row, number: group.series.length + 1, color: agentColor(row),
-      name: [row.model ?? row.agent, row.effort, minute.format(new Date(run.created_at))].filter(Boolean).join(" · "),
+      name: [row.model ?? row.agent, row.effort, !run.combined && minute.format(new Date(run.created_at))].filter(Boolean).join(" · "),
       games: run.positions.map((p) => p.games[i]),
     }));
     groups.set(run.group.label, group);

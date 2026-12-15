@@ -1091,6 +1091,25 @@ Model spend on the scorecard covers scored games only. The Pareto chart
 prices the same games used for the paired win rate. Cloud Workers keeps
 both attempts in Game records and charges both against the run budget.
 
+### Comparing completed runs
+
+An operator can put a private `score-comparison.json` in the ledger root.
+Its `launches` list names closed, single-agent pool keys in column order.
+Each launch must cover the same distinct games in the same order with the
+same model, agent and stake, at a different reasoning effort. An optional
+`restarts` object maps failed game IDs to the imported games from separate
+manual queues. Only a settled infrastructure failure can be replaced.
+The reader checks the private inputs, harness, certificate, policy and
+model settings. It cannot start a game or edit a launch.
+
+An optional `study` names one archived study to include as a column.
+The reader pairs its successful games by private seed, deck and stake,
+checks native eligibility against the retained manifests, and reads the
+actual effort there. The study's agent alias stays in the original records.
+The combined display uses the matching launches' name. Missing, duplicate
+or unverified games leave the original launch cards in place. Removing
+the selection restores those cards without changing any records.
+
 ## Batches
 
 An ordinary `bh cloud launch` takes one or more run IDs, and the runs it names are one batch:

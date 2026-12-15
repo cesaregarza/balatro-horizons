@@ -301,6 +301,7 @@ export type PositionGame = {
   settled: boolean;
 };
 export type BenchmarkScore = {
+  combined?: boolean;
   stake: string | null;
   finished: number; playing: number; awaiting_import: number;
   queue: string | null; created_at: string; state: string; paired: number;

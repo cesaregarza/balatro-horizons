@@ -1,12 +1,12 @@
 """Comparisons from each ordered launch and its imported game summaries.
 
-One function, `panel_key`, reads the private root, and never writes in it: on every call it
-checks the configured root and that its marker is already in place, then, for each launch
+The panel key and the optional comparison read the private root without writing in it.
+On every call `panel_key` checks the configured root and its marker. For each launch
 position, it reads the games' private records, their bound seeds and their deck and stake,
 as a continuation does before reusing a panel. It does this only to tell which launches
 played the same games on the same stake, so they can be compared across launches. It
 returns a digest that stays in this process and is never part of a response; a launch it
-can't read or verify is shown on its own. Nothing else here reads the private root.
+can't read or verify is shown on its own.
 """
 
 import hashlib
@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES, VALID_GAME_OUTCOMES
 
+from .comparison import require, selected
 from .continuation import replacements, reports
 from .ledger import GameId, Ledger
 from .pool import cleared, closed_charge
@@ -189,22 +190,27 @@ def positions(columns, valid, open_launch):
             for j in range(len(columns[0]))]
 
 
+def summarize(ledger, variants, columns, open_launch):
+    valid = [{j: game.seeded_summary for j, game in enumerate(entries)
+              if scored(ledger.root, game, variant)}
+             for variant, entries in zip(variants, columns, strict=True)]
+    paired = set.intersection(*(set(v) for v in valid))
+    rows = [column(v, entries, results, paired)
+            for v, entries, results in zip(variants, columns, valid, strict=True)]
+    mark_frontier(rows)
+    return {"paired": len(paired), "rows": rows, "positions": positions(columns, valid, open_launch)}
+
+
 def compare(ledger, pool, games, workers):
     # Order is seed-major. Pair on position within this launch, never on completion
     # order, queue name, worker or any identifier derived from the seed.
     width = len(pool.variants)
     retries = replacements(pool)
-    columns, valid = [], []
-    for i, variant in enumerate(pool.variants):
+    columns = []
+    for i in range(width):
         names = pool.order[i::width]
         entries = [games.get(retries.get(name, name)) for name in names]
         columns.append(entries)
-        valid.append({j: game.seeded_summary for j, game in enumerate(entries)
-                      if scored(ledger.root, game, variant)})
-    paired = set.intersection(*(set(v) for v in valid))
-    rows = [column(v, entries, results, paired)
-            for v, entries, results in zip(pool.variants, columns, valid, strict=True)]
-    mark_frontier(rows)
     assigned = [game for entries in columns for game in entries if game]
     costs = []
     for name in pool.workers:
@@ -217,11 +223,27 @@ def compare(ledger, pool, games, workers):
         "finished": sum(g.ended and g.start_sent_at is not None for g in assigned),
         "playing": sum(g.state == "playing" for g in assigned),
         "awaiting_import": sum(g.ended and g.import_pending for g in assigned),
-        "paired": len(paired), "stake": pool.stake,
+        "stake": pool.stake,
         "infrastructure_usd": round(sum(costs), 6) if len(costs) == len(pool.workers) else None,
-        "rows": rows,
-        "positions": positions(columns, valid, pool.state in ("binding", "running")),
+        **summarize(ledger, pool.variants, columns, pool.state in ("binding", "running")),
     }
+
+
+def combined(ledger, selection):
+    sources, variants, columns = selection
+    anchor = max(sources, key=lambda view: view.history[0].at)
+    scores = summarize(ledger, variants, columns, False)
+    require(scores["paired"] == len(anchor.order))
+    for row in scores["rows"]:
+        row["agent"] = anchor.variants[0].agent
+    card = {
+        "combined": True, "created_at": anchor.history[0].at.isoformat(),
+        "queue": anchor.queue, "stake": anchor.stake, "state": "complete",
+        "finished": scores["paired"] * len(columns), "playing": 0, "awaiting_import": 0,
+        "infrastructure_usd": None, **scores,
+    }
+    # A combined card occupies the newest source's place in both Scores and the charts.
+    return {source.key: card if source is anchor else None for source in sources}
 
 
 # A launch's bindings never change: keep each panel key this process verified.
@@ -289,9 +311,16 @@ def benchmark_scores(data_dir, settings_path=None):
     records = ledger.read()
     games = {g.game_id: g for g in records.games}
     workers = {w.run_id: w for w in records.runs}
-    shown = [p for p, hidden in reports(ledger, games, workers, archive.pools)
-             if p.variants and not hidden]
+    history = reports(ledger, games, workers, archive.pools)
+    shown = [p for p, hidden in history if p.variants and not hidden]
     settings = read_cloud_settings(settings_path)
-    launches = [compare(ledger, p, games, workers) for p in shown]
+    try:
+        selection = selected(ledger, settings, history, games, archive)
+        cards = combined(ledger, selection) if selection else {}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        # Never substitute an unverified comparison for the original launch scores.
+        cards = {}
+    shown = [p for p in shown if p.key not in cards or cards[p.key] is not None]
+    launches = [cards.get(p.key) or compare(ledger, p, games, workers) for p in shown]
     group(launches, [settings and panel_key(settings, ledger.root, p) for p in shown])
     return launches

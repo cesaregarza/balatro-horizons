@@ -1,0 +1,149 @@
+"""Read a private selection of completed benchmarks as one matched scorecard.
+
+The selection names records, never outcomes, prices, model names or seeds. It has no
+effect on admission, launch history, paid attempts, or the published study.
+"""
+
+import json
+from typing import NamedTuple
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from balatro_horizons.results.view import read_envelope
+
+from .continuation import failed_attempt, replacements
+from .homecoming import manifest_evidence
+from .ledger import GameId, GameRecord
+from .pool import Agent, Pool
+from .seeded import bound_seed, marked_root, seeded_run
+from .stores import stores_path
+
+
+class Selection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    launches: list[GameId] = Field(min_length=1)
+    restarts: dict[GameId, GameId] = {}
+    study: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+
+
+class Comparison(NamedTuple):
+    sources: list[Pool]
+    variants: list[Agent]
+    columns: list[list[GameRecord]]
+
+
+def require(ok):
+    if not ok:
+        raise ValueError("SCORE_COMPARISON_MISMATCH")
+
+
+def binding(root, name):
+    run = seeded_run(root, name)
+    require(run and run.run_id == name and run.start_sent and run.configuration)
+    return bound_seed(root, run.seed_ref), run.configuration.deck, run.configuration.stake
+
+
+def restarted(root, original, game):
+    require(failed_attempt(original) and game.harness and game.harness == original.harness
+            and game.certificate_used == original.certificate_used
+            and game.soul_check == original.soul_check and game.model_run
+            and all(getattr(game.model_run, field) == getattr(original.model_run, field)
+                    for field in ("provider", "agent", "model", "reasoning_effort"))
+            and binding(root, original.game_id) == binding(root, game.game_id))
+    return game
+
+
+def study_game(root, game, key):
+    """The legacy ledger lacks effort and native evidence. Verify its retained manifests
+    before filling either field on an in-memory copy. Opening a Store would write SQLite."""
+    seed, deck, stake = key
+    episode = seeded_run(root, game.game_id).episode
+    require(episode and game.model_run and game.seeded_summary
+            and game.seeded_summary.evidence in (None, "native"))
+    store = stores_path(root) / game.game_id
+
+    def manifest(folder):
+        return json.loads((store / folder / episode.episode_id / "manifest.json").read_bytes())
+
+    public = manifest("public_runs")
+    config = public["config"]
+    model = game.model_run
+    effort = config["models"][model.agent]["settings"]["reasoning_effort"]
+    require(effort and model.reasoning_effort in (None, effort)
+            and (config["deck"], config["stake"]) == (deck, stake))
+    played = model.model_copy(update={"reasoning_effort": effort})
+    require(manifest_evidence(public, played, lambda: manifest("private_runs")["seed"] == seed)
+            == "native")
+    summary = game.seeded_summary.model_copy(update={"evidence": "native"})
+    return game.model_copy(update={"model_run": played, "seeded_summary": summary})
+
+
+def study_column(root, ledger, plan, games, keys, template):
+    links = read_envelope(ledger.root.parent, plan).crosswalk.links
+    by_key = {}
+    for link in links:
+        game = games[link.run_id]
+        if game.result != "succeeded":
+            continue
+        key = binding(root, game.game_id)
+        require(key in keys and key not in by_key)
+        by_key[key] = study_game(root, game, key)
+    require(len(by_key) == len(keys))
+    entries = [by_key[key] for key in keys]
+    model = entries[0].model_run
+    require(model.model == template.model)
+    # Validate the recorded alias before adopting the matching launch's display name.
+    variant = Agent.model_validate(template.model_dump() | {
+        "agent": model.agent, "effort": model.reasoning_effort})
+    return variant, entries
+
+
+def launch_column(root, source, games, keys, extra):
+    retries = replacements(source)
+    column = []
+    for name, key in zip(source.order, keys, strict=True):
+        require(binding(root, name) == key)
+        game = games[retries.get(name, name)]
+        if game.game_id in extra:
+            game = restarted(root, game, games[extra.pop(game.game_id)])
+        if game.game_id != name:
+            require(binding(root, game.game_id) == key)
+        column.append(game)
+    return column
+
+
+def selected(ledger, settings, reports, games, archive):
+    """Return the source launches and verified, position-ordered columns, or no selection."""
+    try:
+        raw = (ledger.root / "score-comparison.json").read_bytes()
+    except FileNotFoundError:
+        return None
+    if settings is None:
+        return None
+    root = marked_root(settings, ledger.root)
+    selection = Selection.model_validate_json(raw)
+    visible = {view.key: view for view, hidden in reports if not hidden}
+    sources = [visible[name] for name in selection.launches]
+    manual = {name for v in visible.values() if not v.variants and v.state in ("complete", "stopped")
+              for name in v.order}
+    require(set(selection.restarts.values()) <= manual)
+    variants, columns = [], []
+    keys = [binding(root, name) for name in sources[0].order]
+    require(len(set(keys)) == len(keys) and all(k[2] == sources[0].stake for k in keys))
+    extra = selection.restarts.copy()
+    for source in sources:
+        require(source.state in ("complete", "stopped") and len(source.variants) == 1
+                and source.stake == sources[0].stake and len(source.order) == len(keys))
+        variant = source.variants[0]
+        require(variant.model and (not variants or (variant.agent, variant.model) ==
+                                   (variants[0].agent, variants[0].model)))
+        variants.append(variant)
+        columns.append(launch_column(root, source, games, keys, extra))
+    require(not extra)
+    if selection.study:
+        require(selection.study in archive.studies)
+        variant, column = study_column(root, ledger, selection.study, games, keys, variants[0])
+        variants.insert(0, variant)
+        columns.insert(0, column)
+    require(len({v.effort for v in variants}) == len(variants) >= 2)
+    return Comparison(sources, variants, columns)
