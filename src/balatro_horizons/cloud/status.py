@@ -127,22 +127,24 @@ def pool_stop_reason(pool):
     return None
 
 
-def replaced(game, machines):
-    """An earlier attempt at a position: an imported infrastructure failure with its
-    outcome, or an attempt with no result, named by how it ended."""
+def attempt(game, number, machines):
+    """A position's attempt other than the one it shows, by its number at that position: its
+    imported outcome, how it ended when it has none, or its state while it plays."""
     from .scores import ending
 
-    summary = game.seeded_summary
-    return {"worker": machines[game.worker_id], "outcome": summary.outcome if summary else None,
-            "ending": None if summary else ending(game),
+    summary, spend = game.seeded_summary, game.model_spend
+    return {"attempt": number, "worker": machines[game.worker_id], "state": game.state,
+            "outcome": summary.outcome if summary else None,
+            "ending": ending(game) if game.ended and not summary else None,
             "actions": summary.actions if summary else game.actions_seen,
-            "paid_calls": game.model_spend.paid_calls, "model_usd": game.model_spend.measured_usd,
-            "exposure_usd": game.model_spend.exposure_usd}
+            "paid_calls": spend.paid_calls if spend else 0,
+            "model_usd": spend.measured_usd if spend else 0.0,
+            "exposure_usd": spend.exposure_usd if spend else 0.0}
 
 
 def pool_rows(ledger, records, settings, now):
     """All attempts, in plan order. The machine bill appears once per physical worker."""
-    from .continuation import chains, reports
+    from .continuation import chains, reports, scored_attempts
     from .scores import ScoreArchive, scored
 
     archive = ScoreArchive.read(ledger.root)
@@ -155,9 +157,9 @@ def pool_rows(ledger, records, settings, now):
         costs = [exposure_usd(worker, settings, now) for worker in owners]
         rows = []
         stop = pool_stop_reason(pool)
-        later = chains(pool)
+        later, shown = chains(pool), scored_attempts(pool, games, workers)
         for i, name in enumerate(pool.order):
-            game = games.get(later[name][-1] if name in later else name)
+            game = games.get(shown[name])
             state = "queued" if pool.state in ("binding", "running") else "not_run"
             if game:
                 state = "not_run" if game.ended and not game.start_sent_at else game.state
@@ -188,7 +190,9 @@ def pool_rows(ledger, records, settings, now):
                 "started_at": game.start_sent_at.isoformat() if game and game.start_sent_at else None,
             })
             if name in later:
-                rows[-1]["previous"] = [replaced(games[a], machines) for a in [name, *later[name][:-1]]]
+                rows[-1]["previous"] = [attempt(games[a], n, machines)
+                                        for n, a in enumerate([name, *later[name]], 1)
+                                        if a != shown[name] and a in games]
         attempts = rows + [p for r in rows for p in r.get("previous", [])]
         yield {"state": pool.state, "created_at": pool.history[0].at.isoformat(),
                "request_id": pool.request_id, "stake": pool.stake, "archived": retired,

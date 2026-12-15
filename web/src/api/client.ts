@@ -264,6 +264,9 @@ export type BenchmarkTerms = {
   workers: number; games_per_agent: number; variants: AgentRun[];
   model_cap_usd: number; model_reserve_usd: number; cap_scope: "game" | "run"; minimum_cap_usd: number;
 };
+export type Attempt = { attempt: number; worker: number; state: string; outcome: string | null;
+  ending: string | null; actions: number; paid_calls: number; model_usd: number; exposure_usd: number };
+
 export type BenchmarkRun = {
   stake: string | null; archived: boolean;
   request_id: string | null; state: string; reason: string | null; created_at: string;
@@ -271,10 +274,10 @@ export type BenchmarkRun = {
   infrastructure_usd: number; variants: AgentRun[]; queue: string | null;
   model_pending: boolean; exposure_usd: number; cap_scope: "game" | "run";
   games: { number: number; seed_number: number; worker: number | null; variant: number | null; state: string;
-    // The replaced attempts at this position, oldest first. An attempt with no result has no
-    // outcome and is named by how it ended.
-    previous?: { worker: number; outcome: string | null; ending: string | null; actions: number;
-      paid_calls: number; model_usd: number; exposure_usd: number }[];
+    // The position's other attempts, by their number there: each one replaced, and each redo
+    // whose original's result stood. One with no result is named by how it ended, and one
+    // still playing by its state.
+    previous?: Attempt[];
     result: string | null; import: string | null; outcome: string | null;
     scored: boolean; evidence: "native" | "synthetic" | "excluded" | null;
     actions: number | null; last_progress_at: string | null;

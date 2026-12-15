@@ -541,6 +541,8 @@ class Controller:
         wait(started, timeout=self.settings.poll_seconds)
         self.collect()
         runs = self.seal_idle()
+        if self.queue is not None and self.queue.replenish() is not None:
+            return True
         # A held run, failed but not torn down, needs no more supervision from this loop.
         return bool(self.steps) or any(record.state in SUPERVISED_STATES
                                        and record.run_id not in self.failures

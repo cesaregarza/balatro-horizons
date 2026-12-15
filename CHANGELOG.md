@@ -6,6 +6,10 @@
   uses the replacement for the result, model spend and Pareto comparison.
   Cloud Workers keeps every attempt in Game records and counts each toward
   the run budget.
+- A single-agent run requeues a game that fails in play, up to
+  `max_dnf_redos_per_position` times (2 unless set; 0 turns it off). The
+  redo replaces the failure only if the import confirms it; a real result
+  stands and the redo becomes an extra attempt in Cloud Workers.
 - A private selection can bring completed runs and a matching earlier study
   into a single scorecard and model breakdown. Each position must have a
   verified native result at every reasoning level.

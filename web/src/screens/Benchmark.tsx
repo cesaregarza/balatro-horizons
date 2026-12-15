@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   stopBenchmark, stopChallenge,
-  type AgentRun, type BenchmarkRun, type LaunchTerms,
+  type AgentRun, type Attempt, type BenchmarkRun, type LaunchTerms,
 } from "../api/client";
 import { signWithPasskey } from "../passkey";
 import { agentStyle } from "./benchmarkColor";
@@ -10,6 +10,16 @@ import { gameChoiceLabel } from "./run-library/RunConfiguration";
 
 function label(agent: AgentRun) {
   return [agent.model ?? agent.agent, agent.effort, agent.preset, agent.tool_history && "tool calls only"].filter(Boolean).join(" · ");
+}
+
+// An imported outcome reads as a phrase; an attempt with none is named by how it ended, or
+// by its state while it plays.
+function attemptResult(attempt: Attempt) {
+  if (attempt.outcome !== null) {
+    const words = attempt.outcome.replace(/_/g, " ").toLowerCase();
+    return words.charAt(0).toUpperCase() + words.slice(1);
+  }
+  return attempt.ending ? attempt.ending.replace(/_/g, " ") + ", no result" : attempt.state;
 }
 
 export function BenchmarkSummary({ terms }: { terms: LaunchTerms }) {
@@ -113,9 +123,9 @@ export function BenchmarkHistory({ runs, launches }: { runs: BenchmarkRun[]; lau
           : run.reason.replace(/_/g, " ")}</p>}
         {launches && run.request_id && run.state === "running" && <Stop id={run.request_id} />}
         <details><summary>Game records</summary>
-          {run.games.flatMap((game) => (game.previous ?? []).map((attempt, i) => <p key={game.number + "-" + i}>
-            Game #{game.number} · {i ? "Attempt " + (i + 1) : "First attempt"} · Worker {attempt.worker}
-            {" · "}{attempt.outcome === null ? (attempt.ending ?? "ended").replace(/_/g, " ") + ", no result" : "Infrastructure failure"}
+          {run.games.flatMap((game) => (game.previous ?? []).map((attempt) => <p key={game.number + "-" + attempt.attempt}>
+            Game #{game.number} · {attempt.attempt === 1 ? "First attempt" : "Attempt " + attempt.attempt} · Worker {attempt.worker}
+            {" · "}{attemptResult(attempt)}
             {" after "}{attempt.actions} actions · {attempt.paid_calls} calls · {money(attempt.model_usd)} measured
           </p>))}
           <div className="table-wrap"><table><thead><tr><th>Game</th><th>Seed #</th><th>Agent</th><th>Worker</th><th>Started</th><th>State</th><th>Result</th><th>Actions</th><th>Calls</th><th>Model cost</th><th>Import</th></tr></thead>

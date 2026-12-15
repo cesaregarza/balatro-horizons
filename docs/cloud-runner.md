@@ -1074,6 +1074,23 @@ episode and closed the charge. A later continuation requires an imported
 native result and proof of play for that position. Infrastructure failures
 remain visible in the game history and contribute costs, but earn no score.
 
+On a single-agent run, the controller also requeues the game that failed. It
+appends a redo of that position to the back of the same queue at once, without
+waiting for the import, which runs only once no worker is live. The redo replays
+the failed game's inputs: the run's harness, certificate, agent, model and
+effort, and the queue's seed, deck, stake and soul check for that position, each
+checked before it is queued. A failed check queues nothing and records why. The
+retired worker never takes the redo. A peer takes it when it frees up. If no
+worker is left, the controller starts one more under the launch gate. The
+machines already used plus one more worker's reservation must fit the run's
+infrastructure cap. If the controller can't start one, the run stops and the
+position keeps its original attempt. The redo spends from the same run budget,
+and a run stopped by its cap queues no redo. `max_dnf_redos_per_position` in
+the cloud config bounds how many redos a position gets (2 unless set; 0 turns
+requeue off). It counts every redo at the position, an operator's included,
+but never refuses an operator's. A run with more than one agent requeues
+nothing.
+
 An operator may redo a native infrastructure failure in its own position,
 on a running or a stopped single-agent run, launched from the dashboard or
 the command line. Check `bh cloud retry-dnf --ledger-id ID --created-at
@@ -1103,13 +1120,19 @@ model cap is what the run has left: the run cap less every attempt's
 maximum charge, held charges included. Its machine cap is the run's
 infrastructure cap less every settled machine. `--model-cap-usd` and
 `--infrastructure-cap-usd` may ask for less, never more. Any unsettled
-charge or machine refuses the redo. A run with a redo is never continued.
+charge or machine refuses the redo. A run with a redo, automatic or not, is
+never continued.
 
-A redo replaces the attempt before it in Study & Scores, where each
-position shows its last attempt. Model spend on the scorecard covers scored
-games only, and the Pareto chart prices the same games used for the paired
-win rate. Cloud Workers lists every earlier attempt under Game records, an
-attempt with no result by how it ended, and charges every attempt against
+Study & Scores shows one attempt per position: the first one a redo may not
+replace, or the last one played when every attempt may be replaced. While a
+failed game's import is pending, its position shows that game. When the import
+confirms an infrastructure failure, the redo takes the position. When it finds
+a real result, the original stands and the redo is an extra attempt that earns
+no score. A redo that never started adds no attempt. Model spend on the
+scorecard covers scored games only, and the Pareto chart prices the same games
+used for the paired win rate. Cloud Workers lists each other attempt under Game
+records by its number at the position. An attempt with no result is listed by
+how it ended, and one still playing by its state. Every attempt counts against
 the run budget. A failed redo can be redone the same way.
 
 ### Comparing completed runs

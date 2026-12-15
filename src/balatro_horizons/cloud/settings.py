@@ -141,6 +141,9 @@ class CloudSettings(BaseModel):
     # it and launches are refused until it is torn down. The grace leaves room for a teardown
     # begun at the deadline to verify, and for the reconciler's next pass.
     overdue_after_minutes: int = Field(default=30, ge=10, le=240)
+    # How many times a live run requeues a position whose game failed in play; 0 turns it off.
+    # An operator's redo is never refused by it.
+    max_dnf_redos_per_position: int = Field(default=2, ge=0, le=10)
     retry_base_seconds: float = Field(default=2, gt=0)
     retry_max_seconds: float = Field(default=60, gt=0)
     poll_seconds: float = Field(default=15, gt=0)

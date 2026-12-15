@@ -8,13 +8,13 @@ failed attempt's exact inputs, and spends only what the run has left.
 import secrets
 from decimal import Decimal
 
-from .continuation import chains, replaceable, reports
+from .continuation import chains, replaceable, reports, scored_attempts
 from .launch.benchmark import Panel, certificate_terms, panel_inputs
 from .launch.plan import PinnedCheckout
 from .ledger import LedgerBusy
 from .model_run import cap_micro_usd
 from .model_spend import read_spend, spend_path, totals
-from .pool import closed_charge, pools, reserved
+from .pool import closed_charge, pools, read, reserved
 from .scores import ScoreArchive
 from .seeded import bind, private_root, run_start, seeded_run
 
@@ -55,45 +55,101 @@ def active_queue(ledger, view, workers):
 
 
 def last_attempt(view, games, workers, position):
-    """The game now shown at a position, which must be one no redo has replaced yet and a
-    redo may replace."""
+    """The attempt a redo would replace: the one the position shows, which a redo must be
+    able to replace once a redo has been tried there."""
     if not 1 <= position <= len(view.order):
         raise ValueError("RETRY_POSITION_INVALID")
     name = view.order[position - 1]
-    later = chains(view).get(name)
-    last = games.get(later[-1]) if later else None
-    if later and not replaceable(last, workers):
+    if name not in chains(view):
+        return name
+    shown = scored_attempts(view, games, workers)[name]
+    game = games.get(shown)
+    if not replaceable(game, workers):
         # A queued or scored attempt stands; an ended one is still settling, its import included.
-        settling = last and last.ended and last.store_import != "imported"
+        settling = game and game.ended and game.store_import != "imported"
         raise ValueError("RETRY_ATTEMPT_UNSETTLED" if settling else "RETRY_ALREADY_RECORDED")
-    return later[-1] if later else name
+    return shown
 
 
-def verified_input(ledger, settings, root, pool, games, workers, name, position):
-    source = games.get(name)
-    first = games.get(pool.key)
-    if (not replaceable(source, workers) or not first or not first.start_sent_at
-            or source.harness != first.harness or source.certificate_used != first.certificate_used
-            or not first.model_run or source.soul_check != first.soul_check):
-        raise ValueError("RETRY_REQUIRES_IMPORTED_DNF")
-    variant = pool.variants[0]
-    for run in (source.model_run, first.model_run):
-        if (run.agent, run.model, run.reasoning_effort) != (variant.agent, variant.model, variant.effort):
-            raise ValueError("RETRY_AGENT_CHANGED")
-    worker = ledger.get(source.worker_id)
-    book = read_spend(spend_path(ledger.root, name))
-    bound = seeded_run(root, name)
-    if (not worker or worker.state != "torn_down" or not worker.verified_at or worker.settled_usd is None
-            or not book or book.run_id != name or totals(book) != source.model_spend or not bound
-            or not bound.start_sent or bound.attempt != "played"):
-        raise ValueError("RETRY_ATTEMPT_UNSETTLED")
+def same_inputs(settings, ledger, pool, harness, certificate, game, position):
+    """The attempt played the position's inputs: the run's harness, certificate and agent,
+    and the queue's seed, deck and policy for that position. Needs no import, so a live run
+    can check it the moment a game fails."""
+    variant, run = pool.variants[0], game.model_run
+    if (game.harness != harness or game.certificate_used != certificate or not run
+            or (run.agent, run.model, run.reasoning_effort)
+            != (variant.agent, variant.model, variant.effort)):
+        raise ValueError("RETRY_AGENT_CHANGED")
+    bound = seeded_run(private_root(settings, ledger.root), game.game_id)
     rows, policy, _, _ = panel_inputs(settings, ledger, pool.queue)
-    seed, pair = run_start(settings, ledger.root, name)
-    if (position > len(rows) or policy != source.soul_check or seed != rows[position - 1]["seed"]
-            or not pair or pair.stake != pool.stake
+    seed, pair = run_start(settings, ledger.root, game.game_id)
+    if (not bound or not bound.start_sent or position > len(rows) or policy != game.soul_check
+            or seed != rows[position - 1]["seed"] or not pair or pair.stake != pool.stake
             or pair.deck != rows[position - 1].get("deck", pair.deck)):
         raise ValueError("RETRY_INPUT_CHANGED")
     return seed, pair
+
+
+def verified_input(ledger, settings, pool, games, workers, name, position):
+    """An operator's redo also needs the attempt settled: imported or ended with no result,
+    its worker gone and its spend book matching the ledger."""
+    source, first = games.get(name), games.get(pool.key)
+    if not replaceable(source, workers) or not first or not first.start_sent_at or not first.model_run:
+        raise ValueError("RETRY_REQUIRES_IMPORTED_DNF")
+    if first.soul_check != source.soul_check:
+        raise ValueError("RETRY_INPUT_CHANGED")
+    worker = ledger.get(source.worker_id)
+    book = read_spend(spend_path(ledger.root, name))
+    bound = seeded_run(private_root(settings, ledger.root), name)
+    if (not worker or worker.state != "torn_down" or not worker.verified_at or worker.settled_usd is None
+            or not book or book.run_id != name or totals(book) != source.model_spend or not bound
+            or bound.attempt != "played"):
+        raise ValueError("RETRY_ATTEMPT_UNSETTLED")
+    return same_inputs(settings, ledger, pool, first.harness, first.certificate_used, source, position)
+
+
+def queue_redo(ledger, settings, pool, position, seed, pair, now):
+    """Queue a redo of a run position at the back of a live pool: a new game bound to the
+    replaced attempt's seed and pair, recorded as a retry of that position."""
+    root = private_root(settings, ledger.root)
+    new = "r-" + secrets.token_hex(9)
+    if (reserved(ledger, [new]) or ledger.get_game(new) or ledger.get(new) or seeded_run(root, new)
+            or spend_path(ledger.root, new).exists()):
+        raise ValueError("RUN_ID_EXISTS")
+    bind(root, new, len(pool.order), seed, pair)
+    pool.order.append(new)
+    pool.record(ledger, now, "retry", game=new, reason=str(position))
+    return new
+
+
+def live_position(ledger, pool, name):
+    """The run position a game of a live pool plays, numbered as the run shows it."""
+    retried = {e.game: int(e.reason) for e in pool.history if e.action == "retry"}
+    if name in retried:
+        return retried[name]
+    first = pool
+    while first.continuation_of:
+        first = read(ledger, first.continuation_of)
+    return len(first.order) - (len(pool.order) - len(retried)) + pool.order.index(name) + 1
+
+
+def requeue(ledger, settings, pool, queue, game, now):
+    """Queue a redo of a game that failed in play, before its import, unless its position has
+    had its redos. Only a one-agent run can grow its queue. The import decides later whether
+    the failure stands or the redo replaces it."""
+    if not settings.max_dnf_redos_per_position or len(pool.variants) != 1:
+        return None
+    position = live_position(ledger, pool, game.game_id)
+    if sum(e.action == "retry" and e.reason == str(position)
+           for e in pool.history) >= settings.max_dnf_redos_per_position:
+        return None
+    try:
+        seed, pair = same_inputs(settings, ledger, pool, queue.harness, queue.certificate,
+                                 game, position)
+    except ValueError as refusal:
+        pool.record(ledger, now, "requeue_refused", game=game.game_id, reason=str(refusal))
+        return None
+    return queue_redo(ledger, settings, pool, position, seed, pair, now)
 
 
 def unused_balance(ledger, view, games):
@@ -148,10 +204,9 @@ def redo_terms(view, ids, model, infrastructure, certificate):
 def redo_stopped(ledger, settings, view, games, workers, positions, *, check, start,
                  model_cap_usd=None, infrastructure_cap_usd=None):
     """Replay a stopped run's failures in a new pool, as the controller, to its teardown."""
-    root = private_root(settings, ledger.root)
     with ledger.lock(30):
         sources = [games[last_attempt(view, games, workers, position)] for position in positions]
-        inputs = [verified_input(ledger, settings, root, view, games, workers, source.game_id, position)
+        inputs = [verified_input(ledger, settings, view, games, workers, source.game_id, position)
                   for source, position in zip(sources, positions, strict=True)]
         model, infrastructure = caps(settings, unused_balance(ledger, view, games),
                                      model_cap_usd, infrastructure_cap_usd)
@@ -177,23 +232,15 @@ def redo_stopped(ledger, settings, view, games, workers, positions, *, check, st
 def redo_live(ledger, settings, view, games, workers, positions, now, *, check):
     """Serialize with claim and stop. Never rewrite the first attempt or increase any cap."""
     pool = active_queue(ledger, view, workers)
-    root = private_root(settings, ledger.root)
     for position in positions:
         name = last_attempt(view, games, workers, position)
         if name != view.order[position - 1]:
             raise ValueError("RETRY_ALREADY_RECORDED")
         if name in pool.order:
             raise ValueError("RETRY_REQUIRES_IMPORTED_DNF")
-        seed, pair = verified_input(ledger, settings, root, pool, games, workers, name, position)
-        if check:
-            continue
-        new = "r-" + secrets.token_hex(9)
-        if (reserved(ledger, [new]) or new in games or ledger.get(new) or seeded_run(root, new)
-                or spend_path(ledger.root, new).exists()):
-            raise ValueError("RUN_ID_EXISTS")
-        bind(root, new, len(pool.order), seed, pair)
-        pool.order.append(new)
-        pool.record(ledger, now, "retry", game=new, reason=str(position))
+        seed, pair = verified_input(ledger, settings, pool, games, workers, name, position)
+        if not check:
+            queue_redo(ledger, settings, pool, position, seed, pair, now)
     return {"positions": positions, "stake": pool.stake, "outcome": "eligible" if check else "queued",
             "ahead": len(pool.unclaimed()) - int(not check) * len(positions), "new_workers": 0}
 
