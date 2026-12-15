@@ -413,6 +413,44 @@ def test_an_unreadable_root_or_no_settings_leaves_each_launch_ungrouped_and_answ
         assert response.status_code == 200 and len(response.json()) == 2
 
 
+def tree(root):
+    """Every path under a root with its size and modification time."""
+    return {(str(path), path.stat().st_size, path.stat().st_mtime_ns) for path in root.rglob("*")}
+
+
+def test_a_root_without_its_marker_leaves_launches_ungrouped_and_writes_nothing(tmp_path):
+    from balatro_horizons.storage.private import ROOT_MARKER
+
+    cloud, ledger, order, names, second, settings = panel_launches(tmp_path)
+    root = cloud.settings.seeded_root
+    (root / ROOT_MARKER).unlink()
+    before = tree(root)
+    assert not any(group["verified"] for group in groups(ledger.root.parent, settings).values())
+    assert tree(root) == before and not (root / ROOT_MARKER).exists()
+
+
+def test_a_group_is_kept_only_while_the_configured_root_still_verifies(tmp_path):
+    import yaml
+
+    from balatro_horizons.cloud.seeded import confirm_marker
+
+    cloud, ledger, order, names, second, settings = panel_launches(tmp_path)
+    data = ledger.root.parent
+    assert all(group["verified"] for group in groups(data, settings).values())
+    values = cloud.settings.model_dump(mode="json")
+    # Pointed elsewhere without a restart: a missing root, then a safe one with no bindings.
+    other = tmp_path / "other-private"
+    for elsewhere in (tmp_path / "missing", other):
+        if elsewhere == other:
+            other.mkdir(mode=0o700)
+            other.chmod(0o700)
+            confirm_marker(other)
+        settings.write_text(yaml.safe_dump(values | {"seeded_root": str(elsewhere)}))
+        assert not any(group["verified"] for group in groups(data, settings).values()), elsewhere
+    settings.write_text(yaml.safe_dump(values))
+    assert all(group["verified"] for group in groups(data, settings).values())
+
+
 def test_the_grouped_response_holds_no_seed_binding_or_panel_digest(tmp_path):
     cloud, ledger, order, names, second, settings = panel_launches(tmp_path)
     data = ledger.root.parent
