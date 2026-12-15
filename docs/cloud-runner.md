@@ -1079,12 +1079,19 @@ appends a redo of that position to the back of the same queue at once, without
 waiting for the import, which runs only once no worker is live. The redo replays
 the failed game's inputs: the run's harness, certificate, agent, model and
 effort, and the queue's seed, deck, stake and soul check for that position, each
-checked before it is queued. A failed check queues nothing and records why. The
+checked before it is queued. Its launch terms must also match the live pool's
+first game: the config, provider, tool-history mode, harness and certificate.
+A difference is refused with `REDO_CONFIG_DRIFT`, and a game that lacks a term
+with `REDO_TERMS_UNKNOWN`. A failed check queues nothing, records why as
+`requeue_refused`, and the run plays on. The
 retired worker never takes the redo. A peer takes it when it frees up. If no
 worker is left, the controller starts one more under the launch gate. The
 machines already used plus one more worker's reservation must fit the run's
-infrastructure cap. If the controller can't start one, the run stops and the
-position keeps its original attempt. The redo spends from the same run budget,
+infrastructure cap. If the controller can't start one, the run stops with
+`REDO_WORKER_REFUSED` and the position keeps its original attempt. Once the
+import confirms the failure, the operator can redo that position on the
+stopped run, as described next, after checking that the infrastructure cap and
+the launch gate now leave room. The redo spends from the same run budget,
 and a run stopped by its cap queues no redo. `max_dnf_redos_per_position` in
 the cloud config bounds how many redos a position gets (2 unless set; 0 turns
 requeue off). It counts every redo at the position, an operator's included,
