@@ -1,11 +1,12 @@
 """Comparisons from each ordered launch and its imported game summaries.
 
-One function, `panel_key`, reads the private root: for each launch position it reads the
-games' private records, their bound seeds and their deck and stake, as a continuation
-does before reusing a panel. It does this only to tell which launches played the same
-games on the same stake, so they can be compared across launches. It returns a digest that
-stays in this process and is never part of a response; a launch it can't read or verify is
-shown on its own. Nothing else here reads the private root.
+One function, `panel_key`, reads the private root, and never writes in it: on every call it
+checks the configured root and that its marker is already in place, then, for each launch
+position, it reads the games' private records, their bound seeds and their deck and stake,
+as a continuation does before reusing a panel. It does this only to tell which launches
+played the same games on the same stake, so they can be compared across launches. It
+returns a digest that stays in this process and is never part of a response; a launch it
+can't read or verify is shown on its own. Nothing else here reads the private root.
 """
 
 import hashlib
@@ -23,7 +24,7 @@ from .continuation import replacements, reports
 from .ledger import GameId, Ledger
 from .pool import cleared, closed_charge
 from .run_facts import MODEL_ID, load_facts
-from .seeded import bound_seed, private_root, seeded_run
+from .seeded import bound_seed, marked_root, seeded_run
 from .settings import load_settings
 
 
@@ -238,14 +239,18 @@ PANELS = {}
 def panel_key(settings, ledger_root, view):
     """A digest of the launch's stake and, position by position, the seed and deck and stake
     bound to it, or None unless every game at every position has a private record that
-    names it and agrees with the others there. Read once per launch per process."""
-    memo = (str(ledger_root), view.history[0].at, tuple(view.order))
+    names it and agrees with the others there. The root is checked on every call; a launch's
+    records are read once per process under each verified root."""
+    try:
+        root = marked_root(settings, ledger_root)
+    except ValueError:
+        return None
+    memo = (str(root), str(ledger_root), view.history[0].at, tuple(view.order))
     if memo in PANELS:
         return PANELS[memo]
     width = len(view.variants)
     panel = []
     try:
-        root = private_root(settings, ledger_root)
         for start in range(0, len(view.order), width):
             bindings = set()
             for name in view.order[start:start + width]:
