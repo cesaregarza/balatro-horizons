@@ -157,11 +157,12 @@ def settled(game):
 
 
 def played(game):
-    """Whether an ended game was played: it was started, or an import brought its result home.
-    Some imported games predate the start timestamp. Only displays read this; anything that
-    grants a redo or a continuation still requires the start timestamp."""
-    return game.start_sent_at is not None or (
-        game.store_import == "imported" and game.seeded_summary is not None)
+    """Whether an ended game was played: it has a record only a started game can have, a start
+    timestamp, a spend record or an imported result. Some games predate the start timestamp.
+    Only displays read this; anything that grants a redo or a continuation still requires the
+    start timestamp."""
+    return (game.start_sent_at is not None or game.model_spend is not None
+            or (game.store_import == "imported" and game.seeded_summary is not None))
 
 
 def game_entry(game, scored_summary, open_launch):
