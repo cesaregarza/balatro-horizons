@@ -117,7 +117,27 @@ def in_repository(path):
 
 def private_root(settings, ledger_root):
     """The settings' private root, resolved to one canonical path and then checked, with its
-    marker confirmed. Raises SEEDED_ROOT_UNSAFE unless every check holds."""
+    marker confirmed, written if it is missing. Raises SEEDED_ROOT_UNSAFE unless every check
+    holds."""
+    root = safe_root(settings, ledger_root)
+    try:
+        confirm_marker(root)
+    except OSError:
+        raise ValueError(SEEDED_ROOT_UNSAFE) from None
+    return root
+
+
+def marked_root(settings, ledger_root):
+    """The private root for a reader that must never write: every check, and its marker
+    already in place. Raises SEEDED_ROOT_UNSAFE otherwise."""
+    root = safe_root(settings, ledger_root)
+    if not (root / ROOT_MARKER).is_file():
+        raise ValueError(SEEDED_ROOT_UNSAFE)
+    return root
+
+
+def safe_root(settings, ledger_root):
+    """The settings' private root, resolved and checked, without reading or writing in it."""
     if settings.seeded_root is None or not settings.seeded_root.is_absolute():
         raise ValueError(SEEDED_ROOT_UNSAFE)
     try:
@@ -131,10 +151,6 @@ def private_root(settings, ledger_root):
     if (overlaps or in_repository(root) or not stat.S_ISDIR(found.st_mode)
             or found.st_uid != os.getuid() or stat.S_IMODE(found.st_mode) != 0o700):
         raise ValueError(SEEDED_ROOT_UNSAFE)
-    try:
-        confirm_marker(root)
-    except OSError:
-        raise ValueError(SEEDED_ROOT_UNSAFE) from None
     return root
 
 

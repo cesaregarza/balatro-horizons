@@ -1,9 +1,21 @@
-"""Seed-blind comparisons from the ordered launch and imported game summaries only."""
+"""Comparisons from each ordered launch and its imported game summaries.
 
+One function, `panel_key`, reads the private root, and never writes in it: on every call it
+checks the configured root and that its marker is already in place, then, for each launch
+position, it reads the games' private records, their bound seeds and their deck and stake,
+as a continuation does before reusing a panel. It does this only to tell which launches
+played the same games on the same stake, so they can be compared across launches. It
+returns a digest that stays in this process and is never part of a response; a launch it
+can't read or verify is shown on its own. Nothing else here reads the private root.
+"""
+
+import hashlib
+import json
 import re
 from statistics import fmean
 from typing import Annotated
 
+import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
 from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES, VALID_GAME_OUTCOMES
@@ -12,6 +24,8 @@ from .continuation import replacements, reports
 from .ledger import GameId, Ledger
 from .pool import cleared, closed_charge
 from .run_facts import MODEL_ID, load_facts
+from .seeded import bound_seed, marked_root, seeded_run
+from .settings import load_settings
 
 
 class ScoreArchive(BaseModel):
@@ -136,6 +150,11 @@ def spend_of(game):
             "held_usd": spend.exposure_usd if spend else None}
 
 
+def settled(game):
+    """Whether a game's cost is final: closed, or a heuristic with no model calls."""
+    return bool(game) and (game.model_run is None or closed_charge(game.model_spend) is not None)
+
+
 def game_entry(game, scored_summary, open_launch):
     """One agent's game at one position. Position is its only key: no seed, deck, game or
     worker ID, and no link. A position that never started is queued only while its launch
@@ -158,6 +177,7 @@ def game_entry(game, scored_summary, open_launch):
         "ending": ending(game) if game and result in ("other", "not_scored") else None,
         "ante": summary.ante if summary else None, "rounds": summary.rounds if summary else None,
         "actions": summary.actions if summary else None, **spend_of(game),
+        "settled": settled(game),
     }
 
 
@@ -204,12 +224,74 @@ def compare(ledger, pool, games, workers):
     }
 
 
-def benchmark_scores(data_dir):
+# A launch's bindings never change: keep each panel key this process verified.
+PANELS = {}
+
+
+def panel_key(settings, ledger_root, view):
+    """A digest of the launch's stake and, position by position, the seed and deck and stake
+    bound to it, or None unless every game at every position has a private record that
+    names it and agrees with the others there. The root is checked on every call; a launch's
+    records are read once per process under each verified root."""
+    try:
+        root = marked_root(settings, ledger_root)
+    except ValueError:
+        return None
+    memo = (str(root), str(ledger_root), view.history[0].at, tuple(view.order))
+    if memo in PANELS:
+        return PANELS[memo]
+    width = len(view.variants)
+    panel = []
+    try:
+        for start in range(0, len(view.order), width):
+            bindings = set()
+            for name in view.order[start:start + width]:
+                bound = seeded_run(root, name)
+                if not bound or bound.run_id != name:
+                    return None
+                pair = bound.configuration
+                bindings.add((bound_seed(root, bound.seed_ref), pair and (pair.deck, pair.stake)))
+            if len(bindings) != 1:
+                return None
+            panel.append(bindings.pop())
+    except (OSError, ValueError):
+        return None
+    key = hashlib.sha256(json.dumps([view.stake, panel]).encode()).hexdigest()
+    PANELS[memo] = key
+    return key
+
+
+def read_cloud_settings(path):
+    """The controller's settings, or None without a settings file or when it can't be read."""
+    if path is None:
+        return None
+    try:
+        return load_settings(path)
+    except (OSError, ValueError, yaml.YAMLError):
+        return None
+
+
+def group(launches, keys):
+    """Label each launch with its group: the first launch on the same panel and stake, its
+    stake and its game count. A launch with no key stands alone and says so."""
+    first = {}
+    for launch, key in sorted(zip(launches, keys, strict=True), key=lambda pair: pair[0]["created_at"]):
+        if key is not None:
+            first.setdefault(key, launch["created_at"])
+    for launch, key in zip(launches, keys, strict=True):
+        launch["group"] = {"label": first.get(key, launch["created_at"]), "stake": launch["stake"],
+                           "games": len(launch["positions"]), "verified": key is not None}
+
+
+def benchmark_scores(data_dir, settings_path=None):
     ledger = Ledger(data_dir / "cloud")
     archive = ScoreArchive.read(ledger.root)
     records = ledger.read()
     games = {g.game_id: g for g in records.games}
     workers = {w.run_id: w for w in records.runs}
-    return [compare(ledger, p, games, workers)
-            for p, hidden in reports(ledger, games, workers, archive.pools)
-            if p.variants and not hidden]
+    shown = [p for p, hidden in reports(ledger, games, workers, archive.pools)
+             if p.variants and not hidden]
+    settings = read_cloud_settings(settings_path)
+    launches = [compare(ledger, p, games, workers) for p in shown]
+    group(launches, [settings and panel_key(settings, ledger.root, p) for p in shown])
+    return launches

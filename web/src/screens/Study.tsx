@@ -3,6 +3,7 @@ import { studyPlan, studyPlans, type Study, type StudyListed, type StudyAttempt,
 import { usePolling } from "../usePolling";
 import { money, when } from "./cloudFormat";
 import { agentStyle } from "./benchmarkColor";
+import { Bars } from "./Bars";
 import { BenchmarkScores } from "./BenchmarkScores";
 import "./study.css";
 
@@ -121,12 +122,4 @@ function Attempt({ item }: { item: StudyAttempt }) {
     <br />Ante {count(item.ante)} · rounds {count(item.rounds)} · cost {usd(item.cost_usd)} ({item.cost_status})
     <br />{!live.available ? "Live status unavailable." : <>Live: {live.run_state}{live.worker && ` · ${live.worker.stage} (${live.worker.state}), ${live.worker.actions} actions`} · model {usd(live.model_spend_usd)} of {usd(live.model_cap_usd)} · infrastructure {usd(live.infrastructure_usd)}</>}
   </li>;
-}
-
-function Bars({ title, rows, format = String, note }: { title: string; rows: [string, number][]; format?: (value: number) => string; note?: string }) {
-  const top = Math.max(...rows.map(([, value]) => value), 0) || 1;
-  return <figure className="study-histogram"><figcaption>{title}</figcaption>
-    {rows.length === 0 ? <p className="muted">None yet.</p> : rows.map(([key, value]) => <div key={key} className="bar-row"><span>{key}</span><span className="bar" style={{ width: `${(value / top) * 100}%` }} /><span>{format(value)}</span></div>)}
-    {note && <p className="muted">{note}</p>}
-  </figure>;
 }

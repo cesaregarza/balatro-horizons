@@ -8,3 +8,6 @@ export const when = (value: string) => { const date = new Date(value); return Nu
 // Up to six places, so a cap in whole micro-dollars shows exactly as the owner signs it.
 const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6 });
 export const money = (value: number) => dollars.format(value);
+// Whole cents for an average or a chart reading; a cost under a cent keeps its digits.
+const wholeCents = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+export const cents = (value: number) => value >= 0.01 ? wholeCents.format(value) : money(value);

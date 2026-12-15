@@ -3,6 +3,7 @@ import { benchmarkScores, type BenchmarkScore, type PositionGame, type Study } f
 import { usePolling } from "../usePolling";
 import { money, when } from "./cloudFormat";
 import { agentStyle } from "./benchmarkColor";
+import { ModelBreakdown } from "./ModelBreakdown";
 import { ParetoFront } from "./ParetoFront";
 import { StudyScores } from "./StudyScores";
 import { gameChoiceLabel } from "./run-library/RunConfiguration";
@@ -24,7 +25,7 @@ export function BenchmarkScores({ study, loadingStudy }: { study?: Study | null;
   const run = selected === "report" && report ? null
     : runs?.find((item) => item.created_at === selected) ?? runs?.[0];
   const loading = !run && !report && (!runs || loadingStudy);
-  return <section className="panel score-panel" aria-label="Benchmark scores">
+  return <><section className="panel score-panel" aria-label="Benchmark scores">
     <div className="score-heading">
       <h2>Benchmark scores</h2>
       <a href="#cloud">Compare agents in Cloud Workers →</a>
@@ -41,7 +42,8 @@ export function BenchmarkScores({ study, loadingStudy }: { study?: Study | null;
       : !failed && (study === undefined ? <a href="#study">See published study scores</a>
         : <ParetoFront rows={[]} axis="Mean model cost per game (USD)" note=""
             empty="No scored games yet. Start a benchmark in Cloud Workers with two agents or reasoning levels on the same queue." />)}
-  </section>;
+  </section>
+  {runs && <ModelBreakdown runs={runs} />}</>;
 }
 
 function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolean }) {
