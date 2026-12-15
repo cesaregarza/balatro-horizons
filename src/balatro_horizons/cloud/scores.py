@@ -1,5 +1,6 @@
 """Seed-blind comparisons from the ordered launch and imported game summaries only."""
 
+import re
 from statistics import fmean
 from typing import Annotated
 
@@ -120,6 +121,61 @@ def column(variant, games, valid, paired, earlier):
     }
 
 
+# A teardown reason a game ended with, as the ledger writes one; anything else reads unknown.
+ENDING = re.compile(r"[a-z][a-z_]{0,40}(:[a-z][a-z_]{0,40})?")
+RESULTS = {"WIN": "win", "GAME_LOSS": "game_loss"}
+
+
+def ending(game):
+    """How a game ended when it wasn't a scored win or loss: its teardown reason when that
+    was a failure, else its summary's outcome code."""
+    if game.result not in (None, "succeeded"):
+        return game.result if ENDING.fullmatch(game.result) else "unknown"
+    return game.seeded_summary.outcome if game.seeded_summary else None
+
+
+def spend_of(game):
+    spend = game.model_spend if game else None
+    return {"model_usd": spend.measured_usd if spend else None,
+            "held_usd": spend.exposure_usd if spend else None}
+
+
+def game_entry(game, scored_summary, earlier, open_launch):
+    """One agent's game at one position. Position is its only key: no seed, deck, game or
+    worker ID, and no link. A position that never started is queued only while its launch
+    can still start it, and is otherwise not run, as the Cloud Workers status reads it."""
+    if game is None or game.state == "assigned":
+        state = "queued" if open_launch else "not_run"
+    elif game.ended and game.start_sent_at is None:
+        state = "not_run"
+    elif not game.ended:
+        state = "playing"
+    else:
+        state = "awaiting_import" if game.import_pending else "ended"
+    summary = game.seeded_summary if game else None
+    if scored_summary:
+        result = RESULTS.get(scored_summary.outcome, "other")
+    else:
+        result = "not_scored" if state in ("ended", "not_run") else None
+    return {
+        "state": state, "result": result,
+        "ending": ending(game) if game and result in ("other", "not_scored") else None,
+        "ante": summary.ante if summary else None, "rounds": summary.rounds if summary else None,
+        "actions": summary.actions if summary else None, **spend_of(game),
+        "replayed": None if earlier is None else {"ending": ending(earlier), **spend_of(earlier)},
+    }
+
+
+def positions(columns, valid, earlier, open_launch):
+    """Each position in launch order, with every agent's game there. A replayed position
+    shows its last attempt and the one before it, and still counts once."""
+    return [{"position": j + 1,
+             "games": [game_entry(entries[j], results.get(j), previous.get(j), open_launch)
+                       for entries, results, previous in zip(columns, valid, earlier,
+                                                             strict=True)]}
+            for j in range(len(columns[0]))]
+
+
 def compare(ledger, pool, games, workers):
     # Order is seed-major. Pair on position within this launch, never on completion
     # order, queue name, worker or any identifier derived from the seed.
@@ -152,6 +208,7 @@ def compare(ledger, pool, games, workers):
         "paired": len(paired), "stake": pool.stake,
         "infrastructure_usd": round(sum(costs), 6) if len(costs) == len(pool.workers) else None,
         "rows": rows,
+        "positions": positions(columns, valid, earlier, pool.state in ("binding", "running")),
     }
 
 

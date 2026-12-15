@@ -54,3 +54,7 @@
 .score-card dl { display: grid; grid-template-columns: 1fr auto; gap: 8px; font-size: 0.9rem; }
 .score-card dt { color: #b4c3d7; }
 .score-card dd { margin: 0; text-align: right; font-weight: 600; }
+.score-games { margin-top: 16px; }
+.score-games td { vertical-align: top; padding: 10px 8px; min-width: 9rem; }
+.score-games td strong { display: block; font-size: 13px; }
+.score-games td small { display: block; color: #b4c3d7; }
