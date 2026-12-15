@@ -29,7 +29,12 @@ const along = (step: number) => ((step - 1) * 100) / (STEPS.length - 1);
 const QUARTERS = [0, 0.25, 0.5, 0.75, 1];
 
 const scored = (game?: PositionGame) => !!game && (game.result === "win" || game.result === "game_loss" || game.result === "other");
-const reached = (game: PositionGame) => game.result === "win" ? 9 : game.ante ?? 0;
+// A win cleared ante 8 whether or not its ante was recorded; any other game's depth is its
+// ante, or unknown.
+const anteOf = (game: PositionGame) => game.ante ?? (game.result === "win" ? 8 : null);
+const known = (game?: PositionGame) => !!game && anteOf(game) !== null;
+// Steps along the ante axis, with the win one step past ante 8.
+const reached = (game: PositionGame) => game.result === "win" ? 9 : anteOf(game)!;
 const attempts = (game: PositionGame) => [game, ...(game.replayed ? [game.replayed] : [])];
 const lowCost = (game: PositionGame) => attempts(game).reduce((sum, a) => sum + (a.model_usd ?? 0), 0);
 const held = (game: PositionGame) => attempts(game).reduce((sum, a) => sum + (a.held_usd ?? 0), 0);
@@ -80,7 +85,10 @@ function Breakdown({ series }: { series: Series[] }) {
   const shown = series.filter((s) => !hidden.includes(s.id));
   // Charts 1 and 5 compare only positions every shown series scored.
   const shared = shown.length ? shown[0].games.map((_, j) => j).filter((j) => shown.every((s) => scored(s.games[j]))) : [];
+  // Depth comparisons also need every shown series' depth at the position.
+  const deep = shared.filter((j) => shown.every((s) => known(s.games[j])));
   const ante = measure ? measure === "ante" : !shown.some((s) => s.games.some((g) => g?.result === "win"));
+  const compared = ante ? deep : shared;
   const toggle = (id: string) => setHidden(hidden.includes(id) ? hidden.filter((h) => h !== id) : [...hidden, id]);
   return <>
     <fieldset className="breakdown-series"><legend>Series</legend>
@@ -91,15 +99,15 @@ function Breakdown({ series }: { series: Series[] }) {
       <label><input type="radio" name="frontier-measure" checked={!ante} onChange={() => setMeasure("win")} />Win rate</label>
       <label><input type="radio" name="frontier-measure" checked={ante} onChange={() => setMeasure("ante")} />Mean ante</label>
     </fieldset>
-    <ParetoFront title="Frontier" rows={frontier(shown, shared, ante)} measure={ante ? meanAnte : winRate}
+    <ParetoFront title="Frontier" rows={frontier(shown, compared, ante)} measure={ante ? meanAnte : winRate}
       axis="Model cost per game, high end (USD)"
-      note={games(shared.length, "shared") + ", scored by every shown series."}
+      note={games(compared.length, "shared") + (ante ? ", scored with a known ante by every shown series." : ", scored by every shown series.")}
       empty="No shared scored games with settled costs yet." />
     <div className="breakdown-charts">
       <Reach series={shown} />
       <Ends series={shown} />
       <CostDots series={shown} />
-      {shown.length > 1 && <HeadToHead series={shown} shared={shared} />}
+      {shown.length > 1 && <HeadToHead series={shown} shared={deep} />}
     </div>
   </>;
 }
@@ -116,7 +124,7 @@ function frontier(shown: Series[], shared: number[], ante: boolean): PlotRow[] {
     const settled = played.length > 0 && played.every((g) => g.settled);
     return { ...s.row, name: s.name, front: null as boolean | null,
       cost: settled ? mean(played.map(highCost)) : null, low: settled ? mean(played.map(lowCost)) : null,
-      rate: !played.length ? null : ante ? mean(played.map((g) => g.ante ?? 0)) : mean(played.map((g) => Number(g.result === "win"))) };
+      rate: !played.length ? null : ante ? mean(played.map((g) => anteOf(g)!)) : mean(played.map((g) => Number(g.result === "win"))) };
   });
   let best = [-Infinity, -Infinity];
   for (const row of rows.filter((r) => r.cost !== null && r.rate !== null).sort((a, b) => a.cost! - b.cost! || b.rate! - a.rate!)) {
@@ -147,15 +155,15 @@ const anteAxis = STEPS.map((step) => [stepLabel(step), along(step)] as [string, 
 
 function Reach({ series }: { series: Series[] }) {
   const lines = series.map((s) => {
-    const played = s.games.filter(scored);
+    const played = s.games.filter((g) => scored(g) && known(g));
     const shares = STEPS.map((step) => played.filter((g) => reached(g) >= step).length / (played.length || 1));
-    return { s, played, shares };
+    return { s, played, shares, unknown: s.games.filter((g) => scored(g) && !known(g)).length };
   }).filter((line) => line.played.length);
   // Each share sits on its own ante's label and holds until the next, so a drop lands on the
   // ante that fewer games reached.
   const ends = new Map<number, number>();
   return <figure className="breakdown-chart" aria-label="How far runs get">
-    <figcaption><h3>How far runs get</h3>Share of each series’ scored games that reached each ante.</figcaption>
+    <figcaption><h3>How far runs get</h3>Share of each series’ scored games of known depth that reached each ante.</figcaption>
     <Frame y={QUARTERS.map((q) => [share.format(q), q * 100])} x={anteAxis}
       yTitle="Share of scored games" xTitle="Ante reached">
       <svg viewBox="0 0 100 100" preserveAspectRatio="none">
@@ -172,9 +180,9 @@ function Reach({ series }: { series: Series[] }) {
           style={{ background: s.color, bottom: last * 100 + "%", left: `calc(100% - ${9 + stacked * 20}px)` }}>{s.number}</span>;
       })}
     </Frame>
-    <ul className="breakdown-legend">{lines.map(({ s, played }) => <li key={s.id}><Key series={s} />
+    <ul className="breakdown-legend">{lines.map(({ s, played, unknown }) => <li key={s.id}><Key series={s} />
       <svg className="breakdown-dash" viewBox="0 0 24 4" aria-hidden="true"><line x1="0" y1="2" x2="24" y2="2" stroke={s.color} strokeWidth="2" strokeDasharray={dash(s) || undefined} /></svg>
-      {s.name} · {games(played.length, "scored")}</li>)}</ul>
+      {s.name} · {games(played.length, "scored")}{unknown > 0 && ", " + unknown + " with an unknown ante left out"}</li>)}</ul>
   </figure>;
 }
 
@@ -197,15 +205,17 @@ function Ends({ series }: { series: Series[] }) {
 }
 
 function CostDots({ series }: { series: Series[] }) {
-  const dots = series.flatMap((s) => s.games.filter((g) => scored(g) && g.settled).map((g, i) => ({ s, g, i })));
+  const priced = series.flatMap((s) => s.games.filter((g) => scored(g) && g.settled).map((g, i) => ({ s, g, i })));
+  const dots = priced.filter(({ g }) => known(g));
+  const unknown = priced.length - dots.length;
   const step = tickSize(Math.max(...dots.map(({ g }) => highCost(g)), 0));
   const ticks = step ? [0, 1, 2, 3, 4] : [0];
   return <figure className="breakdown-chart" aria-label="Cost against progress">
-    <figcaption><h3>Cost against progress</h3>Model cost of each game, high end, against the ante it reached. {games(dots.length, "scored")} with a settled cost; a ring marks a held charge.</figcaption>
+    <figcaption><h3>Cost against progress</h3>Model cost of each game, high end, against the ante it reached. {games(dots.length, "scored")} with a settled cost{unknown > 0 && "; " + unknown + " left out with an unknown ante"}; a ring marks a held charge.</figcaption>
     <Frame y={anteAxis} x={ticks.map((t) => [money(t * step), step ? t * 25 : 50])}
       yTitle="Ante reached" xTitle="Model cost per game, high end (USD)">
       {dots.map(({ s, g, i }) => <span key={s.id + "/" + i} className="breakdown-dot" role="img" data-held={held(g) > 0}
-        aria-label={money(highCost(g)) + " model cost, ante " + (g.ante ?? 0) + (g.result === "win" ? ", won" : "")
+        aria-label={money(highCost(g)) + " model cost, ante " + anteOf(g) + (g.result === "win" ? ", won" : "")
           + (held(g) > 0 ? ", includes held charges" : "") + ", " + s.name}
         style={{ left: (step ? (25 * highCost(g)) / step : 50) + "%", bottom: along(Math.max(1, reached(g))) + "%",
           background: s.color } as CSSProperties}>{s.number}</span>)}
@@ -216,7 +226,7 @@ function CostDots({ series }: { series: Series[] }) {
 function HeadToHead({ series, shared }: { series: Series[]; shared: number[] }) {
   const pairs = series.flatMap((a, i) => series.slice(i + 1).map((b) => [a, b] as const));
   return <figure className="breakdown-chart breakdown-pairs" aria-label="Head to head">
-    <figcaption><h3>Head to head</h3>Who got further on each of {games(shared.length, "shared")}.</figcaption>
+    <figcaption><h3>Head to head</h3>Who got further on each of {games(shared.length, "shared")} with a known ante.</figcaption>
     {pairs.map(([a, b]) => {
       const further = (x: Series, y: Series) => shared.filter((j) => reached(x.games[j]) > reached(y.games[j])).length;
       const tied = shared.filter((j) => reached(a.games[j]) === reached(b.games[j])).length;

@@ -508,7 +508,7 @@ test("model breakdown leaves a scored game of unknown depth out of every depth c
   const dots = breakdown.getByRole("figure", { name: "Cost against progress" });
   await expect(dots.locator(".breakdown-dot")).toHaveCount(8);
   await expect(dots).toContainText("1 left out with an unknown ante");
-  await expect(dots.locator(".breakdown-dot[aria-label^='$0.30']")).toHaveAttribute("style", /bottom: 100%/);
+  await expect(dots.locator(".breakdown-dot[aria-label^='$0.30 model cost, ante 8, won']")).toHaveAttribute("style", /bottom: 100%/);
   await expect(dots.locator(".breakdown-dot[aria-label*='ante 0']")).toHaveCount(0);
 
   // Head to head compares only games whose depth both series know.
