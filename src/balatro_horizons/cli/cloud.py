@@ -71,14 +71,31 @@ def configure_parser(parser):
         sub.add_argument("--access-config", type=Path, default=ACCESS_PATH,
                          help="The private SSH key, firewall and bundle settings")
     operations.add_parser("status", help="Ledger, launch gate and alerts; no provider call")
-    retry = operations.add_parser("retry-dnf", help="Queue one imported infrastructure failure "
-                                  "on a live manual benchmark continuation, under the existing run cap")
+    retry = operations.add_parser("retry-dnf", help="Redo imported infrastructure failures in their "
+                                  "own positions, within what the run has left")
     retry.add_argument("--ledger-id", required=True)
     retry.add_argument("--created-at", required=True, help="Original benchmark timestamp from status")
-    retry.add_argument("--position", type=int, required=True, help="One-based benchmark position")
+    retry.add_argument("--position", type=int, action="append", required=True, dest="positions",
+                       help="One-based benchmark position; repeat for each")
+    retry.add_argument("--model-cap-usd", type=float,
+                       help="A stopped run's redo model cap; at most, and by default, what is left")
+    retry.add_argument("--infrastructure-cap-usd", type=float,
+                       help="A stopped run's redo machine cap; at most, and by default, what is left")
+    retry.add_argument("--access-config", type=Path, default=ACCESS_PATH,
+                       help="The private SSH key, firewall and bundle settings, for a stopped run")
     intent = retry.add_mutually_exclusive_group(required=True)
     intent.add_argument("--check", action="store_true")
     intent.add_argument("--allow-paid", action="store_true")
+    link = operations.add_parser("link-redo", help="Record, once, that a finished queue replayed "
+                                 "a stopped run's failures, if every game passes the redo checks")
+    link.add_argument("--ledger-id", required=True)
+    link.add_argument("--created-at", required=True, help="The stopped run's timestamp from status")
+    link.add_argument("--queue-created-at", required=True, help="The queue's timestamp from status")
+    link.add_argument("--position", type=int, action="append", required=True, dest="positions",
+                      help="The run position each queued game replaced, in queue order")
+    link_intent = link.add_mutually_exclusive_group(required=True)
+    link_intent.add_argument("--check", action="store_true")
+    link_intent.add_argument("--record", action="store_true")
     cancel = operations.add_parser("cancel", help="Request cancellation; tear down now with the flag")
     cancel.add_argument("run_id")
     reconciler = operations.add_parser(
@@ -96,7 +113,7 @@ def configure_parser(parser):
     for name, sub in operations.choices.items():
         sub.add_argument("--cloud-config", type=Path, default=DEFAULT_PATH)
         sub.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
-        if name not in ("status", "mint-identity"):
+        if name not in ("status", "mint-identity", "link-redo"):
             sub.add_argument("--allow-provider-calls", action="store_true",
                              help=PROVIDER_FLAG_HELP)
         sub.set_defaults(operation_handler=run, operation_parser=sub)
@@ -135,20 +152,30 @@ def run(args):
         if operation == "cancel" and not args.allow_provider_calls:
             # Recording the request needs no provider; the controller acts on it.
             return emit(Controller(ledger, None, settings).cancel(args.run_id))
-        if operation in ("reconcile", "retry-dnf") and args.ledger_id is not None:
+        if operation in ("reconcile", "retry-dnf", "link-redo") and args.ledger_id is not None:
             # Pointed at another ledger, or given another controller's settings, a reconcile
             # would read the runs it can't see as orphans and delete their Droplets. The check
             # reads only the identity file.
             refusal = ledger_refusal(ledger.root, args.ledger_id, settings.controller_id)
             if refusal:
                 return emit({"error": refusal}, 2)
+        if operation == "link-redo":
+            from balatro_horizons.cloud.redo_link import link_redo
+
+            return emit(link_redo(ledger, settings, args.created_at, args.queue_created_at,
+                                  args.positions, utc_now(), check=args.check))
         if operation == "retry-dnf":
             from balatro_horizons.cloud.retry import retry_dnf
 
             if not args.check and not (args.allow_provider_calls and args.allow_paid):
                 return emit({"error": "PROVIDER_CALLS_NOT_ALLOWED"}, 2)
-            return emit(retry_dnf(ledger, settings, args.created_at, args.position, utc_now(),
-                                  check=args.check))
+            def start():
+                return launch_controller(ledger, client_from_environment(), settings,
+                                         load_access(args.access_config))
+
+            return emit(retry_dnf(ledger, settings, args.created_at, args.positions, utc_now(),
+                                  check=args.check, start=start, model_cap_usd=args.model_cap_usd,
+                                  infrastructure_cap_usd=args.infrastructure_cap_usd))
         if not args.allow_provider_calls:
             return emit({"error": "PROVIDER_CALLS_NOT_ALLOWED"}, 2)
         if operation == "stage":

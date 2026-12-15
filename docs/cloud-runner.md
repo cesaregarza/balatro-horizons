@@ -1074,20 +1074,39 @@ episode and closed the charge. A later continuation requires an imported
 native result and proof of play for that position. Infrastructure failures
 remain visible in the game history and contribute costs, but earn no score.
 
-An operator may explicitly queue a replacement for a native infrastructure
-failure from a previous pool while a single-agent manual continuation is
-running. Check `bh cloud retry-dnf --ledger-id ID --created-at TIMESTAMP
---position N --check` against the same cloud config and data directory.
-Use the original benchmark timestamp from status and the one-based game
-number. After approval, replace `--check` with `--allow-provider-calls
---allow-paid`. This command cannot change a signed dashboard request.
+An operator may redo a native infrastructure failure in its own position,
+on a running or a stopped single-agent run, launched from the dashboard or
+the command line. Check `bh cloud retry-dnf --ledger-id ID --created-at
+TIMESTAMP --position N --check` against the same cloud config and data
+directory, repeating `--position` for each failure. Use the original
+benchmark timestamp from status and the one-based game number. After
+approval, replace `--check` with `--allow-provider-calls --allow-paid`.
 
-The controller assigns the new attempt at the back of the live queue. Its
-private binding reuses the original seed, deck and stake. The queue retains
-the original attempt and records a fresh game ID under the same worker
-deadlines and remaining model budget. A duplicate request for that
-position is refused. Both attempts contribute costs, including on paired
-positions, and only the replacement is eligible for a score.
+Each redo replays the failed attempt's exact inputs: the same private seed,
+deck and stake, agent, model and effort, harness, certificate and soul
+check. Every check runs in process, and the output names only positions and
+check codes. A position whose last attempt is not a settled, imported
+infrastructure failure is refused, so a pending or scored redo is never
+replaced.
+
+On a running run, the controller assigns each redo at the back of the live
+queue, under the same worker deadlines and the remaining model budget.
+
+On a stopped run, the command takes the controller lock and acts as the
+controller. It creates one worker in a new pool that plays only the named
+positions, supervises it to teardown, and keeps the run's signed request
+link for audit; it never rewrites the request or its record. The pool's
+model cap is what the run has left: the run cap less every attempt's
+maximum charge, held charges included. Its machine cap is the run's
+infrastructure cap less every settled machine. `--model-cap-usd` and
+`--infrastructure-cap-usd` may ask for less, never more. Any unsettled
+charge or machine refuses the redo. A run with a redo is never continued.
+
+Every attempt keeps its costs, including on paired positions. Study &
+Scores, Cloud Workers and the model breakdown show each position once,
+with its last attempt and every replaced attempt listed before it. Only
+the last attempt is eligible for a score. A failed redo can be redone the
+same way.
 
 ## Batches
 

@@ -108,13 +108,13 @@ const spent = (cost: { model_usd: number | null; held_usd: number | null }) => c
 function GameCell({ game }: { game: PositionGame }) {
   const reached = [game.ante !== null && "Ante " + game.ante, game.rounds !== null && game.rounds + " rounds",
     game.actions !== null && game.actions + " actions"].filter(Boolean).join(" · ");
-  const replay = game.replayed;
   return <td>
     <strong>{(game.state === "not_run" ? [STATES.not_run, "not scored", game.ending]
       : [game.result ? RESULTS[game.result] : STATES[game.state], game.ending]).filter(Boolean).join(" · ")}</strong>
     {reached && <div>{reached}</div>}
     {spent(game) && <div>{spent(game)}</div>}
-    {replay && <small>Replayed · first attempt {[replay.ending ?? "ended", spent(replay)].filter(Boolean).join(", ")}</small>}
+    {game.replayed.length > 0 && <small>Replayed · {game.replayed.map((attempt, i) =>
+      (i ? "attempt " + (i + 1) : "first attempt") + " " + [attempt.ending ?? "ended", spent(attempt)].filter(Boolean).join(", ")).join(" · ")}</small>}
   </td>;
 }
 

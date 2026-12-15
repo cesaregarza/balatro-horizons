@@ -51,6 +51,8 @@ class Pool(BaseModel):
     variants: list[Agent] = []
     request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     continuation_of: GameId | None = None
+    # A redo pool replays failed positions of a stopped run, named by its first game.
+    redo_of: GameId | None = None
 
     @property
     def key(self):
@@ -204,6 +206,7 @@ class Queue:
                                             else float(panel.infrastructure_cap)),
                     cap_scope="run" if self.budget else "game",
                     continuation_of=None if panel is None else panel.continuation_of,
+                    redo_of=None if panel is None else panel.redo_of,
                     request_id=None if panel is None else panel.request_id,
                     queue=None if panel is None else panel.queue_name,
                     stake=pair.stake if pair else None,
@@ -217,6 +220,9 @@ class Queue:
             bind(root, name, slot, seed, pair if panel is None else panel.pairs[slot])
         pool.state = "running"
         pool.record(ledger, controller.clock(), "admitted")
+        # Each redo names the run position it replaces, as a retry on a live queue does.
+        for name, position in zip(order, panel.positions if panel and panel.redo_of else (), strict=False):
+            pool.record(ledger, controller.clock(), "retry", game=name, reason=str(position))
 
     def assign(self, worker):
         """The caller owns the ledger lock and, after creation, the worker lock."""

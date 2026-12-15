@@ -63,14 +63,16 @@ function AgentResults({ run }: { run: BenchmarkRun }) {
     const losses = games.filter((game) => game.scored && game.outcome === "GAME_LOSS").length;
     const waiting = games.filter((game) => game.result === "import_pending").length;
     const live = games.filter((game) => ["assigned", "started", "playing"].includes(game.state));
-    const cost = games.reduce((total, game) => total + (game.model_usd ?? 0) + (game.previous?.model_usd ?? 0), 0);
+    const cost = games.reduce((total, game) => total + (game.model_usd ?? 0)
+      + (game.previous ?? []).reduce((sum, attempt) => sum + (attempt.model_usd ?? 0), 0), 0);
     return <div key={label(agent)} style={agentStyle(agent)}>
       <strong>{label(agent)}</strong>
       <div>{wins} won · {losses} lost · {live.length} active · {money(cost)} measured</div>
       {games.map((game) => game.previous && <small key={"retry-" + game.number}>
-        Seed #{game.seed_number} · Retry {game.state.replace(/_/g, " ")}<br />
-        First attempt · Worker {game.previous.worker} · Infrastructure failure after {game.previous.actions} actions
-        {" · "}{game.previous.paid_calls} calls · {money(game.previous.model_usd)} included
+        Seed #{game.seed_number} · Retry {game.state.replace(/_/g, " ")}
+        {game.previous.map((attempt, i) => <span key={i}><br />
+          {i ? "Attempt " + (i + 1) : "First attempt"} · Worker {attempt.worker} · Infrastructure failure after {attempt.actions} actions
+          {" · "}{attempt.paid_calls} calls · {money(attempt.model_usd)} included</span>)}
       </small>)}
       {games.filter((game) => game.outcome === "INFRASTRUCTURE_FAILURE" && !game.scored).map((game) =>
         <small key={"dnf-" + game.number}>Seed #{game.seed_number} · Infrastructure failure · Unscored</small>)}

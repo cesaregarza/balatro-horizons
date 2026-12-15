@@ -34,7 +34,7 @@ const anteOf = (game: PositionGame) => game.ante ?? (game.result === "win" ? 8 :
 const known = (game?: PositionGame) => !!game && anteOf(game) !== null;
 // Steps along the ante axis, with the win one step past ante 8.
 const reached = (game: PositionGame) => game.result === "win" ? 9 : anteOf(game)!;
-const attempts = (game: PositionGame) => [game, ...(game.replayed ? [game.replayed] : [])];
+const attempts = (game: PositionGame) => [game, ...game.replayed];
 const lowCost = (game: PositionGame) => attempts(game).reduce((sum, a) => sum + (a.model_usd ?? 0), 0);
 const held = (game: PositionGame) => attempts(game).reduce((sum, a) => sum + (a.held_usd ?? 0), 0);
 const highCost = (game: PositionGame) => lowCost(game) + held(game);

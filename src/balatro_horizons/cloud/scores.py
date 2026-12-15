@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES, VALID_GAME_OUTCOMES
 
-from .continuation import replacements, reports
+from .continuation import chains, reports
 from .ledger import GameId, Ledger
 from .pool import cleared, closed_charge
 from .run_facts import MODEL_ID, load_facts
@@ -74,7 +74,8 @@ def paired_cost(games, paired, earlier=None):
     if not paired:
         return None
     measured = held = 0
-    attempts = [games[i] for i in paired] + [g for i, g in (earlier or {}).items() if i in paired]
+    attempts = [games[i] for i in paired] + [g for i, later in (earlier or {}).items() if i in paired
+                                             for g in later]
     for game in attempts:
         if game.model_run is None:  # Heuristic, with no model calls.
             continue
@@ -108,7 +109,8 @@ def column(variant, games, valid, paired, earlier):
     summaries = list(valid.values())
     wins = sum(s.outcome == "WIN" for s in summaries)
     losses = sum(s.outcome == "GAME_LOSS" for s in summaries)
-    spend = [g.model_spend for g in [*games, *earlier.values()] if g and g.model_run]
+    attempts = [g for later in earlier.values() for g in later]
+    spend = [g.model_spend for g in [*games, *attempts] if g and g.model_run]
     measured = [s.measured_usd for s in spend if s]
 
     def mean(field):
@@ -127,7 +129,7 @@ def column(variant, games, valid, paired, earlier):
         "paired_wins": paired_wins, "paired_win_rate": paired_wins / len(paired) if paired else None,
         "paired_model_usd_per_game_range": paired_cost(games, paired, earlier),
         "on_frontier": None,
-        "retries": len(earlier),
+        "retries": len(attempts),
         "held_usd": round(sum(s.exposure_usd for s in spend if s), 6),
         "mean_ante": mean("ante"), "mean_rounds": mean("rounds"), "mean_actions": mean("actions"),
         "model_usd": round(sum(measured), 6) if measured or not variant.model else None,
@@ -181,16 +183,16 @@ def game_entry(game, scored_summary, earlier, open_launch):
         "ending": ending(game) if game and result in ("other", "not_scored") else None,
         "ante": summary.ante if summary else None, "rounds": summary.rounds if summary else None,
         "actions": summary.actions if summary else None, **spend_of(game),
-        "settled": settled(game) and (earlier is None or settled(earlier)),
-        "replayed": None if earlier is None else {"ending": ending(earlier), **spend_of(earlier)},
+        "settled": settled(game) and all(settled(attempt) for attempt in earlier),
+        "replayed": [{"ending": ending(attempt), **spend_of(attempt)} for attempt in earlier],
     }
 
 
 def positions(columns, valid, earlier, open_launch):
     """Each position in launch order, with every agent's game there. A replayed position
-    shows its last attempt and the one before it, and still counts once."""
+    shows its last attempt and every replaced one before it, and still counts once."""
     return [{"position": j + 1,
-             "games": [game_entry(entries[j], results.get(j), previous.get(j), open_launch)
+             "games": [game_entry(entries[j], results.get(j), previous.get(j, []), open_launch)
                        for entries, results, previous in zip(columns, valid, earlier,
                                                              strict=True)]}
             for j in range(len(columns[0]))]
@@ -200,12 +202,13 @@ def compare(ledger, pool, games, workers):
     # Order is seed-major. Pair on position within this launch, never on completion
     # order, queue name, worker or any identifier derived from the seed.
     width = len(pool.variants)
-    retries = replacements(pool)
+    later = chains(pool)
     columns, valid, earlier = [], [], []
     for i, variant in enumerate(pool.variants):
         names = pool.order[i::width]
-        entries = [games.get(retries.get(name, name)) for name in names]
-        earlier.append({j: games[name] for j, name in enumerate(names) if name in retries})
+        entries = [games.get(later[name][-1] if name in later else name) for name in names]
+        earlier.append({j: [games[a] for a in [name, *later[name][:-1]]]
+                        for j, name in enumerate(names) if name in later})
         columns.append(entries)
         valid.append({j: game.seeded_summary for j, game in enumerate(entries)
                       if scored(ledger.root, game, variant)})

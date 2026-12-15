@@ -200,7 +200,7 @@ def panel_inputs(settings, ledger, name, *, create=False):
 class Panel:
     """One queue, one pinned harness archive, many agent/config/effort combinations."""
 
-    def __init__(self, settings, ledger, terms, *, create=False, continuation_of=None):
+    def __init__(self, settings, ledger, terms, *, create=False, continuation_of=None, redo=None):
         name = terms["preset"]["name"]
         self.first = terms["run_ids"][0]
         self.request_id = terms["request_id"]
@@ -219,6 +219,15 @@ class Panel:
         self.stake = terms["stake"]
         self.continuation_of = continuation_of
         inputs, policy, source, fingerprint = panel_inputs(settings, ledger, name, create=create)
+        # A redo replays chosen positions of a stopped run, each with the seed and pair its
+        # failed attempt was bound to: {"of": first game, "positions": [...], "inputs": [...]}.
+        self.redo_of = redo and redo["of"]
+        self.positions = redo["positions"] if redo else []
+        self.redone = redo and redo["inputs"]
+        if redo:
+            if not all(1 <= p <= len(inputs) for p in self.positions):
+                raise ValueError("RETRY_POSITION_INVALID")
+            inputs = [inputs[p - 1] for p in self.positions]
         self.decks = [row.get("deck") for row in inputs]
         self.prefix = []
         if continuation_of is not None:
@@ -292,6 +301,8 @@ class Panel:
             if selected_certificate(root, controller.access.bundle.sha256, harness,
                                     pair) != certificate:
                 return ["CLOUD_LAUNCH_PLAN_CHANGED"]
+        if self.redone and list(zip(self.seeds, self.pairs, strict=True)) != self.redone:
+            return ["RETRY_INPUT_CHANGED"]
         if self.continuation_of is not None:
             from ..continuation import eligible
 

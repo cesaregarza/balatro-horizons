@@ -271,8 +271,9 @@ export type BenchmarkRun = {
   infrastructure_usd: number; variants: AgentRun[]; queue: string | null;
   model_pending: boolean; exposure_usd: number; cap_scope: "game" | "run";
   games: { number: number; seed_number: number; worker: number | null; variant: number | null; state: string;
+    // The replaced attempts at this position, oldest first.
     previous?: { worker: number; outcome: string; actions: number; paid_calls: number;
-      model_usd: number; exposure_usd: number };
+      model_usd: number; exposure_usd: number }[];
     result: string | null; import: string | null; outcome: string | null;
     scored: boolean; evidence: "native" | "synthetic" | "excluded" | null;
     actions: number | null; last_progress_at: string | null;
@@ -299,7 +300,8 @@ export type PositionGame = {
   model_usd: number | null; held_usd: number | null;
   // Every attempt's cost at this position is final, so both ends of its range hold.
   settled: boolean;
-  replayed: { ending: string | null; model_usd: number | null; held_usd: number | null } | null;
+  // Every earlier attempt at this position, oldest first, each replaced by the next.
+  replayed: { ending: string | null; model_usd: number | null; held_usd: number | null }[];
 };
 export type BenchmarkScore = {
   stake: string | null;

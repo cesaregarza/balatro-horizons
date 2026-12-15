@@ -129,7 +129,7 @@ def pool_stop_reason(pool):
 
 def pool_rows(ledger, records, settings, now):
     """All attempts, in plan order. The machine bill appears once per physical worker."""
-    from .continuation import replacements, reports
+    from .continuation import chains, reports
     from .scores import ScoreArchive, scored
 
     archive = ScoreArchive.read(ledger.root)
@@ -142,9 +142,9 @@ def pool_rows(ledger, records, settings, now):
         costs = [exposure_usd(worker, settings, now) for worker in owners]
         rows = []
         stop = pool_stop_reason(pool)
-        retries = replacements(pool)
+        later = chains(pool)
         for i, name in enumerate(pool.order):
-            game = games.get(retries.get(name, name))
+            game = games.get(later[name][-1] if name in later else name)
             state = "queued" if pool.state in ("binding", "running") else "not_run"
             if game:
                 state = "not_run" if game.ended and not game.start_sent_at else game.state
@@ -174,14 +174,13 @@ def pool_rows(ledger, records, settings, now):
                                       and (spend or state != "not_run")),
                 "started_at": game.start_sent_at.isoformat() if game and game.start_sent_at else None,
             })
-            if name in retries:
-                first = games[name]
-                rows[-1]["previous"] = {
-                    "worker": machines[first.worker_id], "outcome": first.seeded_summary.outcome,
-                    "actions": first.seeded_summary.actions, "paid_calls": first.model_spend.paid_calls,
-                    "model_usd": first.model_spend.measured_usd, "exposure_usd": first.model_spend.exposure_usd,
-                }
-        attempts = rows + [r["previous"] for r in rows if "previous" in r]
+            if name in later:
+                rows[-1]["previous"] = [{
+                    "worker": machines[g.worker_id], "outcome": g.seeded_summary.outcome,
+                    "actions": g.seeded_summary.actions, "paid_calls": g.model_spend.paid_calls,
+                    "model_usd": g.model_spend.measured_usd, "exposure_usd": g.model_spend.exposure_usd,
+                } for g in (games[a] for a in [name, *later[name][:-1]])]
+        attempts = rows + [p for r in rows for p in r.get("previous", [])]
         yield {"state": pool.state, "created_at": pool.history[0].at.isoformat(),
                "request_id": pool.request_id, "stake": pool.stake, "archived": retired,
                "workers": len(pool.workers), "live": sum(w.live for w in owners),
