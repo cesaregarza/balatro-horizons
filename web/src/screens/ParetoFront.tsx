@@ -66,6 +66,14 @@ export function tickSize(maximum: number) {
   return ([1, 2, 2.5, 5, 10].find((n) => n * scale * 4 >= maximum) ?? 20) * scale;
 }
 
+// A cost axis's tick format: enough places that each multiple of the step reads differently,
+// and never fewer than cents.
+export function stepMoney(step: number) {
+  const places = [2, 3, 4, 5, 6].find((d) => Math.abs(Math.round(step * 10 ** d) - step * 10 ** d) < 1e-9) ?? 6;
+  const format = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: places, maximumFractionDigits: places });
+  return (value: number) => format.format(value);
+}
+
 type PlotProps = { rows: PlotRow[]; axis: string; note: string; empty: string; title?: string; measure?: Measure };
 
 export function ParetoFront({ rows, axis, note, empty, title = "Pareto front", measure = winRate }: PlotProps) {
@@ -75,6 +83,7 @@ export function ParetoFront({ rows, axis, note, empty, title = "Pareto front", m
   const priced = groups.reduce((sum, p) => sum + p.rows.length, 0);
   const ranked = priced >= 2 && groups.every((p) => p.front !== null);
   const step = tickSize(groups.at(-1)?.cost ?? 0);
+  const tick = step && step < 0.000001 ? price : stepMoney(step);
   const plot = groups.map((point, i) => ({
     ...point, x: step ? 25 * point.cost / step : 50, y: 100 * (1 - point.rate / measure.max),
     number: point.rows.every((row) => row.number) ? point.rows.map((row) => row.number).join(",") : String(i + 1), id: point.rows.map((row) => label(row)).join(", "), paint: markerPaint(point.rows),
@@ -104,7 +113,7 @@ export function ParetoFront({ rows, axis, note, empty, title = "Pareto front", m
         <div>{measure.label}</div>
         <div className="pareto-plot">
           {ticks.map((t) => <div key={t} className="pareto-y" style={{ bottom: t * 25 + "%" }}><span>{measure.tick(t * measure.max / 4)}</span></div>)}
-          {priced > 0 && (step ? ticks : [0]).map((t) => <div key={t} className="pareto-x" data-minor={t % 2 === 1} style={{ left: (step ? t * 25 : 50) + "%" }}><span>{price(t * step)}</span></div>)}
+          {priced > 0 && (step ? ticks : [0]).map((t) => <div key={t} className="pareto-x" data-minor={t % 2 === 1} style={{ left: (step ? t * 25 : 50) + "%" }}><span>{tick(t * step)}</span></div>)}
           {ranked && step > 0 && front.length > 0 && <svg aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none">
             <path d={path + " V 100 H " + front[0].x + " Z"} fill="#abc7e3" opacity=".08" />
             <path d={path} fill="none" stroke="#abc7e3" strokeWidth="2" vectorEffect="non-scaling-stroke" />

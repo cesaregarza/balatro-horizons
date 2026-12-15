@@ -2,8 +2,7 @@ import { useState, type CSSProperties, type ReactNode } from "react";
 import type { BenchmarkScore, PositionGame } from "../api/client";
 import { Bars } from "./Bars";
 import { agentColor } from "./benchmarkColor";
-import { cents } from "./cloudFormat";
-import { ParetoFront, tickSize, winRate, type Measure, type PlotRow } from "./ParetoFront";
+import { ParetoFront, stepMoney, tickSize, winRate, type Measure, type PlotRow } from "./ParetoFront";
 import { gameChoiceLabel } from "./run-library/RunConfiguration";
 
 type Row = BenchmarkScore["rows"][number];
@@ -142,8 +141,8 @@ function Frame({ y, x, yTitle, xTitle, children }: {
   return <div className="pareto-chart breakdown-frame">
     <div>{yTitle}</div>
     <div className="pareto-plot">
-      {y.map(([label, at]) => <div key={label} className="pareto-y" style={{ bottom: at + "%" }}><span>{label}</span></div>)}
-      {x.map(([label, at]) => <div key={label} className="pareto-x" style={{ left: at + "%" }}><span>{label}</span></div>)}
+      {y.map(([label, at]) => <div key={at} className="pareto-y" style={{ bottom: at + "%" }}><span>{label}</span></div>)}
+      {x.map(([label, at]) => <div key={at} className="pareto-x" style={{ left: at + "%" }}><span>{label}</span></div>)}
       {children}
     </div>
     <div className="pareto-axis">{xTitle}</div>
@@ -158,7 +157,9 @@ function Reach({ series }: { series: Series[] }) {
     const played = s.games.filter((g) => scored(g) && known(g));
     const shares = STEPS.map((step) => played.filter((g) => reached(g) >= step).length / (played.length || 1));
     return { s, played, shares, unknown: s.games.filter((g) => scored(g) && !known(g)).length };
-  }).filter((line) => line.played.length);
+  }).filter((line) => line.played.length || line.unknown);
+  // A series none of whose depths is known stays in the legend but draws no line.
+  const drawn = lines.filter((line) => line.played.length);
   // Each share sits on its own ante's label and holds until the next, so a drop lands on the
   // ante that fewer games reached.
   const ends = new Map<number, number>();
@@ -167,12 +168,12 @@ function Reach({ series }: { series: Series[] }) {
     <Frame y={QUARTERS.map((q) => [share.format(q), q * 100])} x={anteAxis}
       yTitle="Share of scored games" xTitle="Ante reached">
       <svg viewBox="0 0 100 100" preserveAspectRatio="none">
-        {lines.map(({ s, shares }) => <path key={s.id} data-series={s.number} fill="none" stroke={s.color} strokeWidth="2"
+        {drawn.map(({ s, shares }) => <path key={s.id} data-series={s.number} fill="none" stroke={s.color} strokeWidth="2"
           strokeDasharray={dash(s) || undefined} vectorEffect="non-scaling-stroke"
           aria-label={s.name + ": " + shares.map((v, i) => (i < 8 ? "ante " + (i + 1) : "win") + " " + share.format(v)).join(", ")}
           d={shares.map((v, i) => (i ? "H " + along(i + 1) + " V " : "M 0 ") + 100 * (1 - v)).join(" ")} />)}
       </svg>
-      {lines.map(({ s, shares }) => {
+      {drawn.map(({ s, shares }) => {
         const last = shares[shares.length - 1];
         const stacked = ends.get(last) ?? 0;
         ends.set(last, stacked + 1);
@@ -182,7 +183,8 @@ function Reach({ series }: { series: Series[] }) {
     </Frame>
     <ul className="breakdown-legend">{lines.map(({ s, played, unknown }) => <li key={s.id}><Key series={s} />
       <svg className="breakdown-dash" viewBox="0 0 24 4" aria-hidden="true"><line x1="0" y1="2" x2="24" y2="2" stroke={s.color} strokeWidth="2" strokeDasharray={dash(s) || undefined} /></svg>
-      {s.name} · {games(played.length, "scored")}{unknown > 0 && ", " + unknown + " with an unknown ante left out"}</li>)}</ul>
+      {s.name} · {played.length ? games(played.length, "scored") + (unknown ? ", " + unknown + " with an unknown ante left out" : "")
+        : games(unknown, "scored") + ", none with a known ante"}</li>)}</ul>
   </figure>;
 }
 
@@ -210,12 +212,14 @@ function CostDots({ series }: { series: Series[] }) {
   const unknown = priced.length - dots.length;
   const step = tickSize(Math.max(...dots.map(({ g }) => highCost(g)), 0));
   const ticks = step ? [0, 1, 2, 3, 4] : [0];
+  // Dots read at the axis's precision, so two costs a tick apart never read the same.
+  const cost = stepMoney(step);
   return <figure className="breakdown-chart" aria-label="Cost against progress">
     <figcaption><h3>Cost against progress</h3>Model cost of each game, high end, against the ante it reached. {games(dots.length, "scored")} with a settled cost{unknown > 0 && "; " + unknown + " left out with an unknown ante"}; a ring marks a held charge.</figcaption>
-    <Frame y={anteAxis} x={ticks.map((t) => [cents(t * step), step ? t * 25 : 50])}
+    <Frame y={anteAxis} x={ticks.map((t) => [cost(t * step), step ? t * 25 : 50])}
       yTitle="Ante reached" xTitle="Model cost per game, high end (USD)">
       {dots.map(({ s, g, i }) => <span key={s.id + "/" + i} className="breakdown-dot" role="img" data-held={held(g) > 0}
-        aria-label={cents(highCost(g)) + " model cost, ante " + anteOf(g) + (g.result === "win" ? ", won" : "")
+        aria-label={cost(highCost(g)) + " model cost, ante " + anteOf(g) + (g.result === "win" ? ", won" : "")
           + (held(g) > 0 ? ", includes held charges" : "") + ", " + s.name}
         style={{ left: (step ? (25 * highCost(g)) / step : 50) + "%", bottom: along(Math.max(1, reached(g))) + "%",
           background: s.color } as CSSProperties}>{s.number}</span>)}
