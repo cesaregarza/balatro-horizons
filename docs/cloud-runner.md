@@ -1103,6 +1103,16 @@ manual queues. Only a settled infrastructure failure can be replaced.
 The reader checks the private inputs, harness, certificate, policy and
 model settings. It cannot start a game or edit a launch.
 
+When an operator approves finishing a drained launch on a new harness,
+`revisions` maps that launch key to `before` and `after` full Git commit IDs.
+Use `restarts` only for an imported infrastructure failure or a position
+whose private binding, start history and spending records prove it never
+started. The native fingerprint, certificate, inputs and player must match.
+Completed games stay on their original revision. Scores shows the revision
+counts and labels each scored position. Until all gaps have replacements,
+the card says partial and the chart compares only shared scored positions.
+Without a named revision change, the original strict comparison rules apply.
+
 An optional `study` names one archived study to include as a column.
 The controller pairs its successful games by private seed, deck and stake,
 checks native eligibility against the retained manifests, and reads the
@@ -1112,7 +1122,7 @@ or unverified games block publication.
 
 Publication writes only an owner-readable `score-comparison.json` receipt
 in the ledger. It contains the ordered game IDs, source references, the
-verified study effort and a digest of the selected ledger records. The
+verified study effort, any approved revisions and a digest of the selected ledger records. The
 dashboard verifies that digest and scores the games from the ledger. It
 needs no access to the private root for this comparison. If a source
 is retired, the receipt disappears or a record changes, the dashboard

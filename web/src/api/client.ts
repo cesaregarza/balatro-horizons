@@ -293,6 +293,7 @@ export type CloudStatus = {
 };
 // One agent's game at one launch position; the position is its only key.
 export type PositionGame = {
+  harness_revision?: string;
   state: "queued" | "playing" | "awaiting_import" | "ended" | "not_run";
   result: "win" | "game_loss" | "other" | "not_scored" | null; ending: string | null;
   ante: number | null; rounds: number | null; actions: number | null;
@@ -307,6 +308,7 @@ export type BenchmarkScore = {
   queue: string | null; created_at: string; state: string; paired: number;
   infrastructure_usd: number | null;
   rows: (Pick<AgentRun, "preset" | "agent" | "model" | "effort"> & {
+    harness_revisions?: { revision: string; games: number }[];
     planned: number; valid: number; wins: number; game_losses: number; other_endings: number;
     held_usd?: number;
     synthetic: number; win_rate: number | null; paired_wins: number;

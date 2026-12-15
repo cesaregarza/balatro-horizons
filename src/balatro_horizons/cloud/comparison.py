@@ -8,7 +8,7 @@ import hashlib
 import json
 import os
 import stat
-from typing import NamedTuple
+from typing import Annotated, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -17,23 +17,34 @@ from balatro_horizons.results.view import read_envelope
 from .continuation import failed_attempt, replacements
 from .homecoming import manifest_evidence
 from .ledger import GameId, GameRecord
+from .model_spend import spend_path
 from .pool import Agent, Pool
 from .seeded import bound_seed, marked_root, seeded_run
 from .settings import Effort
 from .stores import stores_path
+
+Commit = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
+
+
+class Revision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    before: Commit
+    after: Commit
 
 
 class Selection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     launches: list[GameId] = Field(min_length=1)
     restarts: dict[GameId, GameId] = {}
+    revisions: dict[GameId, Revision] = {}
     study: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
 class Comparison(NamedTuple):
     sources: list[Pool]
     variants: list[Agent]
-    columns: list[list[GameRecord]]
+    columns: list[list[GameRecord | None]]
+    revisions: dict[GameId, Revision]
 
 
 def require(ok):
@@ -41,20 +52,22 @@ def require(ok):
         raise ValueError("SCORE_COMPARISON_MISMATCH")
 
 
-def binding(root, name):
+def binding(root, name, *, untouched=False):
     run = seeded_run(root, name)
-    require(run and run.run_id == name and run.start_sent and run.configuration)
+    require(run and run.run_id == name and run.configuration)
+    if untouched:
+        require(not run.start_sent and not run.attempt and not run.episode and not run.archive)
+    else:
+        require(run.start_sent)
     return bound_seed(root, run.seed_ref), run.configuration.deck, run.configuration.stake
 
 
-def restarted(root, original, game):
-    require(failed_attempt(original) and game.harness and game.harness == original.harness
-            and game.certificate_used == original.certificate_used
-            and game.soul_check == original.soul_check and game.model_run
+def same_player(original, game):
+    require(game.certificate_used == original.certificate_used
+            and game.soul_check == original.soul_check and game.model_run and original.model_run
             and all(getattr(game.model_run, field) == getattr(original.model_run, field)
                     for field in ("provider", "agent", "model", "reasoning_effort"))
-            and binding(root, original.game_id) == binding(root, game.game_id))
-    return game
+            and game.config == original.config)
 
 
 def study_game(root, game, key):
@@ -102,6 +115,40 @@ def study_column(root, ledger, plan, games, keys, template):
     return variant, entries
 
 
+def revised_column(ledger, root, source, games, keys, extra, revision):
+    """Admit a named change on a drained launch. Only gaps can use the new revision."""
+    first = games[source.key]
+    require(source.state == "stopped" and first.harness and first.start_sent_at
+            and first.harness.commit == revision.before != revision.after and not replacements(source))
+    column = []
+    changed = False
+    for name, key in zip(source.order, keys, strict=True):
+        original = games.get(name)
+        require(binding(root, name, untouched=original is None) == key)
+        if original is not None:
+            require(original.harness == first.harness and original.ended and original.start_sent_at)
+            same_player(first, original)
+            if not failed_attempt(original):
+                # An extra entry for a scored game remains unused and blocks publication.
+                column.append(original)
+                continue
+        else:
+            require(not spend_path(ledger.root, name).exists()
+                    and not any(e.game == name and e.action == "start" for e in source.history))
+        if name not in extra:
+            column.append(None)
+            continue
+        game = games[extra.pop(name)]
+        require(game.harness and game.harness.commit == revision.after and game.start_sent_at
+                and game.harness.native_fingerprint == first.harness.native_fingerprint
+                and binding(root, game.game_id) == key)
+        same_player(first, game)
+        column.append(game)
+        changed = True
+    require(changed)
+    return column
+
+
 def launch_column(root, source, games, keys, extra):
     retries = replacements(source)
     column = []
@@ -109,7 +156,11 @@ def launch_column(root, source, games, keys, extra):
         require(binding(root, name) == key)
         game = games[retries.get(name, name)]
         if game.game_id in extra:
-            game = restarted(root, game, games[extra.pop(game.game_id)])
+            original = game
+            game = games[extra.pop(original.game_id)]
+            require(failed_attempt(original) and game.harness and game.harness == original.harness
+                    and binding(root, original.game_id) == key)
+            same_player(original, game)
         if game.game_id != name:
             require(binding(root, game.game_id) == key)
         column.append(game)
@@ -121,11 +172,14 @@ def selected(ledger, settings, reports, games, archive, selection):
     root = marked_root(settings, ledger.root)
     visible = {view.key: view for view, hidden in reports if not hidden}
     sources = [visible[name] for name in selection.launches]
+    require(selection.revisions.keys() <= set(selection.launches))
     manual = {name for v in visible.values() if not v.variants and v.state in ("complete", "stopped")
               for name in v.order}
     require(set(selection.restarts.values()) <= manual)
     variants, columns = [], []
-    keys = [binding(root, name) for name in sources[0].order]
+    first = sources[0]
+    keys = [binding(root, name, untouched=first.key in selection.revisions and name not in games)
+            for name in first.order]
     require(len(set(keys)) == len(keys) and all(k[2] == sources[0].stake for k in keys))
     extra = selection.restarts.copy()
     for source in sources:
@@ -135,7 +189,9 @@ def selected(ledger, settings, reports, games, archive, selection):
         require(variant.model and (not variants or (variant.agent, variant.model) ==
                                    (variants[0].agent, variants[0].model)))
         variants.append(variant)
-        columns.append(launch_column(root, source, games, keys, extra))
+        revision = selection.revisions.get(source.key)
+        columns.append(revised_column(ledger, root, source, games, keys, extra, revision)
+                       if revision else launch_column(root, source, games, keys, extra))
     require(not extra)
     if selection.study:
         require(selection.study in archive.studies)
@@ -143,34 +199,43 @@ def selected(ledger, settings, reports, games, archive, selection):
         variants.insert(0, variant)
         columns.insert(0, column)
     require(len({v.effort for v in variants}) == len(variants) >= 2)
-    return Comparison(sources, variants, columns)
+    return Comparison(sources, variants, columns, selection.revisions)
 
 
 class Published(BaseModel):
     """The controller attests to a match. No seeds, seed hashes, manifests or prices."""
     model_config = ConfigDict(extra="forbid")
     sources: list[GameId] = Field(min_length=1)
-    columns: list[list[GameId]] = Field(min_length=2)
+    columns: list[list[GameId | None]] = Field(min_length=2)
+    revisions: dict[GameId, Revision] = {}
     study: str | None
     study_effort: Effort | None
     digest: str = ""
 
     def fingerprint(self, sources, games):
         # Only the selected records matter. A new launch cannot invalidate old results.
-        h = hashlib.sha256(self.model_dump_json(exclude={"digest"}).encode())
+        # Preserve receipts issued before revision changes were supported.
+        omit = {"digest"} if self.revisions else {"digest", "revisions"}
+        h = hashlib.sha256(self.model_dump_json(exclude=omit).encode())
         for source in sources:
             h.update(source.model_dump_json().encode())
-        names = {name for column in self.columns for name in column}
+        names = {name for column in self.columns for name in column if name}
         names.update(name for source in sources for name in source.order)
         for name in sorted(names):
-            h.update(games[name].model_dump_json().encode())
+            if name in games:
+                h.update(games[name].model_dump_json().encode())
+            else:
+                require(self.revisions)
+                h.update(f"unstarted:{name}".encode())
         return h.hexdigest()
 
     @classmethod
     def attest(cls, comparison, games, study):
         record = cls(sources=[v.key for v in comparison.sources], study=study,
                      study_effort=comparison.variants[0].effort if study else None,
-                     columns=[[g.game_id for g in column] for column in comparison.columns])
+                     revisions=comparison.revisions,
+                     columns=[[g.game_id if g else None for g in column]
+                              for column in comparison.columns])
         record.digest = record.fingerprint(comparison.sources, games)
         return record
 
@@ -187,13 +252,13 @@ def published(ledger, history, games, archive):
     sources = [visible[name] for name in proof.sources]
     require(proof.digest == proof.fingerprint(sources, games))
     variants = [v.variants[0] for v in sources]
-    columns = [[games[name] for name in column] for column in proof.columns]
+    columns = [[games[name] if name else None for name in column] for column in proof.columns]
     require(len(columns) == len(variants) + int(proof.study is not None)
             and all(len(c) == len(sources[0].order) for c in columns))
     manual = {name for v in visible.values() if not v.variants for name in v.order}
     for v, column in zip(sources, columns[-len(sources):], strict=True):
         allowed = set(v.order) | set(replacements(v).values()) | manual
-        require(all(game.game_id in allowed for game in column))
+        require(all(game.game_id in allowed if game else v.key in proof.revisions for game in column))
     if proof.study:
         require(proof.study in archive.studies and proof.study_effort)
         study = []
@@ -204,4 +269,4 @@ def published(ledger, history, games, archive):
         columns[0] = study
         variants.insert(0, variants[0].model_copy(update={"agent": study[0].model_run.agent,
                                                          "effort": proof.study_effort}))
-    return Comparison(sources, variants, columns)
+    return Comparison(sources, variants, columns, proof.revisions)

@@ -239,16 +239,31 @@ def compare(ledger, pool, games, workers):
 
 
 def combined(ledger, selection):
-    sources, variants, columns = selection
+    sources, variants, columns, revisions = selection
     anchor = max(sources, key=lambda view: view.history[0].at)
     scores = summarize(ledger, variants, columns, False)
-    require(scores["paired"] == len(anchor.order))
+    # The controller alone may mark a verified, unresolved gap on a revised launch.
+    # Every selected attempt must still score, including every game on the old revision.
+    offset = len(columns) - len(sources)
+    for i, (entries, row) in enumerate(zip(columns, scores["rows"], strict=True)):
+        revision = revisions.get(sources[i - offset].key) if i >= offset else None
+        require(row["valid"] == (sum(g is not None for g in entries) if revision else len(entries)))
+        if revision:
+            counts = {revision.before: 0, revision.after: 0}
+            for game, position in zip(entries, scores["positions"], strict=True):
+                if game:
+                    commit = game.harness.commit
+                    counts[commit] += 1
+                    position["games"][i]["harness_revision"] = commit[:9]
+            row["harness_revisions"] = [{"revision": c[:9], "games": n} for c, n in counts.items()]
+    finished = sum(row["valid"] for row in scores["rows"])
     for row in scores["rows"]:
         row["agent"] = anchor.variants[0].agent
     card = {
         "combined": True, "created_at": anchor.history[0].at.isoformat(),
-        "queue": anchor.queue, "stake": anchor.stake, "state": "complete",
-        "finished": scores["paired"] * len(columns), "playing": 0, "awaiting_import": 0,
+        "queue": anchor.queue, "stake": anchor.stake,
+        "state": "complete" if scores["paired"] == len(anchor.order) else "stopped",
+        "finished": finished, "playing": 0, "awaiting_import": 0,
         "infrastructure_usd": None, **scores,
     }
     # A combined card occupies the newest source's place in both Scores and the charts.

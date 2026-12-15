@@ -492,7 +492,9 @@ def test_a_proxy_refusal_reaches_the_runtime_as_its_code_and_only_unavailable_is
     assert luna.provider.paid() == []
 
 
-def test_a_reasoning_item_this_run_saw_returned_is_reserved_at_the_documented_ceiling(luna):
+def test_a_reasoning_item_this_run_saw_returned_is_reserved_at_the_documented_ceiling(luna, monkeypatch):
+    # The proxy must accept a verified continuation larger than the former request cap.
+    monkeypatch.setitem(REASONING, "encrypted_content", "x" * 320_000)
     body = harness_body(luna.model, luna.limits)
     assert luna.post(body).status_code == 200
     assert read_spend(luna.path).reasoning_digests == [digest(REASONING)]
