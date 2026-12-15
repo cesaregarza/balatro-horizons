@@ -20,7 +20,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES, VALID_GAME_OUTCOMES
 
-from .comparison import Published, Selection, owner_only, published, require, selected
+from .comparison import (
+    Published, Selection, owner_only, protocol, published, require, selected,
+)
 from .continuation import replacements, reports
 from .ledger import GameId, Ledger
 from .pool import cleared, closed_charge
@@ -264,7 +266,7 @@ def combined(ledger, selection):
         "queue": anchor.queue, "stake": anchor.stake,
         "state": "complete" if scores["paired"] == len(anchor.order) else "stopped",
         "finished": finished, "playing": 0, "awaiting_import": 0,
-        "infrastructure_usd": None, **scores,
+        "infrastructure_usd": None, "protocol": protocol(selection), **scores,
     }
     # A combined card occupies the newest source's place in both Scores and the charts.
     return {source.key: card if source is anchor else None for source in sources}

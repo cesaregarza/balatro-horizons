@@ -63,6 +63,10 @@ def test_comparison_matches_the_study_alias_and_a_manual_restart(tmp_path, monke
 
     result = card()
     assert result["paired"] == 1 and result["finished"] == 2
+    # The study game and the restart have no launch here, and the study game no harness.
+    assert result["protocol"] == {"configuration": "same", "provider": "same",
+                                  "tool_history": "not_recorded", "harness": "not_recorded",
+                                  "scoring_policy": "same"}
     assert [(r["agent"], r["effort"], r["model_usd"]) for r in result["rows"]] == [
         ("sample", "medium", 0.2), ("sample", "high", 0.3)]
     assert old.model_run.agent == "player" and old.seeded_summary.evidence is None
@@ -263,6 +267,7 @@ def test_columns_that_share_every_term_publish_and_the_card_says_so(tmp_path, mo
     write_receipt(case, proof)
     card = dashboard_card(case, monkeypatch)
     assert card["protocol"] == SAME
+    del card["group"]
     assert card == combined(case.ledger, matched(case))["game-1"]
 
 
