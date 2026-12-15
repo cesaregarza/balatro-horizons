@@ -1,5 +1,7 @@
 """Synthetic ledger fixtures for score arithmetic and the read-only boundary."""
 
+import json
+
 from fastapi.testclient import TestClient
 from seeded_support import SEEDS
 from test_cloud_pool import setup as launch_pool
@@ -151,3 +153,125 @@ def test_the_front_ranks_overlapping_ranges_on_their_high_end():
          "on_frontier": None}
     mark_frontier([a, b, c])
     assert (a["on_frontier"], b["on_frontier"], c["on_frontier"]) == (False, True, True)
+
+
+GAME_FIELDS = {"state", "result", "ending", "ante", "rounds", "actions", "model_usd", "held_usd",
+               "replayed"}
+REPLAY_FIELDS = {"ending", "model_usd", "held_usd"}
+
+
+def per_game_launch(tmp_path):
+    """A two-agent launch over four positions, seed-major, built straight from records: a
+    win and a loss holding a charge; an agent stop and a replay of a failed worker; a failed
+    worker no one replayed and a game in play; then one assigned and one not yet claimed."""
+    from datetime import UTC, datetime
+
+    from balatro_horizons.cloud.ledger import GameRecord, Ledger
+
+    ledger = Ledger(tmp_path / "cloud")
+    variants = [pool.Agent(preset="sample", agent="sample", model="example", effort=effort,
+                           per_game_cap_usd=1) for effort in ("low", "high")]
+
+    def game(name, effort, state="ended", outcome=None, ante=None, rounds=None, actions=None,
+             measured=0.0, held=0.0, result="succeeded", evidence="native"):
+        record = GameRecord(game_id=name, worker_id="worker-1", state=state, result=result,
+                            classification="seeded", store_import="imported",
+                            model_run=ModelRun(agent="sample", model="example",
+                                               reasoning_effort=effort, max_episode_cost_usd=1,
+                                               max_batch_cost_usd=8))
+        record.model_spend = ModelSpend(cap_usd=1, measured_usd=measured, exposure_usd=held,
+                                        open_usd=0, paid_calls=1, count_calls=1,
+                                        final=state == "ended")
+        if outcome:
+            record.seeded_summary = SeededSummary(evidence=evidence, outcome=outcome, ante=ante,
+                                                  rounds=rounds, actions=actions)
+        return record
+
+    games = [
+        game("game-1", "low", outcome="WIN", ante=8, rounds=24, actions=300, measured=0.2),
+        game("game-2", "high", outcome="GAME_LOSS", ante=4, rounds=11, actions=90, measured=0.1,
+             held=0.02),
+        game("game-3", "low", outcome="AGENT_ABORT", ante=2, rounds=5, actions=40, measured=0.05),
+        game("game-4", "high", outcome="INFRASTRUCTURE_FAILURE", ante=1, measured=0.04,
+             held=0.01, result="worker_failed:episode", evidence="excluded"),
+        game("game-5", "low", result="worker_failed:episode", measured=0.03),
+        game("game-6", "high", state="playing", result=None, measured=0.01),
+        game("game-7", "low", state="assigned", result=None),
+        game("replay-4", "high", outcome="WIN", ante=8, rounds=25, actions=310, measured=0.3),
+    ]
+    at = datetime(2030, 1, 1, tzinfo=UTC)
+    order = [f"game-{n}" for n in range(1, 9)]
+    view = pool.Pool(order=order, workers=["worker-1"], state="running", model_cap_usd=8,
+                     worker_reserve_usd=1, queue="paired", stake="GOLD", variants=variants,
+                     history=[pool.Event(at=at, action="create"),
+                              pool.Event(at=at, action="retry", game="replay-4", reason="4")])
+    return ledger, view, {g.game_id: g for g in games}
+
+
+def test_each_position_lists_every_agents_game_from_the_ledger_once(tmp_path):
+    from balatro_horizons.cloud.scores import compare
+
+    ledger, view, games = per_game_launch(tmp_path)
+    result = compare(ledger, view, games, {})
+    ended = {"state": "ended", "replayed": None}
+    assert result["positions"] == [
+        {"position": 1, "games": [
+            ended | {"result": "win", "ending": None, "ante": 8, "rounds": 24, "actions": 300,
+                     "model_usd": 0.2, "held_usd": 0},
+            ended | {"result": "game_loss", "ending": None, "ante": 4, "rounds": 11,
+                     "actions": 90, "model_usd": 0.1, "held_usd": 0.02}]},
+        {"position": 2, "games": [
+            ended | {"result": "other", "ending": "AGENT_ABORT", "ante": 2, "rounds": 5,
+                     "actions": 40, "model_usd": 0.05, "held_usd": 0},
+            # Replayed: once, with the replay's game and the failed attempt's ending and cost.
+            {"state": "ended", "result": "win", "ending": None, "ante": 8, "rounds": 25,
+             "actions": 310, "model_usd": 0.3, "held_usd": 0,
+             "replayed": {"ending": "worker_failed:episode", "model_usd": 0.04,
+                          "held_usd": 0.01}}]},
+        {"position": 3, "games": [
+            ended | {"result": "not_scored", "ending": "worker_failed:episode", "ante": None,
+                     "rounds": None, "actions": None, "model_usd": 0.03, "held_usd": 0},
+            {"state": "playing", "result": None, "ending": None, "ante": None, "rounds": None,
+             "actions": None, "model_usd": 0.01, "held_usd": 0, "replayed": None}]},
+        {"position": 4, "games": [
+            {"state": "queued", "result": None, "ending": None, "ante": None, "rounds": None,
+             "actions": None, "model_usd": 0.0, "held_usd": 0, "replayed": None},
+            {"state": "queued", "result": None, "ending": None, "ante": None, "rounds": None,
+             "actions": None, "model_usd": None, "held_usd": None, "replayed": None}]},
+    ]
+    # The cards read the same games: the replay's position counts once.
+    assert [row["valid"] for row in result["rows"]] == [2, 2]
+
+
+def test_per_game_entries_hold_only_the_listed_fields_and_no_identifier(tmp_path):
+    from balatro_horizons.cloud.scores import compare
+
+    ledger, view, games = per_game_launch(tmp_path)
+    result = compare(ledger, view, games, {})
+    for entry in result["positions"]:
+        assert set(entry) == {"position", "games"}
+        for each in entry["games"]:
+            assert set(each) == GAME_FIELDS
+            assert each["replayed"] is None or set(each["replayed"]) == REPLAY_FIELDS
+    shown = json.dumps(result["positions"])
+    for name in [*games, "worker-1", "GOLD", str(ledger.root)]:
+        assert name not in shown
+
+
+def test_an_ending_that_isnt_a_lowercase_code_is_never_shown(tmp_path):
+    from balatro_horizons.cloud.scores import compare
+
+    ledger, view, games = per_game_launch(tmp_path)
+    games["game-5"].result = "ABCD1234 free text"
+    entry = compare(ledger, view, games, {})["positions"][2]["games"][0]
+    assert entry["ending"] == "unknown"
+
+
+def test_a_game_awaiting_import_is_not_yet_judged(tmp_path):
+    from balatro_horizons.cloud.scores import compare
+
+    ledger, view, games = per_game_launch(tmp_path)
+    copied = games["game-5"]
+    copied.results_copy, copied.store_import, copied.result = "copied", None, "succeeded"
+    entry = compare(ledger, view, games, {})["positions"][2]["games"][0]
+    assert (entry["state"], entry["result"], entry["ending"]) == ("awaiting_import", None, None)

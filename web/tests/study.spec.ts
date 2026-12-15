@@ -285,6 +285,62 @@ test("Pareto front groups tied points and distinguishes pending and dominated ag
   await expect(graph).not.toContainText("zero model cost");
 });
 
+for (const width of [390, 1280]) {
+  test(`benchmark scores list each position's games under the cards at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await mockStudy(page, () => ({ body: study }), () => []);
+    const row = {
+      agent: "player", preset: "guide", model: "example", effort: "low", planned: 3, valid: 2,
+      wins: 1, game_losses: 1, other_endings: 0, synthetic: 0, win_rate: 0.5, paired_wins: 1,
+      mean_ante: 5, mean_rounds: 12, mean_actions: 87, model_usd: 0.3, model_pending: false,
+      paired_model_usd_per_game_range: { low: 0.1, high: 0.1 }, paired_win_rate: 0.5, on_frontier: true,
+    };
+    const blank = { state: "ended", result: null, ending: null, ante: null, rounds: null, actions: null,
+      model_usd: null, held_usd: null, replayed: null };
+    const win = { ...blank, result: "win", ante: 8, rounds: 24, actions: 300, model_usd: 0.2, held_usd: 0 };
+    const loss = { ...blank, result: "game_loss", ante: 4, rounds: 11, actions: 90, model_usd: 0.1, held_usd: 0.02 };
+    const failed = { ...blank, result: "not_scored", ending: "worker_failed:episode", model_usd: 0.03, held_usd: 0 };
+    const replayed = { ...win, model_usd: 0.3,
+      replayed: { ending: "worker_failed:episode", model_usd: 0.04, held_usd: 0.01 } };
+    const two = { created_at: study.computed_at, queue: "paired", stake: "GOLD", state: "running", paired: 1,
+      finished: 4, playing: 1, awaiting_import: 0, infrastructure_usd: null,
+      rows: [row, { ...row, effort: "high" }],
+      positions: [
+        { position: 1, games: [win, loss] },
+        { position: 2, games: [failed, replayed] },
+        { position: 3, games: [{ ...blank, state: "playing", model_usd: 0.01, held_usd: 0 },
+          { ...blank, state: "queued" }] }] };
+    const one = { ...two, created_at: "2030-01-01T11:00:00Z", state: "complete", paired: 2,
+      rows: [row], positions: [{ position: 1, games: [win] }, { position: 2, games: [loss] }] };
+    await page.route("**/api/cloud/scores", (route) => route.fulfill({ json: [two, one] }));
+    await page.goto("/#study");
+    const scores = page.getByRole("region", { name: "Benchmark scores" });
+    const table = scores.getByRole("table", { name: "Games by position" });
+    await expect(table.getByRole("columnheader")).toHaveText(["Position", "example · low", "example · high"]);
+    const rows = table.locator("tbody tr");
+    await expect(rows).toHaveCount(3);
+    await expect(rows.nth(0).locator("td").nth(0)).toContainText("Win");
+    await expect(rows.nth(0).locator("td").nth(0)).toContainText("Ante 8 · 24 rounds · 300 actions");
+    await expect(rows.nth(0).locator("td").nth(1)).toContainText("Game loss");
+    await expect(rows.nth(0).locator("td").nth(1)).toContainText("$0.10 + $0.02 held");
+    await expect(rows.nth(1).locator("td").nth(0)).toContainText("Not scored · worker_failed:episode");
+    const again = rows.nth(1).locator("td").nth(1);
+    await expect(again).toContainText("Win");
+    await expect(again).toContainText("Replayed · first attempt worker_failed:episode, $0.04 + $0.01 held");
+    await expect(rows.nth(2).locator("td").nth(0)).toContainText("Playing");
+    await expect(rows.nth(2).locator("td").nth(1)).toContainText("Queued");
+    // The table comes after the agent cards, which are unchanged.
+    await expect(scores.getByRole("article")).toHaveCount(2);
+    expect(await table.evaluate((node) => !!(node.compareDocumentPosition(
+      document.querySelector(".score-grid")!) & Node.DOCUMENT_POSITION_PRECEDING))).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await scores.getByLabel("Benchmark launch").selectOption(one.created_at);
+    await expect(table.getByRole("columnheader")).toHaveText(["Position", "example · low"]);
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(1)).toContainText("Game loss");
+  });
+}
+
 test("model hues persist across releases and lighten with reasoning effort", async ({ page }) => {
   const published = { ...study, models: [{ ...study.models[0], model: "claude-sonnet-5-5" }] };
   await mockStudy(page, () => ({ body: published }));
