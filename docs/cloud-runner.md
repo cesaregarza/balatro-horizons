@@ -1085,9 +1085,12 @@ approval, replace `--check` with `--allow-provider-calls --allow-paid`.
 Each redo replays the failed attempt's exact inputs: the same private seed,
 deck and stake, agent, model and effort, harness, certificate and soul
 check. Every check runs in process, and the output names only positions and
-check codes. A position whose last attempt is not a settled, imported
-infrastructure failure is refused, so a pending or scored redo is never
-replaced.
+check codes. A position's last attempt may be replaced when it is a
+settled, imported infrastructure failure, or when it ended with no result:
+its machine is torn down, verified gone and settled, its charge is closed,
+and it has no import, done or still to run. Any other attempt is refused,
+so a pending or scored attempt is never replaced and no late import can
+score a position twice.
 
 On a running run, the controller assigns each redo at the back of the live
 queue, under the same worker deadlines and the remaining model budget.
@@ -1107,6 +1110,18 @@ Scores, Cloud Workers and the model breakdown show each position once,
 with its last attempt and every replaced attempt listed before it. Only
 the last attempt is eligible for a score. A failed redo can be redone the
 same way.
+
+A queue started on its own that already replayed a stopped run's failures
+can be linked to the run once, with `bh cloud link-redo --ledger-id ID
+--created-at TIMESTAMP --queue-created-at TIMESTAMP --position N --check`,
+one `--position` per queued game in order, then `--record` in place of
+`--check`. Every game must pass the checks a new redo would, against the
+position's original inputs, and the queue's caps must fit what the run has
+left after every earlier attempt. A queue may extend a chain an earlier link
+made. Links apply in the order the queues ran: a queue is refused with
+`LINK_EARLIER_QUEUE_UNLINKED` while an earlier queue that replayed the same
+inputs is unlinked. A refused link writes nothing and names the failed
+check.
 
 ## Batches
 

@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from balatro_horizons.harness.terminals import VALID_GAME_OUTCOMES
 
+from .homecoming import IMPORT_PENDING
 from .ledger import LedgerDamaged
 from .model_run import cap_micro_usd
 from .model_spend import read_spend, spend_path, totals
@@ -136,6 +137,23 @@ def failed_attempt(game):
             and game.model_run and closed_charge(game.model_spend) is not None)
 
 
+def no_result(game, worker):
+    """An attempt that ended with nothing left to import: its worker is gone and settled, its
+    charge is closed, and no import ran or is still to run, so no late import can score it."""
+    return bool(game and game.ended and game.start_sent_at and game.model_run
+                and game.result not in (None, "succeeded", IMPORT_PENDING)
+                and game.store_import != "imported" and not game.import_pending
+                and closed_charge(game.model_spend) is not None
+                and worker and worker.state == "torn_down" and worker.verified_at
+                and worker.settled_usd is not None)
+
+
+def replaceable(game, workers):
+    """Whether a redo may take an attempt's position: an imported infrastructure failure, or
+    an attempt that ended with no result."""
+    return bool(failed_attempt(game) or (game and no_result(game, workers.get(game.worker_id))))
+
+
 def chains(view):
     """Map each retried position's original game to its later attempts, in order."""
     later, seen = {}, set(view.order)
@@ -152,10 +170,10 @@ def chains(view):
     return later
 
 
-def replaced(view, games):
-    """Every attempt before a position's last must be a settled infrastructure failure."""
+def replaced(view, games, workers):
+    """Every attempt before a position's last must be one a redo may replace."""
     for name, later in chains(view).items():
-        if not all(failed_attempt(games.get(attempt)) for attempt in [name, *later[:-1]]):
+        if not all(replaceable(games.get(attempt), workers) for attempt in [name, *later[:-1]]):
             raise LedgerDamaged("POOL_DAMAGED")
 
 
@@ -230,5 +248,5 @@ def reports(ledger, games, workers, archived):
             raise LedgerDamaged("POOL_DAMAGED")
         result[pool.key] = (pool, view, retired)
     for _, view, _ in result.values():
-        replaced(view, games)
+        replaced(view, games, workers)
     return [(view, retired) for _, view, retired in reversed(result.values())]

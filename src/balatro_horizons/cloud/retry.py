@@ -8,7 +8,7 @@ failed attempt's exact inputs, and spends only what the run has left.
 import secrets
 from decimal import Decimal
 
-from .continuation import chains, failed_attempt, reports
+from .continuation import chains, replaceable, reports
 from .launch.benchmark import Panel, certificate_terms, panel_inputs
 from .launch.plan import PinnedCheckout
 from .ledger import LedgerBusy
@@ -54,21 +54,25 @@ def active_queue(ledger, view, workers):
     return pool
 
 
-def last_attempt(view, games, position):
-    """The game now shown at a position, which must be a failure no redo has replaced."""
+def last_attempt(view, games, workers, position):
+    """The game now shown at a position, which must be one no redo has replaced yet and a
+    redo may replace."""
     if not 1 <= position <= len(view.order):
         raise ValueError("RETRY_POSITION_INVALID")
     name = view.order[position - 1]
     later = chains(view).get(name)
-    if later and not failed_attempt(games.get(later[-1])):
-        raise ValueError("RETRY_ALREADY_RECORDED")
+    last = games.get(later[-1]) if later else None
+    if later and not replaceable(last, workers):
+        # A queued or scored attempt stands; an ended one is still settling, its import included.
+        settling = last and last.ended and last.store_import != "imported"
+        raise ValueError("RETRY_ATTEMPT_UNSETTLED" if settling else "RETRY_ALREADY_RECORDED")
     return later[-1] if later else name
 
 
-def verified_input(ledger, settings, root, pool, games, name, position):
+def verified_input(ledger, settings, root, pool, games, workers, name, position):
     source = games.get(name)
     first = games.get(pool.key)
-    if (not failed_attempt(source) or not first or not first.start_sent_at
+    if (not replaceable(source, workers) or not first or not first.start_sent_at
             or source.harness != first.harness or source.certificate_used != first.certificate_used
             or not first.model_run or source.soul_check != first.soul_check):
         raise ValueError("RETRY_REQUIRES_IMPORTED_DNF")
@@ -141,13 +145,13 @@ def redo_terms(view, ids, model, infrastructure, certificate):
                           "workers": 1, "model_cap_usd": model / 1_000_000, "cap_scope": "run"}}
 
 
-def redo_stopped(ledger, settings, view, games, positions, *, check, start, model_cap_usd=None,
-                 infrastructure_cap_usd=None):
+def redo_stopped(ledger, settings, view, games, workers, positions, *, check, start,
+                 model_cap_usd=None, infrastructure_cap_usd=None):
     """Replay a stopped run's failures in a new pool, as the controller, to its teardown."""
     root = private_root(settings, ledger.root)
     with ledger.lock(30):
-        sources = [games[last_attempt(view, games, position)] for position in positions]
-        inputs = [verified_input(ledger, settings, root, view, games, source.game_id, position)
+        sources = [games[last_attempt(view, games, workers, position)] for position in positions]
+        inputs = [verified_input(ledger, settings, root, view, games, workers, source.game_id, position)
                   for source, position in zip(sources, positions, strict=True)]
         model, infrastructure = caps(settings, unused_balance(ledger, view, games),
                                      model_cap_usd, infrastructure_cap_usd)
@@ -175,12 +179,12 @@ def redo_live(ledger, settings, view, games, workers, positions, now, *, check):
     pool = active_queue(ledger, view, workers)
     root = private_root(settings, ledger.root)
     for position in positions:
-        name = last_attempt(view, games, position)
+        name = last_attempt(view, games, workers, position)
         if name != view.order[position - 1]:
             raise ValueError("RETRY_ALREADY_RECORDED")
         if name in pool.order:
             raise ValueError("RETRY_REQUIRES_IMPORTED_DNF")
-        seed, pair = verified_input(ledger, settings, root, pool, games, name, position)
+        seed, pair = verified_input(ledger, settings, root, pool, games, workers, name, position)
         if check:
             continue
         new = "r-" + secrets.token_hex(9)
@@ -209,7 +213,9 @@ def retry_dnf(ledger, settings, created_at, positions, now, *, check, start=None
             return redo_live(ledger, settings, view, games, workers, positions, now, check=check)
     caps_usd = {"model_cap_usd": model_cap_usd, "infrastructure_cap_usd": infrastructure_cap_usd}
     if check:
-        return redo_stopped(ledger, settings, view, games, positions, check=True, start=None, **caps_usd)
+        return redo_stopped(ledger, settings, view, games, workers, positions, check=True, start=None,
+                            **caps_usd)
     with ledger.controller_lock():
-        view, games, _ = run_view(ledger, ledger.read(), created_at)
-        return redo_stopped(ledger, settings, view, games, positions, check=False, start=start, **caps_usd)
+        view, games, workers = run_view(ledger, ledger.read(), created_at)
+        return redo_stopped(ledger, settings, view, games, workers, positions, check=False, start=start,
+                            **caps_usd)
