@@ -21,13 +21,24 @@ from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from balatro_horizons.config import PROVIDER_TIMEOUT_SECONDS
 from balatro_horizons.harness.transport.openai import request_rates
 
 from .durable import durable_json
 from .ledger import HttpStatus, LaterFields, ModelSpend, present
+
+HTTP_STATUS = TypeAdapter(HttpStatus)
+
+
+def http_status(status):
+    """The status when it is one the record can hold, else None: a provider can answer with
+    any number, and one the strict reader would refuse must never reach the file."""
+    try:
+        return HTTP_STATUS.validate_python(status, strict=True)
+    except ValidationError:
+        return None
 
 OPEN = ("reserved", "dispatched")
 State = Literal["reserved", "dispatched", "measured", "exposure", "released"]
@@ -260,6 +271,7 @@ class SpendBook:
             self.spend.refusals[code] = self.spend.refusals.get(code, 0) + 1
             if check is not None:
                 self.spend.refusal_checks[check] = self.spend.refusal_checks.get(check, 0) + 1
+            status = http_status(status)
             if status is not None:
                 self.spend.count_statuses[status] = self.spend.count_statuses.get(status, 0) + 1
             self._write()

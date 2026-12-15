@@ -1524,7 +1524,8 @@ the route that asked for it: `count_transport` or `count_oversize` on `.worker` 
 `.reservation`, and `count_status` or `count_answer` on `.reservation` only, since a
 worker's count call passes back whatever status and answer came. For `count_status`,
 `count_statuses` counts the provider's HTTP status as a number; nothing else of the
-answer is kept. The book's own refusals, such as `MODEL_RUN_CAP` and `MODEL_RUN_CLOSED`,
+answer is kept. A status outside 100–599 isn't counted, though its refusal and check
+still are. The book's own refusals, such as `MODEL_RUN_CAP` and `MODEL_RUN_CLOSED`,
 are counted by code alone. While the run is supervised, only
 its proxy writes it, durably, before the step that changed it goes on. A proxy that
 starts over an existing file loads it, and any attempt still open becomes exposure.
