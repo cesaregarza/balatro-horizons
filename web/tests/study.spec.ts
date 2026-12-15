@@ -531,6 +531,44 @@ test("model breakdown leaves a scored game of unknown depth out of every depth c
   await expect(pairs.locator(".bar-row").nth(2)).toContainText("0");
 });
 
+test("model breakdown cost axes keep distinct ticks and dot costs at sub-cent steps", async ({ page }) => {
+  await mockStudy(page, () => ({ body: study }), () => []);
+  const { game, first } = breakdownLaunches();
+  // The most expensive game costs $0.016, so the axes step by half a cent.
+  const small = { ...first, positions: [
+    { position: 1, games: [game("win", 8, 0.004), game("game_loss", 3, 0.016)] },
+    { position: 2, games: [game("game_loss", 4, 0.009), game("game_loss", 5, 0.012)] },
+    { position: 3, games: [game("game_loss", 2, 0.014), game("game_loss", 6, 0.011)] }] };
+  await page.route("**/api/cloud/scores", (route) => route.fulfill({ json: [small] }));
+  await page.goto("/#study");
+  const breakdown = page.getByRole("region", { name: "Model breakdown" });
+  const halfCents = ["$0.000", "$0.005", "$0.010", "$0.015", "$0.020"];
+  await expect(breakdown.getByRole("figure", { name: "Frontier" }).locator(".pareto-x span")).toHaveText(halfCents);
+  const dots = breakdown.getByRole("figure", { name: "Cost against progress" });
+  await expect(dots.locator(".pareto-x span")).toHaveText(halfCents);
+  const costs = await dots.locator(".breakdown-dot").evaluateAll((all) => all.map((dot) => dot.getAttribute("aria-label")!.split(" ")[0]));
+  expect(costs).toHaveLength(6);
+  expect(new Set(costs).size).toBe(6);
+});
+
+test("model breakdown keeps a series with no known depth in the reach legend", async ({ page }) => {
+  await mockStudy(page, () => ({ body: study }), () => []);
+  const { game, first } = breakdownLaunches();
+  const depthless = { ...first, positions: [
+    { position: 1, games: [game("win", 8, 0.2), game("game_loss", null, 0.3)] },
+    { position: 2, games: [game("game_loss", 4, 0.1), game("game_loss", null, 0.1)] },
+    { position: 3, games: [game("game_loss", 2, 0.05), game("game_loss", null, 0.1)] }] };
+  await page.route("**/api/cloud/scores", (route) => route.fulfill({ json: [depthless] }));
+  await page.goto("/#study");
+  const reach = page.getByRole("region", { name: "Model breakdown" }).getByRole("figure", { name: "How far runs get" });
+  await expect(reach.locator("path[data-series]")).toHaveCount(1);
+  await expect(reach.locator(".breakdown-end")).toHaveText(["1"]);
+  const legend = reach.locator(".breakdown-legend li");
+  await expect(legend).toHaveCount(2);
+  await expect(legend.nth(1).locator(".breakdown-key")).toHaveText("2");
+  await expect(legend.nth(1)).toContainText("3 scored games, none with a known ante");
+});
+
 test("agents at one plotted point share a marker and keep their own cost ranges", async ({ page }) => {
   await mockStudy(page, () => ({ body: study }), () => []);
   const row = {
