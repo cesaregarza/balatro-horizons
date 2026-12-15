@@ -458,6 +458,7 @@ test("model breakdown frontier defaults to mean ante while no series has a win",
   const front = breakdown.getByRole("figure", { name: "Frontier" });
   await expect(front).toContainText("Mean ante");
   await expect(front.locator(".pareto-agents button").first()).toContainText("mean ante 5.5");
+});
 
 test("agents at one plotted point share a marker and keep their own cost ranges", async ({ page }) => {
   await mockStudy(page, () => ({ body: study }), () => []);
