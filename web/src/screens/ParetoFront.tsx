@@ -4,10 +4,11 @@ import { agentColor, modelFamily } from "./benchmarkColor";
 import { money } from "./cloudFormat";
 import "./pareto.css";
 
+// `cost` places the point; a lower `low` means the cost is a range up to `cost`.
 export type PlotRow = Pick<AgentRun, "model" | "agent" | "preset" | "effort"> & {
-  cost: number | null; rate: number | null; front: boolean | null;
+  cost: number | null; low?: number | null; rate: number | null; front: boolean | null;
 };
-type Point = { cost: number; rate: number; front: boolean | null; rows: PlotRow[] };
+type Point = { cost: number; low: number; rate: number; front: boolean | null; rows: PlotRow[] };
 const rate = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
 const ticks = [0, 1, 2, 3, 4];
 function label(row: PlotRow, compact = false) {
@@ -15,6 +16,7 @@ function label(row: PlotRow, compact = false) {
   return [row.model ?? row.agent, row.effort, redundant ? null : row.preset].filter(Boolean).join(" · ");
 }
 const price = (value: number) => value > 0 && value < 0.000001 ? "$" + value.toExponential(1) : money(value);
+const perGame = (p: Point) => (p.low < p.cost ? price(p.low) + "–" : "") + price(p.cost) + " per game";
 
 // Exact ties share a marker and keep every name in the key.
 function points(rows: PlotRow[]) {
@@ -22,8 +24,9 @@ function points(rows: PlotRow[]) {
   for (const row of rows) {
     const { cost, rate, front } = row;
     if (cost == null || rate == null) continue;
-    const key = cost + "/" + rate;
-    const point = groups.get(key) ?? { cost, rate, front, rows: [] as PlotRow[] };
+    const low = row.low ?? cost;
+    const key = low + "/" + cost + "/" + rate;
+    const point = groups.get(key) ?? { cost, low, rate, front, rows: [] as PlotRow[] };
     point.rows.push(row);
     groups.set(key, point);
   }
@@ -62,7 +65,7 @@ export function ParetoFront({ rows, axis, note, empty }: PlotProps) {
   const active = plot.find((p) => p.id === (hover ?? selected));
   const controls = (p: typeof plot[number]) => ({
     "aria-pressed": p.id === selected,
-    "aria-label": [p.id, price(p.cost) + " per game", rate.format(p.rate) + " wins",
+    "aria-label": [p.id, perGame(p), rate.format(p.rate) + " wins",
       ranked && (p.front ? "On Pareto front" : "Dominated")].filter(Boolean).join(", "),
     "data-front": ranked ? p.front : undefined, "data-active": p === active,
     onMouseEnter: () => setHover(p.id), onMouseLeave: () => setHover(null),
@@ -97,7 +100,8 @@ export function ParetoFront({ rows, axis, note, empty }: PlotProps) {
         {plot.map((p) => <button type="button" key={p.id} {...controls(p)}>
           <span className="pareto-number" style={{ background: p.paint }}>{p.number}</span>
           <span>{p.rows.map((row) => <strong key={label(row)} style={{ color: agentColor(row) }}>{label(row, true)}</strong>)}
-            <span>{price(p.cost)} per game · {rate.format(p.rate)} wins</span>
+            <span>{perGame(p)} · {rate.format(p.rate)} wins</span>
+            {p.low < p.cost && <small>High end includes held charges</small>}
           </span>
         </button>)}
       </div>
