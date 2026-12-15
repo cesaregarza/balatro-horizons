@@ -1084,8 +1084,12 @@ approval, replace `--check` with `--allow-provider-calls --allow-paid`.
 
 Each redo replays the failed attempt's exact inputs: the same private seed,
 deck and stake, agent, model and effort, harness, certificate and soul
-check. Every check runs in process, and the output names only positions and
-check codes. A position's last attempt may be replaced when it is a
+check. A redo of a stopped run also launches with the terms the failed game
+recorded, not the preset as it now reads: the same packed config, provider
+and tool-history mode. Any drift refuses it as `REDO_CONFIG_DRIFT` before
+anything is created. The `--check` dry run doesn't pack the harness, so it
+can't see this drift. Every check runs in process, and the output names only
+positions and check codes. A position's last attempt may be replaced when it is a
 settled, imported infrastructure failure, or when it ended with no result:
 its machine is torn down, verified gone and settled, its charge is closed,
 and it has no import, done or still to run. Any other attempt is refused,
@@ -1093,7 +1097,10 @@ so a pending or scored attempt is never replaced and no late import can
 score a position twice.
 
 On a running run, the controller assigns each redo at the back of the live
-queue, under the same worker deadlines and the remaining model budget.
+queue, under the same worker deadlines and the remaining model budget. Every
+named position is checked first and all are queued in one write, so one
+ineligible position refuses the whole request and leaves the queue as it
+was.
 
 On a stopped run, the command takes the controller lock and acts as the
 controller. It creates one worker in a new pool that plays only the named
@@ -1103,7 +1110,9 @@ model cap is what the run has left: the run cap less every attempt's
 maximum charge, held charges included. Its machine cap is the run's
 infrastructure cap less every settled machine. `--model-cap-usd` and
 `--infrastructure-cap-usd` may ask for less, never more. Any unsettled
-charge or machine refuses the redo. A run with a redo is never continued.
+charge or machine refuses the redo. The new pool's first write already names
+every position it redoes, so an interrupted admission leaves either no redo
+or a whole one. A run with a redo is never continued.
 
 A redo replaces the attempt before it in Study & Scores, where each
 position shows its last attempt. Model spend on the scorecard covers scored

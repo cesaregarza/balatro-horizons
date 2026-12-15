@@ -9,12 +9,12 @@ import secrets
 from decimal import Decimal
 
 from .continuation import chains, replaceable, reports
-from .launch.benchmark import Panel, certificate_terms, panel_inputs
+from .launch.benchmark import Panel, certificate_terms, launch_terms, panel_inputs
 from .launch.plan import PinnedCheckout
 from .ledger import LedgerBusy
 from .model_run import cap_micro_usd
 from .model_spend import read_spend, spend_path, totals
-from .pool import closed_charge, pools, reserved
+from .pool import closed_charge, pools, read, reserved
 from .scores import ScoreArchive
 from .seeded import bind, private_root, run_start, seeded_run
 
@@ -96,6 +96,18 @@ def verified_input(ledger, settings, root, pool, games, workers, name, position)
     return seed, pair
 
 
+def recorded_terms(view, games):
+    """The launch terms every replaced game recorded, which must be one set: the run's own
+    tool-history mode comes from its pool, everything else from the game."""
+    tool_history = view.variants[0].tool_history
+    terms = [launch_terms(game.config, game.model_run.agent, game.model_run.provider,
+                          game.model_run.model, game.model_run.reasoning_effort, tool_history,
+                          game.harness, game.certificate_used) for game in games]
+    if any(other != terms[0] for other in terms):
+        raise ValueError("REDO_CONFIG_DRIFT")
+    return terms[0]
+
+
 def unused_balance(ledger, view, games):
     """What the run has left: its model cap less every attempt's maximum charge, and its
     infrastructure cap less every settled machine. An unsettled charge refuses."""
@@ -153,6 +165,7 @@ def redo_stopped(ledger, settings, view, games, workers, positions, *, check, st
         sources = [games[last_attempt(view, games, workers, position)] for position in positions]
         inputs = [verified_input(ledger, settings, root, view, games, workers, source.game_id, position)
                   for source, position in zip(sources, positions, strict=True)]
+        pinned = recorded_terms(view, sources)
         model, infrastructure = caps(settings, unused_balance(ledger, view, games),
                                      model_cap_usd, infrastructure_cap_usd)
     summary = {"positions": positions, "stake": view.stake, "new_workers": 1}
@@ -161,7 +174,8 @@ def redo_stopped(ledger, settings, view, games, workers, positions, *, check, st
     ids = ["r-" + secrets.token_hex(9) for _ in positions]
     terms = redo_terms(view, ids, model, infrastructure, sources[0].certificate_used)
     panel = Panel(settings, ledger, terms,
-                  redo={"of": view.key, "positions": positions, "inputs": inputs})
+                  redo={"of": view.key, "positions": positions, "inputs": inputs,
+                        "terms": pinned})
     controller = start()
     controller.recover()
     harness = sources[0].harness
@@ -175,27 +189,36 @@ def redo_stopped(ledger, settings, view, games, workers, positions, *, check, st
 
 
 def redo_live(ledger, settings, view, games, workers, positions, now, *, check):
-    """Serialize with claim and stop. Never rewrite the first attempt or increase any cap."""
+    """Serialize with claim and stop. Never rewrite the first attempt or increase any cap.
+    Every position is checked before anything is written, and all of them are queued in one
+    write, so a request is queued whole or not at all."""
     pool = active_queue(ledger, view, workers)
     root = private_root(settings, ledger.root)
+    inputs = []
     for position in positions:
         name = last_attempt(view, games, workers, position)
         if name != view.order[position - 1]:
             raise ValueError("RETRY_ALREADY_RECORDED")
         if name in pool.order:
             raise ValueError("RETRY_REQUIRES_IMPORTED_DNF")
-        seed, pair = verified_input(ledger, settings, root, pool, games, workers, name, position)
-        if check:
-            continue
-        new = "r-" + secrets.token_hex(9)
-        if (reserved(ledger, [new]) or new in games or ledger.get(new) or seeded_run(root, new)
-                or spend_path(ledger.root, new).exists()):
-            raise ValueError("RUN_ID_EXISTS")
-        bind(root, new, len(pool.order), seed, pair)
-        pool.order.append(new)
-        pool.record(ledger, now, "retry", game=new, reason=str(position))
-    return {"positions": positions, "stake": pool.stake, "outcome": "eligible" if check else "queued",
-            "ahead": len(pool.unclaimed()) - int(not check) * len(positions), "new_workers": 0}
+        inputs.append(verified_input(ledger, settings, root, pool, games, workers, name, position))
+    if check:
+        return {"positions": positions, "stake": pool.stake, "outcome": "eligible",
+                "ahead": len(pool.unclaimed()), "new_workers": 0}
+    new = ["r-" + secrets.token_hex(9) for _ in positions]
+    if len(set(new)) != len(new) or any(
+            reserved(ledger, [name]) or name in games or ledger.get(name)
+            or seeded_run(root, name) or spend_path(ledger.root, name).exists() for name in new):
+        raise ValueError("RUN_ID_EXISTS")
+    for slot, (name, (seed, pair)) in enumerate(zip(new, inputs, strict=True), len(pool.order)):
+        bind(root, name, slot, seed, pair)
+    pool.order += new
+    pool.retry(ledger, now, zip(new, positions, strict=True))
+    # The reply reads back what was written.
+    queued = read(ledger, pool.key)
+    redone = {e.game: int(e.reason) for e in queued.history if e.action == "retry"}
+    return {"positions": [redone[name] for name in new], "stake": queued.stake,
+            "outcome": "queued", "ahead": len(queued.unclaimed()) - len(new), "new_workers": 0}
 
 
 def retry_dnf(ledger, settings, created_at, positions, now, *, check, start=None,
