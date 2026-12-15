@@ -209,6 +209,26 @@ def test_a_refused_body_names_its_check_in_the_spend_file(ten, name, check):
     assert ten.spend().refusal_checks == {check: 1}
 
 
+# JSON holds integers past float range; a check that converts one must never run before the
+# checks ahead of it have held.
+HUGE = 10 ** 400
+OVERLAPPING = {
+    "stream-then-huge-temperature": ("stream", {"stream": False, "temperature": HUGE}),
+    "store-then-huge-temperature": ("store", {"store": True, "temperature": -HUGE}),
+    "huge-temperature-alone": ("temperature", {"temperature": HUGE}),
+    "tier-then-tokens-then-include": ("service_tier", {
+        "service_tier": "flex", "max_output_tokens": HUGE, "include": []}),
+}
+
+
+@pytest.mark.parametrize(("check", "change"), OVERLAPPING.values(), ids=OVERLAPPING)
+def test_several_invalid_fields_are_refused_on_the_first_check_in_order(ten, check, change):
+    body = harness_body(TEN, TEN_LIMITS) | {"temperature": 1} | change
+    assert code_of(ten.post(body)) == (400, {"code": "MODEL_REQUEST_UNSUPPORTED"})
+    assert ten.provider.requests == [] and attempts(ten) == {}
+    assert ten.spend().refusal_checks == {check: 1}
+
+
 def test_a_refusals_check_is_a_closed_name_and_never_request_text(ten):
     marker = "unexpected_item_kind_7f3a"
     body = with_input(harness_body(TEN, TEN_LIMITS), {"type": marker, "text": marker})
