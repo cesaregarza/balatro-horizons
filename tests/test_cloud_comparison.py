@@ -325,3 +325,57 @@ def test_a_term_a_column_never_recorded_publishes_and_reads_not_recorded(tmp_pat
     proof = comparison.Published.attest(matched(case), case.games, None)
     write_receipt(case, proof)
     assert dashboard_card(case, monkeypatch)["protocol"] == SAME | {"harness": "not_recorded"}
+
+
+def test_a_selection_swapped_while_the_ledger_is_read_is_never_used(tmp_path, monkeypatch):
+    from balatro_horizons.cloud import scores
+    from balatro_horizons.cloud.ledger import Ledger
+
+    ledger = Ledger(tmp_path / "data" / "cloud")
+    ledger.root.mkdir(parents=True)
+    root = tmp_path / "bindings"
+    root.mkdir(mode=0o700)
+    seeded.confirm_marker(root)
+    path = tmp_path / "selection.json"
+    path.write_text(comparison.Selection(launches=["checked-1"]).model_dump_json())
+    path.chmod(0o600)
+    swapped = tmp_path / "swapped.json"
+    swapped.write_text(comparison.Selection(launches=["swapped-1"]).model_dump_json())
+    swapped.chmod(0o640)
+    snapshot = scores.snapshot
+
+    def swapping(ledger):
+        swapped.replace(path)
+        return snapshot(ledger)
+
+    monkeypatch.setattr(scores, "snapshot", swapping)
+    # The bytes checked are the bytes parsed: the swapped, group-readable file is never read.
+    with pytest.raises(KeyError, match="checked-1"):
+        scores.prepare_comparison(ledger, SimpleNamespace(seeded_root=root), path)
+
+
+@pytest.mark.parametrize("kind", ["symlink", "pipe"])
+def test_a_link_or_a_pipe_is_refused_as_a_selection_or_a_receipt(tmp_path, kind):
+    import os
+
+    from balatro_horizons.cloud.ledger import Ledger
+    from balatro_horizons.cloud.scores import prepare_comparison
+
+    ledger = Ledger(tmp_path / "data" / "cloud")
+    ledger.root.mkdir(parents=True)
+    target = tmp_path / "private.json"
+    target.write_text(comparison.Selection(launches=["any-1"]).model_dump_json())
+    target.chmod(0o600)
+
+    def made(path):
+        if kind == "symlink":
+            path.symlink_to(target)
+        else:
+            os.mkfifo(path, 0o600)
+        return path
+
+    with pytest.raises(ValueError, match="SCORE_SELECTION_NOT_PRIVATE"):
+        prepare_comparison(ledger, SimpleNamespace(), made(tmp_path / "selection.json"))
+    made(ledger.root / "score-comparison.json")
+    with pytest.raises(ValueError, match="SCORE_COMPARISON_MISMATCH"):
+        comparison.published(ledger, [], {}, None)
