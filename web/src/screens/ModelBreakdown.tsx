@@ -147,11 +147,11 @@ function Reach({ series }: { series: Series[] }) {
 
 function Ends({ series }: { series: Series[] }) {
   return <figure className="breakdown-chart" aria-label="How runs end">
-    <figcaption><h3>How runs end</h3>Every ended game of each series.</figcaption>
+    <figcaption><h3>How runs end</h3>Every game of each series that ended or will not run.</figcaption>
     {series.map((s) => {
       const ended = s.games.filter((g) => g && g.result !== null);
       return <div key={s.id} className="breakdown-ends">
-        <span><Key series={s} />{games(ended.length, "ended")}</span>
+        <span><Key series={s} />{games(ended.length, "final")}</span>
         <div>{ENDS.map(([code, label, color]) => {
           const count = ended.filter((g) => end(g) === code).length;
           return count > 0 && <span key={code} role="img" aria-label={label + " " + count} title={label + " " + count}

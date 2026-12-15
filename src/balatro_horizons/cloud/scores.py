@@ -158,11 +158,14 @@ def settled(game):
     return bool(game) and (game.model_run is None or closed_charge(game.model_spend) is not None)
 
 
-def game_entry(game, scored_summary, earlier):
+def game_entry(game, scored_summary, earlier, open_launch):
     """One agent's game at one position. Position is its only key: no seed, deck, game or
-    worker ID, and no link."""
+    worker ID, and no link. A position that never started is queued only while its launch
+    can still start it, and is otherwise not run, as the Cloud Workers status reads it."""
     if game is None or game.state == "assigned":
-        state = "queued"
+        state = "queued" if open_launch else "not_run"
+    elif game.ended and game.start_sent_at is None:
+        state = "not_run"
     elif not game.ended:
         state = "playing"
     else:
@@ -171,10 +174,10 @@ def game_entry(game, scored_summary, earlier):
     if scored_summary:
         result = RESULTS.get(scored_summary.outcome, "other")
     else:
-        result = "not_scored" if state == "ended" else None
+        result = "not_scored" if state in ("ended", "not_run") else None
     return {
         "state": state, "result": result,
-        "ending": ending(game) if result in ("other", "not_scored") else None,
+        "ending": ending(game) if game and result in ("other", "not_scored") else None,
         "ante": summary.ante if summary else None, "rounds": summary.rounds if summary else None,
         "actions": summary.actions if summary else None, **spend_of(game),
         "settled": settled(game) and (earlier is None or settled(earlier)),
@@ -182,11 +185,11 @@ def game_entry(game, scored_summary, earlier):
     }
 
 
-def positions(columns, valid, earlier):
+def positions(columns, valid, earlier, open_launch):
     """Each position in launch order, with every agent's game there. A replayed position
     shows its last attempt and the one before it, and still counts once."""
     return [{"position": j + 1,
-             "games": [game_entry(entries[j], results.get(j), previous.get(j))
+             "games": [game_entry(entries[j], results.get(j), previous.get(j), open_launch)
                        for entries, results, previous in zip(columns, valid, earlier,
                                                              strict=True)]}
             for j in range(len(columns[0]))]
@@ -223,7 +226,8 @@ def compare(ledger, pool, games, workers):
         "awaiting_import": sum(g.ended and g.import_pending for g in assigned),
         "paired": len(paired), "stake": pool.stake,
         "infrastructure_usd": round(sum(costs), 6) if len(costs) == len(pool.workers) else None,
-        "rows": rows, "positions": positions(columns, valid, earlier),
+        "rows": rows,
+        "positions": positions(columns, valid, earlier, pool.state in ("binding", "running")),
     }
 
 

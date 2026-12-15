@@ -311,7 +311,8 @@ for (const width of [390, 1280]) {
         { position: 3, games: [{ ...blank, state: "playing", model_usd: 0.01, held_usd: 0 },
           { ...blank, state: "queued" }] }] };
     const one = { ...two, created_at: "2030-01-01T11:00:00Z", state: "complete", paired: 2,
-      rows: [row], positions: [{ position: 1, games: [win] }, { position: 2, games: [loss] }] };
+      rows: [row], positions: [{ position: 1, games: [win] }, { position: 2, games: [loss] },
+        { position: 3, games: [{ ...blank, state: "not_run", result: "not_scored" }] }] };
     await page.route("**/api/cloud/scores", (route) => route.fulfill({ json: [two, one] }));
     await page.goto("/#study");
     const scores = page.getByRole("region", { name: "Benchmark scores" });
@@ -336,8 +337,10 @@ for (const width of [390, 1280]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await scores.getByLabel("Benchmark launch").selectOption(one.created_at);
     await expect(table.getByRole("columnheader")).toHaveText(["Position", "example · low"]);
-    await expect(rows).toHaveCount(2);
+    await expect(rows).toHaveCount(3);
     await expect(rows.nth(1)).toContainText("Game loss");
+    // A complete launch's unplayed position is final: not started, never still queued.
+    await expect(rows.nth(2).locator("td")).toHaveText("Not started · not scored");
   });
 }
 
@@ -455,6 +458,31 @@ test("model breakdown frontier defaults to mean ante while no series has a win",
   const front = breakdown.getByRole("figure", { name: "Frontier" });
   await expect(front).toContainText("Mean ante");
   await expect(front.locator(".pareto-agents button").first()).toContainText("mean ante 5.5");
+
+test("agents at one plotted point share a marker and keep their own cost ranges", async ({ page }) => {
+  await mockStudy(page, () => ({ body: study }), () => []);
+  const row = {
+    agent: "player", preset: "guide", model: "example", effort: "low", planned: 2, valid: 2,
+    wins: 1, game_losses: 1, other_endings: 0, synthetic: 0, win_rate: 0.5, paired_wins: 1,
+    mean_ante: 5, mean_rounds: 12, mean_actions: 87, model_usd: 1, model_pending: false,
+    paired_model_usd_per_game_range: { low: 0.5, high: 0.75 }, paired_win_rate: 0.5, on_frontier: true,
+  };
+  const launch = { created_at: study.computed_at, queue: "paired", state: "stopped", paired: 2,
+    infrastructure_usd: 0.09, rows: [row, { ...row, effort: "high", paired_model_usd_per_game_range: { low: 0.25, high: 0.75 } }] };
+  await page.route("**/api/cloud/scores", (route) => route.fulfill({ json: [launch] }));
+  await page.goto("/#study");
+  const graph = page.getByRole("figure", { name: "Pareto front" });
+  // Same high end and win rate: one marker, painted for both agents, so neither hides the other.
+  await expect(graph.locator(".pareto-pin")).toHaveCount(1);
+  await expect(graph.locator(".pareto-pin")).toHaveCSS("background-image", /conic-gradient/);
+  const both = graph.locator(".pareto-agents button");
+  await expect(both).toHaveCount(1);
+  await expect(both).toContainText("example · low");
+  await expect(both).toContainText("example · high");
+  await expect(both).toContainText("$0.50–$0.75 per game");
+  await expect(both).toContainText("$0.25–$0.75 per game");
+  await expect(both).toContainText("50% wins");
+  await expect(graph.locator(".pareto-pin")).toHaveAttribute("aria-label", /\$0\.50–\$0\.75.*\$0\.25–\$0\.75/);
 });
 
 test("model hues persist across releases and lighten with reasoning effort", async ({ page }) => {
