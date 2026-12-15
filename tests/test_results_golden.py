@@ -8,7 +8,7 @@ import os
 import uuid
 from datetime import UTC, datetime
 
-from results_support import SEEDS, World
+from results_support import SEEDS, World, historical_configs
 
 from balatro_horizons.cloud import games
 from balatro_horizons.cloud.ledger import GAME_FIELDS, RunRecord
@@ -39,7 +39,7 @@ def scenario(tmp_path, monkeypatch):
     monkeypatch.setattr(results_plan.uuid, "uuid4", lambda: PLAN_ID)
     monkeypatch.setattr(results_plan.secrets, "token_bytes", lambda size: SALT[:size])
     monkeypatch.setattr(results_plan, "datetime", FixedClock)
-    world = World(tmp_path, monkeypatch)
+    world = World(tmp_path, monkeypatch, config_root=historical_configs(tmp_path))
     for index, seed in enumerate(SEEDS):
         world.run(seed, outcome="WIN" if index % 2 else "GAME_LOSS")
         world.run(seed, "heuristic", outcome="GAME_LOSS")
