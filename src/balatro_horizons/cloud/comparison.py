@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from balatro_horizons.results.view import read_envelope
 
-from .continuation import failed_attempt, replacements
+from .continuation import chains, failed_attempt
 from .homecoming import manifest_evidence
 from .ledger import GameId, GameRecord
 from .pool import Agent, Pool
@@ -103,11 +103,11 @@ def study_column(root, ledger, plan, games, keys, template):
 
 
 def launch_column(root, source, games, keys, extra):
-    retries = replacements(source)
+    later = chains(source)
     column = []
     for name, key in zip(source.order, keys, strict=True):
         require(binding(root, name) == key)
-        game = games[retries.get(name, name)]
+        game = games[later[name][-1] if name in later else name]
         if game.game_id in extra:
             game = restarted(root, game, games[extra.pop(game.game_id)])
         if game.game_id != name:
@@ -192,7 +192,7 @@ def published(ledger, history, games, archive):
             and all(len(c) == len(sources[0].order) for c in columns))
     manual = {name for v in visible.values() if not v.variants for name in v.order}
     for v, column in zip(sources, columns[-len(sources):], strict=True):
-        allowed = set(v.order) | set(replacements(v).values()) | manual
+        allowed = set(v.order) | {game for attempts in chains(v).values() for game in attempts} | manual
         require(all(game.game_id in allowed for game in column))
     if proof.study:
         require(proof.study in archive.studies and proof.study_effort)
