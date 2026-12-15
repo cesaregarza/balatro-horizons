@@ -166,7 +166,7 @@ def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(
             # Cloud Workers still accounts for every charge and reservation.
             assert status["model_usd"] == (350_000 - held) / 1e6
             assert status["exposure_usd"] == 2 * held / 1e6
-            assert status["games"][0]["previous"]["actions"] == 99
+            assert status["games"][0]["previous"][0]["actions"] == 99
         assert score["infrastructure_usd"] == round(sum(w.settled_usd for w in ledger.runs()), 6)
         assert all(seed not in str([status, score]) for seed in SEEDS)
         _, refused = manual("d", "1.65", parent.key, skip=1)
