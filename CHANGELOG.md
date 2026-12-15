@@ -9,6 +9,12 @@
 - A private selection can bring completed runs and a matching earlier study
   into a single scorecard and model breakdown. Each position must have a
   verified native result at every reasoning level.
+- A game with a spend record or an imported result counts as played in Study &
+  Scores and Cloud Workers even when its record has no start time, as older
+  records don't.
+- A cost range whose ends round to the same cents shows enough digits to keep
+  both ends apart. Ends that still agree at six places show the low end plus
+  the held increment.
 
 ## 2026-12-11 — The Linux bundle's isolation file in the repository
 

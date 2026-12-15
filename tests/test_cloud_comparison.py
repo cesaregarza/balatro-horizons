@@ -86,6 +86,8 @@ def test_comparison_matches_the_study_alias_and_a_manual_restart(tmp_path, monke
     choice = comparison.selected(ledger, settings, history, games, case.workers, archive, selection)
     proof = comparison.Published.attest(choice, games, study)
     assert SEEDS[0] not in proof.model_dump_json()
+    # A receipt already published must keep verifying: no record is rewritten for display.
+    assert proof.digest == "06d9239bf73330e7c90d23e12307547412734d960f30b0c46835946aeee6a69e"
     receipt = ledger.root / "score-comparison.json"
     receipt.write_text(proof.model_dump_json())
     receipt.chmod(0o600)
