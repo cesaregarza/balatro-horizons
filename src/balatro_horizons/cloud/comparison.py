@@ -41,6 +41,11 @@ def require(ok):
         raise ValueError("SCORE_COMPARISON_MISMATCH")
 
 
+def require_source(ok):
+    if not ok:
+        raise ValueError("SCORE_COMPARISON_REDO_SOURCE")
+
+
 def binding(root, name):
     run = seeded_run(root, name)
     require(run and run.run_id == name and run.start_sent and run.configuration)
@@ -162,7 +167,10 @@ class Published(BaseModel):
         # Only the selected records matter. A new launch cannot invalidate old results.
         h = hashlib.sha256(self.model_dump_json(exclude={"digest"}).encode())
         for source in sources:
-            h.update(source.model_dump_json().encode())
+            # A source is a launch's own view; a redo pool joins the run it redoes. Without
+            # the empty field, a source hashes as receipts already published hashed it.
+            require_source(source.redo_of is None)
+            h.update(source.model_dump_json(exclude={"redo_of"}).encode())
         names = {name for column in self.columns for name in column}
         names.update(name for source in sources for name in source.order)
         for name in sorted(names):
