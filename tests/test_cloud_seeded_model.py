@@ -152,6 +152,8 @@ def test_proxy_refuses_a_seed_in_either_payload_before_even_counting(seeded, tmp
         assert reply.status_code == 400 and reply.json() == {"code": "MODEL_REQUEST_UNSUPPORTED"}
     assert not upstream.requests
     assert SEEDS[0].lower() not in upstream.spend_file.read_text().lower()
+    # Masked toward the worker, named in the controller's private spend file.
+    assert read_spend(upstream.spend_file).refusal_checks == {"private_seed": 2}
     controller.cancel("r1", now=True)
 
 

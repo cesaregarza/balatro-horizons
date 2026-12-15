@@ -2,7 +2,7 @@
 
 from balatro_horizons.harness.transport.anthropic import CACHE_CONTROL, adaptive_settings
 
-from .model_checks import UNSUPPORTED, Refused, digest
+from .model_checks import Refused, digest, first_failed, unsupported
 
 
 def check_request(body, model, limits, book, *, paid):
@@ -12,22 +12,26 @@ def check_request(body, model, limits, book, *, paid):
     if paid:
         fixed.update(max_tokens=limits.max_output_tokens_per_call,
                      service_tier="standard_only", stream=True)
-    if (set(body) != fixed.keys() | {"system", "messages", "tools"}
-            or any(body[k] != v for k, v in fixed.items())
-            or body["tool_choice"]["disable_parallel_tool_use"] is not True
-            or paid and (body["stream"] is not True or type(body["max_tokens"]) is not int)
-            or not isinstance(body["tools"], list) or not all(map(tool_ok, body["tools"]))):
-        raise Refused(UNSUPPORTED)
+    if set(body) != fixed.keys() | {"system", "messages", "tools"}:
+        raise unsupported("request_fields")
+    first_failed({key: lambda key=key, value=value: body[key] == value
+                  for key, value in fixed.items()})
+    first_failed({
+        "tool_choice": lambda: body["tool_choice"]["disable_parallel_tool_use"] is True,
+        "stream": lambda: not paid or body["stream"] is True,
+        "max_tokens": lambda: not paid or type(body["max_tokens"]) is int,
+        "tools": lambda: isinstance(body["tools"], list) and all(map(tool_ok, body["tools"])),
+    })
     cached = model.cache_write_input_usd_per_million is not None
     system = body["system"]
     if cached:
         if not (isinstance(system, list) and len(system) == 1 and text_ok(system[0], True)):
-            raise Refused(UNSUPPORTED)
+            raise unsupported("system")
     elif not isinstance(system, str):
-        raise Refused(UNSUPPORTED)
+        raise unsupported("system")
     messages = body["messages"]
     if not isinstance(messages, list) or not messages:
-        raise Refused(UNSUPPORTED)
+        raise unsupported("messages")
     for index, message in enumerate(messages):
         check_turn(message, book, first=index == 0, cache=cached and index == len(messages) - 1)
 
@@ -50,14 +54,14 @@ def breakpoint_field(cache):
 
 def check_turn(message, book, *, first, cache):
     if not isinstance(message, dict) or set(message) != {"role", "content"}:
-        raise Refused(UNSUPPORTED)
+        raise unsupported("turn_keys")
     role, content = message["role"], message["content"]
     if first:
         if role != "user" or not isinstance(content, str):
-            raise Refused(UNSUPPORTED)
+            raise unsupported("first_turn")
         return
     if not isinstance(content, list) or not content:
-        raise Refused(UNSUPPORTED)
+        raise unsupported("turn_content")
     if role == "assistant":
         # Signed reasoning is opaque. Bind the complete turn, including tool arguments,
         # to this game's stream before even a token count leaves the controller.
@@ -65,11 +69,11 @@ def check_turn(message, book, *, first, cache):
             raise Refused("MODEL_REASONING_REPLAY_UNVERIFIED")
         return
     if role != "user":
-        raise Refused(UNSUPPORTED)
+        raise unsupported("turn_role")
     for index, block in enumerate(content):
         mark = cache and index == len(content) - 1
         if not text_ok(block, mark) and not result_ok(block, mark):
-            raise Refused(UNSUPPORTED)
+            raise unsupported("user_block")
 
 
 def result_ok(block, cache):

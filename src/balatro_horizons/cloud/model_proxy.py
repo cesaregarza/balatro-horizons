@@ -48,6 +48,7 @@ from .model_checks import (
     check_paid,
     digest,
     reasoning_items,
+    unsupported,
 )
 from .model_spend import SpendRefused, ceiling_charges, count_charges, micro_usd
 
@@ -169,7 +170,7 @@ class ModelProxy:
         try:
             self.route(handler)
         except (Refused, SpendRefused) as refused:
-            self.book.refuse(refused.code)
+            self.book.refuse(refused.code, getattr(refused, "check", None))
             self.answer(handler, refused.code, getattr(refused, "retry_after", None))
 
     def route(self, handler):
@@ -183,10 +184,11 @@ class ModelProxy:
         if handler.command != "POST":
             raise Refused("MODEL_METHOD_REFUSED")
         body = self.read_body(handler)
-        # Check the decoded payload before even a free token count or reservation.
-        # Use the ordinary refusal so neither the suspect text nor a match is echoed.
+        # Check the decoded payload before even a free token count or reservation. The
+        # worker gets the ordinary refusal, so neither the suspect text nor a match is echoed;
+        # only the private spend file names the check.
         if self._private_seed and leaks({"request": encode(body)}, [self._private_seed]):
-            raise Refused(UNSUPPORTED)
+            raise unsupported("private_seed")
         paid = handler.path == self.paid_path
         if self.claude:
             claude_checks.check_request(body, self.model, self.limits, self.book, paid=paid)
@@ -203,15 +205,15 @@ class ModelProxy:
         no number that isn't finite."""
         length = handler.headers.get("Content-Length", "")
         if handler.headers.get("Transfer-Encoding") or not LENGTH.fullmatch(length):
-            raise Refused(UNSUPPORTED)
+            raise unsupported("body_framing")
         if int(length) > self.limits.max_request_bytes:
             raise Refused("MODEL_REQUEST_TOO_LARGE")
         try:
             body = strict_json(handler.rfile.read(int(length)))
         except (ValueError, RecursionError):
-            raise Refused(UNSUPPORTED) from None
+            raise unsupported("body_json") from None
         if not isinstance(body, dict):
-            raise Refused(UNSUPPORTED)
+            raise unsupported("body_not_object")
         return body
 
     def count(self, handler, body):

@@ -81,7 +81,8 @@ def returned_reasons():
 def proxy_codes():
     """Every refusal code the model proxy can relay, which a run's provider raises as is."""
     found = set()
-    for name in ("model_proxy.py", "model_spend.py", "model_run.py"):
+    for name in ("model_proxy.py", "model_checks.py", "claude_checks.py", "model_spend.py",
+                 "model_run.py"):
         for node in ast.walk(ast.parse((SOURCE / "cloud" / name).read_text())):
             if (isinstance(node, ast.Constant) and isinstance(node.value, str)
                     and node.value.startswith("MODEL_") and TERMINAL_CODE.fullmatch(node.value)):
@@ -102,7 +103,8 @@ def test_the_enumeration_reaches_each_source():
     for code in ("LOCAL_CONTEXT_LIMIT", "EPISODE_COST_CAP", "GAME_ACTION_LIMIT",
                  "PROVIDER_STREAM_INVALID", "SEED_NOT_APPLIED", "CONFIGURATION_NOT_APPLIED",
                  "OPERATOR_REQUEST", "NATIVE_BRIDGE_FAILURE", "AGENT_ABORT",
-                 "UNEXPECTED_RUNNER_FAILURE", "MODEL_UPSTREAM_LOST", "UNKNOWN_CARD"):
+                 "UNEXPECTED_RUNNER_FAILURE", "MODEL_UPSTREAM_LOST", "MODEL_REQUEST_UNSUPPORTED",
+                 "UNKNOWN_CARD"):
         assert code in ENUMERATED
 
 

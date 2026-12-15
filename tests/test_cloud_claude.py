@@ -214,6 +214,27 @@ def test_rejects_mismatched_or_private_requests_before_any_upstream_call(linked)
     assert not upstream.requests and not proxy.book.spend.boundary
 
 
+def test_each_claude_refusal_names_its_check_only_in_the_spend_file(linked):
+    _, _, upstream, proxy, token = linked
+    body = harness_body(proxy.model, proxy.limits)
+    cached = deepcopy(body)
+    cached["system"][0]["cache_control"]["ttl"] = "1h"
+    first = deepcopy(body)
+    first["messages"][0]["content"] = [{"type": "text", "text": "x"}]
+    cases = [(body | {"model": "claude-opus-5-5"}, "model"), (body | {"stream": False}, "stream"),
+             (body | {"service_tier": "priority"}, "service_tier"),
+             (body | {"metadata": {}}, "request_fields"),
+             (body | {"tools": [{"type": "web_search"}]}, "tools"), (cached, "system"),
+             (first, "first_turn"),
+             (body | {"messages": [{"role": "user", "content": SEEDS[0].lower()}]}, "private_seed")]
+    for payload, check in cases:
+        before = dict(proxy.book.spend.refusal_checks)
+        reply = post_to(proxy.socket_path, payload, path=PAID, token=token)
+        assert reply.status_code == 400 and reply.json() == {"code": "MODEL_REQUEST_UNSUPPORTED"}
+        assert proxy.book.spend.refusal_checks == before | {check: before.get(check, 0) + 1}
+    assert not upstream.requests
+
+
 def test_price_unknown_holds_reservation_and_cannot_overspend(linked):
     _, _, upstream, proxy, token = linked
     body = harness_body(proxy.model, proxy.limits)
