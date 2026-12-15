@@ -341,6 +341,122 @@ for (const width of [390, 1280]) {
   });
 }
 
+function breakdownLaunches() {
+  const row = {
+    agent: "player", preset: "guide", model: "example", effort: "low", planned: 3, valid: 3,
+    wins: 1, game_losses: 1, other_endings: 1, synthetic: 0, win_rate: 1 / 3, paired_wins: 1,
+    mean_ante: 4.7, mean_rounds: 12, mean_actions: 87, model_usd: 0.35, model_pending: false,
+    paired_model_usd_per_game_range: { low: 0.1, high: 0.1 }, paired_win_rate: 0.5, on_frontier: true,
+  };
+  const game = (result: string, ante: number | null, model_usd: number, held_usd = 0, ending: string | null = null) =>
+    ({ state: "ended", result, ending, ante, rounds: 10, actions: 50, model_usd, held_usd, settled: true, replayed: null });
+  const group = { label: "2030-01-01T12:00:00Z", stake: "GOLD", games: 3, verified: true, seed: SENTINELS[0] };
+  const first = { created_at: "2030-01-01T12:00:00Z", queue: "paired", stake: "GOLD", state: "complete", paired: 2,
+    finished: 6, playing: 0, awaiting_import: 0, infrastructure_usd: 0.2, group,
+    rows: [row, { ...row, effort: "high" }],
+    positions: [
+      { position: 1, games: [game("win", 8, 0.2), game("game_loss", 3, 0.3)] },
+      { position: 2, games: [game("game_loss", 4, 0.1, 0.02), game("game_loss", 5, 0.1)] },
+      { position: 3, games: [game("other", 2, 0.05, 0, "AGENT_ABORT"),
+        game("not_scored", null, 0.03, 0, "worker_failed:episode")] }] };
+  const second = { ...first, created_at: "2030-01-02T12:00:00Z", rows: [row],
+    positions: [
+      { position: 1, games: [game("game_loss", 6, 0.1)] },
+      { position: 2, games: [game("win", 8, 0.4)] },
+      { position: 3, games: [game("game_loss", 2, 0.1)] }] };
+  const alone = { ...first, created_at: "2030-01-03T12:00:00Z", stake: "WHITE", rows: [row],
+    group: { label: "2030-01-03T12:00:00Z", stake: "WHITE", games: 3, verified: false },
+    positions: first.positions.map(({ position, games }) => ({ position, games: [games[0]] })) };
+  return { game, first, second, alone };
+}
+
+for (const width of [390, 1280]) {
+  test(`model breakdown compares every agent on one stake and game set at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await mockStudy(page, () => ({ body: study }), () => []);
+    const { first, second, alone } = breakdownLaunches();
+    await page.route("**/api/cloud/scores", (route) => route.fulfill({ json: [alone, second, first] }));
+    await page.goto("/#study");
+    const breakdown = page.getByRole("region", { name: "Model breakdown" });
+    const picker = breakdown.getByLabel("Stake and games");
+    await expect(picker.locator("option")).toHaveCount(2);
+    await expect(picker.locator("option:checked")).toHaveText("Gold Stake · 3 games · from 01 Jan 2030");
+    const series = breakdown.getByRole("group", { name: "Series" }).getByRole("checkbox");
+    await expect(series).toHaveCount(3);
+    await expect(series.nth(0)).toBeChecked();
+    const low = "example · low · 01 Jan 2030, 12:00";
+    await expect(breakdown.getByRole("group", { name: "Series" })).toContainText(low);
+    await expect(breakdown.getByRole("group", { name: "Series" })).toContainText("example · low · 02 Jan 2030, 12:00");
+
+    // 1. Frontier: positions 1 and 2 only, since the high series didn't score position 3.
+    const front = breakdown.getByRole("figure", { name: "Frontier" });
+    await expect(front).toContainText("2 shared games");
+    await expect(breakdown.getByLabel("Win rate")).toBeChecked();
+    await expect(front.locator(".pareto-pin")).toHaveCount(3);
+    await expect(front.locator(".pareto-pin[data-front=true]")).toHaveCount(1);
+    const cheapest = front.locator(".pareto-agents button").first();
+    await expect(cheapest).toContainText(low);
+    await expect(cheapest).toContainText("$0.15–$0.16 per game · 50% wins");
+    await expect(cheapest).toContainText("High end includes held charges");
+    await breakdown.getByLabel("Mean ante").check();
+    await expect(cheapest).toContainText("mean ante 6");
+
+    // 2. How far runs get: every scored game of each series.
+    const reach = breakdown.getByRole("figure", { name: "How far runs get" });
+    await expect(reach.locator("path[data-series]")).toHaveCount(3);
+    await expect(reach.locator("path[data-series]").first()).toHaveAttribute("aria-label", /ante 4 67%.*win 33%/);
+    await expect(reach).toContainText("3 scored games");
+
+    // 3. How runs end.
+    const ends = breakdown.getByRole("figure", { name: "How runs end" });
+    await expect(ends.locator("[aria-label='Agent stop 1']")).toHaveCount(1);
+    await expect(ends.locator("[aria-label='Not scored 1']")).toHaveCount(1);
+    await expect(ends.locator("[aria-label='Game loss 2']")).toHaveCount(2);
+
+    // 4. Cost against progress: one dot per scored game, held charges marked at the high end.
+    const dots = breakdown.getByRole("figure", { name: "Cost against progress" });
+    await expect(dots.locator(".breakdown-dot")).toHaveCount(8);
+    await expect(dots.locator(".breakdown-dot[data-held=true]")).toHaveCount(1);
+    await expect(dots.locator(".breakdown-dot[data-held=true]")).toHaveAttribute("aria-label", /\$0\.12 .*ante 4/);
+    await expect(dots).toContainText("8 scored games");
+
+    // 5. Head to head, on the shared games, for each pair.
+    const pairs = breakdown.getByRole("figure", { name: "Head to head" });
+    await expect(pairs).toContainText("2 shared games");
+    await expect(pairs.locator(".study-histogram")).toHaveCount(3);
+    await expect(pairs.locator(".study-histogram").first()).toContainText("Tied");
+
+    // One series: no head to head.
+    await series.nth(1).uncheck();
+    await series.nth(2).uncheck();
+    await expect(breakdown.getByRole("figure", { name: "Head to head" })).toHaveCount(0);
+    await expect(front.locator(".pareto-pin")).toHaveCount(1);
+    await expect(front).toContainText("3 shared games");
+
+    await picker.selectOption({ label: "White Stake · 3 games · from 03 Jan 2030 (not verified)" });
+    await expect(breakdown).toContainText("couldn’t be checked");
+    await expect(series).toHaveCount(1);
+    // The per-launch view above is unchanged.
+    await expect(page.getByRole("figure", { name: "Pareto front" })).toBeVisible();
+    expect(await page.locator("html").innerHTML()).not.toContain(SENTINELS[0]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+}
+
+test("model breakdown frontier defaults to mean ante while no series has a win", async ({ page }) => {
+  await mockStudy(page, () => ({ body: study }), () => []);
+  const { game, first } = breakdownLaunches();
+  const lost = { ...first, positions: first.positions.map(({ position, games }) =>
+    ({ position, games: games.map((each) => each.result === "win" ? game("game_loss", 7, 0.2) : each) })) };
+  await page.route("**/api/cloud/scores", (route) => route.fulfill({ json: [lost] }));
+  await page.goto("/#study");
+  const breakdown = page.getByRole("region", { name: "Model breakdown" });
+  await expect(breakdown.getByLabel("Mean ante")).toBeChecked();
+  const front = breakdown.getByRole("figure", { name: "Frontier" });
+  await expect(front).toContainText("Mean ante");
+  await expect(front.locator(".pareto-agents button").first()).toContainText("mean ante 5.5");
+});
+
 test("model hues persist across releases and lighten with reasoning effort", async ({ page }) => {
   const published = { ...study, models: [{ ...study.models[0], model: "claude-sonnet-5-5" }] };
   await mockStudy(page, () => ({ body: published }));

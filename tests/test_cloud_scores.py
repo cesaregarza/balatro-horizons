@@ -156,7 +156,7 @@ def test_the_front_ranks_overlapping_ranges_on_their_high_end():
 
 
 GAME_FIELDS = {"state", "result", "ending", "ante", "rounds", "actions", "model_usd", "held_usd",
-               "replayed"}
+               "settled", "replayed"}
 REPLAY_FIELDS = {"ending", "model_usd", "held_usd"}
 
 
@@ -213,7 +213,7 @@ def test_each_position_lists_every_agents_game_from_the_ledger_once(tmp_path):
 
     ledger, view, games = per_game_launch(tmp_path)
     result = compare(ledger, view, games, {})
-    ended = {"state": "ended", "replayed": None}
+    ended = {"state": "ended", "settled": True, "replayed": None}
     assert result["positions"] == [
         {"position": 1, "games": [
             ended | {"result": "win", "ending": None, "ante": 8, "rounds": 24, "actions": 300,
@@ -225,19 +225,22 @@ def test_each_position_lists_every_agents_game_from_the_ledger_once(tmp_path):
                      "actions": 40, "model_usd": 0.05, "held_usd": 0},
             # Replayed: once, with the replay's game and the failed attempt's ending and cost.
             {"state": "ended", "result": "win", "ending": None, "ante": 8, "rounds": 25,
-             "actions": 310, "model_usd": 0.3, "held_usd": 0,
+             "actions": 310, "model_usd": 0.3, "held_usd": 0, "settled": True,
              "replayed": {"ending": "worker_failed:episode", "model_usd": 0.04,
                           "held_usd": 0.01}}]},
         {"position": 3, "games": [
             ended | {"result": "not_scored", "ending": "worker_failed:episode", "ante": None,
                      "rounds": None, "actions": None, "model_usd": 0.03, "held_usd": 0},
             {"state": "playing", "result": None, "ending": None, "ante": None, "rounds": None,
-             "actions": None, "model_usd": 0.01, "held_usd": 0, "replayed": None}]},
+             "actions": None, "model_usd": 0.01, "held_usd": 0, "settled": False,
+             "replayed": None}]},
         {"position": 4, "games": [
             {"state": "queued", "result": None, "ending": None, "ante": None, "rounds": None,
-             "actions": None, "model_usd": 0.0, "held_usd": 0, "replayed": None},
+             "actions": None, "model_usd": 0.0, "held_usd": 0, "settled": False,
+             "replayed": None},
             {"state": "queued", "result": None, "ending": None, "ante": None, "rounds": None,
-             "actions": None, "model_usd": None, "held_usd": None, "replayed": None}]},
+             "actions": None, "model_usd": None, "held_usd": None, "settled": False,
+             "replayed": None}]},
     ]
     # The cards read the same games: the replay's position counts once.
     assert [row["valid"] for row in result["rows"]] == [2, 2]
@@ -258,6 +261,17 @@ def test_per_game_entries_hold_only_the_listed_fields_and_no_identifier(tmp_path
         assert name not in shown
 
 
+def test_a_cost_is_settled_only_once_every_attempt_at_the_position_has_closed(tmp_path):
+    from balatro_horizons.cloud.scores import compare
+
+    ledger, view, games = per_game_launch(tmp_path)
+    games["game-4"].model_spend.open_usd = 0.01  # the failed attempt behind the replay
+    games["game-1"].model_spend.reservation_exceeded = True
+    games["game-3"].model_run = games["game-3"].model_spend = None  # a heuristic: no charge
+    first, second, *_ = compare(ledger, view, games, {})["positions"]
+    assert [g["settled"] for g in first["games"] + second["games"]] == [False, True, True, False]
+
+
 def test_an_ending_that_isnt_a_lowercase_code_is_never_shown(tmp_path):
     from balatro_horizons.cloud.scores import compare
 
@@ -275,3 +289,101 @@ def test_a_game_awaiting_import_is_not_yet_judged(tmp_path):
     copied.results_copy, copied.store_import, copied.result = "copied", None, "succeeded"
     entry = compare(ledger, view, games, {})["positions"][2]["games"][0]
     assert (entry["state"], entry["result"], entry["ending"]) == ("awaiting_import", None, None)
+
+
+def panel_launches(tmp_path):
+    """One launch over three positions, then a second on the same games: a copy of the
+    first's private records under the second launch's names, so nothing new is played."""
+    from datetime import timedelta
+
+    import yaml
+
+    from balatro_horizons.cloud.pool import Event, Pool, location
+
+    cloud, ctl, order = launch_pool(tmp_path, 1, 3)
+    ledger = cloud.ledger
+    first, = pool.pools(ledger)
+    first.variants = [pool.Agent(preset="sample", agent="sample", model="example", effort="low",
+                                 per_game_cap_usd=1)]
+    first.stake = "GOLD"
+    first.record(ledger, ctl.clock(), "complete")
+    root = cloud.settings.seeded_root
+    names = [f"again-{n}" for n in range(3)]
+    for old, new in zip(order, names, strict=True):
+        record = seeded_run(root, old).model_copy(update={"run_id": new})
+        (root / "runs" / f"{new}.json").write_text(record.model_dump_json())
+    later = first.history[0].at + timedelta(days=1)
+    second = Pool(order=names, workers=["again-worker"], state="complete", model_cap_usd=3,
+                  worker_reserve_usd=1, variants=first.variants, stake="GOLD",
+                  history=[Event(at=later, action="create")])
+    location(ledger, second.key).write_text(second.model_dump_json())
+    settings = tmp_path / "cloud.yaml"
+    settings.write_text(yaml.safe_dump(cloud.settings.model_dump(mode="json")))
+    return cloud, ledger, order, names, second, settings
+
+
+def groups(data, settings):
+    return {run["created_at"]: run["group"] for run in benchmark_scores(data, settings)}
+
+
+def test_two_launches_on_one_panel_and_stake_group_under_the_first_launch(tmp_path):
+    cloud, ledger, order, names, second, settings = panel_launches(tmp_path)
+    found = groups(ledger.root.parent, settings)
+    first_at = min(found)
+    assert list(found.values()) == [
+        {"label": first_at, "stake": "GOLD", "games": 3, "verified": True}] * 2
+
+
+def test_a_changed_position_or_another_stake_splits_the_group(tmp_path):
+    cloud, ledger, order, names, second, settings = panel_launches(tmp_path)
+    root = cloud.settings.seeded_root
+    one, two = (root / "runs" / f"{names[i]}.json" for i in (0, 1))
+    a, b = seeded_run(root, names[0]), seeded_run(root, names[1])
+    one.write_text(a.model_copy(update={"seed_ref": b.seed_ref}).model_dump_json())
+    two.write_text(b.model_copy(update={"seed_ref": a.seed_ref}).model_dump_json())
+    found = groups(ledger.root.parent, settings)
+    assert sorted(group["label"] for group in found.values()) == sorted(found)
+    assert all(group["verified"] for group in found.values())
+
+    one.write_text(a.model_dump_json())
+    two.write_text(b.model_dump_json())
+    from balatro_horizons.cloud.pool import location
+    second.stake = "BLUE"
+    location(ledger, second.key).write_text(second.model_dump_json())
+    found = groups(ledger.root.parent, settings)
+    assert sorted(group["label"] for group in found.values()) == sorted(found)
+
+
+def test_an_unreadable_root_or_no_settings_leaves_each_launch_ungrouped_and_answers(tmp_path):
+    cloud, ledger, order, names, second, settings = panel_launches(tmp_path)
+    data = ledger.root.parent
+    for run_at, group in groups(data, None).items():
+        assert group == {"label": run_at, "stake": "GOLD", "games": 3, "verified": False}
+    (cloud.settings.seeded_root / "runs" / f"{names[1]}.json").unlink()
+    found = groups(data, settings)
+    assert [group["verified"] for group in found.values()] == [False, True]
+    settings.write_text("seeded_root: [unclosed")
+    assert not any(group["verified"] for group in groups(data, settings).values())
+    with TestClient(create_app(data, view_only=True, cloud_config=settings)) as client:
+        client.headers.update({"X-BH-Operator": client.get("/api/bootstrap").json()["operator_token"]})
+        response = client.get("/api/cloud/scores")
+        assert response.status_code == 200 and len(response.json()) == 2
+
+
+def test_the_grouped_response_holds_no_seed_binding_or_panel_digest(tmp_path):
+    cloud, ledger, order, names, second, settings = panel_launches(tmp_path)
+    data = ledger.root.parent
+    with TestClient(create_app(data, view_only=True, cloud_config=settings)) as client:
+        client.headers.update({"X-BH-Operator": client.get("/api/bootstrap").json()["operator_token"]})
+        response = client.get("/api/cloud/scores")
+    assert all(run["group"]["verified"] for run in response.json())
+    root = cloud.settings.seeded_root
+    records = [seeded_run(root, name) for name in [*order, *names]]
+    refs = [r.seed_ref for r in records]
+    decks = [r.configuration.deck for r in records if r.configuration]
+    from balatro_horizons.cloud.scores import panel_key
+
+    digests = [panel_key(cloud.settings, ledger.root, view) for view in pool.pools(ledger)]
+    assert len(set(digests)) == 1 and None not in digests
+    for secret in [*SEEDS, *refs, *decks, *digests, *order, *names, str(root), str(settings)]:
+        assert secret not in response.text
