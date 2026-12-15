@@ -433,13 +433,18 @@ test("combined results show one card per effort and no fictitious worker bill", 
   await mockStudy(page, () => ({ body: study }), () => []);
   const { first, game } = breakdownLaunches();
   const combined = { ...first, combined: true, paired: 3, infrastructure_usd: null,
+    rows: [first.rows[0], { ...first.rows[1], harness_revisions: [
+      { revision: "1234abcde", games: 1 }, { revision: "2222abcde", games: 2 }] }],
     positions: first.positions.map(({ position }) => ({ position,
-      games: [game("game_loss", 3, 0.1), game("game_loss", 4, 0.2)] })) };
+      games: [game("game_loss", 3, 0.1), { ...game("game_loss", 4, 0.2),
+        harness_revision: position === 1 ? "1234abcde" : "2222abcde" }] })) };
   await page.route("**/api/cloud/scores", route => route.fulfill({ json: [combined] }));
   await page.goto("/#study");
   const scores = page.getByRole("region", { name: "Benchmark scores" });
   await expect(scores).toContainText("Combined benchmark");
   await expect(scores).toContainText("6 games scored across 2 reasoning levels");
+  await expect(scores.locator(".score-card").last()).toContainText("2222abcde · 2 games");
+  await expect(scores.getByRole("table").locator("tbody tr").first()).toContainText("Harness 1234abcde");
   await expect(scores).not.toContainText("Worker cost pending");
   await expect(scores.locator(".score-card")).toHaveCount(2);
   await expect(scores.getByRole("table").locator("tbody tr")).toHaveCount(3);

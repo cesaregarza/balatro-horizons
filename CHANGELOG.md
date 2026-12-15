@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-15 — Large tool follow-ups
+
+- New requests use the provider stream size limit so encrypted reasoning
+  can travel back with tool results. Explicit and saved limits, input
+  token checks and spending caps still apply.
+- A controller-verified comparison can finish a drained launch on a
+  named harness revision. Scores labels the revision for each game,
+  shows each revision's count and marks incomplete comparisons as partial.
+
 ## 2026-12-15 — Benchmark restarts
 
 - Cesar decided that a worker failure followed by a restart should count as
