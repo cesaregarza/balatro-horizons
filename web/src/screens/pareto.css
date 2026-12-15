@@ -84,6 +84,7 @@
   line-height: 1.6;
 }
 .pareto-agents strong { display: block; font-size: 13px; }
+.pareto-agents small { display: block; font-size: 11px; }
 .pareto .pareto-empty { background: #162333; border-radius: 8px; margin: 0; padding: 14px; }
 .pareto-agents button[data-active=true] { border-color: #dae6f6; background: #24344a; }
 .pareto-agents button:focus-visible { outline-offset: -3px; }
