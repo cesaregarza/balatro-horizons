@@ -18,13 +18,20 @@ const TERMS: [ProtocolTerm, string][] = [["configuration", "Configuration"], ["p
 
 // Whether every reasoning level played under one value of each term. A term some games
 // never recorded says so; it never reads as the same.
-function ProtocolLabel({ protocol }: { protocol: NonNullable<BenchmarkScore["protocol"]> }) {
+// A named harness revision counts as its launch's harness, so the term reads the same; the
+// card says so as a note rather than as a plain match.
+function ProtocolLabel({ run }: { run: BenchmarkScore }) {
   const caption = useId();
+  const protocol = run.protocol!;
+  const revised = run.rows.some((row) => row.harness_revisions);
   return <div className="protocol-terms">
     <span id={caption}>Protocol across reasoning levels</span>
     <ul aria-labelledby={caption}>
-      {TERMS.map(([term, label]) => <li key={term} className={"protocol-" + protocol[term]}>
-        {label}: {protocol[term].replace("_", " ")}</li>)}
+      {TERMS.map(([term, label]) => {
+        const note = term === "harness" && revised && protocol[term] === "same";
+        return <li key={term} className={note ? "protocol-note" : "protocol-" + protocol[term]}>
+          {label}: {protocol[term].replace("_", " ")}{note && ", with a named revision"}</li>;
+      })}
     </ul>
   </div>;
 }
@@ -79,7 +86,7 @@ function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolea
       <>{run.state === "draining" ? "New assignments stopped" : run.state} · Worker cost {run.infrastructure_usd === null ? "pending" : money(run.infrastructure_usd)}</>}
       {paired && " · Shared seeds scored by every agent · " + run.paired}</p>
     {run.combined && run.state === "stopped" && <p>Partial benchmark. Missing games are excluded from scores and paired comparisons.</p>}
-    {run.protocol && <ProtocolLabel protocol={run.protocol} />}
+    {run.protocol && <ProtocolLabel run={run} />}
     {(run.state === "running" || run.state === "draining") && run.finished != null && <p>
       {run.finished} / {run.rows.reduce((n, r) => n + r.planned, 0)} finished · {run.playing} playing
       {run.awaiting_import > 0 && <> · {run.awaiting_import} awaiting import when workers close</>}

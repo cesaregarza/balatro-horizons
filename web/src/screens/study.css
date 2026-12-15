@@ -48,6 +48,7 @@
 .protocol-terms ul { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; padding: 0; list-style: none; }
 .protocol-terms .protocol-differs { color: #f2bd7b; font-weight: 600; }
 .protocol-terms .protocol-not_recorded { color: #899bb2; }
+.protocol-terms .protocol-note { color: #899bb2; font-style: italic; }
 .score-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 255px), 1fr)); }
 .score-grid + p { margin: 14px 0 0; }
 .score-card { background: #0f1926; padding: 18px; border: 1px solid #304257; border-radius: 9px; }
