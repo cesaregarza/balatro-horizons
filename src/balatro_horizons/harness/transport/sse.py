@@ -4,9 +4,8 @@ import codecs
 import json
 import re
 
+from balatro_horizons.config import PROVIDER_MESSAGE_BYTES
 from balatro_horizons.harness.transport.errors import ProviderFailure
-
-MAX_STREAM_BYTES = 32 * 1024 * 1024
 
 
 def strict_json(value):
@@ -31,7 +30,7 @@ def _lines(response, check_stop):
         for chunk in response.iter_bytes():
             check_stop()
             size += len(chunk)
-            if size > MAX_STREAM_BYTES:
+            if size > PROVIDER_MESSAGE_BYTES:
                 raise ProviderFailure("PROVIDER_STREAM_LIMIT")
             buffer += decoder.decode(chunk)
             lines, buffer = _split_lines(buffer)

@@ -62,6 +62,7 @@ function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolea
     <p className="muted">{run.combined ? `${run.finished} games scored across ${run.rows.length} reasoning levels` :
       <>{run.state === "draining" ? "New assignments stopped" : run.state} · Worker cost {run.infrastructure_usd === null ? "pending" : money(run.infrastructure_usd)}</>}
       {paired && " · Shared seeds scored by every agent · " + run.paired}</p>
+    {run.combined && run.state === "stopped" && <p>Partial benchmark. Missing games are excluded from scores and paired comparisons.</p>}
     {(run.state === "running" || run.state === "draining") && run.finished != null && <p>
       {run.finished} / {run.rows.reduce((n, r) => n + r.planned, 0)} finished · {run.playing} playing
       {run.awaiting_import > 0 && <> · {run.awaiting_import} awaiting import when workers close</>}
@@ -75,6 +76,11 @@ function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolea
       {run.rows.map((row) => <article className="score-card" style={agentStyle(row)} key={row.preset + "/" + row.effort}>
         <h3>{[row.model ?? row.agent, row.effort].filter(Boolean).join(" · ")}</h3>
         <span className="muted">{row.preset}{row.model && " · " + row.agent}</span>
+        {row.harness_revisions && <p className="muted">Harness revision changed
+          {row.harness_revisions.map(({ revision, games }) => <span key={revision}>
+            <br /><code>{revision}</code> · {games} {games === 1 ? "game" : "games"}
+          </span>)}
+        </p>}
         <div className="score-rate"><strong>{row.win_rate === null ? "—" : percent.format(row.win_rate)}</strong> win rate</div>
         {row.win_rate !== null && <div className="score-track"><span style={{ width: row.win_rate * 100 + "%" }} /></div>}
         <dl>
@@ -112,6 +118,7 @@ function GameCell({ game }: { game: PositionGame }) {
       : [game.result ? RESULTS[game.result] : STATES[game.state], game.ending]).filter(Boolean).join(" · ")}</strong>
     {reached && <div>{reached}</div>}
     {spent(game) && <div>{spent(game)}</div>}
+    {game.harness_revision && <div>Harness <code>{game.harness_revision}</code></div>}
   </td>;
 }
 

@@ -94,7 +94,7 @@ units. Overrides are recorded and cannot silently widen a frozen episode.
 | Setting or constant | Default |
 | --- | ---: |
 | `max_input_tokens_per_call` / `DEFAULT_INPUT_TOKEN_LIMIT` | 32,768 tokens |
-| `max_request_bytes` / `DEFAULT_REQUEST_BYTE_LIMIT` | 262,144 bytes |
+| `max_request_bytes` / `DEFAULT_REQUEST_BYTE_LIMIT` | 32 MiB, shared with the response stream limit |
 | `INPUT_TOKEN_SAFETY_MARGIN` | 512 tokens |
 | `CONTEXT_FRAMING_BYTES` | 4,096 bytes |
 | `HELPER_PAGE_BYTES` | 2,048 bytes |
@@ -107,6 +107,13 @@ units. Overrides are recorded and cannot silently widen a frozen episode.
 | `max_helper_calls_per_decision` | 8 |
 | `max_output_tokens_per_call` | 32,768 tokens |
 | `max_transport_attempts` | 3 |
+
+Encrypted reasoning returned by a provider can exceed 256 KiB in one turn.
+The default request and response limits now use the same transport buffer
+size. Each follow-up preserves its continuation unchanged. The harness
+checks the full provider token count before it reserves generation spend.
+The cloud proxy enforces the configured request limit before reading the
+body. A saved or explicit smaller byte limit still applies.
 
 The output ceiling includes reasoning and the final tool call; it is not a generation
 target. Higher ceilings increase the worst-case pre-call reservation, while complete

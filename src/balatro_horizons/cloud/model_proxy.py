@@ -33,11 +33,15 @@ from pathlib import Path
 
 import httpx
 
-from balatro_horizons.config import INPUT_TOKEN_SAFETY_MARGIN, PROVIDER_TIMEOUT_SECONDS
+from balatro_horizons.config import (
+    INPUT_TOKEN_SAFETY_MARGIN,
+    PROVIDER_MESSAGE_BYTES,
+    PROVIDER_TIMEOUT_SECONDS,
+)
 from balatro_horizons.harness.transport import anthropic, openai, runtime_type
 from balatro_horizons.harness.transport.base import ATTEMPT_HEADER
 from balatro_horizons.harness.transport.errors import ProviderFailure
-from balatro_horizons.harness.transport.sse import MAX_STREAM_BYTES, events, strict_json
+from balatro_horizons.harness.transport.sse import events, strict_json
 from balatro_horizons.results.screen import leaks
 
 from . import claude_checks
@@ -395,7 +399,7 @@ class Relay:
         for chunk in self.response.iter_bytes():
             self.stopped()
             self.size += len(chunk)
-            if self.size > MAX_STREAM_BYTES:
+            if self.size > PROVIDER_MESSAGE_BYTES:
                 raise ProviderFailure("PROVIDER_STREAM_LIMIT")
             self._send(lambda data=chunk: self.handler.wfile.write(data))
             yield chunk

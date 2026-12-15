@@ -7,7 +7,7 @@ import pytest
 from test_boundary import project
 from test_provider_continuations import model
 
-from balatro_horizons.config import Limits
+from balatro_horizons.config import DEFAULT_REQUEST_BYTE_LIMIT, Limits
 from balatro_horizons.game.fake import FakeGame
 from balatro_horizons.harness.context.build import decision_context
 from balatro_horizons.harness.context.conversation import DecisionConversation
@@ -16,7 +16,7 @@ from balatro_horizons.harness.failures import HarnessFailure
 from balatro_horizons.harness.transport import DirectProvider
 
 
-def delivery(conversation, exchanges, *, attempts=0, notebook=None, byte_limit=262144):
+def delivery(conversation, exchanges, *, attempts=0, notebook=None, byte_limit=DEFAULT_REQUEST_BYTE_LIMIT):
     return conversation.deliver(
         exchanges, notebook=notebook or RunNotebook().view(),
         helper_remaining=8 - len(exchanges), helper_count=len(exchanges),
@@ -46,6 +46,28 @@ def response(provider, index):
         {"type": "tool_use", "id": f"call_{index}", "name": "calculate",
          "input": {"expression": "1+1"}},
     ]}
+
+
+def test_large_encrypted_followup_survives_and_explicit_override_still_applies():
+    ctx, _ = decision_context(project(FakeGame().observe_private()), [], helper_remaining=8)
+    policy = DirectProvider(model("openai"), Limits())
+    exchanges = []
+    try:
+        policy.request(ctx, [])
+        for index, size in enumerate((40_000, 280_000)):
+            reply = response("openai", index)
+            reply["output"][0]["encrypted_content"] = "x" * size
+            exchanges.append({"operation": policy.parse(reply), "result": {"result": "2"},
+                              "tool_call": deepcopy(policy.last_tool_call),
+                              "provider_turn": deepcopy(policy.last_provider_turn)})
+        current, delivered = delivery(DecisionConversation(ctx), exchanges, attempts=2)
+        items = policy.request(current, delivered)["input"]
+        assert [len(i["encrypted_content"]) for i in items if i.get("type") == "reasoning"] == [
+            40_000, 280_000]
+        with pytest.raises(HarnessFailure, match="LOCAL_CONTEXT_LIMIT"):
+            delivery(DecisionConversation(ctx), exchanges, attempts=2, byte_limit=262_144)
+    finally:
+        policy.client.close()
 
 
 @pytest.mark.parametrize("provider", ["openai", "anthropic"])

@@ -24,7 +24,11 @@ MACHINE_FIELDS = ("platform", "runtime", "launch_timeout_seconds")
 
 # Transport bytes, model tokens, and dollar reservations have independent units.
 DEFAULT_INPUT_TOKEN_LIMIT = 32_768
-DEFAULT_REQUEST_BYTE_LIMIT = 262_144
+# A tool follow-up carries the provider's opaque continuation back verbatim.
+# Use the same transport envelope in both directions. Provider counts still
+# decide input eligibility, and saved or explicit byte limits still win.
+PROVIDER_MESSAGE_BYTES = 32 * 1024 * 1024
+DEFAULT_REQUEST_BYTE_LIMIT = PROVIDER_MESSAGE_BYTES
 INPUT_TOKEN_SAFETY_MARGIN = 512
 CONTEXT_FRAMING_BYTES = 4_096
 CONTEXT_SETTINGS_BYTES = 1_024
