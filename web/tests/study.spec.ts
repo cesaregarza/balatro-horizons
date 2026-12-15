@@ -474,6 +474,51 @@ test("model breakdown frontier defaults to mean ante while no series has a win",
   await expect(front.locator(".pareto-agents button").first()).toContainText("mean ante 5.5");
 });
 
+test("model breakdown leaves a scored game of unknown depth out of every depth comparison", async ({ page }) => {
+  await mockStudy(page, () => ({ body: study }), () => []);
+  const { game, first } = breakdownLaunches();
+  // Position 4: series 1 lost at an unknown ante. Position 5: series 1 won with no ante recorded.
+  const unknown = { ...first, group: { ...first.group, games: 5 }, positions: [...first.positions,
+    { position: 4, games: [game("game_loss", null, 0.1), game("game_loss", 6, 0.1)] },
+    { position: 5, games: [game("win", null, 0.3), game("game_loss", 5, 0.2)] }] };
+  await page.route("**/api/cloud/scores", (route) => route.fulfill({ json: [unknown] }));
+  await page.goto("/#study");
+  const breakdown = page.getByRole("region", { name: "Model breakdown" });
+
+  // Win rate still counts every shared scored game; mean ante only those with a known depth.
+  const front = breakdown.getByRole("figure", { name: "Frontier" });
+  const low = front.locator(".pareto-agents button", { hasText: "· low ·" });
+  await expect(breakdown.getByRole("radio", { name: "Win rate" })).toBeChecked();
+  await expect(front).toContainText("4 shared games");
+  await expect(low).toContainText("50% wins");
+  await breakdown.getByRole("radio", { name: "Mean ante" }).check();
+  await expect(front).toContainText("3 shared games, scored with a known ante by every shown series.");
+  await expect(low).toContainText("mean ante 6.7");
+
+  // How runs end keeps the game.
+  const ends = breakdown.getByRole("figure", { name: "How runs end" });
+  await expect(ends.locator(".breakdown-ends").first()).toContainText("5 final games");
+
+  // How far runs get counts known depths and says how many it left out.
+  const reach = breakdown.getByRole("figure", { name: "How far runs get" });
+  await expect(reach.locator(".breakdown-legend li").first()).toContainText("4 scored games, 1 with an unknown ante left out");
+
+  // Cost against progress: no dot for the unknown depth, and the caption counts it; the win
+  // without an ante keeps its Win marker.
+  const dots = breakdown.getByRole("figure", { name: "Cost against progress" });
+  await expect(dots.locator(".breakdown-dot")).toHaveCount(8);
+  await expect(dots).toContainText("1 left out with an unknown ante");
+  await expect(dots.locator(".breakdown-dot[aria-label^='$0.30']")).toHaveAttribute("style", /bottom: 100%/);
+  await expect(dots.locator(".breakdown-dot[aria-label*='ante 0']")).toHaveCount(0);
+
+  // Head to head compares only games whose depth both series know.
+  const pairs = breakdown.getByRole("figure", { name: "Head to head" });
+  await expect(pairs).toContainText("3 shared games with a known ante");
+  await expect(pairs.locator(".bar-row").nth(0)).toContainText("2");
+  await expect(pairs.locator(".bar-row").nth(1)).toContainText("1");
+  await expect(pairs.locator(".bar-row").nth(2)).toContainText("0");
+});
+
 test("agents at one plotted point share a marker and keep their own cost ranges", async ({ page }) => {
   await mockStudy(page, () => ({ body: study }), () => []);
   const row = {
