@@ -97,7 +97,7 @@ function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolea
   </>;
 }
 
-const STATES = { queued: "Queued", playing: "Playing", awaiting_import: "Awaiting import", ended: "Ended" };
+const STATES = { queued: "Queued", playing: "Playing", awaiting_import: "Awaiting import", ended: "Ended", not_run: "Not started" };
 const RESULTS = { win: "Win", game_loss: "Game loss", other: "Ended", not_scored: "Not scored" };
 const agentName = (row: BenchmarkScore["rows"][number]) => [row.model ?? row.agent, row.effort].filter(Boolean).join(" · ");
 const spent = (cost: { model_usd: number | null; held_usd: number | null }) => cost.model_usd === null ? null
@@ -108,7 +108,8 @@ function GameCell({ game }: { game: PositionGame }) {
     game.actions !== null && game.actions + " actions"].filter(Boolean).join(" · ");
   const replay = game.replayed;
   return <td>
-    <strong>{[game.result ? RESULTS[game.result] : STATES[game.state], game.ending].filter(Boolean).join(" · ")}</strong>
+    <strong>{(game.state === "not_run" ? [STATES.not_run, "not scored", game.ending]
+      : [game.result ? RESULTS[game.result] : STATES[game.state], game.ending]).filter(Boolean).join(" · ")}</strong>
     {reached && <div>{reached}</div>}
     {spent(game) && <div>{spent(game)}</div>}
     {replay && <small>Replayed · first attempt {[replay.ending ?? "ended", spent(replay)].filter(Boolean).join(", ")}</small>}

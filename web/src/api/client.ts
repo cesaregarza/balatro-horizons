@@ -293,7 +293,7 @@ export type CloudStatus = {
 };
 // One agent's game at one launch position; the position is its only key.
 export type PositionGame = {
-  state: "queued" | "playing" | "awaiting_import" | "ended";
+  state: "queued" | "playing" | "awaiting_import" | "ended" | "not_run";
   result: "win" | "game_loss" | "other" | "not_scored" | null; ending: string | null;
   ante: number | null; rounds: number | null; actions: number | null;
   model_usd: number | null; held_usd: number | null;
