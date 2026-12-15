@@ -703,6 +703,10 @@ class Controller:
         """The worker's status as the game keeps it, without the identity its read was
         checked by: a seeded game's also without its archive's size and SHA256, which only
         its private record keeps."""
+        # The first observed move can arrive with a terminal report, even at boot.
+        # Running reports still advance the counters with their heartbeat grace.
+        if status.state in ("failed", "finished"):
+            game.actions_seen = max(game.actions_seen, status.actions)
         status = unbound(status)
         if game.classification == "seeded":
             status = status.model_copy(update={"evidence_archive": None})

@@ -8,7 +8,7 @@ from .ledger import LedgerDamaged
 from .model_run import cap_micro_usd
 from .model_spend import read_spend, spend_path, totals
 from .pool import Agent, closed_charge, pools, read
-from .seeded import private_root, run_start, seeded_run
+from .seeded import bound_seed, private_root, seeded_run
 
 
 def columns(variants):
@@ -60,31 +60,41 @@ def matches(prior, queue, stake, variants, count, cap, games):
     return balance == cap_micro_usd(cap)
 
 
-def eligible(controller, panel, harness, certificate):
+def eligible(controller, panel, harness, certificate, bindings):
     """Under the admission lock, before any create. Only the operator sees private bindings."""
     from .scores import ScoreArchive
 
     ledger, settings = controller.ledger, controller.settings
     prior = read(ledger, panel.continuation_of)
-    games = {g.game_id: g for g in ledger.games()}
     if (not panel.budget or panel.request_id
-            or prior.key in ScoreArchive.read(ledger.root).pools
-            or any(p.continuation_of == prior.key for p in pools(ledger))
-            or not matches(prior, panel.queue_name, panel.stake, [Agent(**v) for v in panel.variants],
-                           len(panel.seeds), panel.model_cap, games)):
+            or any(p.continuation_of == prior.key for p in pools(ledger))):
         return False
-    if not infrastructure_fits(ledger, prior, panel, settings):
-        return False
-    return same_bindings(settings, ledger, prior, panel, games, harness, certificate)
+    games = {g.game_id: g for g in ledger.games()}
+    archived = ScoreArchive.read(ledger.root).pools
+    variants = [Agent(**v) for v in panel.variants]
+    count, cap = len(panel.seeds), panel.model_cap
+    chain = []
+    # Each parent must be strictly longer than its child. The first pool must
+    # account for the whole panel, even after several interrupted continuations.
+    while True:
+        size = len(prior.order)
+        if (prior.key in archived or size > len(bindings)
+                or not matches(prior, panel.queue_name, panel.stake, variants, count, cap, games)
+                or not same_bindings(settings, ledger, prior, panel, games, harness, certificate,
+                                     bindings[-size:], size - count)):
+            return False
+        chain.append(prior)
+        if not prior.continuation_of:
+            return size == len(bindings) and infrastructure_fits(ledger, chain, panel, settings)
+        count, cap = size, prior.model_cap_usd
+        prior = read(ledger, prior.continuation_of)
 
 
-def infrastructure_fits(ledger, prior, panel, settings):
+def infrastructure_fits(ledger, chain, panel, settings):
     """A continuation spends the original run's balance, including every earlier pool."""
     total = settings.worker_reservation(panel.width)
     limit = panel.infrastructure_cap
-    seen = set()
-    while prior.key not in seen:
-        seen.add(prior.key)
+    for prior in chain:
         if prior.infrastructure_cap_usd is not None:
             limit = min(limit, Decimal(str(prior.infrastructure_cap_usd)))
         for name in prior.workers:
@@ -93,18 +103,15 @@ def infrastructure_fits(ledger, prior, panel, settings):
                     or not worker.verified_at or worker.settled_usd is None):
                 return False
             total += Decimal(str(worker.settled_usd))
-        if not prior.continuation_of:
-            return total <= limit
-        prior = read(ledger, prior.continuation_of)
-    return False
+    return total <= limit
 
 
-def same_bindings(settings, ledger, prior, panel, games, harness, certificate):
+def same_bindings(settings, ledger, prior, panel, games, harness, certificate, bindings, cut):
     root = private_root(settings, ledger.root)
-    cut = len(prior.order) - len(panel.seeds)
     for i, name in enumerate(prior.order):
         bound = seeded_run(root, name)
-        if not bound or bound.start_sent != (i < cut):
+        if (not bound or bound.run_id != name or bound.slot != i or bound.start_sent != (i < cut)
+                or (bound_seed(root, bound.seed_ref), bound.configuration) != bindings[i]):
             return False
         if i < cut:
             game = games[name]
@@ -116,11 +123,8 @@ def same_bindings(settings, ledger, prior, panel, games, harness, certificate):
                 book = read_spend(spend_path(ledger.root, name))
                 if not book or book.run_id != name or totals(book) != game.model_spend:
                     return False
-        else:
-            expected = panel.seeds[i - cut], panel.pairs[i - cut]
-            if (bound.attempt == "played" or read_spend(spend_path(ledger.root, name))
-                    or run_start(settings, ledger.root, name) != expected):
-                return False
+        elif bound.attempt == "played" or read_spend(spend_path(ledger.root, name)):
+            return False
     return True
 
 
