@@ -267,6 +267,21 @@ def receipt(ledger):
     return Published.model_validate_json(path.read_bytes())
 
 
+def unpublished(ledger, key):
+    """Refuse a redo of the run `key` while the published comparison draws on it. A redo
+    joins the run it redoes, and the receipt hashes each source run, so it would silently
+    invalidate the receipt. Changing a published comparison is a re-publication of its own,
+    so a source refuses, as does a receipt that can't be read. Its caller holds the ledger
+    lock when it admits the redo, so no publication can come between the check and the
+    write."""
+    try:
+        proof = receipt(ledger)
+    except (OSError, ValueError) as error:
+        raise ValueError("REDO_PUBLISHED_UNREADABLE") from error
+    if proof is not None and key in proof.sources:
+        raise ValueError("REDO_SOURCE_PUBLISHED")
+
+
 def published(ledger, history, games, archive):
     """Dashboard only. Check the controller's receipt against the current ledger, without
     opening the private root. The score reader still checks every result and soul policy."""

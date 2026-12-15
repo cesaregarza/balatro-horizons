@@ -1119,7 +1119,10 @@ or a whole one. A run with a redo is never continued. A run that is a source of
 the published comparison refuses every redo, check included, as
 `REDO_SOURCE_PUBLISHED`, and a receipt that fails its file checks or doesn't
 parse refuses as `REDO_PUBLISHED_UNREADABLE`: changing a published comparison is
-a re-publication, never a side effect of a redo.
+a re-publication, never a side effect of a redo. Publication holds the ledger
+lock from its first read through the receipt write, and a stopped run's redo
+checks the receipt again under the lock that admits its pool, so neither can
+slip between the other's check and write.
 
 A redo stopped before its attempt ran is void, once the next controller has
 recovered its pool. Its attempt counts as void only when all of these hold:

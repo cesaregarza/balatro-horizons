@@ -139,12 +139,10 @@ def run(args):
         if operation == "status":
             return show_status(ledger, settings)
         if operation == "publish-comparison":
-            from balatro_horizons.cloud.durable import durable_json
-            from balatro_horizons.cloud.scores import prepare_comparison
+            from balatro_horizons.cloud.scores import publish_comparison
 
             try:
-                proof = prepare_comparison(ledger, settings, args.selection)
-                durable_json(ledger.root / "score-comparison.json", proof.model_dump(), private=True)
+                proof = publish_comparison(ledger, settings, args.selection)
             except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
                 return emit({"error": "SCORE_COMPARISON_UNVERIFIED"}, 1)
             return emit({"columns": len(proof.columns), "positions": len(proof.columns[0])})

@@ -14,6 +14,7 @@ from balatro_horizons.results.screen import leaks
 from balatro_horizons.storage.journal import digest
 
 from ..certificates import CertificateRefused, selected_certificate
+from ..comparison import unpublished
 from ..durable import sync_directory
 from ..gate import launch_refusals
 from ..harness import harness_path
@@ -281,6 +282,13 @@ class Panel:
         harness, certificate, _, _ = shared
         if self.signed and self.signed != certificate_terms(certificate):
             return ["CLOUD_LAUNCH_PLAN_CHANGED"]
+        if self.redo_of:
+            # Again under the admission's ledger lock: a publication may have come since the
+            # redo's early check, and no pool exists yet.
+            try:
+                unpublished(controller.ledger, self.redo_of)
+            except ValueError as refusal:
+                return [str(refusal)]
         root = controller.ledger.root
         archive = harness_path(root, self.first)
         pairs = []

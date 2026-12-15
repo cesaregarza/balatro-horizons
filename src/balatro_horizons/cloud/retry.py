@@ -8,7 +8,7 @@ failed attempt's exact inputs, and spends only what the run has left.
 import secrets
 from decimal import Decimal
 
-from .comparison import receipt
+from .comparison import unpublished
 from .continuation import effective, replaceable, reports, void
 from .launch.benchmark import Panel, certificate_terms, launch_terms, panel_inputs
 from .launch.plan import PinnedCheckout
@@ -175,7 +175,7 @@ def redo_stopped(ledger, settings, view, games, workers, positions, *, check, st
     """Replay a stopped run's failures in a new pool, as the controller, to its teardown."""
     root = private_root(settings, ledger.root)
     with ledger.lock(30):
-        unpublished(ledger, view)
+        unpublished(ledger, view.key)
         sources = [games[last_attempt(view, games, workers, position)] for position in positions]
         inputs = [verified_input(ledger, settings, root, view, games, workers, source.game_id, position)
                   for source, position in zip(sources, positions, strict=True)]
@@ -207,7 +207,7 @@ def redo_live(ledger, settings, view, games, workers, positions, now, *, check):
     Every position is checked before anything is written, and all of them are queued in one
     write, so a request is queued whole or not at all."""
     pool = active_queue(ledger, view, workers)
-    unpublished(ledger, view)
+    unpublished(ledger, view.key)
     root = private_root(settings, ledger.root)
     # The queue's first game shows what the live pool runs with; each redo must match it.
     first = games.get(pool.key)
@@ -241,18 +241,6 @@ def redo_live(ledger, settings, view, games, workers, positions, now, *, check):
     redone = {e.game: int(e.reason) for e in queued.history if e.action == "retry"}
     return {"positions": [redone[name] for name in new], "stake": queued.stake,
             "outcome": "queued", "ahead": len(queued.unclaimed()) - len(new), "new_workers": 0}
-
-
-def unpublished(ledger, view):
-    """A redo joins the run it redoes, and the published comparison hashes each source run,
-    so a redo of a source would silently invalidate it. Changing a published comparison is
-    a re-publication of its own, so a source refuses, as does a receipt that can't be read."""
-    try:
-        proof = receipt(ledger)
-    except (OSError, ValueError) as error:
-        raise ValueError("REDO_PUBLISHED_UNREADABLE") from error
-    if proof is not None and view.key in proof.sources:
-        raise ValueError("REDO_SOURCE_PUBLISHED")
 
 
 def retry_dnf(ledger, settings, created_at, positions, now, *, check, start=None,
