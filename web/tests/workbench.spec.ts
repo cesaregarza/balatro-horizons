@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { awaitIdleWorker } from "./runHelpers";
+import { awaitFinishedRun, awaitIdleWorker, reviewWhenFinished } from "./runHelpers";
 
 test("synthetic run, progressive reveal, escaped annotation, replay-ready branch", async ({
   page,
@@ -34,13 +34,7 @@ test("synthetic run, progressive reveal, escaped annotation, replay-ready branch
   await expect(page.getByText("Worker status hidden", { exact: true })).toBeVisible();
   const newRun = page.locator(".episode-card").filter({ hasText: episode_id.slice(0, 10) });
   await expect(newRun).toBeVisible();
-  await expect(async () => {
-    await page.getByRole("button", { name: "Refresh", exact: true }).click();
-    await newRun.getByRole("button", { name: "Review", exact: true }).click();
-    await expect(
-      page.getByRole("heading", { name: "What was knowable here?" }),
-    ).toBeVisible();
-  }).toPass({ timeout: 10000 });
+  await reviewWhenFinished(page, newRun);
   await expect(page.getByText("prospective review", { exact: true })).toBeVisible();
   await expect(
     page.getByRole("region", { name: "Research review workspace" }).getByRole("heading", { name: "Recorded decision" }),
@@ -130,15 +124,14 @@ test("launch records no exposure for an unrelated stored run", async ({ page }) 
   page.on("request", (request) => {
     if (request.url().endsWith("/api/operator/status")) statusPolls.push(request.url());
   });
-  // Retrying Start until the worker accepts it also guarantees the unrelated run finished.
-  await expect(async () => {
-    const created = page.waitForResponse(
-      (response) => response.url().endsWith("/api/runs") && response.request().method() === "POST",
-      { timeout: 3000 },
-    );
-    await page.getByRole("button", { name: /Start test episode/ }).click();
-    expect((await created).ok()).toBe(true);
-  }).toPass({ timeout: 20000 });
+  // The worker accepts Start once the unrelated run has finished. The wait reads the status
+  // through the API request context, which never reaches the page's request listener.
+  await awaitFinishedRun(page, operator_token);
+  const created = page.waitForResponse(
+    (response) => response.url().endsWith("/api/runs") && response.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: /Start test episode/ }).click();
+  expect((await created).ok()).toBe(true);
   await expect(page.getByText("Worker status hidden", { exact: true })).toBeVisible();
   const unrelatedRun = page.locator(".episode-card").filter({ hasText: unrelatedId.slice(0, 10) });
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
@@ -221,17 +214,7 @@ test("phone review keeps stat words whole and the badge clear of Explore full ru
   const { episode_id } = await response.json();
   const newRun = page.locator(".episode-card").filter({ hasText: episode_id.slice(0, 10) });
   await expect(newRun).toBeVisible();
-  const refresh = page.getByRole("button", { name: "Refresh", exact: true });
-  const openReview = newRun.getByRole("button", { name: "Review", exact: true });
-  await expect(async () => {
-    await expect(refresh).toBeVisible();
-    await refresh.click();
-    await expect(openReview).toBeVisible();
-    await openReview.click();
-    await expect(
-      page.getByRole("heading", { name: "What was knowable here?" }),
-    ).toBeVisible();
-  }).toPass({ timeout: 10000 });
+  await reviewWhenFinished(page, newRun);
   const review = page.getByRole("region", { name: "Research review workspace" });
   const values = review.locator(".stats strong");
   const badge = review.locator(".review-top .badge");
