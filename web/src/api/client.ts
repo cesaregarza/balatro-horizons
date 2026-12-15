@@ -264,7 +264,7 @@ export type BenchmarkTerms = {
   workers: number; games_per_agent: number; variants: AgentRun[];
   model_cap_usd: number; model_reserve_usd: number; cap_scope: "game" | "run"; minimum_cap_usd: number;
 };
-export type Attempt = { attempt: number; worker: number; state: string; outcome: string | null;
+export type Attempt = { attempt: number; role: "replaced" | "extra"; worker: number; state: string; outcome: string | null;
   ending: string | null; actions: number; paid_calls: number; model_usd: number; exposure_usd: number };
 
 export type BenchmarkRun = {

@@ -8,7 +8,7 @@ failed attempt's exact inputs, and spends only what the run has left.
 import secrets
 from decimal import Decimal
 
-from .continuation import chains, replaceable, reports, scored_attempts
+from .continuation import chains, recorded, replaceable, reports, scored_attempts
 from .launch.benchmark import Panel, certificate_terms, panel_inputs
 from .launch.plan import PinnedCheckout
 from .ledger import LedgerBusy
@@ -122,15 +122,34 @@ def queue_redo(ledger, settings, pool, position, seed, pair, now):
     return new
 
 
+def positions(pool):
+    """How many run positions a pool plays: its queue less the redos at its back."""
+    return len(pool.order) - sum(e.action == "retry" for e in pool.history)
+
+
 def live_position(ledger, pool, name):
-    """The run position a game of a live pool plays, numbered as the run shows it."""
+    """The run position a game of a live pool plays, numbered as the run shows it. A
+    continuation plays the last of the first pool's positions."""
     retried = {e.game: int(e.reason) for e in pool.history if e.action == "retry"}
     if name in retried:
         return retried[name]
     first = pool
     while first.continuation_of:
         first = read(ledger, first.continuation_of)
-    return len(first.order) - (len(pool.order) - len(retried)) + pool.order.index(name) + 1
+    return positions(first) - positions(pool) + pool.order.index(name) + 1
+
+
+def result_stands(ledger, pool, game, position):
+    """Whether another attempt at the position already has a real result. The first result
+    stands, so no redo there could ever be scored."""
+    for name in pool.order:
+        other = ledger.get_game(name)
+        if (name != game.game_id and other and recorded(other)
+                and live_position(ledger, pool, name) == position
+                and (other.result == "succeeded"
+                     or other.seeded_summary.outcome != "INFRASTRUCTURE_FAILURE")):
+            return True
+    return False
 
 
 def requeue(ledger, settings, pool, queue, game, now):
@@ -140,8 +159,9 @@ def requeue(ledger, settings, pool, queue, game, now):
     if not settings.max_dnf_redos_per_position or len(pool.variants) != 1:
         return None
     position = live_position(ledger, pool, game.game_id)
-    if sum(e.action == "retry" and e.reason == str(position)
-           for e in pool.history) >= settings.max_dnf_redos_per_position:
+    if (sum(e.action == "retry" and e.reason == str(position)
+            for e in pool.history) >= settings.max_dnf_redos_per_position
+            or result_stands(ledger, pool, game, position)):
         return None
     try:
         seed, pair = same_inputs(settings, ledger, pool, queue.harness, queue.certificate,

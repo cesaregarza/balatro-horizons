@@ -1088,8 +1088,9 @@ position keeps its original attempt. The redo spends from the same run budget,
 and a run stopped by its cap queues no redo. `max_dnf_redos_per_position` in
 the cloud config bounds how many redos a position gets (2 unless set; 0 turns
 requeue off). It counts every redo at the position, an operator's included,
-but never refuses an operator's. A run with more than one agent requeues
-nothing.
+but never refuses an operator's. No redo is queued once another attempt at the
+position has a real result, because the first result stands. A run with more
+than one agent requeues nothing.
 
 An operator may redo a native infrastructure failure in its own position,
 on a running or a stopped single-agent run, launched from the dashboard or
@@ -1131,9 +1132,10 @@ a real result, the original stands and the redo is an extra attempt that earns
 no score. A redo that never started adds no attempt. Model spend on the
 scorecard covers scored games only, and the Pareto chart prices the same games
 used for the paired win rate. Cloud Workers lists each other attempt under Game
-records by its number at the position. An attempt with no result is listed by
-how it ended, and one still playing by its state. Every attempt counts against
-the run budget. A failed redo can be redone the same way.
+records by its number at the position, as replaced or as an extra that is not
+scored, and an extra with a result of its own says the first result stands. An
+attempt with no result is listed by how it ended, and one still playing by its
+state and among the active games. Every attempt counts against the run budget. A failed redo can be redone the same way.
 
 ### Comparing completed runs
 

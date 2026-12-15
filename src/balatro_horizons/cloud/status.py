@@ -127,13 +127,14 @@ def pool_stop_reason(pool):
     return None
 
 
-def attempt(game, number, machines):
-    """A position's attempt other than the one it shows, by its number at that position: its
-    imported outcome, how it ended when it has none, or its state while it plays."""
+def attempt(game, number, role, machines):
+    """A position's attempt other than the one it shows, by its number at that position and its
+    role: replaced by the shown attempt, or an extra after it. Its imported outcome, how it
+    ended when it has none, or its state while it plays."""
     from .scores import ending
 
     summary, spend = game.seeded_summary, game.model_spend
-    return {"attempt": number, "worker": machines[game.worker_id], "state": game.state,
+    return {"attempt": number, "role": role, "worker": machines[game.worker_id], "state": game.state,
             "outcome": summary.outcome if summary else None,
             "ending": ending(game) if game.ended and not summary else None,
             "actions": summary.actions if summary else game.actions_seen,
@@ -190,9 +191,11 @@ def pool_rows(ledger, records, settings, now):
                 "started_at": game.start_sent_at.isoformat() if game and game.start_sent_at else None,
             })
             if name in later:
-                rows[-1]["previous"] = [attempt(games[a], n, machines)
-                                        for n, a in enumerate([name, *later[name]], 1)
-                                        if a != shown[name] and a in games]
+                tried = [name, *later[name]]
+                scored_at = tried.index(shown[name])
+                rows[-1]["previous"] = [
+                    attempt(games[a], n + 1, "replaced" if n < scored_at else "extra", machines)
+                    for n, a in enumerate(tried) if n != scored_at and a in games]
         attempts = rows + [p for r in rows for p in r.get("previous", [])]
         yield {"state": pool.state, "created_at": pool.history[0].at.isoformat(),
                "request_id": pool.request_id, "stake": pool.stake, "archived": retired,
