@@ -316,9 +316,9 @@ def snapshot(ledger):
 
 def prepare_comparison(ledger, settings, selection_path):
     """Check the entire comparison, including native scoring, before publishing anything."""
-    archive, games, _, history = snapshot(ledger)
+    archive, games, workers, history = snapshot(ledger)
     selection = Selection.model_validate_json(selection_path.read_bytes())
-    match = selected(ledger, settings, history, games, archive, selection)
+    match = selected(ledger, settings, history, games, workers, archive, selection)
     combined(ledger, match)
     return Published.attest(match, games, selection.study)
 

@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from balatro_horizons.results.view import read_envelope
 
-from .continuation import chains, failed_attempt
+from .continuation import chains, replaceable
 from .homecoming import manifest_evidence
 from .ledger import GameId, GameRecord
 from .pool import Agent, Pool
@@ -47,8 +47,10 @@ def binding(root, name):
     return bound_seed(root, run.seed_ref), run.configuration.deck, run.configuration.stake
 
 
-def restarted(root, original, game):
-    require(failed_attempt(original) and game.harness and game.harness == original.harness
+def restarted(root, original, previous, game, workers):
+    """`game` replaced `previous`, an attempt a redo may replace, with the inputs of the
+    position's original game."""
+    require(replaceable(previous, workers) and game.harness and game.harness == original.harness
             and game.certificate_used == original.certificate_used
             and game.soul_check == original.soul_check and game.model_run
             and all(getattr(game.model_run, field) == getattr(original.model_run, field)
@@ -102,21 +104,22 @@ def study_column(root, ledger, plan, games, keys, template):
     return variant, entries
 
 
-def launch_column(root, source, games, keys, extra):
+def launch_column(root, source, games, workers, keys, extra):
     later = chains(source)
     column = []
     for name, key in zip(source.order, keys, strict=True):
         require(binding(root, name) == key)
         game = games[later[name][-1] if name in later else name]
-        if game.game_id in extra:
-            game = restarted(root, game, games[extra.pop(game.game_id)])
+        # A restart may itself be restarted; only the chain's last game is scored.
+        while game.game_id in extra:
+            game = restarted(root, games[name], game, games[extra.pop(game.game_id)], workers)
         if game.game_id != name:
             require(binding(root, game.game_id) == key)
         column.append(game)
     return column
 
 
-def selected(ledger, settings, reports, games, archive, selection):
+def selected(ledger, settings, reports, games, workers, archive, selection):
     """Controller only. Verify the private inputs and recover the recorded effort."""
     root = marked_root(settings, ledger.root)
     visible = {view.key: view for view, hidden in reports if not hidden}
@@ -135,7 +138,7 @@ def selected(ledger, settings, reports, games, archive, selection):
         require(variant.model and (not variants or (variant.agent, variant.model) ==
                                    (variants[0].agent, variants[0].model)))
         variants.append(variant)
-        columns.append(launch_column(root, source, games, keys, extra))
+        columns.append(launch_column(root, source, games, workers, keys, extra))
     require(not extra)
     if selection.study:
         require(selection.study in archive.studies)

@@ -1105,11 +1105,12 @@ infrastructure cap less every settled machine. `--model-cap-usd` and
 `--infrastructure-cap-usd` may ask for less, never more. Any unsettled
 charge or machine refuses the redo. A run with a redo is never continued.
 
-Every attempt keeps its costs, including on paired positions. Study &
-Scores, Cloud Workers and the model breakdown show each position once,
-with its last attempt and every replaced attempt listed before it. Only
-the last attempt is eligible for a score. A failed redo can be redone the
-same way.
+A redo replaces the attempt before it in Study & Scores, where each
+position shows its last attempt. Model spend on the scorecard covers scored
+games only, and the Pareto chart prices the same games used for the paired
+win rate. Cloud Workers lists every earlier attempt under Game records, an
+attempt with no result by how it ended, and charges every attempt against
+the run budget. A failed redo can be redone the same way.
 
 ### Comparing completed runs
 
@@ -1118,8 +1119,12 @@ On the controller, run `bh cloud publish-comparison --cloud-config FILE
 `launches` list names closed, single-agent pool keys in column order.
 Each launch must cover the same distinct games in the same order with the
 same model, agent and stake, at a different reasoning effort. An optional
-`restarts` object maps failed game IDs to the imported games from separate
-manual queues. Only a settled infrastructure failure can be replaced.
+`restarts` object maps failed game IDs to the games from separate manual
+queues that replaced them. A restart may itself be restarted, so a chain
+runs from the launch's game to its last replacement, and only that last
+game is scored. Each game in a chain must be one a redo may replace: a
+settled, imported infrastructure failure, or an attempt that ended with no
+result, with its machine settled and no import done or still to run.
 The reader checks the private inputs, harness, certificate, policy and
 model settings. It cannot start a game or edit a launch.
 
