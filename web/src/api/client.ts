@@ -301,8 +301,11 @@ export type PositionGame = {
   // The displayed game's model cost is final, including any held charges.
   settled: boolean;
 };
+export type ProtocolTerm = "configuration" | "provider" | "tool_history" | "harness" | "scoring_policy";
 export type BenchmarkScore = {
   combined?: boolean;
+  // Whether a combined card's columns played under one value of each term; never the values.
+  protocol?: Record<ProtocolTerm, "same" | "differs" | "not_recorded">;
   stake: string | null;
   finished: number; playing: number; awaiting_import: number;
   queue: string | null; created_at: string; state: string; paired: number;

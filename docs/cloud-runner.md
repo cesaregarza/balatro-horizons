@@ -1094,7 +1094,10 @@ both attempts in Game records and charges both against the run budget.
 ### Comparing completed runs
 
 On the controller, run `bh cloud publish-comparison --cloud-config FILE
---data-dir DIR --selection FILE` with a private JSON selection. Its
+--data-dir DIR --selection FILE` with a private JSON selection. The
+selection names private runs, so it must be an owner-only regular file
+(mode 0600, not a link); anything else is refused with
+`SCORE_SELECTION_NOT_PRIVATE` before it is read. Its
 `launches` list names closed, single-agent pool keys in column order.
 Each launch must cover the same distinct games in the same order with the
 same model, agent and stake, at a different reasoning effort. An optional
@@ -1119,6 +1122,18 @@ checks native eligibility against the retained manifests, and reads the
 actual effort there. The study's agent alias stays in the original records.
 The combined display uses the matching launches' name. Missing, duplicate
 or unverified games block publication.
+
+Every selected game must also share one protocol, so the comparison differs
+in effort alone: the configuration, the provider, the tool-history mode, the
+harness and the scoring policy. A gap filled on a named revision counts as
+its launch's harness. A term that differs refuses publication with
+`SCORE_COMPARISON_PROTOCOL_DIFFERS` and the term's name. Only a launch records
+its tool-history mode, and older records may lack a harness, so a study
+column or a manual restart can leave a term unrecorded. That doesn't refuse
+publication, but it is never read as a match: the combined card lists each
+term as same, differs or not recorded, never its value. A receipt published
+before this check is read as before, and its card names any term that
+differs.
 
 Publication writes only an owner-readable `score-comparison.json` receipt
 in the ledger. It contains the ordered game IDs, source references, the

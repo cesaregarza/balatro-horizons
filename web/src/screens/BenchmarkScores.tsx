@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { benchmarkScores, type BenchmarkScore, type PositionGame, type Study } from "../api/client";
+import { useId, useState } from "react";
+import { benchmarkScores, type BenchmarkScore, type PositionGame, type ProtocolTerm, type Study } from "../api/client";
 import { usePolling } from "../usePolling";
 import { money, when } from "./cloudFormat";
 import { agentStyle } from "./benchmarkColor";
@@ -12,6 +12,22 @@ const average = (value: number | null) => value === null ? "—" : value.toFixed
 const percent = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
 const name = (run: BenchmarkScore) => [run.combined ? "Combined benchmark" : run.queue ?? "CLI", run.stake && gameChoiceLabel(run.stake) + " Stake",
   when(run.created_at)].filter(Boolean).join(" · ");
+
+const TERMS: [ProtocolTerm, string][] = [["configuration", "Configuration"], ["provider", "Provider"],
+  ["tool_history", "Tool-history mode"], ["harness", "Harness"], ["scoring_policy", "Scoring policy"]];
+
+// Whether every reasoning level played under one value of each term. A term some games
+// never recorded says so; it never reads as the same.
+function ProtocolLabel({ protocol }: { protocol: NonNullable<BenchmarkScore["protocol"]> }) {
+  const caption = useId();
+  return <div className="protocol-terms">
+    <span id={caption}>Protocol across reasoning levels</span>
+    <ul aria-labelledby={caption}>
+      {TERMS.map(([term, label]) => <li key={term} className={"protocol-" + protocol[term]}>
+        {label}: {protocol[term].replace("_", " ")}</li>)}
+    </ul>
+  </div>;
+}
 
 export function BenchmarkScores({ study, loadingStudy }: { study?: Study | null; loadingStudy?: boolean }) {
   const [runs, setRuns] = useState<BenchmarkScore[] | null>(null);
@@ -63,6 +79,7 @@ function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolea
       <>{run.state === "draining" ? "New assignments stopped" : run.state} · Worker cost {run.infrastructure_usd === null ? "pending" : money(run.infrastructure_usd)}</>}
       {paired && " · Shared seeds scored by every agent · " + run.paired}</p>
     {run.combined && run.state === "stopped" && <p>Partial benchmark. Missing games are excluded from scores and paired comparisons.</p>}
+    {run.protocol && <ProtocolLabel protocol={run.protocol} />}
     {(run.state === "running" || run.state === "draining") && run.finished != null && <p>
       {run.finished} / {run.rows.reduce((n, r) => n + r.planned, 0)} finished · {run.playing} playing
       {run.awaiting_import > 0 && <> · {run.awaiting_import} awaiting import when workers close</>}
