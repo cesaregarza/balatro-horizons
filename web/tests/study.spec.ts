@@ -319,7 +319,14 @@ for (const width of [390, 1280]) {
     await page.goto("/#study");
     const scores = page.getByRole("region", { name: "Benchmark scores" });
     const table = scores.getByRole("table", { name: "Games by position" });
-    await expect(table.getByRole("columnheader")).toHaveText(["Position", "example · low", "example · high"]);
+    await expect(table.getByRole("columnheader")).toHaveText(["#", "example · low", "example · high"]);
+    // The position column's header is named for screen readers and never wraps, even at 390px.
+    const position = table.getByRole("columnheader", { name: "Position" });
+    expect(await position.evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
+    })).toBe(1);
     const rows = table.locator("tbody tr");
     await expect(rows).toHaveCount(3);
     await expect(rows.nth(0).locator("td").nth(0)).toContainText("Win");
@@ -339,7 +346,7 @@ for (const width of [390, 1280]) {
       document.querySelector(".score-grid")!) & Node.DOCUMENT_POSITION_PRECEDING))).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await scores.getByLabel("Benchmark launch").selectOption(one.created_at);
-    await expect(table.getByRole("columnheader")).toHaveText(["Position", "example · low"]);
+    await expect(table.getByRole("columnheader")).toHaveText(["#", "example · low"]);
     await expect(rows).toHaveCount(3);
     await expect(rows.nth(1)).toContainText("Game loss");
     // A complete launch's unplayed position is final: not started, never still queued.
