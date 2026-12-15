@@ -186,14 +186,24 @@ class Published(BaseModel):
         return record
 
 
+def receipt(ledger):
+    """The controller's published receipt, once its file passes the owner and mode checks and
+    it parses, or None when nothing is published. A file that fails either check raises."""
+    path = ledger.root / "score-comparison.json"
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+            and stat.S_IMODE(info.st_mode) == 0o600)
+    return Published.model_validate_json(path.read_bytes())
+
+
 def published(ledger, history, games, archive):
     """Dashboard only. Check the controller's receipt against the current ledger, without
     opening the private root. The score reader still checks every result and soul policy."""
-    path = ledger.root / "score-comparison.json"
-    info = path.lstat()
-    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
-            and stat.S_IMODE(info.st_mode) == 0o600)
-    proof = Published.model_validate_json(path.read_bytes())
+    proof = receipt(ledger)
+    require(proof is not None)
     visible = {v.key: v for v, hidden in history if not hidden}
     sources = [visible[name] for name in proof.sources]
     require(proof.digest == proof.fingerprint(sources, games))

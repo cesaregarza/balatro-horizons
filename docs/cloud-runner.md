@@ -1115,7 +1115,11 @@ infrastructure cap less every settled machine. `--model-cap-usd` and
 `--infrastructure-cap-usd` may ask for less, never more. Any unsettled
 charge or machine refuses the redo. The new pool's first write already names
 every position it redoes, so an interrupted admission leaves either no redo
-or a whole one. A run with a redo is never continued.
+or a whole one. A run with a redo is never continued. A run that is a source of
+the published comparison refuses every redo, check included, as
+`REDO_SOURCE_PUBLISHED`, and a receipt that fails its file checks or doesn't
+parse refuses as `REDO_PUBLISHED_UNREADABLE`: changing a published comparison is
+a re-publication, never a side effect of a redo.
 
 A redo stopped before its attempt ran is void, once the next controller has
 recovered its pool. Its attempt counts as void only when all of these hold:
