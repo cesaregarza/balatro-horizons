@@ -13,7 +13,6 @@ digest to what the proxy saw the provider return, not checked here.
 
 import hashlib
 import json
-import math
 
 UNSUPPORTED = "MODEL_REQUEST_UNSUPPORTED"
 # In the count payload: the proxy's own count covers them.
@@ -67,21 +66,23 @@ def check_paid(body, model, limits):
     reasoning = body["reasoning"]
     cache = body["prompt_cache_options"]
     temperature = body.get("temperature", 0)
-    settings = {
-        "stream": body["stream"] is True,
-        "store": body["store"] is False,
-        "service_tier": body["service_tier"] == "default",
-        "max_output_tokens": type(output) is int and 0 < output <= limits.max_output_tokens_per_call,
-        "include": body["include"] == ["reasoning.encrypted_content"],
-        "reasoning": (isinstance(reasoning, dict) and set(reasoning) <= {"effort", "summary"}
-                      and all(isinstance(value, str) for value in reasoning.values())),
-        "prompt_cache_options": (isinstance(cache, dict) and cache.get("mode") == "explicit"
-                                 and set(cache) <= {"mode", "comparison_response_id"}
-                                 and isinstance(cache.get("comparison_response_id", ""), str)),
-        "temperature": (type(temperature) in (int, float) and math.isfinite(temperature)
-                        and 0 <= temperature <= 2),
-    }
-    first_failed(settings)
+    first_failed({
+        "stream": lambda: body["stream"] is True,
+        "store": lambda: body["store"] is False,
+        "service_tier": lambda: body["service_tier"] == "default",
+        "max_output_tokens": lambda: (type(output) is int
+                                      and 0 < output <= limits.max_output_tokens_per_call),
+        "include": lambda: body["include"] == ["reasoning.encrypted_content"],
+        "reasoning": lambda: (isinstance(reasoning, dict) and set(reasoning) <= {"effort", "summary"}
+                              and all(isinstance(value, str) for value in reasoning.values())),
+        "prompt_cache_options": lambda: (
+            isinstance(cache, dict) and cache.get("mode") == "explicit"
+            and set(cache) <= {"mode", "comparison_response_id"}
+            and isinstance(cache.get("comparison_response_id", ""), str)),
+        # Compared, never converted: an integer past float range is just out of range, and
+        # NaN and infinity fail the comparison.
+        "temperature": lambda: type(temperature) in (int, float) and 0 <= temperature <= 2,
+    })
 
 
 def check_count(body, model):
@@ -94,12 +95,12 @@ def check_count(body, model):
 def check_counted(body, model):
     """The counted fields: the run's model, inline input only and function tools only."""
     first_failed({
-        "model": body["model"] == model.model,
-        "truncation": body["truncation"] == "disabled",
-        "tool_choice": body["tool_choice"] == "auto",
-        "parallel_tool_calls": body["parallel_tool_calls"] is False,
-        "tools": isinstance(body["tools"], list) and all(map(tool_ok, body["tools"])),
-        "input": isinstance(body["input"], list),
+        "model": lambda: body["model"] == model.model,
+        "truncation": lambda: body["truncation"] == "disabled",
+        "tool_choice": lambda: body["tool_choice"] == "auto",
+        "parallel_tool_calls": lambda: body["parallel_tool_calls"] is False,
+        "tools": lambda: isinstance(body["tools"], list) and all(map(tool_ok, body["tools"])),
+        "input": lambda: isinstance(body["input"], list),
     })
     for item in body["input"]:
         if problem := item_problem(item):
@@ -110,9 +111,10 @@ def check_counted(body, model):
 
 
 def first_failed(checks):
-    """Refuse with the first named check that doesn't hold."""
-    for name, held in checks.items():
-        if not held:
+    """Refuse with the first named check that doesn't hold. Each check runs only once every
+    check before it has held, as one chained condition would."""
+    for name, holds in checks.items():
+        if not holds():
             raise unsupported(name)
 
 

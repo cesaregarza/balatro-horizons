@@ -14,12 +14,13 @@ def check_request(body, model, limits, book, *, paid):
                      service_tier="standard_only", stream=True)
     if set(body) != fixed.keys() | {"system", "messages", "tools"}:
         raise unsupported("request_fields")
-    first_failed({key: body[key] == value for key, value in fixed.items()})
+    first_failed({key: lambda key=key, value=value: body[key] == value
+                  for key, value in fixed.items()})
     first_failed({
-        "tool_choice": body["tool_choice"]["disable_parallel_tool_use"] is True,
-        "stream": not paid or body["stream"] is True,
-        "max_tokens": not paid or type(body["max_tokens"]) is int,
-        "tools": isinstance(body["tools"], list) and all(map(tool_ok, body["tools"])),
+        "tool_choice": lambda: body["tool_choice"]["disable_parallel_tool_use"] is True,
+        "stream": lambda: not paid or body["stream"] is True,
+        "max_tokens": lambda: not paid or type(body["max_tokens"]) is int,
+        "tools": lambda: isinstance(body["tools"], list) and all(map(tool_ok, body["tools"])),
     })
     cached = model.cache_write_input_usd_per_million is not None
     system = body["system"]
