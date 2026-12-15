@@ -26,8 +26,11 @@ def cloud_status(request: Request):
 
 @router.get("/api/cloud/scores", dependencies=[Depends(require_operator)])
 def cloud_scores(request: Request):
-    """One aggregate per launch, independent of cloud credentials or launch access."""
+    """One aggregate per launch, independent of cloud credentials or launch access. Launches
+    on the same games and stake are grouped by the settings file `bh review --cloud-config`
+    named; without one, each launch stands alone."""
+    state = request.app.state
     try:
-        return benchmark_scores(request.app.state.store.root)
+        return benchmark_scores(state.store.root, state.cloud_config)
     except (OSError, ValueError):
         return JSONResponse({"error": "CLOUD_LEDGER_UNREADABLE"}, status_code=503)

@@ -4,14 +4,20 @@ import { agentColor, modelFamily } from "./benchmarkColor";
 import { money } from "./cloudFormat";
 import "./pareto.css";
 
-// `cost` places the point; a lower `low` means the cost is a range up to `cost`.
+// `cost` places the point; a lower `low` means the cost is a range up to `cost`. `rate` is
+// the measure's value; `name`, when given, replaces the agent's label.
 export type PlotRow = Pick<AgentRun, "model" | "agent" | "preset" | "effort"> & {
-  cost: number | null; low?: number | null; rate: number | null; front: boolean | null;
+  cost: number | null; low?: number | null; rate: number | null; front: boolean | null; name?: string;
 };
+// The vertical axis: its label, its top value, a tick label and a point's description.
+export type Measure = { label: string; max: number; tick: (value: number) => string; describe: (value: number) => string };
 type Point = { cost: number; low: number; rate: number; front: boolean | null; rows: PlotRow[] };
 const rate = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
 const ticks = [0, 1, 2, 3, 4];
+export const winRate: Measure = { label: "Win rate", max: 1, tick: (value) => rate.format(value),
+  describe: (value) => rate.format(value) + " wins" };
 function label(row: PlotRow, compact = false) {
+  if (row.name) return row.name;
   const redundant = compact && row.model && modelFamily(row.model) === row.preset;
   return [row.model ?? row.agent, row.effort, redundant ? null : row.preset].filter(Boolean).join(" · ");
 }
@@ -46,9 +52,9 @@ function tickSize(maximum: number) {
   return ([1, 2, 2.5, 5, 10].find((n) => n * scale * 4 >= maximum) ?? 20) * scale;
 }
 
-type PlotProps = { rows: PlotRow[]; axis: string; note: string; empty: string };
+type PlotProps = { rows: PlotRow[]; axis: string; note: string; empty: string; title?: string; measure?: Measure };
 
-export function ParetoFront({ rows, axis, note, empty }: PlotProps) {
+export function ParetoFront({ rows, axis, note, empty, title = "Pareto front", measure = winRate }: PlotProps) {
   const [selected, setSelected] = useState<string | null>(null);
   const [hover, setHover] = useState<string | null>(null);
   const groups = points(rows);
@@ -56,7 +62,7 @@ export function ParetoFront({ rows, axis, note, empty }: PlotProps) {
   const ranked = priced >= 2 && groups.every((p) => p.front !== null);
   const step = tickSize(groups.at(-1)?.cost ?? 0);
   const plot = groups.map((point, i) => ({
-    ...point, x: step ? 25 * point.cost / step : 50, y: 100 * (1 - point.rate),
+    ...point, x: step ? 25 * point.cost / step : 50, y: 100 * (1 - point.rate / measure.max),
     number: i + 1, id: point.rows.map((row) => label(row)).join(", "), paint: markerPaint(point.rows),
   }));
   const front = plot.filter((p) => p.front);
@@ -65,25 +71,25 @@ export function ParetoFront({ rows, axis, note, empty }: PlotProps) {
   const active = plot.find((p) => p.id === (hover ?? selected));
   const controls = (p: typeof plot[number]) => ({
     "aria-pressed": p.id === selected,
-    "aria-label": [p.id, perGame(p), rate.format(p.rate) + " wins",
+    "aria-label": [p.id, perGame(p), measure.describe(p.rate),
       ranked && (p.front ? "On Pareto front" : "Dominated")].filter(Boolean).join(", "),
     "data-front": ranked ? p.front : undefined, "data-active": p === active,
     onMouseEnter: () => setHover(p.id), onMouseLeave: () => setHover(null),
     onClick: () => setSelected(p.id === selected ? null : p.id),
   });
 
-  return <figure className="pareto" aria-label="Pareto front">
+  return <figure className="pareto" aria-label={title}>
     <figcaption>
-      <h3>Pareto front</h3>
+      <h3>{title}</h3>
       {ranked && <div className="pareto-key"><span>On the front</span><span>Dominated</span></div>}
     </figcaption>
     {priced > 0 && <p>{note}
       {ranked && " Within each model family, lighter shades mean higher effort."}</p>}
     <div className="pareto-body">
       <div className="pareto-chart">
-        <div>Win rate</div>
+        <div>{measure.label}</div>
         <div className="pareto-plot">
-          {ticks.map((t) => <div key={t} className="pareto-y" style={{ bottom: t * 25 + "%" }}><span>{t * 25}%</span></div>)}
+          {ticks.map((t) => <div key={t} className="pareto-y" style={{ bottom: t * 25 + "%" }}><span>{measure.tick(t * measure.max / 4)}</span></div>)}
           {priced > 0 && (step ? ticks : [0]).map((t) => <div key={t} className="pareto-x" data-minor={t % 2 === 1} style={{ left: (step ? t * 25 : 50) + "%" }}><span>{price(t * step)}</span></div>)}
           {ranked && step > 0 && front.length > 0 && <svg aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none">
             <path d={path + " V 100 H " + front[0].x + " Z"} fill="#abc7e3" opacity=".08" />
@@ -100,7 +106,7 @@ export function ParetoFront({ rows, axis, note, empty }: PlotProps) {
         {plot.map((p) => <button type="button" key={p.id} {...controls(p)}>
           <span className="pareto-number" style={{ background: p.paint }}>{p.number}</span>
           <span>{p.rows.map((row) => <strong key={label(row)} style={{ color: agentColor(row) }}>{label(row, true)}</strong>)}
-            <span>{perGame(p)} · {rate.format(p.rate)} wins</span>
+            <span>{perGame(p)} · {measure.describe(p.rate)}</span>
             {p.low < p.cost && <small>High end includes held charges</small>}
           </span>
         </button>)}

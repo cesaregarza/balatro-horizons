@@ -391,14 +391,14 @@ for (const width of [390, 1280]) {
     // 1. Frontier: positions 1 and 2 only, since the high series didn't score position 3.
     const front = breakdown.getByRole("figure", { name: "Frontier" });
     await expect(front).toContainText("2 shared games");
-    await expect(breakdown.getByLabel("Win rate")).toBeChecked();
+    await expect(breakdown.getByRole("radio", { name: "Win rate" })).toBeChecked();
     await expect(front.locator(".pareto-pin")).toHaveCount(3);
     await expect(front.locator(".pareto-pin[data-front=true]")).toHaveCount(1);
     const cheapest = front.locator(".pareto-agents button").first();
     await expect(cheapest).toContainText(low);
     await expect(cheapest).toContainText("$0.15–$0.16 per game · 50% wins");
     await expect(cheapest).toContainText("High end includes held charges");
-    await breakdown.getByLabel("Mean ante").check();
+    await breakdown.getByRole("radio", { name: "Mean ante" }).check();
     await expect(cheapest).toContainText("mean ante 6");
 
     // 2. How far runs get: every scored game of each series.
@@ -451,7 +451,7 @@ test("model breakdown frontier defaults to mean ante while no series has a win",
   await page.route("**/api/cloud/scores", (route) => route.fulfill({ json: [lost] }));
   await page.goto("/#study");
   const breakdown = page.getByRole("region", { name: "Model breakdown" });
-  await expect(breakdown.getByLabel("Mean ante")).toBeChecked();
+  await expect(breakdown.getByRole("radio", { name: "Mean ante" })).toBeChecked();
   const front = breakdown.getByRole("figure", { name: "Frontier" });
   await expect(front).toContainText("Mean ante");
   await expect(front.locator(".pareto-agents button").first()).toContainText("mean ante 5.5");

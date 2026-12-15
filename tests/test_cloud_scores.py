@@ -326,12 +326,19 @@ def groups(data, settings):
     return {run["created_at"]: run["group"] for run in benchmark_scores(data, settings)}
 
 
-def test_two_launches_on_one_panel_and_stake_group_under_the_first_launch(tmp_path):
+def test_two_launches_on_one_panel_and_stake_group_under_the_first_launch(tmp_path, monkeypatch):
+    from balatro_horizons.cloud import scores
+
     cloud, ledger, order, names, second, settings = panel_launches(tmp_path)
+    reads = []
+    monkeypatch.setattr(scores, "seeded_run", lambda *args: reads.append(args) or seeded_run(*args))
     found = groups(ledger.root.parent, settings)
     first_at = min(found)
     assert list(found.values()) == [
         {"label": first_at, "stake": "GOLD", "games": 3, "verified": True}] * 2
+    # Each launch's records are read once per process, however often the page asks.
+    assert len(reads) == 6
+    assert groups(ledger.root.parent, settings) == found and len(reads) == 6
 
 
 def test_a_changed_position_or_another_stake_splits_the_group(tmp_path):
@@ -345,13 +352,17 @@ def test_a_changed_position_or_another_stake_splits_the_group(tmp_path):
     assert sorted(group["label"] for group in found.values()) == sorted(found)
     assert all(group["verified"] for group in found.values())
 
-    one.write_text(a.model_dump_json())
-    two.write_text(b.model_dump_json())
+
+
+def test_another_stake_on_the_same_games_is_its_own_group(tmp_path):
     from balatro_horizons.cloud.pool import location
+
+    cloud, ledger, order, names, second, settings = panel_launches(tmp_path)
     second.stake = "BLUE"
     location(ledger, second.key).write_text(second.model_dump_json())
     found = groups(ledger.root.parent, settings)
     assert sorted(group["label"] for group in found.values()) == sorted(found)
+    assert {group["stake"] for group in found.values()} == {"GOLD", "BLUE"}
 
 
 def test_an_unreadable_root_or_no_settings_leaves_each_launch_ungrouped_and_answers(tmp_path):
