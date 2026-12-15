@@ -1515,9 +1515,17 @@ and reads it to its end even once the worker has gone. The attempt then settles:
 
 The run's spend file, `cloud/model/<run_id>/spend.json`, is the record of its model
 spend: each attempt's reservation and how it settled, the upstream calls by kind,
-the refusals by code, and the reasoning digests. A shape refusal also counts its check in
-`refusal_checks`, by a fixed name such as `request_fields`, `message_phase`,
-`assistant_block_annotations` or `private_seed`, and never with any of the request's text. While the run is supervised, only
+the refusals by code, and the reasoning digests. Every refusal the proxy makes also counts
+its check in `refusal_checks`, by a fixed name and never with any of the request's text: a
+shape refusal by names such as `request_fields`, `message_phase`,
+`assistant_block_annotations` or `private_seed`, any other by the one check that raised
+it, such as `token`, `count_rate` or `upstream_lost`. A failed count names its cause and
+the route that asked for it: `count_transport` or `count_oversize` on `.worker` or
+`.reservation`, and `count_status` or `count_answer` on `.reservation` only, since a
+worker's count call passes back whatever status and answer came. For `count_status`,
+`count_statuses` counts the provider's HTTP status as a number; nothing else of the
+answer is kept. The book's own refusals, such as `MODEL_RUN_CAP` and `MODEL_RUN_CLOSED`,
+are counted by code alone. While the run is supervised, only
 its proxy writes it, durably, before the step that changed it goes on. A proxy that
 starts over an existing file loads it, and any attempt still open becomes exposure.
 An attempt ID it recorded is refused there too, never sent again.

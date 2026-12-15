@@ -15,6 +15,10 @@
 - A cost range whose ends round to the same cents shows enough digits to keep
   both ends apart. Ends that still agree at six places show the low end plus
   the held increment.
+- Every refusal the model proxy makes names its check in the run's private
+  spend record. A failed token count names its cause and whether it was the
+  worker's count or the proxy's own count for a reservation, and keeps the
+  provider's status as a number.
 
 ## 2026-12-11 — The Linux bundle's isolation file in the repository
 
