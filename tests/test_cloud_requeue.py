@@ -130,3 +130,68 @@ def test_zero_turns_requeue_off(live, monkeypatch):
     physical = played(live, monkeypatch, {0})
     assert len(physical.order) == 3 and len(physical.workers) == 1
     assert not retries(physical)
+
+
+def test_cloud_workers_lists_a_redo_still_playing(live, monkeypatch):
+    from balatro_horizons.cloud.status import attempt
+
+    physical = played(live, monkeypatch, {0})
+    redo = live.ledger.get_game(physical.order[-1])
+    playing = redo.model_copy(update={"state": "playing", "result": None, "model_spend": None,
+                                      "seeded_summary": None, "actions_seen": 12})
+    shown = attempt(playing, 2, {redo.worker_id: 2})
+    assert shown == {"attempt": 2, "worker": 2, "state": "playing", "outcome": None, "ending": None,
+                     "actions": 12, "paid_calls": 0, "model_usd": 0.0, "exposure_usd": 0.0}
+
+
+def test_a_redo_no_worker_can_take_stops_the_run_and_the_operator_can_still_redo(live, monkeypatch):
+    from test_cloud_redo import redo as operator_redo
+    from test_cloud_redo import redone
+
+    from balatro_horizons.cloud import gate
+
+    with monkeypatch.context() as refusing:
+        refusing.setattr(gate, "launch_refusals", lambda *_args, **_kw: ["CONCURRENCY_LIMIT"])
+        physical = played(live, monkeypatch, {0})
+    ledger = live.ledger
+    original, queued = physical.order[0], physical.order[-1]
+    assert physical.state == "stopped" and len(physical.workers) == 1
+    assert [e.reason for e in physical.history if e.action == "stop"] == ["REDO_WORKER_REFUSED"]
+    assert ledger.get_game(queued) is None
+    # The position shows its failed original; the redo that never started adds nothing.
+    fail(ledger, original, 7)
+    assert [(a["outcome"], a["actions"]) for a in attempts(live, 1)] == []
+    _, games = scores(live)
+    assert games[0]["result"] == "not_scored"
+    result = operator_redo(live, physical.history[0].at.isoformat(), [1], spends=[20_000],
+                           check=False)
+    assert result["outcome"] == "launched", result
+    tail, = redone(ledger)
+    finish(ledger, tail.order[0], "WIN", 33)
+    _, games = scores(live)
+    assert (games[0]["result"], games[0]["actions"]) == ("win", 33)
+    assert [a["outcome"] for a in attempts(live, 1)] == ["INFRASTRUCTURE_FAILURE"]
+
+
+def test_a_continuation_numbers_its_redo_by_the_run_position(tmp_path):
+    from datetime import UTC, datetime
+
+    from balatro_horizons.cloud.ledger import Ledger
+    from balatro_horizons.cloud.retry import live_position
+
+    ledger = Ledger(tmp_path / "cloud")
+    ledger.root.mkdir(parents=True)
+    at = datetime(2030, 1, 1, tzinfo=UTC)
+
+    def made(order, workers, **fields):
+        made = pool.Pool(order=order, workers=workers, model_cap_usd=2, worker_reserve_usd=1,
+                         **fields)
+        made.record(ledger, at, "admitted")
+        return made
+
+    made(["g-1", "g-2", "g-3"], ["w-1"])
+    tail = made(["g-5", "g-6"], ["w-2"], continuation_of="g-1")
+    assert [live_position(ledger, tail, name) for name in tail.order] == [2, 3]
+    tail.order.append("r-1")
+    tail.record(ledger, at, "retry", game="r-1", reason="3")
+    assert live_position(ledger, tail, "r-1") == 3 and live_position(ledger, tail, "g-5") == 2
