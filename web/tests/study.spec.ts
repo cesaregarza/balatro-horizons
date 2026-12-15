@@ -475,6 +475,7 @@ test("model breakdown frontier defaults to mean ante while no series has a win",
 });
 
 test("model breakdown leaves a scored game of unknown depth out of every depth comparison", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   await mockStudy(page, () => ({ body: study }), () => []);
   const { game, first } = breakdownLaunches();
   // Position 4: series 1 lost at an unknown ante. Position 5: series 1 won with no ante recorded.
@@ -494,6 +495,12 @@ test("model breakdown leaves a scored game of unknown depth out of every depth c
   await breakdown.getByRole("radio", { name: "Mean ante" }).check();
   await expect(front).toContainText("3 shared games, scored with a known ante by every shown series.");
   await expect(low).toContainText("mean ante 6.7");
+  // A mean that doesn't land on a cent shows in whole cents.
+  await expect(low).toContainText("$0.20–$0.21 per game");
+  // The frontier keeps each series' own number, though its cards are ordered by cost.
+  await expect(low.locator(".pareto-number")).toHaveText("1");
+  await expect(front.locator(".pareto-agents button", { hasText: "· high ·" }).locator(".pareto-number")).toHaveText("2");
+  await expect(front.locator(".pareto-pin")).toHaveText(["2", "1"]);
 
   // How runs end keeps the game.
   const ends = breakdown.getByRole("figure", { name: "How runs end" });
@@ -502,6 +509,11 @@ test("model breakdown leaves a scored game of unknown depth out of every depth c
   // How far runs get counts known depths and says how many it left out.
   const reach = breakdown.getByRole("figure", { name: "How far runs get" });
   await expect(reach.locator(".breakdown-legend li").first()).toContainText("4 scored games, 1 with an unknown ante left out");
+  // A legend line that wraps keeps its marker and line sample at full size.
+  for (const mark of [".breakdown-key", ".breakdown-dash"]) {
+    const box = await reach.locator(".breakdown-legend li").first().locator(mark).boundingBox();
+    expect(box!.width).toBeGreaterThanOrEqual(18);
+  }
 
   // Cost against progress: no dot for the unknown depth, and the caption counts it; the win
   // without an ante keeps its Win marker.
