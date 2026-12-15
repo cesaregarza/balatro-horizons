@@ -297,6 +297,8 @@ export type PositionGame = {
   result: "win" | "game_loss" | "other" | "not_scored" | null; ending: string | null;
   ante: number | null; rounds: number | null; actions: number | null;
   model_usd: number | null; held_usd: number | null;
+  // Every attempt's cost at this position is final, so both ends of its range hold.
+  settled: boolean;
   replayed: { ending: string | null; model_usd: number | null; held_usd: number | null } | null;
 };
 export type BenchmarkScore = {
@@ -317,6 +319,9 @@ export type BenchmarkScore = {
   })[];
   // Each position in launch order, its games in the order of `rows`.
   positions: { position: number; games: PositionGame[] }[];
+  // Launches on the same games and stake share a label: the first such launch's time. An
+  // unverified launch stands alone.
+  group: { label: string; stake: string | null; games: number; verified: boolean };
 };
 export type StudyListed = { plan_id: string; computed_at?: string; age_seconds?: number; stale?: boolean; error?: string };
 export type StudyLive = {

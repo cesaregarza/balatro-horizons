@@ -58,3 +58,25 @@
 .score-games td { vertical-align: top; padding: 10px 8px; min-width: 9rem; }
 .score-games td strong { display: block; font-size: 13px; }
 .score-games td small { display: block; color: #b4c3d7; }
+
+.breakdown fieldset { display: flex; flex-wrap: wrap; gap: 6px 14px; border: 0; padding: 0; margin: 10px 0; }
+.breakdown legend { font-weight: 600; margin-bottom: 4px; }
+.breakdown fieldset label { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.breakdown-key, .breakdown-dot { flex: none; display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: #10151c; font-size: 11px; font-weight: 700; }
+.breakdown-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 16px; }
+.breakdown-chart { margin: 0; min-width: 0; }
+.breakdown-chart h3 { margin: 0 0 4px; }
+.breakdown-chart figcaption { font-size: 0.9em; color: var(--muted, #9aa7b8); margin-bottom: 8px; }
+.breakdown-legend { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 4px; font-size: 0.85em; }
+.breakdown-legend li { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.breakdown-swatch { width: 12px; height: 12px; border-radius: 2px; flex: none; }
+.breakdown-ends { display: grid; grid-template-columns: minmax(0, 9em) 1fr; gap: 8px; align-items: center; margin-bottom: 6px; font-size: 0.85em; }
+.breakdown-ends > span { display: flex; align-items: center; gap: 6px; }
+.breakdown-ends > div { display: flex; height: 18px; border-radius: 3px; overflow: hidden; }
+.breakdown-ends > div > span { display: grid; place-items: center; min-width: 14px; color: #10151c; font-size: 11px; }
+.breakdown-frame { margin-top: 4px; }
+.breakdown-frame .pareto-plot { min-height: 190px; }
+.breakdown-dot, .breakdown-end { position: absolute; transform: translate(-50%, 50%); }
+.breakdown-dash { width: 24px; height: 4px; flex: none; }
+.breakdown-dot[data-held=true] { outline: 2px solid #f2f5f9; outline-offset: 1px; }
+.breakdown-pairs { --agent-color: #abc7e3; }
