@@ -477,3 +477,24 @@ def test_the_grouped_response_holds_no_seed_binding_or_panel_digest(tmp_path):
     assert len(set(digests)) == 1 and None not in digests
     for secret in [*SEEDS, *refs, *decks, *digests, *order, *names, str(root), str(settings)]:
         assert secret not in response.text
+
+
+def test_an_imported_result_from_before_start_timestamps_reads_as_played(tmp_path):
+    """Some imported games predate the start timestamp. Their result shows as played, in
+    the state and in the finished count, and nothing is written to their records."""
+    from balatro_horizons.cloud.scores import compare
+
+    ledger, view, games = per_game_launch(tmp_path)
+    before = compare(ledger, view, games, {})
+    loss = games["game-2"]
+    loss.start_sent_at = None
+    record = loss.model_dump_json()
+    result = compare(ledger, view, games, {})
+    entry = result["positions"][0]["games"][1]
+    assert (entry["state"], entry["result"], entry["ante"]) == ("ended", "game_loss", 4)
+    assert result["finished"] == before["finished"]
+    assert loss.model_dump_json() == record
+    # A game that ended with no start and no imported result was never played.
+    games["game-5"].start_sent_at = None
+    unstarted = compare(ledger, view, games, {})["positions"][2]["games"][0]
+    assert unstarted["state"] == "not_run"
