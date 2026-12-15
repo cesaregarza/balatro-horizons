@@ -475,6 +475,8 @@ class FakeTunnel:
 
 
 def step_of(command, stdin):
+    if command.endswith("worker.py fetch"):
+        return "fetch"
     if isinstance(stdin, Path):
         if CERTIFICATE_NAME in command:
             return "push_certificate"

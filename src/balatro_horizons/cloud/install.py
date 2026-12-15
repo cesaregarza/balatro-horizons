@@ -1,7 +1,7 @@
 """Install and start the worker on an active Droplet, then read its status file.
 
 The order is fixed: wait for SSH with the pinned host key, push the worker, the stages
-both jobs share, the job's own stages and the pins, push the bundle, the harness archive,
+both jobs share, the job's own stages and the pins, fetch or push the two archives,
 a play run's certificate and a model run's token, open a model run's link to its proxy,
 then start the worker detached, so no tick waits on the install. Each later tick reads
 the worker's status file. The boot timeout covers all of it, from the create until the
@@ -22,7 +22,7 @@ from pydantic import ValidationError
 
 from balatro_horizons.results.screen import leaks
 
-from . import games, pool
+from . import games, pool, spaces
 from .certificates import CERTIFICATE, generation_file
 from .durable import durable_json
 from .harness import harness_path
@@ -296,16 +296,9 @@ class Install:
             # Send and screen the same binding even if a private file later changes.
             seed, configuration = (self.seeded_pair(game) if game.classification == "seeded"
                                    else (None, game.configuration))
-            calls = self.install_calls(game, reused=reused, seed=seed)
-            for step, command, stdin, timeout in calls:
-                stop, left = self.time_left(worker, game)
-                if stop:
-                    return Progress(failure=stop)
-                reply = self.call(worker, command, stdin=stdin, timeout=min(timeout, left))
-                if not reply.ok:
-                    if reused:
-                        return Progress(failure="reuse_push_failed")
-                    return self.failed_call(worker, game, step, reply)
+            failure = self.install_files(worker, game, reused, seed)
+            if failure is not None:
+                return failure
         except SeedRefUnavailable:
             # Raised as the seed's push or the start is built, so none of it was sent and
             # the worker was not started.
@@ -343,6 +336,47 @@ class Install:
         worker.worker_started_at = self.clock()
         self.ledger.save(worker)
         return Progress()
+
+    def install_files(self, worker, game, reused, seed):
+        for step, command, stdin, timeout in self.install_calls(game, reused=reused, seed=seed):
+            if step in ("push_bundle", "push_harness"):
+                reply = self.fetch(worker, game, step)
+                if reply is not None:
+                    if reply.ok:
+                        continue
+                    if reply.outcome in RETRIED:
+                        return self.failed_call(worker, game, step, reply)
+            # A cache miss or timeout spends real boot time. Recheck before the SSH push.
+            stop, left = self.time_left(worker, game)
+            if stop:
+                return Progress(failure=stop)
+            reply = self.call(worker, command, stdin=stdin, timeout=min(timeout, left))
+            if not reply.ok:
+                if reused:
+                    return Progress(failure="reuse_push_failed")
+                return self.failed_call(worker, game, step, reply)
+        return None
+
+    def fetch(self, worker, game, step):
+        bundle = self.link.access.bundle
+        name, descriptor = ((bundle.name, bundle) if step == "push_bundle"
+                            else (HARNESS_NAME, game.harness))
+        ticket = spaces.ticket(self.settings.region, name, descriptor)
+        if not ticket:
+            return None
+        stop, left = self.time_left(worker, game)
+        if stop:
+            return None
+        started = self.clock()
+        reply = self.call(worker, f"umask 077 && exec /usr/bin/python3 -I {WORKER_DIR}/worker.py fetch",
+                          stdin=ticket, timeout=min(CALL_SECONDS, left))
+        path = self.ledger.root / "transfers" / worker.run_id / f"{step}.json"
+        try:
+            durable_json(path, {"spaces": reply.outcome, "bytes": descriptor.bytes,
+                                "seconds": (self.clock() - started).total_seconds()}, private=True)
+        except OSError:
+            pass  # The diagnostic must never block a verified transfer or its fallback.
+        return reply
 
     def reset(self, worker, game):
         """Use the same transient unit name so reset cannot overlap the previous job."""

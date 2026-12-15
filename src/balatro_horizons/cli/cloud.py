@@ -66,9 +66,10 @@ def configure_parser(parser):
                         help="A model run's episode cap, which its proxy holds it to")
     launch.add_argument("--max-batch-cost-usd", type=float,
                         help="A model batch's cap, at least the episode cap for every run")
-    # Only launch reads the private values, so every teardown path works without them.
-    launch.add_argument("--access-config", type=Path, default=ACCESS_PATH,
-                        help="The private SSH key, firewall and bundle settings")
+    stage = operations.add_parser("stage", help="Cache this release's two archives in private NYC3 Spaces")
+    for sub in (launch, stage):
+        sub.add_argument("--access-config", type=Path, default=ACCESS_PATH,
+                         help="The private SSH key, firewall and bundle settings")
     operations.add_parser("status", help="Ledger, launch gate and alerts; no provider call")
     retry = operations.add_parser("retry-dnf", help="Queue one imported infrastructure failure "
                                   "on a live manual benchmark continuation, under the existing run cap")
@@ -150,6 +151,12 @@ def run(args):
                                   check=args.check))
         if not args.allow_provider_calls:
             return emit({"error": "PROVIDER_CALLS_NOT_ALLOWED"}, 2)
+        if operation == "stage":
+            from balatro_horizons.cloud import spaces
+
+            if settings.region != spaces.REGION:
+                return emit({"error": "SPACES_REGION_MISMATCH"}, 2)
+            return emit(spaces.stage(load_access(args.access_config).bundle))
         return OPERATIONS[operation](args, ledger, settings, client_from_environment())
     except (ValueError, OSError, LedgerBusy) as error:
         return emit({"error": error_code(error)}, 1)

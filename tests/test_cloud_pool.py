@@ -49,6 +49,19 @@ def setup(tmp_path, width, count):
     return cloud, controller, ids
 
 
+def test_spaces_fetches_once_per_machine_and_never_receives_game_inputs(tmp_path, monkeypatch):
+    monkeypatch.setenv("BH_WORKER_SPACES", json.dumps(
+        {"bucket": "example-workers", "key_id": "test-access", "secret": "test-secret"}))
+    cloud, ctl, order = setup(tmp_path, 2, 5)
+    ctl.supervise()
+    reads = [json.loads(data) for step, _, data, _ in cloud.transport.calls if step == "fetch"]
+    assert len(reads) == 4 and len(cloud.transport.resets) == 3
+    assert all(set(entry) == {"url", "name", "bytes", "sha256"} for entry in reads)
+    assert all(seed not in json.dumps(reads) for seed in SEEDS[:5])
+    assert cloud.transport.steps().count("push_seed") == 5
+    assert all(cloud.ledger.get_game(name).store_import == "imported" for name in order)
+
+
 def test_free_worker_pulls_without_peer_barrier(tmp_path):
     cloud, ctl, order = setup(tmp_path, 2, 5)
     first, slower = pool.read(cloud.ledger, order[0]).workers

@@ -17,6 +17,7 @@ package.
 import argparse
 import errno
 import hashlib
+import http.client
 import importlib.util
 import json
 import os
@@ -27,9 +28,12 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
+import urllib.parse
 import urllib.request
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -586,6 +590,35 @@ def verify(path, size, sha256):
         raise StageFailed(f"{path.name} sha256 mismatch")
 
 
+def fetch_archive(root, stream):
+    """Read one short-lived ticket over SSH. No redirects, logs or persistent URL."""
+    try:
+        ticket = json.loads(stream.read(8192))
+        name, size, sha = ticket["name"], ticket["bytes"], ticket["sha256"]
+        url = urllib.parse.urlsplit(ticket["url"])
+        if (not BUNDLE_NAME.fullmatch(name) or type(size) is not int or size <= 0
+                or not re.fullmatch(r"[a-f0-9]{64}", sha) or url.scheme != "https"
+                or not re.fullmatch(r"[a-z0-9-]{3,63}\.nyc3\.digitaloceanspaces\.com", url.netloc)
+                or url.path != f"/worker/v1/{sha}" or not url.query or url.fragment):
+            return 1
+        with closing(http.client.HTTPSConnection(url.netloc, timeout=15)) as connection:
+            connection.request("GET", f"{url.path}?{url.query}")
+            with connection.getresponse() as response, tempfile.TemporaryDirectory(dir=root) as tmp:
+                if response.status != 200 or response.length != size:
+                    return 1
+                partial = Path(tmp) / name
+                with partial.open("xb") as out:
+                    while chunk := response.read(1 << 20):
+                        out.write(chunk)
+                partial.chmod(0o600)
+                verify(partial, size, sha)
+                partial.replace(root / name)
+        return 0
+    except Exception:
+        # Errors from HTTPS may contain the signed query. Only signal a cache miss.
+        return 1
+
+
 def error_code(error):
     """An OSError is named by its errno, such as ENOSPC; anything else, by its type."""
     code = isinstance(error, OSError) and errno.errorcode.get(error.errno)
@@ -792,6 +825,8 @@ def main(argv=None, *, machine=None, layout=None):
     are its own once its arguments parse; until then a failure is reported in setup's."""
     argv = sys.argv[1:] if argv is None else argv
     layout = layout or Layout()
+    if argv == ["fetch"]:
+        return fetch_archive(layout.worker, sys.stdin.buffer)
     worker = Worker(machine or Machine(), layout)
     stage = "packages"
     try:

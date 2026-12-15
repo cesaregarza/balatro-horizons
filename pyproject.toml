@@ -21,7 +21,9 @@ dependencies = [
 bh = "balatro_horizons.cli:main"
 
 [dependency-groups]
+spaces = ["botocore>=1.42,<2"]
 dev = [
+    {include-group = "spaces"},
     "pytest>=8.4,<9",
     "httpx>=0.28,<1",
     "ruff>=0.16.7",
