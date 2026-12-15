@@ -21,7 +21,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES, VALID_GAME_OUTCOMES
 
 from .comparison import (
-    Published, Selection, owner_only, protocol, published, require, selected,
+    Published,
+    Selection,
+    owner_only,
+    protocol,
+    published,
+    require,
+    selected,
 )
 from .continuation import replacements, reports
 from .ledger import GameId, Ledger
