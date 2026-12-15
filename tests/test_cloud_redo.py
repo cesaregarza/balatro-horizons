@@ -516,7 +516,7 @@ def verified(launch):
 
 
 def test_a_redo_of_a_published_source_is_refused_and_the_receipt_still_verifies(stopped):
-    from balatro_horizons.cloud.comparison import Published
+    from balatro_horizons.cloud.comparison import Published, Revision
     from balatro_horizons.cloud.retry import run_view
 
     launch, original, created_at = stopped
@@ -535,6 +535,13 @@ def test_a_redo_of_a_published_source_is_refused_and_the_receipt_still_verifies(
             redo(launch, created_at, [1], check=check)
         assert ledger_bytes(ledger) == before
     assert verified(launch).columns[-1][0].game_id == replay.game_id
+    # A source published with a named harness revision is published all the same.
+    revised = Published(sources=[view.key], study=None, study_effort=None,
+                        revisions={view.key: Revision(before="b" * 40, after="d" * 40)},
+                        columns=[list(view.order), list(view.order)])
+    publish(ledger, revised)
+    with pytest.raises(ValueError, match="^REDO_SOURCE_PUBLISHED$"):
+        redo(launch, created_at, [1], check=True)
 
 
 def test_an_unreadable_receipt_refuses_a_redo(stopped):
