@@ -122,7 +122,7 @@ function GamesByPosition({ run }: { run: BenchmarkScore }) {
   if (!run.positions?.length) return null;
   return <div className="table-wrap score-games">
     <table aria-label="Games by position">
-      <thead><tr><th scope="col">Position</th>{run.rows.map((row) => <th scope="col" key={row.preset + "/" + row.effort}>{agentName(row)}</th>)}</tr></thead>
+      <thead><tr><th scope="col" aria-label="Position">#</th>{run.rows.map((row) => <th scope="col" key={row.preset + "/" + row.effort}>{agentName(row)}</th>)}</tr></thead>
       <tbody>{run.positions.map(({ position, games }) => <tr key={position}>
         <th scope="row">{position}</th>
         {games.map((game, i) => <GameCell key={i} game={game} />)}
