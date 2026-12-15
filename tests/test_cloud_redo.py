@@ -274,6 +274,7 @@ def test_a_manual_queue_that_replayed_the_failures_is_linked_once(stopped):
     ("harness", "LINK_HARNESS_CHANGED"),
     ("cap", "LINK_OVER_BALANCE"),
     ("count", "LINK_POSITIONS_MISMATCH"),
+    ("request", "LINK_QUEUE_INVALID"),
 ])
 def test_a_queue_that_differs_in_any_check_is_refused_and_nothing_is_written(stopped, change, code):
     launch, _, created_at = stopped
@@ -285,6 +286,12 @@ def test_a_queue_that_differs_in_any_check_is_refused_and_nothing_is_written(sto
     if change == "harness":
         game.harness = game.harness.model_copy(update={"commit": "0" * 40})
     ledger.save_game(game)
+    if change == "request":
+        # Signed by another request: linked, it would break every read of the run.
+        from balatro_horizons.cloud.durable import durable_json
+
+        queue.request_id = "f" * 32
+        durable_json(pool.location(ledger, queue.key), queue.model_dump(mode="json"), private=True)
     positions = {"positions": [3, 1], "count": [1]}.get(change, [1, 3])
     before = pool_bytes(ledger)
     with pytest.raises(ValueError, match=code):
