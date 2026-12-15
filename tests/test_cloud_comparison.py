@@ -99,3 +99,77 @@ def test_comparison_matches_the_study_alias_and_a_manual_restart(tmp_path, monke
     (store / "private_runs" / episode / "manifest.json").write_text(json.dumps({"seed": SEEDS[1]}))
     with pytest.raises(ValueError):
         card()
+
+
+def test_named_revision_fills_only_infrastructure_and_untouched_slots(tmp_path):
+    ledger, view, games = per_game_launch(tmp_path / "data")
+    ledger.root.mkdir(parents=True)
+    root = tmp_path / "bindings"
+    root.mkdir(mode=0o700)
+    seeded.confirm_marker(root)
+    settings = SimpleNamespace(seeded_root=root)
+    archive = ScoreArchive(studies=[], pools=[])
+    pair = LaunchPair(deck="RED", stake="GOLD")
+    first = Harness(bytes=12, sha256="a" * 64, commit="b" * 40, native_fingerprint="c" * 64)
+    second = first.model_copy(update={"commit": "d" * 40, "sha256": "e" * 64})
+    games["game-4"].results_copy = "copied"
+    games["game-4"].seeded_summary.actions = 4
+    games["game-4"].seeded_summary.evidence = "native"
+    games["ref-3"] = games["game-1"].model_copy(update={"game_id": "ref-3"})
+    games["new-3"] = games["replay-4"].model_copy(update={"game_id": "new-3"})
+    reference = view.model_copy(update={"order": ["game-1", "game-3", "ref-3"], "state": "complete",
+                                      "history": view.history[:1], "variants": view.variants[:1]})
+    revised = reference.model_copy(update={"order": ["game-2", "game-4", "gap"], "state": "stopped",
+                                           "variants": view.variants[1:]})
+    manual = reference.model_copy(update={"order": ["replay-4", "new-3"], "variants": []})
+    history = [(p, False) for p in (reference, revised, manual)]
+    for p, offset in [(reference, 0), (revised, 0), (manual, 1)]:
+        for slot, name in enumerate(p.order):
+            seeded.bind(root, name, slot, SEEDS[slot + offset], pair)
+            if name != "gap":
+                games[name].harness = second if p is manual else first
+                record = seeded.seeded_run(root, name)
+                record.start_sent = True
+                seeded.save_run(root, record)
+    selection = comparison.Selection(launches=[reference.key, revised.key],
+                                      restarts={"game-4": "replay-4"})
+
+    def publish():
+        match = comparison.selected(ledger, settings, history, games, archive, selection)
+        proof = comparison.Published.attest(match, games, None)
+        receipt = ledger.root / "score-comparison.json"
+        receipt.write_text(proof.model_dump_json())
+        receipt.chmod(0o600)
+        read = comparison.published(ledger, history, games, archive)
+        result = combined(ledger, read)[reference.key]
+        assert result == combined(ledger, match)[reference.key]
+        assert all(secret not in json.dumps(result) for secret in [*SEEDS, *manual.order])
+        return result
+
+    with pytest.raises(ValueError):
+        publish()
+    selection.revisions[revised.key] = comparison.Revision(before=first.commit, after=second.commit)
+    result = publish()
+    assert (result["state"], result["finished"], result["paired"]) == ("stopped", 5, 2)
+    assert result["rows"][1]["valid"] == 2
+    selection.restarts["gap"] = "new-3"
+    result = publish()
+    assert (result["state"], result["finished"], result["paired"]) == ("complete", 6, 3)
+    assert result["rows"][1]["harness_revisions"] == [
+        {"revision": first.commit[:9], "games": 1}, {"revision": second.commit[:9], "games": 2}]
+    assert result["positions"][2]["games"][1]["harness_revision"] == second.commit[:9]
+    assert games["game-4"].seeded_summary.outcome == "INFRASTRUCTURE_FAILURE"
+    assert "gap" not in games
+    selection.restarts["game-2"] = "new-3"
+    with pytest.raises(ValueError):
+        publish()
+    del selection.restarts["game-2"]
+    games["new-3"].harness = second.model_copy(update={"native_fingerprint": "f" * 64})
+    with pytest.raises(ValueError):
+        publish()
+    games["new-3"].harness = second
+    gap = seeded.seeded_run(root, "gap")
+    gap.start_sent = True
+    seeded.save_run(root, gap)
+    with pytest.raises(ValueError):
+        publish()

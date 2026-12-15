@@ -38,7 +38,7 @@ def test_complete_helper_input_is_counted_unchanged_and_retry_reuses_count(provi
     for i in range(5):
         if provider == "openai":
             items = [
-                {"type": "reasoning", "encrypted_content": "opaque" * 1400, "summary": []},
+                {"type": "reasoning", "encrypted_content": "opaque" * 14000, "summary": []},
                 {
                     "type": "function_call",
                     "call_id": f"call_{i}",
@@ -74,7 +74,7 @@ def test_complete_helper_input_is_counted_unchanged_and_retry_reuses_count(provi
         obs, exchanges,  byte_limit=limits.max_request_bytes
     )
     body = policy.request(ctx, delivered)
-    assert request_size(body) > 32768
+    assert request_size(body) > (262_144 if provider == "openai" else 32_768)
     measurement = policy.check_input(body)
     policy.send(body)
     policy.send(body)

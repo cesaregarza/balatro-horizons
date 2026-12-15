@@ -22,7 +22,7 @@ import pytest
 from results_support import COMMIT as COMMIT_AT
 from results_support import CONDITIONS as V1_CONDITIONS
 from results_support import Clean as CleanAtCommit
-from results_support import Reversing, World
+from results_support import Reversing, World, historical_configs
 from seeded_support import private_root, settings_of
 
 from balatro_horizons.results import compare
@@ -249,7 +249,7 @@ def test_the_v1_writer_still_writes_the_fixture_s_plan_byte_for_byte(tmp_path, m
     panel.write_text(json.dumps({"seeds": [f"ZZRESULT{index:02d}" for index in range(4)]}))
     data = tmp_path / "data"
     make_plan(data, settings_of(seeded_root=str(root)), V1_CONDITIONS, 2, panel=panel,
-              checkout=CleanAtCommit())
+              root=historical_configs(tmp_path), checkout=CleanAtCommit())
     written = {"plan.json": data / "results" / V1_PLAN / "plan.json",
                **{name: root / "results" / V1_PLAN / name for name in ("map.json", "salt.json")}}
     fixture = {"plan.json": FIXTURE / "data-dir" / "results" / V1_PLAN / "plan.json",
