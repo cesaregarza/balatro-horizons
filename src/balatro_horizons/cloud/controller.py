@@ -117,10 +117,7 @@ def seal_spend(ledger, runs, models=None):
                     continue
                 spend = final_spend(ledger.root, game)
                 if spend is not None and game.model_spend is not None:
-                    # Refusals only grow, and a proxy's own snapshot may hold one no write landed.
-                    kept = game.model_spend.refusals
-                    spend.refusals = {code: max(count, kept.get(code, 0))
-                                      for code, count in (kept | spend.refusals).items()}
+                    spend = with_kept_refusals(spend, game.model_spend)
                 if spend is not None and spend != game.model_spend:
                     game.model_spend = spend
                     ledger.save_game(game)
@@ -128,6 +125,17 @@ def seal_spend(ledger, runs, models=None):
             except Exception:
                 unsealed.append(game.game_id)
     return {"sealed": sealed, "unsealed": unsealed}
+
+
+def with_kept_refusals(found, kept):
+    """Refusals only grow, and a proxy's own snapshot may hold one no write landed: each
+    count by code and by check is the larger of the two."""
+    def grown(old, new):
+        return {name: max(count, old.get(name, 0)) for name, count in (old | new).items()}
+
+    return found.model_copy(update={
+        "refusals": grown(kept.refusals, found.refusals),
+        "refusal_checks": grown(kept.refusal_checks, found.refusal_checks)})
 
 
 def check_config(archive, name):
