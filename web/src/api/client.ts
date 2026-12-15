@@ -291,6 +291,14 @@ export type CloudStatus = {
   budget_usd: { total: number; remaining: number; worst_case_per_run: number; historical_settled?: number };
   runs: CloudRun[];
 };
+// One agent's game at one launch position; the position is its only key.
+export type PositionGame = {
+  state: "queued" | "playing" | "awaiting_import" | "ended";
+  result: "win" | "game_loss" | "other" | "not_scored" | null; ending: string | null;
+  ante: number | null; rounds: number | null; actions: number | null;
+  model_usd: number | null; held_usd: number | null;
+  replayed: { ending: string | null; model_usd: number | null; held_usd: number | null } | null;
+};
 export type BenchmarkScore = {
   stake: string | null;
   finished: number; playing: number; awaiting_import: number;
@@ -307,6 +315,8 @@ export type BenchmarkScore = {
     mean_ante: number | null; mean_rounds: number | null; mean_actions: number | null;
     model_usd: number | null; model_pending: boolean;
   })[];
+  // Each position in launch order, its games in the order of `rows`.
+  positions: { position: number; games: PositionGame[] }[];
 };
 export type StudyListed = { plan_id: string; computed_at?: string; age_seconds?: number; stale?: boolean; error?: string };
 export type StudyLive = {
