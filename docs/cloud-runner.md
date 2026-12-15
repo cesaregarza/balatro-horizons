@@ -1411,7 +1411,7 @@ proxy. Simultaneous games on one provider share that key's rate limits.
 | `MODEL_TOKEN_REFUSED` | 401 | The request lacks the correct token for this game and provider. |
 | `MODEL_PATH_REFUSED`, `MODEL_METHOD_REFUSED` | 404, 405 | Another path, or another method. |
 | `MODEL_REQUEST_TOO_LARGE` | 413 | Over the config's request bytes. |
-| `MODEL_REQUEST_UNSUPPORTED` | 400 | Not the harness's shape, or not strict JSON. |
+| `MODEL_REQUEST_UNSUPPORTED` | 400 | Not the harness's shape, not strict JSON, or holding a seeded game's seed. The worker gets only the code; the spend file names the check. |
 | `MODEL_ATTEMPT_MISSING`, `MODEL_ATTEMPT_DUPLICATE` | 400, 409 | A paid request with no attempt ID, or one already recorded. |
 | `MODEL_COUNT_RATE` | 429 | Over 30 count calls a minute, with `Retry-After`. |
 | `MODEL_COUNT_UNAVAILABLE` | 503 | A count upstream failed or came back malformed: the proxy's own, or a worker's count call. |
@@ -1486,7 +1486,9 @@ and reads it to its end even once the worker has gone. The attempt then settles:
 
 The run's spend file, `cloud/model/<run_id>/spend.json`, is the record of its model
 spend: each attempt's reservation and how it settled, the upstream calls by kind,
-the refusals by code, and the reasoning digests. While the run is supervised, only
+the refusals by code, and the reasoning digests. A shape refusal also counts its check in
+`refusal_checks`, by a fixed name such as `request_fields`, `message_phase`,
+`assistant_block_annotations` or `private_seed`, and never with any of the request's text. While the run is supervised, only
 its proxy writes it, durably, before the step that changed it goes on. A proxy that
 starts over an existing file loads it, and any attempt still open becomes exposure.
 An attempt ID it recorded is refused there too, never sent again.
@@ -1555,8 +1557,8 @@ A model run's status adds `model`: its agent, model, episode cap as `cap_usd`, a
 link, and its `spend`. That is the proxy's file as it stands while the run lasts,
 then the record's final copy. The spend shows provider-measured spend and held
 exposure apart, any reservation still open, the paid and count calls that went
-upstream, the refusals by code, `reservation_exceeded` and whether the figures are
-final. `cap_usd` is always the run's episode cap; a batch's cap is checked at the
+upstream, the refusals by code and by check, `reservation_exceeded` and whether the
+figures are final. `cap_usd` is always the run's episode cap; a batch's cap is checked at the
 launch and not shown.
 
 ## Launches from the dashboard

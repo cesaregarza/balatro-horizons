@@ -205,11 +205,13 @@ class ModelRun(LaterFields):
     max_batch_cost_usd: float = Field(gt=0)
 
 
-class ModelSpend(BaseModel):
+class ModelSpend(LaterFields):
     """A model run's spend from its proxy's file: provider-measured spend and held exposure
-    apart, any reservation still open, the upstream calls by kind and the refusals by code."""
+    apart, any reservation still open, the upstream calls by kind, and the refusals by code
+    and by the check that refused them."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    LATER = ("refusal_checks",)
 
     cap_usd: float = Field(ge=0)
     measured_usd: float = Field(ge=0)
@@ -218,6 +220,7 @@ class ModelSpend(BaseModel):
     paid_calls: int = Field(ge=0)
     count_calls: int = Field(ge=0)
     refusals: dict[str, int] = {}
+    refusal_checks: dict[str, int] = {}
     reservation_exceeded: bool = False
     final: bool = False
 

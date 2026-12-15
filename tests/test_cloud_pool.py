@@ -455,3 +455,35 @@ def test_import_cannot_publish_a_seed_disguised_as_a_terminal_code(tmp_path):
     ctl.supervise()
     assert cloud.ledger.get_game(order[0]).seeded_summary.outcome is None
     assert SEEDS[0] not in text_under(tmp_path / "data")
+
+
+def test_a_reuse_that_fails_before_its_game_starts_holds_nothing_and_isnt_pending(
+        tmp_path, monkeypatch, capsys):
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    from balatro_horizons.cloud.model_spend import spend_path
+
+    with TemporaryDirectory() as short:
+        launch, _ = deployment(Path(short), monkeypatch, capsys)
+        with launch.browser() as browser:
+            issue(launch, browser, [{"preset": "luna", "effort": "low"}], workers=1)
+            launch.transport.fail_reset = True
+            launch.started("--allow-provider-calls")
+            record, = pool.pools(launch.ledger)
+            assert record.state == "stopped", record.history
+            games = [launch.ledger.get_game(name) for name in record.order]
+            status = browser.get("/api/cloud/status").json()["benchmarks"][0]
+            assert [g["state"] for g in status["games"]] == ["ended", "not_run", "not_run"]
+            # The started game's spend is final. The failed reuse was assigned a model but
+            # never started, so it opened no proxy and no spend book could reserve for it;
+            # the last position was never assigned.
+            assert games[0].model_spend.final
+            failed = games[1]
+            assert failed.result == "reset_unverified" and failed.start_sent_at is None
+            assert failed.model_run and failed.model_spend is None
+            assert not spend_path(launch.ledger.root, failed.game_id).exists()
+            assert games[2] is None
+            assert [g["model_pending"] for g in status["games"]] == [False, False, False]
+            assert not status["model_pending"]
+            assert status["exposure_usd"] == 0

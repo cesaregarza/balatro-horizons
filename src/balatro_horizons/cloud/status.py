@@ -168,7 +168,10 @@ def pool_rows(ledger, records, settings, now):
                 "model_usd": spend["measured_usd"] if spend else None,
                 "paid_calls": spend["paid_calls"] if spend else None,
                 "exposure_usd": spend["exposure_usd"] + spend["open_usd"] if spend else None,
-                "model_pending": bool(model and not (spend and spend["final"])),
+                # A model game with no spend book never opened its proxy, so nothing could be
+                # reserved for it: once it ends unstarted, nothing is pending.
+                "model_pending": bool(model and not (spend and spend["final"])
+                                      and (spend or state != "not_run")),
                 "started_at": game.start_sent_at.isoformat() if game and game.start_sent_at else None,
             })
             if name in retries:
