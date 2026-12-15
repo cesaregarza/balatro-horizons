@@ -127,6 +127,19 @@ def pool_stop_reason(pool):
     return None
 
 
+def replaced(game, machines):
+    """An earlier attempt at a position: an imported infrastructure failure with its
+    outcome, or an attempt with no result, named by how it ended."""
+    from .scores import ending
+
+    summary = game.seeded_summary
+    return {"worker": machines[game.worker_id], "outcome": summary.outcome if summary else None,
+            "ending": None if summary else ending(game),
+            "actions": summary.actions if summary else game.actions_seen,
+            "paid_calls": game.model_spend.paid_calls, "model_usd": game.model_spend.measured_usd,
+            "exposure_usd": game.model_spend.exposure_usd}
+
+
 def pool_rows(ledger, records, settings, now):
     """All attempts, in plan order. The machine bill appears once per physical worker."""
     from .continuation import chains, reports
@@ -175,11 +188,7 @@ def pool_rows(ledger, records, settings, now):
                 "started_at": game.start_sent_at.isoformat() if game and game.start_sent_at else None,
             })
             if name in later:
-                rows[-1]["previous"] = [{
-                    "worker": machines[g.worker_id], "outcome": g.seeded_summary.outcome,
-                    "actions": g.seeded_summary.actions, "paid_calls": g.model_spend.paid_calls,
-                    "model_usd": g.model_spend.measured_usd, "exposure_usd": g.model_spend.exposure_usd,
-                } for g in (games[a] for a in [name, *later[name][:-1]])]
+                rows[-1]["previous"] = [replaced(games[a], machines) for a in [name, *later[name][:-1]]]
         attempts = rows + [p for r in rows for p in r.get("previous", [])]
         yield {"state": pool.state, "created_at": pool.history[0].at.isoformat(),
                "request_id": pool.request_id, "stake": pool.stake, "archived": retired,
