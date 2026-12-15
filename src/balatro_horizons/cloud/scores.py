@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES, VALID_GAME_OUTCOMES
 
-from .comparison import Published, Selection, published, require, selected
+from .comparison import Published, Selection, owner_only, published, require, selected
 from .continuation import replacements, reports
 from .ledger import GameId, Ledger
 from .pool import cleared, closed_charge
@@ -340,6 +340,8 @@ def snapshot(ledger):
 
 def prepare_comparison(ledger, settings, selection_path):
     """Check the entire comparison, including native scoring, before publishing anything."""
+    if not owner_only(selection_path):
+        raise ValueError("SCORE_SELECTION_NOT_PRIVATE")
     archive, games, _, history = snapshot(ledger)
     selection = Selection.model_validate_json(selection_path.read_bytes())
     match = selected(ledger, settings, history, games, archive, selection)

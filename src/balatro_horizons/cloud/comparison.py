@@ -52,6 +52,14 @@ def require(ok):
         raise ValueError("SCORE_COMPARISON_MISMATCH")
 
 
+def owner_only(path):
+    """Whether the path is a regular file, not a link, that only its owner, this user, can
+    read or write. A selection and a receipt both name private runs."""
+    info = path.lstat()
+    return (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+            and stat.S_IMODE(info.st_mode) == 0o600)
+
+
 def binding(root, name, *, untouched=False):
     run = seeded_run(root, name)
     require(run and run.run_id == name and run.configuration)
@@ -244,9 +252,7 @@ def published(ledger, history, games, archive):
     """Dashboard only. Check the controller's receipt against the current ledger, without
     opening the private root. The score reader still checks every result and soul policy."""
     path = ledger.root / "score-comparison.json"
-    info = path.lstat()
-    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
-            and stat.S_IMODE(info.st_mode) == 0o600)
+    require(owner_only(path))
     proof = Published.model_validate_json(path.read_bytes())
     visible = {v.key: v for v, hidden in history if not hidden}
     sources = [visible[name] for name in proof.sources]
