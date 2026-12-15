@@ -163,7 +163,8 @@ def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(
             assert row["mean_actions"] == 43
             assert row["model_usd"] == (350_000 - held) / 1e6
             assert row["held_usd"] == 2 * held / 1e6
-            assert row["paired_model_usd_per_game"] is None
+            # The paired position's earlier attempt holds `held` with nothing measured.
+            assert row["paired_model_usd_per_game_range"] == {"low": 0, "high": held / 1e6}
         assert score["infrastructure_usd"] == round(sum(w.settled_usd for w in ledger.runs()), 6)
         assert all(seed not in str([status, score]) for seed in SEEDS)
         _, refused = manual("d", "1.65", parent.key, skip=1)
