@@ -433,6 +433,8 @@ test("combined results show one card per effort and no fictitious worker bill", 
   await mockStudy(page, () => ({ body: study }), () => []);
   const { first, game } = breakdownLaunches();
   const combined = { ...first, combined: true, paired: 3, infrastructure_usd: null,
+    protocol: { configuration: "same", provider: "same", tool_history: "not_recorded",
+      harness: "differs", scoring_policy: "same" },
     rows: [first.rows[0], { ...first.rows[1], harness_revisions: [
       { revision: "1234abcde", games: 1 }, { revision: "2222abcde", games: 2 }] }],
     positions: first.positions.map(({ position }) => ({ position,
@@ -445,6 +447,10 @@ test("combined results show one card per effort and no fictitious worker bill", 
   await expect(scores).toContainText("6 games scored across 2 reasoning levels");
   await expect(scores.locator(".score-card").last()).toContainText("2222abcde · 2 games");
   await expect(scores.getByRole("table").locator("tbody tr").first()).toContainText("Harness 1234abcde");
+  const terms = scores.getByRole("list", { name: "Protocol across reasoning levels" });
+  await expect(terms.getByRole("listitem")).toHaveText([
+    "Configuration: same", "Provider: same", "Tool-history mode: not recorded",
+    "Harness: differs", "Scoring policy: same"]);
   await expect(scores).not.toContainText("Worker cost pending");
   await expect(scores.locator(".score-card")).toHaveCount(2);
   await expect(scores.getByRole("table").locator("tbody tr")).toHaveCount(3);
