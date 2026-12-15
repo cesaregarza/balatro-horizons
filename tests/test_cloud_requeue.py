@@ -238,3 +238,31 @@ def test_a_second_failure_after_a_redo_is_requeued_by_its_own_position(live, mon
     physical = played(live, monkeypatch, {0, 1})
     # Position 1 failed, its redo went to the back, then position 2 failed too.
     assert [r for _, r in retries(physical)] == ["1", "2"]
+
+
+@pytest.mark.parametrize(("change", "code"), [
+    (lambda game: {"config": "configs/another.yaml"}, "REDO_CONFIG_DRIFT"),
+    (lambda game: {"model_run": game.model_run.model_copy(update={"provider": "another"})},
+     "REDO_CONFIG_DRIFT"),
+    (lambda game: {"harness": None}, "REDO_TERMS_UNKNOWN"),
+])
+def test_a_failure_whose_terms_differ_from_the_live_pool_is_not_requeued(live, monkeypatch,
+                                                                         change, code):
+    from types import SimpleNamespace
+
+    from balatro_horizons.cloud.retry import requeue
+    from balatro_horizons.cloud.settings import read_settings
+
+    physical = played(live, monkeypatch, set())
+    ledger = live.ledger
+    game = ledger.get_game(physical.order[1])
+    other = game.model_copy(update=change(game))
+    settings, _ = read_settings(live.settings_path)
+    queue = SimpleNamespace(harness=game.harness, certificate=game.certificate_used)
+    live_pool = pool.read(ledger, physical.key)
+    assert requeue(ledger, settings, live_pool, queue, other, physical.history[-1].at) is None
+    # The position stays unqueued, the refusal is on the record, and nothing stops the run.
+    after = pool.read(ledger, physical.key)
+    assert after.order == physical.order and not retries(after)
+    assert [(e.action, e.game, e.reason) for e in after.history[len(physical.history):]] == [
+        ("requeue_refused", game.game_id, code)]
