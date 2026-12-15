@@ -527,7 +527,7 @@ for (const width of [390, 1280]) {
       return { status: 202, json: result };
     };
     await page.goto("/#cloud");
-    await expect(page.getByText("1 won · 0 lost · 0 active · $0.50 measured")).toBeVisible();
+    await expect(page.getByText("1 won · 0 lost · 0 active · $0.50 on scored games")).toBeVisible();
     await expect(page.getByRole("link", { name: "View benchmark scores" })).toHaveAttribute("href", "#study");
     await page.getByText("Game records").click();
     await expect(page.getByRole("cell", { name: "WIN" })).toBeVisible();

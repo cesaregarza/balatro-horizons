@@ -1063,8 +1063,8 @@ records of every earlier pool, including completed positions. It checks
 the recorded starts, imported games, harness,
 certificate, stake, agent settings and remaining shared budget before
 creating a worker. Each pool retains its own claims and bills. Cloud Workers
-and Study & Scores show the original positions once, with the combined cost
-and the original run cap. Retiring either pool hides the whole scorecard.
+shows the combined cost against the original run cap. Study & Scores counts
+each position once. Retiring either pool hides the whole scorecard.
 An ordinary launch or controller restart never requests a continuation.
 
 For shared-budget benchmarks, a worker that fails during play retires.
@@ -1086,8 +1086,37 @@ The controller assigns the new attempt at the back of the live queue. Its
 private binding reuses the original seed, deck and stake. The queue retains
 the original attempt and records a fresh game ID under the same worker
 deadlines and remaining model budget. A duplicate request for that
-position is refused. Both attempts contribute costs, including on paired
-positions, and only the replacement is eligible for a score.
+position is refused. A restart replaces the failed attempt in Study & Scores.
+Model spend on the scorecard covers scored games only. The Pareto chart
+prices the same games used for the paired win rate. Cloud Workers keeps
+both attempts in Game records and charges both against the run budget.
+
+### Comparing completed runs
+
+On the controller, run `bh cloud publish-comparison --cloud-config FILE
+--data-dir DIR --selection FILE` with a private JSON selection. Its
+`launches` list names closed, single-agent pool keys in column order.
+Each launch must cover the same distinct games in the same order with the
+same model, agent and stake, at a different reasoning effort. An optional
+`restarts` object maps failed game IDs to the imported games from separate
+manual queues. Only a settled infrastructure failure can be replaced.
+The reader checks the private inputs, harness, certificate, policy and
+model settings. It cannot start a game or edit a launch.
+
+An optional `study` names one archived study to include as a column.
+The controller pairs its successful games by private seed, deck and stake,
+checks native eligibility against the retained manifests, and reads the
+actual effort there. The study's agent alias stays in the original records.
+The combined display uses the matching launches' name. Missing, duplicate
+or unverified games block publication.
+
+Publication writes only an owner-readable `score-comparison.json` receipt
+in the ledger. It contains the ordered game IDs, source references, the
+verified study effort and a digest of the selected ledger records. The
+dashboard verifies that digest and scores the games from the ledger. It
+needs no access to the private root for this comparison. If a source
+is retired, the receipt disappears or a record changes, the dashboard
+falls back to the individual launch cards. No game or bill is rewritten.
 
 ## Batches
 

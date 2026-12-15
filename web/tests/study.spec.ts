@@ -222,7 +222,8 @@ for (const width of [390, 1280]) {
     await expect(low).toContainText("Mean ante6.5");
     await expect(low).toContainText("$1.25");
     await expect(low).toContainText("Synthetic games excluded · 1");
-    await expect(low).toContainText("Each position counts once");
+    await expect(scores).toContainText("Each position counts once");
+    await expect(low).not.toContainText("Retries");
     await expect(scores.getByRole("article").last()).toContainText("Wins on shared seeds2 / 2");
     expect(await page.locator("html").innerHTML()).not.toContain(SENTINELS[0]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -327,7 +328,8 @@ for (const width of [390, 1280]) {
     await expect(rows.nth(1).locator("td").nth(0)).toContainText("Not scored · worker_failed:episode");
     const again = rows.nth(1).locator("td").nth(1);
     await expect(again).toContainText("Win");
-    await expect(again).toContainText("Replayed · first attempt worker_failed:episode, $0.04 + $0.01 held");
+    await expect(again).toContainText("$0.30");
+    await expect(again).not.toContainText(/Replayed|first attempt|worker_failed|\$0\.04/);
     await expect(rows.nth(2).locator("td").nth(0)).toContainText("Playing");
     await expect(rows.nth(2).locator("td").nth(1)).toContainText("Queued");
     // The table comes after the agent cards, which are unchanged.
@@ -358,7 +360,9 @@ function breakdownLaunches() {
     finished: 6, playing: 0, awaiting_import: 0, infrastructure_usd: 0.2, group,
     rows: [row, { ...row, effort: "high" }],
     positions: [
-      { position: 1, games: [game("win", 8, 0.2), game("game_loss", 3, 0.3)] },
+      // A response cached before the score API changed may still carry an earlier DNF.
+      { position: 1, games: [{ ...game("win", 8, 0.2), replayed: {
+        ending: "worker_failed:episode", model_usd: 0.9, held_usd: 0.05 } }, game("game_loss", 3, 0.3)] },
       { position: 2, games: [game("game_loss", 4, 0.1, 0.02), game("game_loss", 5, 0.1)] },
       { position: 3, games: [game("other", 2, 0.05, 0, "AGENT_ABORT"),
         game("not_scored", null, 0.03, 0, "worker_failed:episode")] }] };
@@ -372,6 +376,23 @@ function breakdownLaunches() {
     positions: first.positions.map(({ position, games }) => ({ position, games: [games[0]] })) };
   return { game, first, second, alone };
 }
+
+test("combined results show one card per effort and no fictitious worker bill", async ({ page }) => {
+  await mockStudy(page, () => ({ body: study }), () => []);
+  const { first, game } = breakdownLaunches();
+  const combined = { ...first, combined: true, paired: 3, infrastructure_usd: null,
+    positions: first.positions.map(({ position }) => ({ position,
+      games: [game("game_loss", 3, 0.1), game("game_loss", 4, 0.2)] })) };
+  await page.route("**/api/cloud/scores", route => route.fulfill({ json: [combined] }));
+  await page.goto("/#study");
+  const scores = page.getByRole("region", { name: "Benchmark scores" });
+  await expect(scores).toContainText("Combined benchmark");
+  await expect(scores).toContainText("6 games scored across 2 reasoning levels");
+  await expect(scores).not.toContainText("Worker cost pending");
+  await expect(scores.locator(".score-card")).toHaveCount(2);
+  await expect(scores.getByRole("table").locator("tbody tr")).toHaveCount(3);
+  await expect(page.locator(".breakdown-dot")).toHaveCount(6);
+});
 
 for (const width of [390, 1280]) {
   test(`model breakdown compares every agent on one stake and game set at ${width}px`, async ({ page }) => {

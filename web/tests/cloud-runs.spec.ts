@@ -130,7 +130,7 @@ test("paused assignments keep active games and pending results visible", async (
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
-test("a queued retry keeps the earlier attempt visible on mobile", async ({ page }) => {
+test("a queued restart keeps the failed attempt in game records on mobile", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await mockCloud(page, () => ({ body: { ...quiet, benchmarks: [{
     state: "running", queue: "full", stake: "GOLD", created_at: report.read_at, workers: 2, live: 1,
@@ -141,8 +141,11 @@ test("a queued retry keeps the earlier attempt visible on mobile", async ({ page
   }] } }));
   await page.goto("/#cloud");
   const history = page.getByRole("region", { name: "Benchmark history" });
-  await expect(history).toContainText("Seed #1 · Retry queued");
-  await expect(history).toContainText("Infrastructure failure after 99 actions");
+  await expect(history).toContainText("Seed #1 · Restart queued");
+  await expect(history).toContainText("Model $0.15");
+  await expect(history.getByText(/Infrastructure failure after 99 actions/)).toBeHidden();
+  await history.getByText("Game records").click();
+  await expect(history.getByText(/Infrastructure failure after 99 actions/)).toBeVisible();
   await expect(history).toContainText("$0.15 measured");
   await expect(history).toContainText("0 / 1 games");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
