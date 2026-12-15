@@ -160,7 +160,7 @@ test("game records list a redo the original's result outlived, by its own outcom
     state: "running", queue: "full", stake: "GOLD", created_at: report.read_at, workers: 3, live: 1,
     model_usd: 0.3, model_cap_usd: 30, infrastructure_usd: 0.1,
     variants: [{ preset: "sample", model: "example", effort: "high" }],
-    games: [{ number: 1, variant: 0, seed_number: 1, state: "ended", outcome: "GAME_LOSS", actions: 7,
+    games: [{ number: 1, variant: 0, seed_number: 1, state: "ended", outcome: "GAME_LOSS", actions: 7, scored: true,
       previous: [{ attempt: 2, role: "extra", worker: 2, state: "ended", actions: 40, paid_calls: 12, model_usd: 0.1,
         outcome: "WIN", ending: null },
       { attempt: 3, role: "extra", worker: 3, state: "playing", actions: 12, paid_calls: 3, model_usd: 0.02,

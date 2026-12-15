@@ -230,3 +230,9 @@ def test_cloud_workers_names_each_other_attempt_replaced_or_extra(live, monkeypa
     assert [(a["attempt"], a["role"]) for a in attempts(live, 1)] == [(2, "extra")]
     fail(ledger, physical.order[0], 7)
     assert [(a["attempt"], a["role"]) for a in attempts(live, 1)] == [(1, "replaced")]
+
+
+def test_a_second_failure_after_a_redo_is_requeued_by_its_own_position(live, monkeypatch):
+    physical = played(live, monkeypatch, {0, 1})
+    # Position 1 failed, its redo went to the back, then position 2 failed too.
+    assert [r for _, r in retries(physical)] == ["1", "2"]
