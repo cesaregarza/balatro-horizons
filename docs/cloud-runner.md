@@ -1111,18 +1111,6 @@ with its last attempt and every replaced attempt listed before it. Only
 the last attempt is eligible for a score. A failed redo can be redone the
 same way.
 
-A queue started on its own that already replayed a stopped run's failures
-can be linked to the run once, with `bh cloud link-redo --ledger-id ID
---created-at TIMESTAMP --queue-created-at TIMESTAMP --position N --check`,
-one `--position` per queued game in order, then `--record` in place of
-`--check`. Every game must pass the checks a new redo would, against the
-position's original inputs, and the queue's caps must fit what the run has
-left after every earlier attempt. A queue may extend a chain an earlier link
-made. Links apply in the order the queues ran: a queue is refused with
-`LINK_EARLIER_QUEUE_UNLINKED` while an earlier queue that replayed the same
-inputs is unlinked. A refused link writes nothing and names the failed
-check.
-
 ### Comparing completed runs
 
 On the controller, run `bh cloud publish-comparison --cloud-config FILE

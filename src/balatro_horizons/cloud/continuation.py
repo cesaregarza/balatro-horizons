@@ -200,14 +200,12 @@ def joined(prior, original, pool, games):
 
 def redone(view, redo):
     """A redo pool plays failed positions of a stopped run again. It adds attempts and
-    machines, never positions, and keeps the run's cap, stake and signed request. A queue
-    linked after it ran may have no request, its own queue name and no recorded agent: the
-    link checked each of its games' agent and inputs instead."""
+    machines, never positions, and keeps the run's agent, cap, stake and signed request."""
     extra = [e.game for e in redo.history if e.action == "retry"]
     if (view.state not in ("stopped", "complete") or not extra or extra != redo.order
-            or redo.continuation_of or redo.request_id not in (None, view.request_id)
+            or redo.continuation_of or redo.request_id != view.request_id
             or (redo.stake, redo.cap_scope) != (view.stake, "run") or len(view.variants) != 1
-            or (redo.variants and columns(redo.variants) != columns(view.variants))
+            or columns(redo.variants) != columns(view.variants)
             or set(view.workers).intersection(redo.workers)
             or set(view.order).intersection(redo.order)):
         raise LedgerDamaged("POOL_DAMAGED")

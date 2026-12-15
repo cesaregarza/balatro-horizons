@@ -12,7 +12,7 @@ from balatro_horizons.cloud import pool
 VARIANT = {"preset": "luna", "effort": "low"}
 
 
-def run(launch, token, cap, *, variants=(VARIANT,), spends=(), prior=None, skip=0, positions=None):
+def run(launch, token, cap, *, variants=(VARIANT,), spends=(), prior=None, skip=0):
     """A one-worker benchmark run on the shared run cap, keeping its request ID as a signed
     dashboard launch does. Each played game measures its spend from `spends`, in order."""
     from balatro_horizons.cli.cloud import launch_controller
@@ -30,10 +30,7 @@ def run(launch, token, cap, *, variants=(VARIANT,), spends=(), prior=None, skip=
     terms, reasons = quote(settings, sha, launch.ledger.read(), ctl.clock(), launch.ledger_id, request)
     assert not reasons
     terms["run_ids"] = terms["run_ids"][skip:]
-    if positions:
-        terms["run_ids"] = terms["run_ids"][:len(positions)]
-    plan = Panel(settings, launch.ledger, terms, continuation_of=prior,
-                 redo=positions and {"of": None, "positions": positions, "inputs": None})
+    plan = Panel(settings, launch.ledger, terms, continuation_of=prior)
     result, = ctl.launch_batch(terms["run_ids"], choice=plan.choices[0], workers=1, panel=plan)
     if result["outcome"] != "launched":
         return ctl, result
@@ -225,87 +222,8 @@ def test_a_redone_run_cannot_be_continued(monkeypatch, capsys):
         assert refused["reasons"] == ["BENCHMARK_CONTINUATION_INVALID"]
 
 
-def manual_queue(launch, positions, cap, token="b", infrastructure=0.99):
-    """A manual queue replaying `positions` on its own: no request, no link and, as the
-    operator found one, no recorded agent."""
-    from balatro_horizons.cloud.durable import durable_json
-
-    before = {p.key for p in pool.pools(launch.ledger)}
-    _, result = run(launch, token, cap, positions=positions, spends=[10_000] * len(positions))
-    assert result["outcome"] == "launched", result
-    queue, = [p for p in pool.pools(launch.ledger) if p.key not in before]
-    # Its machine cap, like its model cap, is within what the original run has left.
-    queue.request_id, queue.variants, queue.infrastructure_cap_usd = None, [], infrastructure
-    durable_json(pool.location(launch.ledger, queue.key), queue.model_dump(mode="json"), private=True)
-    return queue
-
-
-def link(launch, created_at, queue, positions, check):
-    from balatro_horizons.cloud.redo_link import link_redo
-    from balatro_horizons.cloud.settings import read_settings
-
-    settings, _ = read_settings(launch.settings_path)
-    return link_redo(launch.ledger, settings, created_at, queue.history[0].at.isoformat(),
-                     positions, queue.history[-1].at, check=check)
-
-
 def pool_bytes(ledger):
     return {path.name: path.read_bytes() for path in (ledger.root / "pools").iterdir()}
-
-
-def test_a_manual_queue_that_replayed_the_failures_is_linked_once(stopped):
-    from balatro_horizons.cloud.scores import benchmark_scores
-
-    launch, original, created_at = stopped
-    ledger = launch.ledger
-    queue = manual_queue(launch, [1, 3], "1.4")
-    assert len(benchmark_scores(launch.data)) == 1  # A queue with no agent shows no scores.
-    finish(ledger, queue.order[0], "WIN", 60)
-    assert link(launch, created_at, queue, [1, 3], check=True)["outcome"] == "eligible"
-    assert pool.read(ledger, queue.key) == queue
-    assert link(launch, created_at, queue, [1, 3], check=False)["outcome"] == "linked"
-    linked = pool.read(ledger, queue.key)
-    assert linked.redo_of == original.key and linked.request_id is None
-    assert [(e.game, e.reason) for e in linked.history if e.action == "retry"] == [
-        (queue.order[0], "1"), (queue.order[1], "3")]
-    score, = benchmark_scores(launch.data)
-    games = [p["games"][0] for p in score["positions"]]
-    assert [g["result"] for g in games][0] == "win"
-    assert [len(g["replayed"]) for g in games] == [1, 0, 1]
-    assert score["rows"][0]["model_usd"] == pytest.approx(0.62)
-    with pytest.raises(ValueError, match="LINK_QUEUE_INVALID"):
-        link(launch, created_at, queue, [1, 3], check=True)
-
-
-@pytest.mark.parametrize(("change", "code"), [
-    ("positions", "LINK_SEED_CHANGED"),
-    ("agent", "LINK_AGENT_CHANGED"),
-    ("harness", "LINK_HARNESS_CHANGED"),
-    ("cap", "LINK_OVER_BALANCE"),
-    ("count", "LINK_POSITIONS_MISMATCH"),
-    ("request", "LINK_QUEUE_INVALID"),
-])
-def test_a_queue_that_differs_in_any_check_is_refused_and_nothing_is_written(stopped, change, code):
-    launch, _, created_at = stopped
-    ledger = launch.ledger
-    queue = manual_queue(launch, [1, 3], "1.41" if change == "cap" else "1.4")
-    game = ledger.get_game(queue.order[0])
-    if change == "agent":
-        game.model_run.reasoning_effort = "medium"
-    if change == "harness":
-        game.harness = game.harness.model_copy(update={"commit": "0" * 40})
-    ledger.save_game(game)
-    if change == "request":
-        # Signed by another request: linked, it would break every read of the run.
-        from balatro_horizons.cloud.durable import durable_json
-
-        queue.request_id = "f" * 32
-        durable_json(pool.location(ledger, queue.key), queue.model_dump(mode="json"), private=True)
-    positions = {"positions": [3, 1], "count": [1]}.get(change, [1, 3])
-    before = pool_bytes(ledger)
-    with pytest.raises(ValueError, match=code):
-        link(launch, created_at, queue, positions, check=False)
-    assert pool_bytes(ledger) == before
 
 
 def test_an_attempt_that_ended_with_no_result_is_replaced(stopped):
@@ -339,28 +257,3 @@ def test_an_attempt_whose_import_is_still_pending_is_never_replaced(stopped):
     with pytest.raises(ValueError, match="RETRY_ATTEMPT_UNSETTLED"):
         redo(launch, created_at, [1], check=False)
     assert pool_bytes(ledger) == before
-
-
-def test_links_extend_a_chain_in_the_order_the_queues_ran(stopped):
-    from balatro_horizons.cloud.scores import benchmark_scores
-
-    launch, original, created_at = stopped
-    ledger = launch.ledger
-    earlier = manual_queue(launch, [1, 3], "1.4")
-    finish(ledger, earlier.order[0], "WIN", 60)
-    no_result(ledger, earlier.order[1])
-    # A second queue replays the earlier queue's third-position game on its own.
-    later = manual_queue(launch, [3], "1.3", token="c", infrastructure=0.5)
-    finish(ledger, later.order[0], "GAME_LOSS", 70)
-    before = pool_bytes(ledger)
-    with pytest.raises(ValueError, match="LINK_EARLIER_QUEUE_UNLINKED"):
-        link(launch, created_at, later, [3], check=False)
-    assert pool_bytes(ledger) == before
-    assert link(launch, created_at, earlier, [1, 3], check=False)["outcome"] == "linked"
-    assert link(launch, created_at, later, [3], check=False)["outcome"] == "linked"
-    assert pool.read(ledger, later.key).redo_of == original.key
-    score, = benchmark_scores(launch.data)
-    position = score["positions"][2]["games"][0]
-    assert (position["result"], position["actions"]) == ("game_loss", 70)
-    assert [a["ending"] for a in position["replayed"]] == ["worker_failed:episode", "worker_reset_failed"]
-    assert score["rows"][0]["retries"] == 3

@@ -301,7 +301,7 @@ class Panel:
             if selected_certificate(root, controller.access.bundle.sha256, harness,
                                     pair) != certificate:
                 return ["CLOUD_LAUNCH_PLAN_CHANGED"]
-        if self.redone and list(zip(self.seeds, self.pairs, strict=True)) != self.redone:
+        if self.redo_of and list(zip(self.seeds, self.pairs, strict=True)) != self.redone:
             return ["RETRY_INPUT_CHANGED"]
         if self.continuation_of is not None:
             from ..continuation import eligible
