@@ -2,10 +2,12 @@
 
 import hashlib
 import json
+import logging
 import os
 import re
 import tempfile
-from contextlib import closing
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 import httpx
@@ -17,6 +19,27 @@ REGION = "nyc3"
 HOST = f"{REGION}.digitaloceanspaces.com"
 VARIABLE = "BH_WORKER_SPACES"
 LIFETIME = 120
+_private = ContextVar("spaces_private_request", default=False)
+
+
+def _allow_diagnostic(record):
+    return not _private.get()
+
+
+@contextmanager
+def _private_requests():
+    # Logger filters aren't inherited by children. Guard the SDK emitters that
+    # print canonical requests, signatures, headers and bodies, even on errors.
+    # addFilter deduplicates, and concurrent calls never change each other's level.
+    for name in ("botocore.auth", "botocore.endpoint", "botocore.parsers", "botocore.awsrequest",
+                 "botocore.httpsession", "botocore.handlers", "botocore.utils",
+                 "urllib3.connectionpool", "httpx", "httpcore.http11"):
+        logging.getLogger(name).addFilter(_allow_diagnostic)
+    token = _private.set(True)
+    try:
+        yield
+    finally:
+        _private.reset(token)
 
 
 def credentials():
@@ -42,7 +65,9 @@ def ticket(region, name, archive):
 
         bucket, key, secret = credentials()
         request = AWSRequest(method="GET", url=f"https://{bucket}.{HOST}/{object_key(archive)}")
-        S3SigV4QueryAuth(Credentials(key, secret), "s3", REGION, expires=LIFETIME).add_auth(request)
+        with _private_requests():
+            signer = S3SigV4QueryAuth(Credentials(key, secret), "s3", REGION, expires=LIFETIME)
+            signer.add_auth(request)
         return json.dumps({"url": request.url, "name": name, "bytes": archive.bytes,
                            "sha256": archive.sha256}).encode()
     except Exception:
@@ -65,11 +90,17 @@ def publisher():
 
 
 def require_private(bucket, path=""):
-    response = httpx.head(f"https://{bucket}.{HOST}/{path}", trust_env=False, timeout=10)
-    if response.status_code != 403:
-        raise ValueError("SPACES_PRIVACY_UNVERIFIED")
+    """Exercise anonymous ListObjects and GetObject. Never consume a response body."""
+    probes = ([{"headers": {"Range": "bytes=0-0"}}] if path else
+              [{"params": {"max-keys": "1"}}, {"params": {"list-type": "2", "max-keys": "1"}}])
+    for options in probes:
+        with httpx.stream("GET", f"https://{bucket}.{HOST}/{path}", trust_env=False,
+                          follow_redirects=False, timeout=10, **options) as response:
+            if response.status_code != 403:
+                raise ValueError("SPACES_PRIVACY_UNVERIFIED")
 
 
+@_private_requests()
 def publish(client, bucket, archive, path):
     """Only a private, matching object can satisfy a later release without a PUT."""
     from botocore.exceptions import ClientError
@@ -96,6 +127,7 @@ def publish(client, bucket, archive, path):
     return "uploaded"
 
 
+@_private_requests()
 def stage(bundle):
     """Deployment only. No ledger, worker creation, models, certificates or game inputs."""
     checkout = Checkout()

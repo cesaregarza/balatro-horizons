@@ -3,13 +3,16 @@
 import hashlib
 import io
 import json
+import logging
 import stat
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from botocore.awsrequest import AWSResponse
 from botocore.exceptions import ClientError
+from botocore.httpsession import URLLib3Session
 from cloud_support import BUNDLE_BYTES, BUNDLE_NAME, HEAD_ARCHIVE, Cloud
 
 from balatro_horizons.cli import main
@@ -24,21 +27,27 @@ def configured(monkeypatch):
     monkeypatch.setenv(spaces.VARIABLE, json.dumps(CONFIG))
 
 
-def test_stage_is_private_and_skips_matching_archives(tmp_path, monkeypatch, capsys):
+@pytest.fixture
+def anon(monkeypatch):
+    stream = MagicMock()
+    stream.return_value.__enter__.return_value.status_code = 403
+    monkeypatch.setattr(spaces.httpx, "stream", stream)
+    return stream
+
+
+def test_stage_is_private_and_skips_matching_archives(tmp_path, monkeypatch, capsys, anon):
     cloud = Cloud(tmp_path / "cloud")
     access = tmp_path / "access.yaml"
     access.write_text(json.dumps(cloud.access_file()))
     monkeypatch.setattr(spaces, "Checkout", lambda: cloud.wiring()["checkout"])
     client = Mock()
     monkeypatch.setattr(spaces, "publisher", lambda: (CONFIG["bucket"], client))
-    anon = Mock(return_value=SimpleNamespace(status_code=403))
-    monkeypatch.setattr(spaces.httpx, "head", anon)
     client.head_object.side_effect = ClientError(
         {"ResponseMetadata": {"HTTPStatusCode": 404}, "Error": {"Code": "404"}}, "HeadObject")
     args = ["cloud", "stage", "--access-config", str(access), "--allow-provider-calls"]
     assert main(args) == 0
     assert json.loads(capsys.readouterr().out) == {"bundle": "uploaded", "harness": "uploaded"}
-    assert anon.call_count == 3
+    assert anon.call_count == 4
     objects = {}
     for call in client.put_object.call_args_list:
         data = call.kwargs
@@ -50,13 +59,61 @@ def test_stage_is_private_and_skips_matching_archives(tmp_path, monkeypatch, cap
     client.head_object.side_effect = lambda **params: objects[params["Key"]]
     assert main(args) == 0
     assert json.loads(capsys.readouterr().out) == {"bundle": "cached", "harness": "cached"}
-    anon.return_value.status_code = 200
+    checks = anon.call_args_list
+    assert checks[:4] == checks[4:]
+    assert all(c.args[0] == "GET" and not c.kwargs["trust_env"] and not c.kwargs["follow_redirects"]
+               for c in checks)
+    assert [c.kwargs["params"] for c in checks[:2]] == [
+        {"max-keys": "1"}, {"list-type": "2", "max-keys": "1"}]
+    assert [c.args[1] for c in checks[2:4]] == [
+        f"https://{CONFIG['bucket']}.{spaces.HOST}/{key}" for key in objects]
+    assert all(c.kwargs["headers"] == {"Range": "bytes=0-0"} for c in checks[2:4])
+    anon.return_value.__enter__.return_value.status_code = 200
     assert main(args) == 1
     assert json.loads(capsys.readouterr().out) == {"error": "SPACES_STAGE_FAILED"}
     assert client.put_object.call_count == 2
     cloud.bundle_path.write_bytes(b"changed")
     assert main(args) == 1
     assert json.loads(capsys.readouterr().out) == {"error": "BUNDLE_MISMATCH"}
+
+
+@pytest.mark.parametrize("code", [200, 206, 301, 404, 500])
+def test_anonymous_download_must_be_denied_without_reading_body(anon, code):
+    response = anon.return_value.__enter__.return_value
+    response.status_code = code
+    with pytest.raises(ValueError, match="SPACES_PRIVACY_UNVERIFIED"):
+        spaces.require_private(CONFIG["bucket"], "worker/v1/test")
+    anon.return_value.__exit__.assert_called_once()
+    assert not response.method_calls
+
+
+def test_debug_logging_cannot_reconstruct_signed_reads_or_writes(
+        tmp_path, monkeypatch, configured, caplog, anon):
+    cloud = Cloud(tmp_path / "cloud")
+    bundle = cloud.wiring()["access"].bundle
+    monkeypatch.setattr(spaces, "Checkout", lambda: cloud.wiring()["checkout"])
+    caplog.set_level(logging.DEBUG)
+    caplog.set_level(logging.DEBUG, logger="botocore.auth")
+    payload = json.loads(spaces.ticket("nyc3", bundle.name, bundle))
+    signatures = [parse_qs(urlsplit(payload["url"]).query)["X-Amz-Signature"][0]]
+
+    # Let the real SDK build and sign both HEAD and PUT. Replace just the wire.
+    def send(session, request):
+        signature = request.headers["Authorization"].decode().split("Signature=")[1]
+        signatures.append(signature)
+        code = 404 if request.method == "HEAD" else 200
+        raw = Mock()
+        raw.stream.return_value = [b""]
+        return AWSResponse(request.url, code, {}, raw)
+
+    monkeypatch.setattr(URLLib3Session, "send", send)
+    assert spaces.stage(bundle) == {"bundle": "uploaded", "harness": "uploaded"}
+    assert len(signatures) == 5
+    logging.getLogger("botocore.auth").debug("diagnostics outside the private request")
+    assert "diagnostics outside the private request" in caplog.text
+    assert all(value not in caplog.text for value in (
+        CONFIG["key_id"], CONFIG["secret"], "CanonicalRequest:", "StringToSign:",
+        "X-Amz-Credential", "X-Amz-Signature", "Authorization", *signatures))
 
 
 def test_signed_reads_only_for_archives_after_probe(cloud, configured):
