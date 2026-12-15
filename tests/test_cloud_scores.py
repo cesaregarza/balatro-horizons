@@ -171,10 +171,12 @@ def per_game_launch(tmp_path):
     ledger = Ledger(tmp_path / "cloud")
     variants = [pool.Agent(preset="sample", agent="sample", model="example", effort=effort,
                            per_game_cap_usd=1) for effort in ("low", "high")]
+    started = datetime(2030, 1, 1, tzinfo=UTC)
 
     def game(name, effort, state="ended", outcome=None, ante=None, rounds=None, actions=None,
              measured=0.0, held=0.0, result="succeeded", evidence="native"):
         record = GameRecord(game_id=name, worker_id="worker-1", state=state, result=result,
+                            start_sent_at=None if state == "assigned" else started,
                             classification="seeded", store_import="imported",
                             model_run=ModelRun(agent="sample", model="example",
                                                reasoning_effort=effort, max_episode_cost_usd=1,
@@ -256,6 +258,36 @@ def test_per_game_entries_hold_only_the_listed_fields_and_no_identifier(tmp_path
     shown = json.dumps(result["positions"])
     for name in [*games, "worker-1", "GOLD", str(ledger.root)]:
         assert name not in shown
+
+
+def test_a_position_that_never_started_is_queued_only_while_the_launch_can_start_it(tmp_path):
+    from balatro_horizons.cloud.scores import compare
+
+    ledger, view, games = per_game_launch(tmp_path)
+    unstarted = {"result": None, "ending": None, "ante": None, "rounds": None, "actions": None,
+                 "replayed": None}
+    # Still running: the assigned game and the unclaimed slot will be played.
+    queued = compare(ledger, view, games, {})["positions"][3]["games"]
+    assert [g["state"] for g in queued] == ["queued", "queued"]
+    for closed in ("draining", "stopped", "complete"):
+        view.state = closed
+        never = compare(ledger, view, games, {})["positions"][3]["games"]
+        # Final and unplayed: not run and not scored, with no ending or charge made up for it.
+        assert never[0] == unstarted | {"state": "not_run", "result": "not_scored",
+                                        "model_usd": 0.0, "held_usd": 0}, closed
+        assert never[1] == unstarted | {"state": "not_run", "result": "not_scored",
+                                        "model_usd": None, "held_usd": None}, closed
+
+
+def test_a_game_that_ended_before_it_started_is_not_run_under_its_own_reason(tmp_path):
+    from balatro_horizons.cloud.scores import compare
+
+    ledger, view, games = per_game_launch(tmp_path)
+    reset = games["game-5"]
+    reset.result, reset.start_sent_at = "worker_reset_failed", None
+    entry = compare(ledger, view, games, {})["positions"][2]["games"][0]
+    assert (entry["state"], entry["result"], entry["ending"]) == (
+        "not_run", "not_scored", "worker_reset_failed")
 
 
 def test_an_ending_that_isnt_a_lowercase_code_is_never_shown(tmp_path):

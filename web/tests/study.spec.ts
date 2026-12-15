@@ -311,7 +311,8 @@ for (const width of [390, 1280]) {
         { position: 3, games: [{ ...blank, state: "playing", model_usd: 0.01, held_usd: 0 },
           { ...blank, state: "queued" }] }] };
     const one = { ...two, created_at: "2030-01-01T11:00:00Z", state: "complete", paired: 2,
-      rows: [row], positions: [{ position: 1, games: [win] }, { position: 2, games: [loss] }] };
+      rows: [row], positions: [{ position: 1, games: [win] }, { position: 2, games: [loss] },
+        { position: 3, games: [{ ...blank, state: "not_run", result: "not_scored" }] }] };
     await page.route("**/api/cloud/scores", (route) => route.fulfill({ json: [two, one] }));
     await page.goto("/#study");
     const scores = page.getByRole("region", { name: "Benchmark scores" });
@@ -336,8 +337,10 @@ for (const width of [390, 1280]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await scores.getByLabel("Benchmark launch").selectOption(one.created_at);
     await expect(table.getByRole("columnheader")).toHaveText(["Position", "example · low"]);
-    await expect(rows).toHaveCount(2);
+    await expect(rows).toHaveCount(3);
     await expect(rows.nth(1)).toContainText("Game loss");
+    // A complete launch's unplayed position is final: not started, never still queued.
+    await expect(rows.nth(2).locator("td")).toHaveText("Not started · not scored");
   });
 }
 
