@@ -134,6 +134,17 @@ def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(
                               check=False)
                 assert {path.name: path.read_bytes()
                         for path in (ledger.root / "pools").iterdir()} == queue
+                # A live redo runs with the live pool's recorded terms, or not at all.
+                running, = [p for p in pool.pools(ledger) if p.state == "running"]
+                live = ledger.get_game(running.key)
+                for change, code in (({"config": "configs/variant.yaml"}, "REDO_CONFIG_DRIFT"),
+                                     ({"certificate_used": None}, "REDO_TERMS_UNKNOWN")):
+                    ledger.save_game(live.model_copy(update=change))
+                    with pytest.raises(ValueError, match=f"^{code}$"):
+                        retry(1, check=True)
+                    with pytest.raises(ValueError, match=f"^{code}$"):
+                        retry(1)
+                    ledger.save_game(live)
                 assert retry(1, check=True)["outcome"] == "eligible"
                 assert retry(1) == {"outcome": "queued", "ahead": 1, "positions": [1],
                                     "stake": "GOLD", "new_workers": 0}

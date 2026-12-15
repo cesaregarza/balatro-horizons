@@ -137,8 +137,9 @@ test("a queued restart keeps every earlier attempt in game records on mobile", a
     model_usd: 0.2, model_cap_usd: 30, infrastructure_usd: 0.1,
     variants: [{ preset: "luna", model: "gpt-6-luna", effort: "high" }],
     games: [{ number: 1, variant: 0, seed_number: 1, state: "queued",
-      previous: [{ worker: 1, actions: 99, paid_calls: 121, model_usd: 0.15, outcome: "INFRASTRUCTURE_FAILURE" },
-        { worker: 2, actions: 27, paid_calls: 9, model_usd: 0.05, outcome: null, ending: "worker_reset_failed" }] }],
+      previous: [{ attempt: 1, worker: 1, actions: 99, paid_calls: 121, model_usd: 0.15, outcome: "INFRASTRUCTURE_FAILURE" },
+        { attempt: 2, worker: 2, actions: 27, paid_calls: 9, model_usd: 0.05, outcome: null, ending: "worker_reset_failed" },
+        { attempt: 3, worker: null, actions: 0, paid_calls: 0, model_usd: 0, outcome: null, ending: "never_started" }] }],
   }] } }));
   await page.goto("/#cloud");
   const history = page.getByRole("region", { name: "Benchmark history" });
@@ -150,6 +151,9 @@ test("a queued restart keeps every earlier attempt in game records on mobile", a
   await expect(history).toContainText("Game #1 · First attempt · Worker 1 · Infrastructure failure after 99 actions · 121 calls · $0.15 measured");
   // An attempt with no result is named by how it ended.
   await expect(history).toContainText("Game #1 · Attempt 2 · Worker 2 · worker reset failed, no result after 27 actions · 9 calls · $0.05 measured");
+  // An attempt stopped before its machine or game existed shows as never started.
+  await expect(history).toContainText("Game #1 · Attempt 3 · Never started");
+  await expect(history).not.toContainText("Attempt 3 · Worker");
   await expect(history).toContainText("0 / 1 games");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

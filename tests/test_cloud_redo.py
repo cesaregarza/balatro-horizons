@@ -82,7 +82,7 @@ def finish(ledger, name, outcome, actions):
     ledger.save_game(game)
 
 
-def redo(launch, created_at, positions, spends=(), **options):
+def redo(launch, created_at, positions, spends=(), during=None, **options):
     from balatro_horizons.cli.cloud import launch_controller
     from balatro_horizons.cloud.access import load_access
     from balatro_horizons.cloud.retry import retry_dnf
@@ -93,8 +93,12 @@ def redo(launch, created_at, positions, spends=(), **options):
     supervise = ctl.supervise
 
     def charged():
-        live = [w for p in redone(launch.ledger) for w in p.workers if launch.ledger.get(w).live]
+        # A machine whose creation never finished has no record.
+        live = [w for p in redone(launch.ledger) for w in p.workers
+                if (record := launch.ledger.get(w)) and record.live]
         charge(ctl, live[0], list(spends))
+        if during:
+            during()
         supervise()
 
     ctl.supervise = charged
@@ -338,3 +342,133 @@ def test_a_redo_launches_only_with_the_originals_recorded_terms(stopped):
     launch.settings_path.write_text(text)
     launch.git.archive = packed(HEAD_FILES)
     assert redo(launch, created_at, [1], spends=[150_000], check=False)["outcome"] == "launched"
+
+
+class Killed(BaseException):
+    """The controller's process stopped here: nothing after this point runs."""
+
+
+def interrupted(launch, created_at, positions, *, recover=True):
+    """A redo admitted and then stopped before its machine or any game exists. The next
+    controller to start recovers what it left, unless `recover` is false."""
+    from balatro_horizons.cli.cloud import launch_controller
+    from balatro_horizons.cloud.access import load_access
+    from balatro_horizons.cloud.retry import retry_dnf
+    from balatro_horizons.cloud.settings import read_settings
+
+    settings, _ = read_settings(launch.settings_path)
+
+    def controller():
+        return launch_controller(launch.ledger, launch.provider, settings,
+                                 load_access(launch.access_path))
+
+    ctl = controller()
+
+    def killed(*args, **options):
+        raise Killed
+
+    ctl.create = killed
+    with pytest.raises(Killed):
+        retry_dnf(launch.ledger, settings, created_at, positions, ctl.clock(),
+                  start=lambda: ctl, check=False)
+    if recover:
+        with launch.ledger.controller_lock():
+            controller().recover()
+
+
+def position_one(launch):
+    from balatro_horizons.cloud.scores import benchmark_scores
+
+    score, = benchmark_scores(launch.data)
+    return score["positions"][0]["games"][0]
+
+
+def test_a_redo_stopped_before_its_game_exists_leaves_the_position_redoable(stopped):
+    launch, original, created_at = stopped
+    ledger = launch.ledger
+    before = position_one(launch)
+    interrupted(launch, created_at, [1])
+    void, = redone(ledger)
+    assert void.state in ("stopped", "complete") and ledger.get_game(void.order[0]) is None
+    # The attempt stays on record as never started; the failure before it still stands.
+    assert position_one(launch) == before
+    assert [(a["attempt"], a["outcome"], a["ending"]) for a in attempts(launch, 1)] == [
+        (2, None, "never_started")]
+    # One more redo is admitted, on what the run had left: the void attempt cost nothing.
+    seen = []
+    result = redo(launch, created_at, [1], spends=[150_000], check=False,
+                  during=lambda: seen.append(attempts(launch, 1)))
+    assert result["outcome"] == "launched", result
+    # While the next redo runs, the attempt that has no record still reads as never started.
+    assert [(a["attempt"], a["outcome"], a["ending"]) for a in seen[0]] == [
+        (1, "INFRASTRUCTURE_FAILURE", None), (2, None, "never_started")]
+    second, = [p for p in redone(ledger) if p.key != void.key]
+    assert second.model_cap_usd == pytest.approx(2 - 0.6)
+    finish(ledger, second.order[0], "WIN", 60)
+    assert position_one(launch)["result"] == "win"
+    assert [(a["attempt"], a["outcome"], a["ending"]) for a in attempts(launch, 1)] == [
+        (1, "INFRASTRUCTURE_FAILURE", None), (2, None, "never_started")]
+
+
+def test_an_attempt_is_void_only_when_it_demonstrably_never_ran(stopped):
+    from balatro_horizons.cloud.continuation import void
+    from balatro_horizons.cloud.ledger import GameRecord, ModelSpend
+    from balatro_horizons.cloud.retry import run_view
+
+    launch, original, created_at = stopped
+    ledger = launch.ledger
+    interrupted(launch, created_at, [1], recover=False)
+    # Until a controller recovers it, the redo's pool is open and its attempt uncertain:
+    # the open pool has no controller to queue on, and its attempt counts as made.
+    with pytest.raises(ValueError, match="NO_LIVE_CONTROLLER|RETRY_RUN_ACTIVE|RETRY_ALREADY_RECORDED"):
+        redo(launch, created_at, [1], check=True)
+    with ledger.controller_lock():
+        from balatro_horizons.cli.cloud import launch_controller
+        from balatro_horizons.cloud.access import load_access
+        from balatro_horizons.cloud.settings import read_settings
+
+        settings, _ = read_settings(launch.settings_path)
+        launch_controller(ledger, launch.provider, settings,
+                          load_access(launch.access_path)).recover()
+    view, games, workers = run_view(ledger, ledger.read(), created_at)
+    name = redone(ledger)[0].order[0]
+    assert void(view, games, workers, name)
+    worker = redone(ledger)[0].workers[0]
+    unstarted = GameRecord(game_id=name, worker_id=worker, state="assigned")
+    assert void(view, games | {name: unstarted}, workers, name)
+    started = view.model_copy(update={"history": view.history + [
+        view.history[-1].model_copy(update={"action": "start", "game": name, "worker": worker})]})
+    assert not void(started, games, workers, name)
+    for change in ({"start_sent_at": view.history[-1].at}, {"store_import": "imported"},
+                   {"results_copy": "copied"},
+                   {"model_spend": ModelSpend(cap_usd=1, measured_usd=0.01, exposure_usd=0,
+                                              open_usd=0, paid_calls=1, count_calls=0,
+                                              final=True)},
+                   {"model_spend": ModelSpend(cap_usd=1, measured_usd=0, exposure_usd=0,
+                                              open_usd=0, paid_calls=0, count_calls=0)}):
+        game = unstarted.model_copy(update=change)
+        assert not void(view, games | {name: game}, workers, name), change
+    # Until the attempt's own pool has closed, nothing about it is settled.
+    open_pool = [e for e in view.history if not (e.action in ("stopped", "complete")
+                                                 and e.at >= view.history[-1].at)]
+    assert not void(view.model_copy(update={"history": open_pool}), games, workers, name)
+    # A machine still live could yet start it.
+    machine = next(workers[w] for w in view.workers if workers.get(w))
+    on = unstarted.model_copy(update={"worker_id": machine.run_id})
+    assert void(view, games | {name: on}, workers, name)
+    live = machine.model_copy(update={"state": "running"})
+    assert live.live
+    assert not void(view, games | {name: on}, workers | {machine.run_id: live}, name)
+
+
+def test_a_default_config_recorded_as_none_is_the_default_path():
+    from types import SimpleNamespace
+
+    from balatro_horizons.cloud.launch.benchmark import launch_terms
+    from balatro_horizons.cloud.model_run import DEFAULT_CONFIG
+
+    harness = SimpleNamespace(commit="a" * 40, native_fingerprint="b" * 64)
+    certificate = SimpleNamespace(generation="g1", sha256="c" * 64)
+    terms = ("agent", "provider", "model", "low", None, harness, certificate)
+    assert launch_terms(None, *terms) == launch_terms(DEFAULT_CONFIG, *terms)
+    assert launch_terms("configs/other.yaml", *terms) != launch_terms(None, *terms)
