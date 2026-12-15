@@ -409,6 +409,16 @@ for (const width of [390, 1280]) {
     await expect(reach.locator("path[data-series]")).toHaveCount(3);
     await expect(reach.locator("path[data-series]").first()).toHaveAttribute("aria-label", /ante 4 67%.*win 33%/);
     await expect(reach).toContainText("3 scored games");
+    // A share axis and an ante axis whose labels sit on the steps; each series has its own
+    // dash and a numbered end marker, so lines tell apart without the legend.
+    await expect(reach.locator(".pareto-y span")).toHaveText(["0%", "25%", "50%", "75%", "100%"]);
+    await expect(reach.locator(".pareto-x span")).toHaveText(["1", "2", "3", "4", "5", "6", "7", "8", "Win"]);
+    await expect(reach.locator(".pareto-x").nth(3)).toHaveAttribute("style", /left: 37.5%/);
+    await expect(reach).toContainText("Share of scored games");
+    await expect(reach).toContainText("Ante reached");
+    const dashes = await reach.locator("path[data-series]").evaluateAll((paths) => paths.map((path) => path.getAttribute("stroke-dasharray") ?? ""));
+    expect(new Set(dashes).size).toBe(3);
+    await expect(reach.locator(".breakdown-end")).toHaveText(["1", "2", "3"]);
 
     // 3. How runs end.
     const ends = breakdown.getByRole("figure", { name: "How runs end" });
@@ -422,6 +432,10 @@ for (const width of [390, 1280]) {
     await expect(dots.locator(".breakdown-dot[data-held=true]")).toHaveCount(1);
     await expect(dots.locator(".breakdown-dot[data-held=true]")).toHaveAttribute("aria-label", /\$0\.12 .*ante 4/);
     await expect(dots).toContainText("8 scored games");
+    await expect(dots.locator(".pareto-y span")).toHaveText(["1", "2", "3", "4", "5", "6", "7", "8", "Win"]);
+    await expect(dots.locator(".pareto-x span")).toHaveText(["$0.00", "$0.10", "$0.20", "$0.30", "$0.40"]);
+    await expect(dots).toContainText("Ante reached");
+    await expect(dots).toContainText("Model cost per game, high end (USD)");
 
     // 5. Head to head, on the shared games, for each pair.
     const pairs = breakdown.getByRole("figure", { name: "Head to head" });
