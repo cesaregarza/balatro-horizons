@@ -20,6 +20,7 @@ from ..harness import harness_path
 from ..ledger import LaunchPair
 from ..model_run import (
     CONFIG_PATH,
+    DEFAULT_CONFIG,
     ChoiceRefused,
     cap_micro_usd,
     episode_config,
@@ -325,8 +326,9 @@ class Panel:
 def launch_terms(config, agent, provider, model, effort, tool_history, harness, certificate):
     """What a game was launched with, as a redo of it must be: the packed config and its
     agent, the model's provider, ID, reasoning effort and tool-history mode, the harness
-    commit and native fingerprint, and the certificate. The commit fixes the config's bytes."""
-    return {"config": config, "agent": agent, "provider": provider, "model": model,
+    commit and native fingerprint, and the certificate. The commit fixes the config's bytes.
+    A game records the default config as no config, so both read as the default's path."""
+    return {"config": config or DEFAULT_CONFIG, "agent": agent, "provider": provider, "model": model,
             "effort": effort, "tool_history": tool_history,
             "harness": [harness.commit, harness.native_fingerprint],
             "certificate": certificate_terms(certificate)}

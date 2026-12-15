@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from balatro_horizons.results.view import read_envelope
 
-from .continuation import chains, replaceable
+from .continuation import chains, effective, replaceable
 from .homecoming import manifest_evidence
 from .ledger import GameId, GameRecord
 from .pool import Agent, Pool
@@ -110,7 +110,7 @@ def study_column(root, ledger, plan, games, keys, template):
 
 
 def launch_column(root, source, games, workers, keys, extra):
-    later = chains(source)
+    later = effective(source, games, workers)
     column = []
     for name, key in zip(source.order, keys, strict=True):
         require(binding(root, name) == key)

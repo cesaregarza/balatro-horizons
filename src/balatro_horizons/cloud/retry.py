@@ -8,7 +8,7 @@ failed attempt's exact inputs, and spends only what the run has left.
 import secrets
 from decimal import Decimal
 
-from .continuation import chains, replaceable, reports
+from .continuation import effective, replaceable, reports, void
 from .launch.benchmark import Panel, certificate_terms, launch_terms, panel_inputs
 from .launch.plan import PinnedCheckout
 from .ledger import LedgerBusy
@@ -60,7 +60,7 @@ def last_attempt(view, games, workers, position):
     if not 1 <= position <= len(view.order):
         raise ValueError("RETRY_POSITION_INVALID")
     name = view.order[position - 1]
-    later = chains(view).get(name)
+    later = effective(view, games, workers).get(name)
     last = games.get(later[-1]) if later else None
     if later and not replaceable(last, workers):
         # A queued or scored attempt stands; an ended one is still settling, its import included.
@@ -96,13 +96,19 @@ def verified_input(ledger, settings, root, pool, games, workers, name, position)
     return seed, pair
 
 
-def recorded_terms(view, games):
-    """The launch terms every replaced game recorded, which must be one set: the run's own
-    tool-history mode comes from its pool, everything else from the game."""
-    tool_history = view.variants[0].tool_history
-    terms = [launch_terms(game.config, game.model_run.agent, game.model_run.provider,
-                          game.model_run.model, game.model_run.reasoning_effort, tool_history,
-                          game.harness, game.certificate_used) for game in games]
+def recorded_terms(pool, games):
+    """The launch terms every one of the games recorded, which must be one set: the tool-
+    history mode comes from their pool, everything else from each game. A game that lacks a
+    term can't show what it ran with, so it refuses."""
+    tool_history = pool.variants[0].tool_history
+    terms = []
+    for game in games:
+        run = game and game.model_run
+        if run is None or game.harness is None or game.certificate_used is None:
+            raise ValueError("REDO_TERMS_UNKNOWN")
+        terms.append(launch_terms(game.config, run.agent, run.provider, run.model,
+                                  run.reasoning_effort, tool_history, game.harness,
+                                  game.certificate_used))
     if any(other != terms[0] for other in terms):
         raise ValueError("REDO_CONFIG_DRIFT")
     return terms[0]
@@ -116,8 +122,13 @@ def unused_balance(ledger, view, games):
     family = [p for p in pools(ledger) if set(p.workers) <= set(view.workers)]
     if any(p.state not in ("stopped", "complete") for p in family):
         raise ValueError("RETRY_RUN_ACTIVE")
+    workers = {name: ledger.get(name) for name in view.workers}
+    # A void attempt was never started or charged, and a machine with no record was never
+    # created: a pool of only void attempts spent nothing.
+    spent = [p for p in family
+             if not all(void(view, games, workers, name) for name in p.order)]
     model = cap_micro_usd(view.model_cap_usd)
-    for game in (games.get(name) for p in family for name in p.order):
+    for game in (games.get(name) for p in spent for name in p.order):
         # A game that ended unstarted opened no proxy, so nothing could be charged to it.
         if game and game.model_run and (game.start_sent_at or game.model_spend or not game.ended):
             cost = closed_charge(game.model_spend)
@@ -125,7 +136,8 @@ def unused_balance(ledger, view, games):
                 raise ValueError("RETRY_ATTEMPT_UNSETTLED")
             model -= cost
     infrastructure = Decimal(str(view.infrastructure_cap_usd))
-    for worker in (ledger.get(name) for name in view.workers):
+    for worker in (workers[name] for p in family for name in p.workers
+                   if p in spent or workers[name] is not None):
         if (not worker or worker.state != "torn_down" or not worker.verified_at
                 or worker.settled_usd is None):
             raise ValueError("RETRY_ATTEMPT_UNSETTLED")
@@ -194,6 +206,11 @@ def redo_live(ledger, settings, view, games, workers, positions, now, *, check):
     write, so a request is queued whole or not at all."""
     pool = active_queue(ledger, view, workers)
     root = private_root(settings, ledger.root)
+    # The queue's first game shows what the live pool runs with; each redo must match it.
+    first = games.get(pool.key)
+    if first is None:
+        raise ValueError("REDO_TERMS_UNKNOWN")
+    running = recorded_terms(pool, [first])
     inputs = []
     for position in positions:
         name = last_attempt(view, games, workers, position)
@@ -201,6 +218,8 @@ def redo_live(ledger, settings, view, games, workers, positions, now, *, check):
             raise ValueError("RETRY_ALREADY_RECORDED")
         if name in pool.order:
             raise ValueError("RETRY_REQUIRES_IMPORTED_DNF")
+        if recorded_terms(view, [games.get(name)]) != running:
+            raise ValueError("REDO_CONFIG_DRIFT")
         inputs.append(verified_input(ledger, settings, root, pool, games, workers, name, position))
     if check:
         return {"positions": positions, "stake": pool.stake, "outcome": "eligible",

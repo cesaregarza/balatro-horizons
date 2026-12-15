@@ -170,9 +170,41 @@ def chains(view):
     return later
 
 
+def void(view, games, workers, name):
+    """Whether an attempt demonstrably never ran, so it can never be a position's result.
+    Every one of these must hold: its own pool has closed, no start was ever sent for it, its
+    machine isn't live, nothing was charged to it, and nothing was imported for it. Anything
+    less certain is not void."""
+    named = [i for i, e in enumerate(view.history) if e.game == name]
+    if not named or any(view.history[i].action == "start" for i in named):
+        return False
+    # Pools join in the order they began, and a later one joins only once the one before it
+    # has closed, so the attempt's own pool has closed exactly when a closing event follows
+    # its first event. Only a pool's settlement writes one.
+    if not any(e.action in ("stopped", "complete") for e in view.history[named[0]:]):
+        return False
+    game = games.get(name)
+    if game is None:
+        return True
+    machine = workers.get(game.worker_id)
+    return (not (machine and machine.live) and game.start_sent_at is None
+            and game.store_import is None and not game.import_pending
+            and game.results_copy is None and game.seeded_summary is None
+            and game.episode_summary is None
+            and (game.model_spend is None or closed_charge(game.model_spend) == 0))
+
+
+def effective(view, games, workers):
+    """Each retried position's attempts that count, in order: a void attempt never does. A
+    position whose later attempts are all void keeps its first."""
+    later = {name: [a for a in attempts if not void(view, games, workers, a)]
+             for name, attempts in chains(view).items()}
+    return {name: attempts for name, attempts in later.items() if attempts}
+
+
 def replaced(view, games, workers):
-    """Every attempt before a position's last must be one a redo may replace."""
-    for name, later in chains(view).items():
+    """Every attempt that counts before a position's last must be one a redo may replace."""
+    for name, later in effective(view, games, workers).items():
         if not all(replaceable(games.get(attempt), workers) for attempt in [name, *later[:-1]]):
             raise LedgerDamaged("POOL_DAMAGED")
 

@@ -1100,7 +1100,10 @@ On a running run, the controller assigns each redo at the back of the live
 queue, under the same worker deadlines and the remaining model budget. Every
 named position is checked first and all are queued in one write, so one
 ineligible position refuses the whole request and leaves the queue as it
-was.
+was. The live pool must run with the terms each failed game recorded, read
+from the pool's first game, with no config recorded meaning the default
+config. A mismatch refuses the request as `REDO_CONFIG_DRIFT`, and terms that
+can't be read from either record refuse it as `REDO_TERMS_UNKNOWN`.
 
 On a stopped run, the command takes the controller lock and acts as the
 controller. It creates one worker in a new pool that plays only the named
@@ -1114,12 +1117,24 @@ charge or machine refuses the redo. The new pool's first write already names
 every position it redoes, so an interrupted admission leaves either no redo
 or a whole one. A run with a redo is never continued.
 
+A redo stopped before its attempt ran is void, once the next controller has
+recovered its pool. Its attempt counts as void only when all of these hold:
+its pool is stopped or complete with no live worker; no start was ever sent
+or recorded for it; it has no spend record, or a closed one with nothing
+measured or held; and it has no import, done or pending. A void attempt
+stays on record and never becomes the position's last attempt, so the
+attempt before it can be redone again. It spends nothing from the run's
+caps, and its machine counts against them only when a record of it exists.
+Until its pool is recovered, the attempt is uncertain and a new redo of that
+position is refused.
+
 A redo replaces the attempt before it in Study & Scores, where each
 position shows its last attempt. Model spend on the scorecard covers scored
 games only, and the Pareto chart prices the same games used for the paired
-win rate. Cloud Workers lists every earlier attempt under Game records, an
-attempt with no result by how it ended, and charges every attempt against
-the run budget. A failed redo can be redone the same way.
+win rate. Cloud Workers lists every other attempt under Game records with
+its attempt number, an attempt with no result by how it ended and a void
+attempt as never started, and charges every attempt against the run
+budget. A failed redo can be redone the same way.
 
 ### Comparing completed runs
 

@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES, VALID_GAME_OUTCOMES
 
 from .comparison import Published, Selection, published, require, selected
-from .continuation import chains, reports
+from .continuation import effective, reports
 from .ledger import GameId, Ledger
 from .pool import cleared, closed_charge
 from .run_facts import MODEL_ID, load_facts
@@ -214,7 +214,7 @@ def compare(ledger, pool, games, workers):
     # Order is seed-major. Pair on position within this launch, never on completion
     # order, queue name, worker or any identifier derived from the seed.
     width = len(pool.variants)
-    later = chains(pool)
+    later = effective(pool, games, workers)
     columns = []
     for i in range(width):
         names = pool.order[i::width]

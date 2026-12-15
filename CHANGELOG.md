@@ -6,6 +6,10 @@
   uses the replacement for the result, model spend and Pareto comparison.
   Cloud Workers keeps every attempt in Game records and counts each toward
   the run budget.
+- A restart stopped before its game existed is shown as never started and
+  leaves the position open to another restart within what the run has left.
+  A restart on a running run refuses when the live pool's settings differ
+  from the failed game's.
 - A private selection can bring completed runs and a matching earlier study
   into a single scorecard and model breakdown. Each position must have a
   verified native result at every reasoning level.
