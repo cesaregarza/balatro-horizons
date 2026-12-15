@@ -127,6 +127,13 @@ def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(
             with ledger.controller_lock():
                 with pytest.raises(ValueError, match="RETRY_REQUIRES_IMPORTED_DNF"):
                     retry(2)
+                # One ineligible position refuses the whole request, with nothing queued.
+                queue = {path.name: path.read_bytes() for path in (ledger.root / "pools").iterdir()}
+                with pytest.raises(ValueError, match="RETRY_REQUIRES_IMPORTED_DNF"):
+                    retry_dnf(ledger, settings, status["created_at"], [1, 2], second.clock(),
+                              check=False)
+                assert {path.name: path.read_bytes()
+                        for path in (ledger.root / "pools").iterdir()} == queue
                 assert retry(1, check=True)["outcome"] == "eligible"
                 assert retry(1) == {"outcome": "queued", "ahead": 1, "positions": [1],
                                     "stake": "GOLD", "new_workers": 0}

@@ -267,3 +267,74 @@ def test_an_attempt_whose_import_is_still_pending_is_never_replaced(stopped):
     with pytest.raises(ValueError, match="RETRY_ATTEMPT_UNSETTLED"):
         redo(launch, created_at, [1], check=False)
     assert pool_bytes(ledger) == before
+
+
+def views_at(root, key):
+    """The run views a ledger copied at `root` reads, and the original run's redo mapping."""
+    from balatro_horizons.cloud.continuation import chains, reports
+    from balatro_horizons.cloud.ledger import Ledger
+    from balatro_horizons.cloud.scores import ScoreArchive
+
+    ledger = Ledger(root)
+    records = ledger.read()
+    games = {g.game_id: g for g in records.games}
+    workers = {w.run_id: w for w in records.runs}
+    views = reports(ledger, games, workers, ScoreArchive.read(root).pools)
+    view, = [v for v, _ in views if v.key == key]
+    return {name: len(later) for name, later in chains(view).items()}
+
+
+def test_an_interrupted_redo_admission_reads_as_before_or_as_the_whole_redo(stopped, tmp_path,
+                                                                            monkeypatch):
+    import shutil
+
+    from balatro_horizons.cloud import seeded
+
+    launch, original, created_at = stopped
+    root = launch.ledger.root
+    copies = []
+
+    def files_only(folder, names):
+        return [n for n in names if not (Path(folder) / n).is_file() and not (Path(folder) / n).is_dir()]
+
+    def stopping_after(write):
+        # A process killed here leaves exactly what was on disk: copy it, then go on.
+        def written(*args, **options):
+            write(*args, **options)
+            copies.append(tmp_path / f"after-{len(copies)}")
+            shutil.copytree(root, copies[-1], symlinks=True, ignore=files_only)
+        return written
+
+    with monkeypatch.context() as patch:
+        for module in (pool, seeded):
+            patch.setattr(module, "durable_json", stopping_after(module.durable_json))
+        assert redo(launch, created_at, [1, 3], spends=[150_000, 50_000],
+                    check=False)["outcome"] == "launched"
+    assert copies
+    whole = {original.order[0]: 1, original.order[2]: 1}
+    for copy in copies:
+        assert views_at(copy, original.key) in ({}, whole), copy.name
+
+
+def test_a_redo_launches_only_with_the_originals_recorded_terms(stopped):
+    from cloud_support import HEAD_FILES, packed
+    from model_support import LUNA
+
+    launch, original, created_at = stopped
+    ledger = launch.ledger
+    # Another packed config of the same commit, with the same model: the same harness,
+    # certificate, model and pair.
+    other = "configs/variant.yaml"
+    launch.git.archive = packed(HEAD_FILES | {
+        other: HEAD_FILES[LUNA] + b"# A second config at the same commit.\n"})
+    text = launch.settings_path.read_text()
+    drifted = text.replace(f"config: {LUNA}", f"config: {other}")
+    assert drifted != text
+    launch.settings_path.write_text(drifted)
+    before, creates = pool_bytes(ledger), len(launch.creates())
+    with pytest.raises(ValueError, match="^REDO_CONFIG_DRIFT$"):
+        redo(launch, created_at, [1], check=False)
+    assert pool_bytes(ledger) == before and len(launch.creates()) == creates
+    launch.settings_path.write_text(text)
+    launch.git.archive = packed(HEAD_FILES)
+    assert redo(launch, created_at, [1], spends=[150_000], check=False)["outcome"] == "launched"
