@@ -93,7 +93,7 @@ class Spend(LaterFields):
         default_factory=lambda: {"paid": 0, "count": 0})
     refusals: dict[str, int] = Field(default_factory=dict)
     # Which check refused a request, by its fixed name: never any of the request's text.
-    refusal_checks: dict[str, int] = Field(default_factory=dict)
+    refusal_checks: dict[str, int] = {}
     reservation_exceeded: bool = False
     reasoning_digests: list[str] = Field(default_factory=list)
     # A seeded run's boundary: written before the first request of any kind goes upstream.
