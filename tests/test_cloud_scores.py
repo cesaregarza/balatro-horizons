@@ -46,7 +46,7 @@ def test_scores_pair_only_shared_valid_positions_and_show_coverage(tmp_path):
             game.soul_check = "no-soul-v1"  # no marker, so position 3 isn't paired
         ledger.save_game(game)
 
-    assert paired_cost([ledger.get_game(order[0])], {0}, {0: ledger.get_game(order[4])}) == {
+    assert paired_cost([ledger.get_game(order[0])], {0}, {0: [ledger.get_game(order[4])]}) == {
         "low": 0.8, "high": 0.8}
     with TestClient(create_app(data, view_only=True)) as client:
         path = "/api/cloud/scores"
@@ -215,7 +215,7 @@ def test_each_position_lists_every_agents_game_from_the_ledger_once(tmp_path):
 
     ledger, view, games = per_game_launch(tmp_path)
     result = compare(ledger, view, games, {})
-    ended = {"state": "ended", "settled": True, "replayed": None}
+    ended = {"state": "ended", "settled": True, "replayed": []}
     assert result["positions"] == [
         {"position": 1, "games": [
             ended | {"result": "win", "ending": None, "ante": 8, "rounds": 24, "actions": 300,
@@ -228,21 +228,21 @@ def test_each_position_lists_every_agents_game_from_the_ledger_once(tmp_path):
             # Replayed: once, with the replay's game and the failed attempt's ending and cost.
             {"state": "ended", "result": "win", "ending": None, "ante": 8, "rounds": 25,
              "actions": 310, "model_usd": 0.3, "held_usd": 0, "settled": True,
-             "replayed": {"ending": "worker_failed:episode", "model_usd": 0.04,
-                          "held_usd": 0.01}}]},
+             "replayed": [{"ending": "worker_failed:episode", "model_usd": 0.04,
+                           "held_usd": 0.01}]}]},
         {"position": 3, "games": [
             ended | {"result": "not_scored", "ending": "worker_failed:episode", "ante": None,
                      "rounds": None, "actions": None, "model_usd": 0.03, "held_usd": 0},
             {"state": "playing", "result": None, "ending": None, "ante": None, "rounds": None,
              "actions": None, "model_usd": 0.01, "held_usd": 0, "settled": False,
-             "replayed": None}]},
+             "replayed": []}]},
         {"position": 4, "games": [
             {"state": "queued", "result": None, "ending": None, "ante": None, "rounds": None,
              "actions": None, "model_usd": 0.0, "held_usd": 0, "settled": False,
-             "replayed": None},
+             "replayed": []},
             {"state": "queued", "result": None, "ending": None, "ante": None, "rounds": None,
              "actions": None, "model_usd": None, "held_usd": None, "settled": False,
-             "replayed": None}]},
+             "replayed": []}]},
     ]
     # The cards read the same games: the replay's position counts once.
     assert [row["valid"] for row in result["rows"]] == [2, 2]
@@ -257,7 +257,7 @@ def test_per_game_entries_hold_only_the_listed_fields_and_no_identifier(tmp_path
         assert set(entry) == {"position", "games"}
         for each in entry["games"]:
             assert set(each) == GAME_FIELDS
-            assert each["replayed"] is None or set(each["replayed"]) == REPLAY_FIELDS
+            assert all(set(attempt) == REPLAY_FIELDS for attempt in each["replayed"])
     shown = json.dumps(result["positions"])
     for name in [*games, "worker-1", "GOLD", str(ledger.root)]:
         assert name not in shown
@@ -279,7 +279,7 @@ def test_a_position_that_never_started_is_queued_only_while_the_launch_can_start
 
     ledger, view, games = per_game_launch(tmp_path)
     unstarted = {"result": None, "ending": None, "ante": None, "rounds": None, "actions": None,
-                 "settled": False, "replayed": None}
+                 "settled": False, "replayed": []}
     # Still running: the assigned game and the unclaimed slot will be played.
     queued = compare(ledger, view, games, {})["positions"][3]["games"]
     assert [g["state"] for g in queued] == ["queued", "queued"]
