@@ -3,12 +3,15 @@
 The queue was started on its own, so nothing ties it to the run. The link is recorded only
 when every game passes the checks a new redo would: the original is a settled, imported
 infrastructure failure; the agent, harness, certificate, soul check, seed and pair are the
-same; each position is replaced once; and the queue's caps fit what the run has left. Any
-failed check writes nothing and is named. Seeds and pairs are compared in process only.
+same; each position is replaced once; the queue's caps fit what the run has left; and the
+linked queue joins the run as every reader would join it. Any failed check writes nothing
+and is named. Seeds and pairs are compared in process only.
 """
 
 from decimal import Decimal
 
+from .continuation import redone, replaced
+from .ledger import LedgerDamaged
 from .model_run import cap_micro_usd
 from .pool import Event, closed_charge, pools
 from .retry import last_attempt, run_view, unused_balance, verified_input
@@ -59,6 +62,15 @@ def fits(ledger, view, games, queue):
         raise ValueError("LINK_OVER_BALANCE")
 
 
+def joins(view, linked, games):
+    """The linked queue passes the same join every reader of the run applies, so a link
+    that would break those reads is refused before it is written."""
+    try:
+        replaced(redone(view, linked), games)
+    except LedgerDamaged:
+        raise ValueError("LINK_QUEUE_INVALID") from None
+
+
 def link_redo(ledger, settings, created_at, queue_created_at, positions, now, *, check):
     """Check every game, then record the link in one write, or write nothing."""
     if not positions or len(set(positions)) != len(positions):
@@ -76,10 +88,11 @@ def link_redo(ledger, settings, created_at, queue_created_at, positions, now, *,
             expected = verified_input(ledger, settings, root, view, games, source.game_id, position)
             same_game(settings, ledger, view, source, games.get(name), expected)
         fits(ledger, view, games, queue)
+        linked = queue.model_copy(update={"redo_of": view.key, "history": queue.history + [
+            Event(at=now, action="retry", game=name, reason=str(position))
+            for name, position in zip(queue.order, positions, strict=True)]})
+        joins(view, linked, games)
         if not check:
-            queue.redo_of = view.key
-            queue.history += [Event(at=now, action="retry", game=name, reason=str(position))
-                              for name, position in zip(queue.order, positions, strict=True)]
-            queue.record(ledger, now, "redo_linked")
+            linked.record(ledger, now, "redo_linked")
     return {"positions": positions, "stake": view.stake,
             "outcome": "eligible" if check else "linked"}
