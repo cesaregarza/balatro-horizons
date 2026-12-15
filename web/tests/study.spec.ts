@@ -457,6 +457,27 @@ test("combined results show one card per effort and no fictitious worker bill", 
   await expect(page.locator(".breakdown-dot")).toHaveCount(6);
 });
 
+test("a named harness revision qualifies the harness term as a note", async ({ page }) => {
+  await mockStudy(page, () => ({ body: study }), () => []);
+  const { first } = breakdownLaunches();
+  const same = { configuration: "same", provider: "same", tool_history: "same", harness: "same",
+    scoring_policy: "same" };
+  const card = { ...first, combined: true, paired: 3, infrastructure_usd: null, protocol: same,
+    rows: [first.rows[0], { ...first.rows[1], harness_revisions: [
+      { revision: "1234abcde", games: 1 }, { revision: "2222abcde", games: 2 }] }] };
+  await page.route("**/api/cloud/scores", route => route.fulfill({ json: [card] }));
+  await page.goto("/#study");
+  const terms = page.getByRole("list", { name: "Protocol across reasoning levels" });
+  const harness = terms.getByRole("listitem").nth(3);
+  await expect(harness).toHaveText("Harness: same, with a named revision");
+  await expect(harness).toHaveClass(/protocol-note/);
+  // Without a revision the same term reads plainly.
+  await page.route("**/api/cloud/scores", route => route.fulfill({ json: [{ ...card, rows: first.rows }] }));
+  await page.reload();
+  await expect(harness).toHaveText("Harness: same");
+  await expect(harness).not.toHaveClass(/protocol-note/);
+});
+
 for (const width of [390, 1280]) {
   test(`model breakdown compares every agent on one stake and game set at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
