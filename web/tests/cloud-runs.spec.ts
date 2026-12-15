@@ -130,7 +130,7 @@ test("paused assignments keep active games and pending results visible", async (
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
-test("a queued restart keeps the failed attempt in game records on mobile", async ({ page }) => {
+test("a queued restart keeps every earlier attempt in game records on mobile", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await mockCloud(page, () => ({ body: { ...quiet, benchmarks: [{
     state: "running", queue: "full", stake: "GOLD", created_at: report.read_at, workers: 2, live: 1,
@@ -138,16 +138,18 @@ test("a queued restart keeps the failed attempt in game records on mobile", asyn
     variants: [{ preset: "luna", model: "gpt-6-luna", effort: "high" }],
     games: [{ number: 1, variant: 0, seed_number: 1, state: "queued",
       previous: [{ worker: 1, actions: 99, paid_calls: 121, model_usd: 0.15, outcome: "INFRASTRUCTURE_FAILURE" },
-        { worker: 2, actions: 12, paid_calls: 9, model_usd: 0.05, outcome: "INFRASTRUCTURE_FAILURE" }] }],
+        { worker: 2, actions: 27, paid_calls: 9, model_usd: 0.05, outcome: null, ending: "worker_reset_failed" }] }],
   }] } }));
   await page.goto("/#cloud");
   const history = page.getByRole("region", { name: "Benchmark history" });
   await expect(history).toContainText("Seed #1 · Restart queued");
-  await expect(history).toContainText("Model $0.15");
+  await expect(history).toContainText("Model $0.20");
   await expect(history.getByText(/Infrastructure failure after 99 actions/)).toBeHidden();
   await history.getByText("Game records").click();
   await expect(history.getByText(/Infrastructure failure after 99 actions/)).toBeVisible();
-  await expect(history).toContainText("$0.15 measured");
+  await expect(history).toContainText("Game #1 · First attempt · Worker 1 · Infrastructure failure after 99 actions · 121 calls · $0.15 measured");
+  // An attempt with no result is named by how it ended.
+  await expect(history).toContainText("Game #1 · Attempt 2 · Worker 2 · worker reset failed, no result after 27 actions · 9 calls · $0.05 measured");
   await expect(history).toContainText("0 / 1 games");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
