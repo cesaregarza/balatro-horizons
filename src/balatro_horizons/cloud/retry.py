@@ -156,7 +156,8 @@ def result_stands(ledger, pool, game, position):
 def requeue(ledger, settings, pool, queue, game, now):
     """Queue a redo of a game that failed in play, before its import, unless its position has
     had its redos. Only a one-agent run can grow its queue. The import decides later whether
-    the failure stands or the redo replaces it."""
+    the failure stands or the redo replaces it. A failure whose launch terms differ from the
+    live pool's, or can't be read, is refused on the record and the run plays on."""
     if not settings.max_dnf_redos_per_position or len(pool.variants) != 1:
         return None
     position = live_position(ledger, pool, game.game_id)
@@ -165,6 +166,8 @@ def requeue(ledger, settings, pool, queue, game, now):
             or result_stands(ledger, pool, game, position)):
         return None
     try:
+        # The pool's first game shows what the live pool runs with; the failure must match it.
+        recorded_terms(pool, [ledger.get_game(pool.key), game])
         seed, pair = same_inputs(settings, ledger, pool, queue.harness, queue.certificate,
                                  game, position)
     except ValueError as refusal:
