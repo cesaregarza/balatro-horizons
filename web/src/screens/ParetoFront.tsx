@@ -59,7 +59,7 @@ function markerPaint(rows: PlotRow[]) {
   return "conic-gradient(" + colors.map((color, i) => color + " " + i * slice + "% " + (i + 1) * slice + "%").join(", ") + ")";
 }
 
-function tickSize(maximum: number) {
+export function tickSize(maximum: number) {
   if (!maximum) return 0;
   const scale = 10 ** Math.floor(Math.log10(maximum / 4));
   return ([1, 2, 2.5, 5, 10].find((n) => n * scale * 4 >= maximum) ?? 20) * scale;

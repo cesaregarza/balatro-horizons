@@ -1,15 +1,15 @@
-import { useState, type CSSProperties } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 import type { BenchmarkScore, PositionGame } from "../api/client";
 import { Bars } from "./Bars";
 import { agentColor } from "./benchmarkColor";
 import { money } from "./cloudFormat";
-import { ParetoFront, winRate, type Measure, type PlotRow } from "./ParetoFront";
+import { ParetoFront, tickSize, winRate, type Measure, type PlotRow } from "./ParetoFront";
 import { gameChoiceLabel } from "./run-library/RunConfiguration";
 
 type Row = BenchmarkScore["rows"][number];
 // One agent in one launch: its games in position order, so position j is the same game in
 // every launch of a group.
-type Series = { id: string; name: string; number: number; color: string; dash: string; row: Row; games: PositionGame[] };
+type Series = { id: string; name: string; number: number; color: string; row: Row; games: PositionGame[] };
 type Group = BenchmarkScore["group"] & { series: Series[] };
 
 const UTC = { year: "numeric", month: "short", day: "2-digit", timeZone: "UTC" } as const;
@@ -17,13 +17,16 @@ const day = new Intl.DateTimeFormat("en-GB", UTC);
 const minute = new Intl.DateTimeFormat("en-GB", { ...UTC, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const share = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 0 });
 const one = new Intl.NumberFormat("en", { maximumFractionDigits: 1 });
-// A second channel beside color, so two launches of one agent stay apart.
-const DASHES = ["", "6 3", "2 3", "8 3 2 3"];
+// A second channel beside color, one per series, so lines tell apart without the legend.
+const DASHES = ["", "7 4", "2 3", "9 3 2 3", "4 4", "12 4"];
 const meanAnte: Measure = { label: "Mean ante", max: 8, tick: String, describe: (value) => "mean ante " + one.format(value) };
 const ENDS = [["win", "Win", "#7fc29b"], ["game_loss", "Game loss", "#d98c8c"], ["agent_stop", "Agent stop", "#c9b46b"],
   ["budget_stop", "Budget stop", "#c792d9"], ["failure", "Failure", "#e0a45f"], ["not_scored", "Not scored", "#8b97a8"]] as const;
-// Antes 1 to 8, then the win.
+// Antes 1 to 8, then the win, evenly spaced along an axis.
 const STEPS = Array.from({ length: 9 }, (_, i) => i + 1);
+const stepLabel = (step: number) => step < 9 ? String(step) : "Win";
+const along = (step: number) => ((step - 1) * 100) / (STEPS.length - 1);
+const QUARTERS = [0, 0.25, 0.5, 0.75, 1];
 
 const scored = (game?: PositionGame) => !!game && (game.result === "win" || game.result === "game_loss" || game.result === "other");
 const reached = (game: PositionGame) => game.result === "win" ? 9 : game.ante ?? 0;
@@ -43,9 +46,8 @@ function groupsOf(runs: BenchmarkScore[]) {
   const groups = new Map<string, Group>();
   for (const run of [...runs].filter((r) => r.group && r.positions).sort((a, b) => a.created_at.localeCompare(b.created_at))) {
     const group: Group = groups.get(run.group.label) ?? { ...run.group, series: [] };
-    const launch = new Set(group.series.map((s) => s.id.split("/")[0])).size;
     run.rows.forEach((row, i) => group.series.push({
-      id: run.created_at + "/" + i, row, number: group.series.length + 1, color: agentColor(row), dash: DASHES[launch % DASHES.length],
+      id: run.created_at + "/" + i, row, number: group.series.length + 1, color: agentColor(row),
       name: [row.model ?? row.agent, row.effort, minute.format(new Date(run.created_at))].filter(Boolean).join(" · "),
       games: run.positions.map((p) => p.games[i]),
     }));
@@ -125,23 +127,54 @@ function frontier(shown: Series[], shared: number[], ante: boolean): PlotRow[] {
   return rows;
 }
 
+// The frontier's plot frame: titled axes, gridlines and tick labels, with the marks inside.
+function Frame({ y, x, yTitle, xTitle, children }: {
+  y: [string, number][]; x: [string, number][]; yTitle: string; xTitle: string; children: ReactNode;
+}) {
+  return <div className="pareto-chart breakdown-frame">
+    <div>{yTitle}</div>
+    <div className="pareto-plot">
+      {y.map(([label, at]) => <div key={label} className="pareto-y" style={{ bottom: at + "%" }}><span>{label}</span></div>)}
+      {x.map(([label, at]) => <div key={label} className="pareto-x" style={{ left: at + "%" }}><span>{label}</span></div>)}
+      {children}
+    </div>
+    <div className="pareto-axis">{xTitle}</div>
+  </div>;
+}
+
+const dash = (s: Series) => DASHES[(s.number - 1) % DASHES.length];
+const anteAxis = STEPS.map((step) => [stepLabel(step), along(step)] as [string, number]);
+
 function Reach({ series }: { series: Series[] }) {
   const lines = series.map((s) => {
     const played = s.games.filter(scored);
     const shares = STEPS.map((step) => played.filter((g) => reached(g) >= step).length / (played.length || 1));
     return { s, played, shares };
   }).filter((line) => line.played.length);
-  const x = (i: number) => (i * 100) / STEPS.length;
+  // Each share sits on its own ante's label and holds until the next, so a drop lands on the
+  // ante that fewer games reached.
+  const ends = new Map<number, number>();
   return <figure className="breakdown-chart" aria-label="How far runs get">
     <figcaption><h3>How far runs get</h3>Share of each series’ scored games that reached each ante.</figcaption>
-    <svg viewBox="0 0 100 50" preserveAspectRatio="none" className="breakdown-reach">
-      {lines.map(({ s, shares }) => <path key={s.id} data-series={s.number} fill="none" stroke={s.color} strokeWidth="2"
-        strokeDasharray={s.dash} vectorEffect="non-scaling-stroke"
-        aria-label={s.name + ": " + shares.map((v, i) => (i < 8 ? "ante " + (i + 1) : "win") + " " + share.format(v)).join(", ")}
-        d={shares.map((v, i) => (i ? "H " + x(i) + " V " : "M 0 ") + 50 * (1 - v)).join(" ") + " H 100"} />)}
-    </svg>
-    <div className="breakdown-steps">{STEPS.map((step) => <span key={step}>{step < 9 ? step : "Win"}</span>)}</div>
-    <ul className="breakdown-legend">{lines.map(({ s, played }) => <li key={s.id}><Key series={s} />{s.name} · {games(played.length, "scored")}</li>)}</ul>
+    <Frame y={QUARTERS.map((q) => [share.format(q), q * 100])} x={anteAxis}
+      yTitle="Share of scored games" xTitle="Ante reached">
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none">
+        {lines.map(({ s, shares }) => <path key={s.id} data-series={s.number} fill="none" stroke={s.color} strokeWidth="2"
+          strokeDasharray={dash(s) || undefined} vectorEffect="non-scaling-stroke"
+          aria-label={s.name + ": " + shares.map((v, i) => (i < 8 ? "ante " + (i + 1) : "win") + " " + share.format(v)).join(", ")}
+          d={shares.map((v, i) => (i ? "H " + along(i + 1) + " V " : "M 0 ") + 100 * (1 - v)).join(" ")} />)}
+      </svg>
+      {lines.map(({ s, shares }) => {
+        const last = shares[shares.length - 1];
+        const stacked = ends.get(last) ?? 0;
+        ends.set(last, stacked + 1);
+        return <span key={s.id} className="breakdown-key breakdown-end" aria-hidden="true"
+          style={{ background: s.color, bottom: last * 100 + "%", left: `calc(100% - ${9 + stacked * 20}px)` }}>{s.number}</span>;
+      })}
+    </Frame>
+    <ul className="breakdown-legend">{lines.map(({ s, played }) => <li key={s.id}><Key series={s} />
+      <svg className="breakdown-dash" viewBox="0 0 24 4" aria-hidden="true"><line x1="0" y1="2" x2="24" y2="2" stroke={s.color} strokeWidth="2" strokeDasharray={dash(s) || undefined} /></svg>
+      {s.name} · {games(played.length, "scored")}</li>)}</ul>
   </figure>;
 }
 
@@ -165,15 +198,18 @@ function Ends({ series }: { series: Series[] }) {
 
 function CostDots({ series }: { series: Series[] }) {
   const dots = series.flatMap((s) => s.games.filter((g) => scored(g) && g.settled).map((g, i) => ({ s, g, i })));
-  const top = Math.max(...dots.map(({ g }) => highCost(g)), 0) || 1;
+  const step = tickSize(Math.max(...dots.map(({ g }) => highCost(g)), 0));
+  const ticks = step ? [0, 1, 2, 3, 4] : [0];
   return <figure className="breakdown-chart" aria-label="Cost against progress">
     <figcaption><h3>Cost against progress</h3>Model cost of each game, high end, against the ante it reached. {games(dots.length, "scored")} with a settled cost; a ring marks a held charge.</figcaption>
-    <div className="breakdown-dots">
+    <Frame y={anteAxis} x={ticks.map((t) => [money(t * step), step ? t * 25 : 50])}
+      yTitle="Ante reached" xTitle="Model cost per game, high end (USD)">
       {dots.map(({ s, g, i }) => <span key={s.id + "/" + i} className="breakdown-dot" role="img" data-held={held(g) > 0}
-        aria-label={money(highCost(g)) + " model cost, ante " + (g.ante ?? 0) + (held(g) > 0 ? ", includes held charges" : "") + ", " + s.name}
-        style={{ left: (100 * highCost(g)) / top + "%", bottom: (100 * (g.ante ?? 0)) / 8 + "%", background: s.color } as CSSProperties}>{s.number}</span>)}
-    </div>
-    <div className="breakdown-steps"><span>$0</span><span>{money(top)}</span></div>
+        aria-label={money(highCost(g)) + " model cost, ante " + (g.ante ?? 0) + (g.result === "win" ? ", won" : "")
+          + (held(g) > 0 ? ", includes held charges" : "") + ", " + s.name}
+        style={{ left: (step ? (25 * highCost(g)) / step : 50) + "%", bottom: along(Math.max(1, reached(g))) + "%",
+          background: s.color } as CSSProperties}>{s.number}</span>)}
+    </Frame>
   </figure>;
 }
 
