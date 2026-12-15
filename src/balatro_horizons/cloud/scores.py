@@ -156,13 +156,21 @@ def settled(game):
     return bool(game) and (game.model_run is None or closed_charge(game.model_spend) is not None)
 
 
+def played(game):
+    """Whether an ended game was played: it was started, or an import brought its result home.
+    Some imported games predate the start timestamp. Only displays read this; anything that
+    grants a redo or a continuation still requires the start timestamp."""
+    return game.start_sent_at is not None or (
+        game.store_import == "imported" and game.seeded_summary is not None)
+
+
 def game_entry(game, scored_summary, open_launch):
     """One agent's game at one position. Position is its only key: no seed, deck, game or
     worker ID, and no link. A position that never started is queued only while its launch
     can still start it, and is otherwise not run, as the Cloud Workers status reads it."""
     if game is None or game.state == "assigned":
         state = "queued" if open_launch else "not_run"
-    elif game.ended and game.start_sent_at is None:
+    elif game.ended and not played(game):
         state = "not_run"
     elif not game.ended:
         state = "playing"
@@ -220,7 +228,7 @@ def compare(ledger, pool, games, workers):
                 costs.append(worker.settled_usd)
     return {
         "created_at": pool.history[0].at.isoformat(), "queue": pool.queue, "state": pool.state,
-        "finished": sum(g.ended and g.start_sent_at is not None for g in assigned),
+        "finished": sum(g.ended and played(g) for g in assigned),
         "playing": sum(g.state == "playing" for g in assigned),
         "awaiting_import": sum(g.ended and g.import_pending for g in assigned),
         "stake": pool.stake,

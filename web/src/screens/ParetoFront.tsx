@@ -24,7 +24,17 @@ function label(row: PlotRow, compact = false) {
 }
 const price = (value: number) => value > 0 && value < 0.000001 ? "$" + value.toExponential(1) : cents(value);
 const low = (row: PlotRow) => row.low ?? row.cost!;
-const perGame = (row: PlotRow) => (price(low(row)) !== price(row.cost!) ? price(low(row)) + "–" : "") + price(row.cost!) + " per game";
+// Both ends of a range with the fewest digits, up to six places, that still tell them apart.
+// Ends that agree to six places show as one number.
+function span(from: number, to: number) {
+  for (let digits = 2; digits <= 6; digits++) {
+    const format = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD",
+      minimumFractionDigits: digits, maximumFractionDigits: digits }).format;
+    if (format(from) !== format(to)) return digits === 2 ? price(from) + "–" + price(to) : format(from) + "–" + format(to);
+  }
+  return price(to);
+}
+const perGame = (row: PlotRow) => span(low(row), row.cost!) + " per game";
 // Each distinct range at a point, with the agents it belongs to when they differ.
 function ranges(p: Point, compact = false) {
   const shown = [...new Set(p.rows.map(perGame))];
