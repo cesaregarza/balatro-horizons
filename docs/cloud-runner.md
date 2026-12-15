@@ -76,11 +76,15 @@ bucket. Keep the bucket keys in the controller's secret store.
    `bucket`, `key_id` and `secret` from the secret store. Run
    `bh cloud stage --cloud-config PATH --access-config PATH --allow-provider-calls`
    in the release. It checks the bundle, packs the same commit as launch, skips
-   matching objects under `worker/v1/<sha256>` and checks that anonymous HEAD
-   requests are denied. Revoke the writer after staging.
+   matching objects under `worker/v1/<sha256>` and requires HTTP 403 for anonymous
+   listing (both API versions, one entry maximum) and a one-byte anonymous GET
+   of each archive. It closes the responses without reading their bodies and
+   refuses redirects. Revoke the writer after staging.
 3. Give only the launcher a **read-only** key for that bucket in the same
    variable. A fresh worker receives a signed GET for each archive over pinned
-   SSH stdin. Each URL lasts two minutes. The worker checks the exact byte
+   SSH stdin. Each URL lasts two minutes. Staging and signing suppress SDK
+   diagnostics that could contain authorization or request data, even at debug
+   level. The worker checks the exact byte
    count and SHA256 before replacing a file and checks again before unpacking.
    A cache miss, invalid download or timeout falls back to the original SSH
    transfer within the remaining boot deadline. Without the variable or outside
