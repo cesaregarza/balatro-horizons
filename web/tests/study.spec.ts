@@ -241,6 +241,58 @@ for (const width of [390, 1280]) {
   });
 }
 
+test("a cost range whose ends round to the same cents keeps both ends visible", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockStudy(page, () => ({ body: study }));
+  const row = {
+    agent: "player", preset: "guide", model: "example", effort: "low", planned: 2, valid: 2,
+    wins: 1, game_losses: 1, other_endings: 0, synthetic: 0, win_rate: 0.5, paired_wins: 1,
+    mean_ante: 5, mean_rounds: 12, mean_actions: 87, model_usd: 0.15, model_pending: false,
+    paired_model_usd_per_game_range: { low: 0.075, high: 0.075 }, paired_win_rate: 0.5, on_frontier: true,
+  };
+  const launch = { created_at: study.computed_at, queue: "paired", state: "stopped", paired: 2,
+    infrastructure_usd: 0.09, rows: [row,
+      { ...row, effort: "high", paired_model_usd_per_game_range: { low: 0.076842675, high: 0.077283525 },
+        held_usd: 0.0009, paired_win_rate: 0.4, on_frontier: false }] };
+  await page.route("**/api/cloud/scores", (route) => route.fulfill({ json: [launch] }));
+  await page.goto("/#study");
+  const graph = page.getByRole("figure", { name: "Pareto front" });
+  const buttons = graph.locator(".pareto-agents button");
+  await expect(buttons.filter({ hasText: "example · high" })).toContainText("$0.0768–$0.0773 per game");
+  // Equal ends still show one number.
+  await expect(buttons.filter({ hasText: "example · low" })).toContainText("$0.08 per game");
+  await expect(buttons.filter({ hasText: "example · low" })).not.toContainText("–");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("a cost range whose ends still agree at six places shows the held increment", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockStudy(page, () => ({ body: study }));
+  const row = {
+    agent: "player", preset: "guide", model: "example", effort: "low", planned: 2, valid: 2,
+    wins: 1, game_losses: 1, other_endings: 0, synthetic: 0, win_rate: 0.5, paired_wins: 1,
+    mean_ante: 5, mean_rounds: 12, mean_actions: 87, model_usd: 0, model_pending: false,
+    paired_model_usd_per_game_range: { low: 0, high: 0.0000004 }, held_usd: 0.0000008,
+    paired_win_rate: 0.5, on_frontier: true,
+  };
+  const launch = { created_at: study.computed_at, queue: "paired", state: "stopped", paired: 2,
+    infrastructure_usd: 0.09, rows: [row,
+      { ...row, effort: "high", paired_model_usd_per_game_range: { low: 0.08, high: 0.0800004 },
+        model_usd: 0.16, paired_win_rate: 0.4, on_frontier: false }] };
+  await page.route("**/api/cloud/scores", (route) => route.fulfill({ json: [launch] }));
+  await page.goto("/#study");
+  const graph = page.getByRole("figure", { name: "Pareto front" });
+  const buttons = graph.locator(".pareto-agents button");
+  const free = buttons.filter({ hasText: "example · low" });
+  await expect(free).toContainText("$0.00 + $0.0000004 held per game");
+  await expect(free).toContainText("High end includes held charges");
+  const dear = buttons.filter({ hasText: "example · high" });
+  await expect(dear).toContainText("$0.08 + $0.0000004 held per game");
+  await expect(dear).toContainText("High end includes held charges");
+  await expect(graph).not.toContainText("e-7");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
 test("Pareto front groups tied points and distinguishes pending and dominated agents", async ({ page }) => {
   await mockStudy(page, () => ({ body: study }));
   const row = {

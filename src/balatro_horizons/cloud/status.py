@@ -130,7 +130,7 @@ def pool_stop_reason(pool):
 def pool_rows(ledger, records, settings, now):
     """All attempts, in plan order. The machine bill appears once per physical worker."""
     from .continuation import replacements, reports
-    from .scores import ScoreArchive, scored
+    from .scores import ScoreArchive, played, scored
 
     archive = ScoreArchive.read(ledger.root)
 
@@ -147,7 +147,7 @@ def pool_rows(ledger, records, settings, now):
             game = games.get(retries.get(name, name))
             state = "queued" if pool.state in ("binding", "running") else "not_run"
             if game:
-                state = "not_run" if game.ended and not game.start_sent_at else game.state
+                state = "not_run" if game.ended and not played(game) else game.state
             model = model_of(ledger.root, game) if game and game.model_run else None
             spend = model and model.get("spend")
             summary = game and game.seeded_summary
