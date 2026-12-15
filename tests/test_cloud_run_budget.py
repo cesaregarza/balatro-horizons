@@ -159,14 +159,14 @@ def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(
             score, = benchmark_scores(launch.data)
             row, = score["rows"]
             assert score["finished"] == row["planned"] == 3
-            assert row["retries"] == row["wins"] == row["valid"] == 1
+            assert row["wins"] == row["valid"] == 1
             assert row["mean_actions"] == 43
-            assert row["model_usd"] == (350_000 - held) / 1e6
-            assert row["held_usd"] == 2 * held / 1e6
-            # The paired position's earlier attempt is the parent's first game: it measured
-            # 350_000 - held and holds `held`, and the replay that won spent nothing.
-            assert row["paired_model_usd_per_game_range"] == {
-                "low": (350_000 - held) / 1e6, "high": 350_000 / 1e6}
+            assert row["model_usd"] == row["held_usd"] == 0
+            assert row["paired_model_usd_per_game_range"] == {"low": 0, "high": 0}
+            # Cloud Workers still accounts for every charge and reservation.
+            assert status["model_usd"] == (350_000 - held) / 1e6
+            assert status["exposure_usd"] == 2 * held / 1e6
+            assert status["games"][0]["previous"]["actions"] == 99
         assert score["infrastructure_usd"] == round(sum(w.settled_usd for w in ledger.runs()), 6)
         assert all(seed not in str([status, score]) for seed in SEEDS)
         _, refused = manual("d", "1.65", parent.key, skip=1)

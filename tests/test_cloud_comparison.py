@@ -1,0 +1,99 @@
+"""Synthetic, read-only comparison fixtures. No provider or game process."""
+
+import json
+from types import SimpleNamespace
+
+import pytest
+from seeded_support import SEEDS
+from test_cloud_scores import per_game_launch
+
+from balatro_horizons.cloud import comparison, seeded
+from balatro_horizons.cloud.ledger import EpisodeSummary, Harness, LaunchPair
+from balatro_horizons.cloud.scores import ScoreArchive, combined
+from balatro_horizons.cloud.stores import stores_path
+
+
+def test_comparison_matches_the_study_alias_and_a_manual_restart(tmp_path, monkeypatch):
+    ledger, view, games = per_game_launch(tmp_path / "data")
+    ledger.root.mkdir(parents=True, exist_ok=True)
+    root = tmp_path / "bindings"
+    root.mkdir(mode=0o700)
+    seeded.confirm_marker(root)
+    settings = SimpleNamespace(seeded_root=root)
+    study, episode = "b" * 32, "c" * 32
+    archive = ScoreArchive(studies=[study], pools=[])
+    failed, replay, old = games["game-4"], games["replay-4"], games["game-1"]
+    failed.results_copy = "copied"
+    failed.seeded_summary.actions = 1
+    failed.seeded_summary.evidence = "native"
+    failed.harness = replay.harness = Harness(bytes=12, sha256="a" * 64, commit="b" * 40,
+                                               native_fingerprint="c" * 64)
+    old.seeded_summary.evidence = old.model_run.reasoning_effort = None
+    old.model_run.agent = "player"
+    pair = LaunchPair(deck="RED", stake="GOLD")
+    for game in (old, failed, replay):
+        seeded.bind(root, game.game_id, 0, SEEDS[0], pair)
+        record = seeded.seeded_run(root, game.game_id)
+        record.start_sent = True
+        record.episode = EpisodeSummary(episode_id=episode)
+        seeded.save_run(root, record)
+    store = stores_path(root) / old.game_id
+    public = {"agent": "player", "evidence_kind": "NATIVE", "evaluation_eligible": True,
+              "config": {"models": {"player": {"model": "example",
+                                                "settings": {"reasoning_effort": "medium"}}},
+                         "deck": "RED", "stake": "GOLD"}}
+    for folder, manifest in (("public_runs", public), ("private_runs", {"seed": SEEDS[0]})):
+        path = store / folder / episode
+        path.mkdir(parents=True)
+        (path / "manifest.json").write_text(json.dumps(manifest))
+    links = [SimpleNamespace(run_id=old.game_id)]
+    envelope = SimpleNamespace(crosswalk=SimpleNamespace(links=links))
+    monkeypatch.setattr(comparison, "read_envelope", lambda *_: envelope)
+    view.history = view.history[:1]
+    view.state, view.order, view.variants = "stopped", [failed.game_id], view.variants[1:]
+    manual = view.model_copy(update={"order": [replay.game_id], "variants": []})
+    history = [(view, False), (manual, False)]
+    selection = comparison.Selection(launches=[view.key],
+                                      restarts={failed.game_id: replay.game_id}, study=study)
+
+    def card():
+        choice = comparison.selected(ledger, settings, history, games, archive, selection)
+        return combined(ledger, choice)[view.key]
+
+    result = card()
+    assert result["paired"] == 1 and result["finished"] == 2
+    assert [(r["agent"], r["effort"], r["model_usd"]) for r in result["rows"]] == [
+        ("sample", "medium", 0.2), ("sample", "high", 0.3)]
+    assert old.model_run.agent == "player" and old.seeded_summary.evidence is None
+    assert not (store / "index.sqlite3").exists()
+    for secret in (SEEDS[0], study, episode, "player", failed.game_id, replay.game_id):
+        assert secret not in json.dumps(result)
+
+    choice = comparison.selected(ledger, settings, history, games, archive, selection)
+    proof = comparison.Published.attest(choice, games, study)
+    assert SEEDS[0] not in proof.model_dump_json()
+    receipt = ledger.root / "score-comparison.json"
+    receipt.write_text(proof.model_dump_json())
+    receipt.chmod(0o600)
+    with monkeypatch.context() as patch:
+        patch.setattr(comparison, "seeded_run", lambda *_: pytest.fail("dashboard read a seed"))
+        assert combined(ledger, comparison.published(ledger, history, games, archive))[view.key] == result
+    with pytest.raises(ValueError):
+        comparison.published(ledger, history, games, ScoreArchive(studies=[], pools=[]))
+    replay.seeded_summary.ante = 5
+    with pytest.raises(ValueError):
+        comparison.published(ledger, history, games, archive)
+    replay.seeded_summary.ante = 8
+
+    # No cherry-picking a second attempt, or substituting a different private binding.
+    failed.seeded_summary.outcome = "GAME_LOSS"
+    with pytest.raises(ValueError):
+        card()
+    failed.seeded_summary.outcome = "INFRASTRUCTURE_FAILURE"
+    replay.model_run.reasoning_effort = "low"
+    with pytest.raises(ValueError):
+        card()
+    replay.model_run.reasoning_effort = "high"
+    (store / "private_runs" / episode / "manifest.json").write_text(json.dumps({"seed": SEEDS[1]}))
+    with pytest.raises(ValueError):
+        card()

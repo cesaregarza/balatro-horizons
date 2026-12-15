@@ -65,14 +65,19 @@ class Unclassified(Exception):
 def evidence(store, episode, game, seed):
     """A score must belong to the selected native agent, configuration and seed."""
     manifest = store.manifest(episode)
+    return manifest_evidence(manifest, game.model_run,
+                             lambda: store.manifest(episode, private=True).get("seed") == seed)
+
+
+def manifest_evidence(manifest, model, seed_matches):
+    """The same checks at import and when reading an import predating the evidence field."""
     if manifest.get("evidence_kind") == "SYNTHETIC_TEST":
         return "synthetic"
-    model = game.model_run
     agent = model.agent if model else "heuristic"
     if (manifest.get("evidence_kind") != "NATIVE" or manifest.get("agent") != agent
             or manifest.get("evaluation_eligible") is not True or manifest.get("assistance")
             or manifest.get("parent_episode_id") or manifest.get("synthetic_accounting_only")
-            or store.manifest(episode, private=True).get("seed") != seed):
+            or not seed_matches()):
         return "excluded"
     if model:
         try:

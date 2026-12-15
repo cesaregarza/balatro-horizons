@@ -63,17 +63,14 @@ function AgentResults({ run }: { run: BenchmarkRun }) {
     const losses = games.filter((game) => game.scored && game.outcome === "GAME_LOSS").length;
     const waiting = games.filter((game) => game.result === "import_pending").length;
     const live = games.filter((game) => ["assigned", "started", "playing"].includes(game.state));
-    const cost = games.reduce((total, game) => total + (game.model_usd ?? 0)
-      + (game.previous ?? []).reduce((sum, attempt) => sum + (attempt.model_usd ?? 0), 0), 0);
+    const scored = games.filter((game) => game.scored);
+    const cost = scored.reduce((total, game) => total + (game.model_usd ?? 0), 0);
     return <div key={label(agent)} style={agentStyle(agent)}>
       <strong>{label(agent)}</strong>
-      <div>{wins} won · {losses} lost · {live.length} active · {money(cost)} measured</div>
-      {games.map((game) => game.previous && <small key={"retry-" + game.number}>
-        Seed #{game.seed_number} · Retry {game.state.replace(/_/g, " ")}
-        {game.previous.map((attempt, i) => <span key={i}><br />
-          {i ? "Attempt " + (i + 1) : "First attempt"} · Worker {attempt.worker} · Infrastructure failure after {attempt.actions} actions
-          {" · "}{attempt.paid_calls} calls · {money(attempt.model_usd)} included</span>)}
-      </small>)}
+      <div>{wins} won · {losses} lost · {live.length} active
+        {scored.length > 0 && ` · ${money(cost)} on scored games`}</div>
+      {games.map((game) => game.previous && game.state === "queued" &&
+        <small key={game.number}>Seed #{game.seed_number} · Restart queued</small>)}
       {games.filter((game) => game.outcome === "INFRASTRUCTURE_FAILURE" && !game.scored).map((game) =>
         <small key={"dnf-" + game.number}>Seed #{game.seed_number} · Infrastructure failure · Unscored</small>)}
       {waiting > 0 && <small>{waiting} {waiting === 1 ? "result" : "results"} received · Scores update when workers close.</small>}
@@ -106,7 +103,8 @@ export function BenchmarkHistory({ runs, launches }: { runs: BenchmarkRun[]; lau
           {run.model_cap_usd !== null && " of " + money(run.model_cap_usd)}
           {run.cap_scope === "run" && " shared run cap"}
           {run.model_pending && " measured so far"}{run.exposure_usd > 0 && " · Held " + money(run.exposure_usd)}
-          {" · Infrastructure " + money(run.infrastructure_usd)}</p>
+          {" · Infrastructure " + money(run.infrastructure_usd)}
+          {run.games.some((game) => game.previous) && " · Includes all attempts"}</p>
         {run.archived ? <p className="muted">Archived · Excluded from scores</p> : <AgentResults run={run} />}
         {!run.archived && run.reason && <p role="status">{run.reason === "MODEL_RUN_CAP"
           ? "The next model call would exceed the run cap. Remaining games were skipped."
@@ -115,6 +113,10 @@ export function BenchmarkHistory({ runs, launches }: { runs: BenchmarkRun[]; lau
           : run.reason.replace(/_/g, " ")}</p>}
         {launches && run.request_id && run.state === "running" && <Stop id={run.request_id} />}
         <details><summary>Game records</summary>
+          {run.games.map((game) => game.previous && <p key={game.number}>
+            Game #{game.number} · First attempt · Worker {game.previous.worker} · Infrastructure failure after {game.previous.actions} actions
+            {" · "}{game.previous.paid_calls} calls · {money(game.previous.model_usd)} measured
+          </p>)}
           <div className="table-wrap"><table><thead><tr><th>Game</th><th>Seed #</th><th>Agent</th><th>Worker</th><th>Started</th><th>State</th><th>Result</th><th>Actions</th><th>Calls</th><th>Model cost</th><th>Import</th></tr></thead>
             <tbody>{run.games.map((g) => <tr key={g.number}><td>{g.number}</td><td>{g.seed_number}</td>
               <td>{g.variant === null ? "—" : <span className="bench-agent" style={agentStyle(run.variants[g.variant])}>{label(run.variants[g.variant])}</span>}</td><td>{g.worker ?? "—"}</td>

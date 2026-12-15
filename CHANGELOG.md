@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-15 — Benchmark restarts
+
+- Cesar decided that a worker failure followed by a restart should count as
+  one game. Study & Scores uses the replacement for the result, model spend
+  and Pareto comparison. Cloud Workers keeps both attempts in Game records
+  and counts both toward the run budget.
+- A private selection can bring completed runs and a matching earlier study
+  into a single scorecard and model breakdown. Each position must have a
+  verified native result at every reasoning level.
+
 ## 2026-12-11 — The Linux bundle's isolation file in the repository
 
 - `native/linux/isolation.lua` is byte-identical to the one retained in the

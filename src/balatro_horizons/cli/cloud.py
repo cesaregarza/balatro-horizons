@@ -71,6 +71,8 @@ def configure_parser(parser):
         sub.add_argument("--access-config", type=Path, default=ACCESS_PATH,
                          help="The private SSH key, firewall and bundle settings")
     operations.add_parser("status", help="Ledger, launch gate and alerts; no provider call")
+    publish = operations.add_parser("publish-comparison", help="Verify selected results for Scores")
+    publish.add_argument("--selection", type=Path, required=True)
     retry = operations.add_parser("retry-dnf", help="Redo imported infrastructure failures in their "
                                   "own positions, within what the run has left")
     retry.add_argument("--ledger-id", required=True)
@@ -113,7 +115,7 @@ def configure_parser(parser):
     for name, sub in operations.choices.items():
         sub.add_argument("--cloud-config", type=Path, default=DEFAULT_PATH)
         sub.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
-        if name not in ("status", "mint-identity", "link-redo"):
+        if name not in ("status", "mint-identity", "link-redo", "publish-comparison"):
             sub.add_argument("--allow-provider-calls", action="store_true",
                              help=PROVIDER_FLAG_HELP)
         sub.set_defaults(operation_handler=run, operation_parser=sub)
@@ -146,6 +148,16 @@ def run(args):
         operation = args.cloud_operation
         if operation == "status":
             return show_status(ledger, settings)
+        if operation == "publish-comparison":
+            from balatro_horizons.cloud.durable import durable_json
+            from balatro_horizons.cloud.scores import prepare_comparison
+
+            try:
+                proof = prepare_comparison(ledger, settings, args.selection)
+                durable_json(ledger.root / "score-comparison.json", proof.model_dump(), private=True)
+            except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+                return emit({"error": "SCORE_COMPARISON_UNVERIFIED"}, 1)
+            return emit({"columns": len(proof.columns), "positions": len(proof.columns[0])})
         if operation == "mint-identity":
             identity = mint_identity(ledger.root, settings.controller_id, utc_now())
             return emit({"ledger_id": identity.ledger_id})

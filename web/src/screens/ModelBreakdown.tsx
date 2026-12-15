@@ -34,9 +34,8 @@ const anteOf = (game: PositionGame) => game.ante ?? (game.result === "win" ? 8 :
 const known = (game?: PositionGame) => !!game && anteOf(game) !== null;
 // Steps along the ante axis, with the win one step past ante 8.
 const reached = (game: PositionGame) => game.result === "win" ? 9 : anteOf(game)!;
-const attempts = (game: PositionGame) => [game, ...game.replayed];
-const lowCost = (game: PositionGame) => attempts(game).reduce((sum, a) => sum + (a.model_usd ?? 0), 0);
-const held = (game: PositionGame) => attempts(game).reduce((sum, a) => sum + (a.held_usd ?? 0), 0);
+const lowCost = (game: PositionGame) => game.model_usd ?? 0;
+const held = (game: PositionGame) => game.held_usd ?? 0;
 const highCost = (game: PositionGame) => lowCost(game) + held(game);
 const mean = (values: number[]) => values.reduce((sum, v) => sum + v, 0) / values.length;
 const games = (count: number, kind: string) => count + " " + kind + (count === 1 ? " game" : " games");
@@ -52,7 +51,7 @@ function groupsOf(runs: BenchmarkScore[]) {
     const group: Group = groups.get(run.group.label) ?? { ...run.group, series: [] };
     run.rows.forEach((row, i) => group.series.push({
       id: run.created_at + "/" + i, row, number: group.series.length + 1, color: agentColor(row),
-      name: [row.model ?? row.agent, row.effort, minute.format(new Date(run.created_at))].filter(Boolean).join(" · "),
+      name: [row.model ?? row.agent, row.effort, !run.combined && minute.format(new Date(run.created_at))].filter(Boolean).join(" · "),
       games: run.positions.map((p) => p.games[i]),
     }));
     groups.set(run.group.label, group);

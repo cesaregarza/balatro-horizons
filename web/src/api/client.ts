@@ -298,19 +298,18 @@ export type PositionGame = {
   result: "win" | "game_loss" | "other" | "not_scored" | null; ending: string | null;
   ante: number | null; rounds: number | null; actions: number | null;
   model_usd: number | null; held_usd: number | null;
-  // Every attempt's cost at this position is final, so both ends of its range hold.
+  // The displayed game's model cost is final, including any held charges.
   settled: boolean;
-  // Every earlier attempt at this position, oldest first, each replaced by the next.
-  replayed: { ending: string | null; model_usd: number | null; held_usd: number | null }[];
 };
 export type BenchmarkScore = {
+  combined?: boolean;
   stake: string | null;
   finished: number; playing: number; awaiting_import: number;
   queue: string | null; created_at: string; state: string; paired: number;
   infrastructure_usd: number | null;
   rows: (Pick<AgentRun, "preset" | "agent" | "model" | "effort"> & {
     planned: number; valid: number; wins: number; game_losses: number; other_endings: number;
-    retries?: number; held_usd?: number;
+    held_usd?: number;
     synthetic: number; win_rate: number | null; paired_wins: number;
     paired_win_rate: number | null;
     // Measured spend alone, then with charges held for calls no usage priced.
