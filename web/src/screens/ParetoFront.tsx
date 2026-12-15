@@ -1,13 +1,14 @@
 import { useState } from "react";
 import type { AgentRun } from "../api/client";
 import { agentColor, modelFamily } from "./benchmarkColor";
-import { money } from "./cloudFormat";
+import { cents } from "./cloudFormat";
 import "./pareto.css";
 
 // `cost` places the point; a lower `low` means the cost is a range up to `cost`. `rate` is
-// the measure's value; `name`, when given, replaces the agent's label.
+// the measure's value; `name`, when given, replaces the agent's label, and `number`, when every
+// row has one, replaces the marker's place in cost order.
 export type PlotRow = Pick<AgentRun, "model" | "agent" | "preset" | "effort"> & {
-  cost: number | null; low?: number | null; rate: number | null; front: boolean | null; name?: string;
+  cost: number | null; low?: number | null; rate: number | null; front: boolean | null; name?: string; number?: number;
 };
 // The vertical axis: its label, its top value, a tick label and a point's description.
 export type Measure = { label: string; max: number; tick: (value: number) => string; describe: (value: number) => string };
@@ -21,9 +22,9 @@ function label(row: PlotRow, compact = false) {
   const redundant = compact && row.model && modelFamily(row.model) === row.preset;
   return [row.model ?? row.agent, row.effort, redundant ? null : row.preset].filter(Boolean).join(" · ");
 }
-const price = (value: number) => value > 0 && value < 0.000001 ? "$" + value.toExponential(1) : money(value);
+const price = (value: number) => value > 0 && value < 0.000001 ? "$" + value.toExponential(1) : cents(value);
 const low = (row: PlotRow) => row.low ?? row.cost!;
-const perGame = (row: PlotRow) => (low(row) < row.cost! ? price(low(row)) + "–" : "") + price(row.cost!) + " per game";
+const perGame = (row: PlotRow) => (price(low(row)) !== price(row.cost!) ? price(low(row)) + "–" : "") + price(row.cost!) + " per game";
 // Each distinct range at a point, with the agents it belongs to when they differ.
 function ranges(p: Point, compact = false) {
   const shown = [...new Set(p.rows.map(perGame))];
@@ -76,7 +77,7 @@ export function ParetoFront({ rows, axis, note, empty, title = "Pareto front", m
   const step = tickSize(groups.at(-1)?.cost ?? 0);
   const plot = groups.map((point, i) => ({
     ...point, x: step ? 25 * point.cost / step : 50, y: 100 * (1 - point.rate / measure.max),
-    number: i + 1, id: point.rows.map((row) => label(row)).join(", "), paint: markerPaint(point.rows),
+    number: point.rows.every((row) => row.number) ? point.rows.map((row) => row.number).join(",") : String(i + 1), id: point.rows.map((row) => label(row)).join(", "), paint: markerPaint(point.rows),
   }));
   const front = plot.filter((p) => p.front);
   // The best observed result changes only at a measured price. Don't interpolate.

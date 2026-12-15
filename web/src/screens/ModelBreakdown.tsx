@@ -2,7 +2,7 @@ import { useState, type CSSProperties, type ReactNode } from "react";
 import type { BenchmarkScore, PositionGame } from "../api/client";
 import { Bars } from "./Bars";
 import { agentColor } from "./benchmarkColor";
-import { money } from "./cloudFormat";
+import { cents } from "./cloudFormat";
 import { ParetoFront, tickSize, winRate, type Measure, type PlotRow } from "./ParetoFront";
 import { gameChoiceLabel } from "./run-library/RunConfiguration";
 
@@ -122,7 +122,7 @@ function frontier(shown: Series[], shared: number[], ante: boolean): PlotRow[] {
   const rows = shown.map((s) => {
     const played = shared.map((j) => s.games[j]);
     const settled = played.length > 0 && played.every((g) => g.settled);
-    return { ...s.row, name: s.name, front: null as boolean | null,
+    return { ...s.row, name: s.name, number: s.number, front: null as boolean | null,
       cost: settled ? mean(played.map(highCost)) : null, low: settled ? mean(played.map(lowCost)) : null,
       rate: !played.length ? null : ante ? mean(played.map((g) => anteOf(g)!)) : mean(played.map((g) => Number(g.result === "win"))) };
   });
@@ -212,10 +212,10 @@ function CostDots({ series }: { series: Series[] }) {
   const ticks = step ? [0, 1, 2, 3, 4] : [0];
   return <figure className="breakdown-chart" aria-label="Cost against progress">
     <figcaption><h3>Cost against progress</h3>Model cost of each game, high end, against the ante it reached. {games(dots.length, "scored")} with a settled cost{unknown > 0 && "; " + unknown + " left out with an unknown ante"}; a ring marks a held charge.</figcaption>
-    <Frame y={anteAxis} x={ticks.map((t) => [money(t * step), step ? t * 25 : 50])}
+    <Frame y={anteAxis} x={ticks.map((t) => [cents(t * step), step ? t * 25 : 50])}
       yTitle="Ante reached" xTitle="Model cost per game, high end (USD)">
       {dots.map(({ s, g, i }) => <span key={s.id + "/" + i} className="breakdown-dot" role="img" data-held={held(g) > 0}
-        aria-label={money(highCost(g)) + " model cost, ante " + anteOf(g) + (g.result === "win" ? ", won" : "")
+        aria-label={cents(highCost(g)) + " model cost, ante " + anteOf(g) + (g.result === "win" ? ", won" : "")
           + (held(g) > 0 ? ", includes held charges" : "") + ", " + s.name}
         style={{ left: (step ? (25 * highCost(g)) / step : 50) + "%", bottom: along(Math.max(1, reached(g))) + "%",
           background: s.color } as CSSProperties}>{s.number}</span>)}
