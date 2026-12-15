@@ -189,3 +189,16 @@ def test_every_refusal_names_a_check_from_the_closed_set():
     assert seen == CHECKS
     # A literal name belongs to one site only, so a record points at exactly one place.
     assert len(literals) == len(set(literals))
+
+
+@pytest.mark.parametrize("status, kept", [(600, {}), (99, {}), (503, {503: 1})])
+def test_a_count_status_outside_http_is_dropped_and_the_record_still_reads(ten, status, kept):
+    ten.provider.counts = [httpx.Response(status, json={"error": {"code": "odd"}})]
+    assert code_of(reserved(ten)) == UNAVAILABLE
+    # The proxy's file is written and reads back through its strict reader, with the refusal
+    # and its check.
+    assert ten.path.exists()
+    spend = ten.spend()
+    assert spend.refusals == {"MODEL_COUNT_UNAVAILABLE": 1}
+    assert spend.refusal_checks == {"count_status.reservation": 1}
+    assert spend.count_statuses == kept
