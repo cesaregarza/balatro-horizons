@@ -139,8 +139,8 @@ def test_cloud_workers_lists_a_redo_still_playing(live, monkeypatch):
     redo = live.ledger.get_game(physical.order[-1])
     playing = redo.model_copy(update={"state": "playing", "result": None, "model_spend": None,
                                       "seeded_summary": None, "actions_seen": 12})
-    shown = attempt(playing, 2, {redo.worker_id: 2})
-    assert shown == {"attempt": 2, "worker": 2, "state": "playing", "outcome": None, "ending": None,
+    shown = attempt(playing, 2, "extra", {redo.worker_id: 2})
+    assert shown == {"attempt": 2, "role": "extra", "worker": 2, "state": "playing", "outcome": None, "ending": None,
                      "actions": 12, "paid_calls": 0, "model_usd": 0.0, "exposure_usd": 0.0}
 
 
@@ -195,3 +195,38 @@ def test_a_continuation_numbers_its_redo_by_the_run_position(tmp_path):
     tail.order.append("r-1")
     tail.record(ledger, at, "retry", game="r-1", reason="3")
     assert live_position(ledger, tail, "r-1") == 3 and live_position(ledger, tail, "g-5") == 2
+
+
+def test_a_position_whose_earlier_attempt_has_a_result_is_never_requeued(live, monkeypatch):
+    from types import SimpleNamespace
+
+    from balatro_horizons.cloud.retry import requeue
+    from balatro_horizons.cloud.settings import read_settings
+
+    physical = played(live, monkeypatch, {0})
+    ledger = live.ledger
+    original, redo = ledger.get_game(physical.order[0]), ledger.get_game(physical.order[-1])
+    settings, _ = read_settings(live.settings_path)
+    queue = SimpleNamespace(harness=redo.harness, certificate=redo.certificate_used)
+
+    def again():
+        return requeue(ledger, settings, pool.read(ledger, physical.key), queue, redo,
+                       physical.history[-1].at)
+
+    # The original's import found a real loss, so a failure of its redo queues nothing.
+    finish(ledger, original.game_id, "GAME_LOSS", 7)
+    assert again() is None
+    assert pool.read(ledger, physical.key).order == physical.order
+    # Had the import confirmed an infrastructure failure, the redo's own failure is requeued.
+    fail(ledger, original.game_id, 7)
+    assert again() in pool.read(ledger, physical.key).order[4:]
+
+
+def test_cloud_workers_names_each_other_attempt_replaced_or_extra(live, monkeypatch):
+    physical = played(live, monkeypatch, {0})
+    ledger = live.ledger
+    finish(ledger, physical.order[0], "GAME_LOSS", 7)
+    finish(ledger, physical.order[-1], "WIN", 40)
+    assert [(a["attempt"], a["role"]) for a in attempts(live, 1)] == [(2, "extra")]
+    fail(ledger, physical.order[0], 7)
+    assert [(a["attempt"], a["role"]) for a in attempts(live, 1)] == [(1, "replaced")]
