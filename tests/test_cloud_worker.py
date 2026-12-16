@@ -695,8 +695,8 @@ def test_bad_arguments_are_reported_in_the_status_file_not_by_a_bare_exit(machin
     assert machine.commands == [["dpkg-query", "-W", "-f", "${binary:Package}=${Version}\\n"]]
 
 
-@pytest.mark.parametrize("name", ["worker.py", "diagnostics.py", "harness_setup.py",
-                                  "certify.py", "episode.py"])
+@pytest.mark.parametrize("name", ["worker.py", "diagnostics.py", "capture.py",
+                                  "harness_setup.py", "certify.py", "episode.py"])
 def test_the_worker_and_its_stages_import_only_the_standard_library(name):
     path = Path(worker.__file__).with_name(name)
     assert path.is_file()
@@ -710,8 +710,9 @@ def test_the_worker_and_its_stages_import_only_the_standard_library(name):
     assert imported and imported <= sys.stdlib_module_names
 
 
-# The files the worker loads beside itself: its failure diagnostics, its reset and the stages.
-STAGE_FILES = ("diagnostics", "harness_setup", "reset", "episode", "certify")
+# The files the worker loads beside itself: its failure diagnostics, a play game's capture,
+# its reset and the stages.
+STAGE_FILES = ("diagnostics", "capture", "harness_setup", "reset", "episode", "certify")
 
 
 def without(tmp_path, monkeypatch, missing):

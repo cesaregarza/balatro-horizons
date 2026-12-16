@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler
+from types import SimpleNamespace
 
 import httpx
 from cloud_support import game_arguments
@@ -346,6 +347,8 @@ class Droplet:
         self.runner = worker.Worker(self, self.layout)
         self.runner.job = worker.parse_job(game_arguments(start[1][-1]))
         self.runner.pins = PINS
+        # This in-process worker has no systemd, so its journal reads as unreadable.
+        self.runner.diagnostics = SimpleNamespace(unit_read=lambda command: None)
         self.stages = episode.KindStages(self.runner, worker,
                                          harness_setup.HarnessSetup(self.runner, worker))
         # The catalog the unpacked harness holds, which a job's pair is checked in.
