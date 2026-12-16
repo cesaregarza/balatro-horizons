@@ -238,8 +238,9 @@ def joined(prior, original, pool, games):
         "infrastructure_cap_usd": min((n for n in (original.infrastructure_cap_usd,
                                                    pool.infrastructure_cap_usd) if n), default=None),
         "workers": original.workers + pool.workers})
-    # A continuation retries the prefix it continues, by an operator's redo, or the tail it
-    # plays itself, by its live requeue. Any other retry is damage.
+    # The prefix this continuation continues and the tail it plays: together, the joined
+    # order. An operator's redo retries the prefix and the live requeue the tail; a retry
+    # outside the order has already failed the range check in chains.
     allowed = set(original.order[:-count]) | set(pool.order[:count])
     if any(name not in allowed for name in chains(view)):
         raise LedgerDamaged("POOL_DAMAGED")

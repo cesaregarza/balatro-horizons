@@ -1084,14 +1084,31 @@ first game: the config, provider, tool-history mode, harness and certificate.
 A difference is refused with `REDO_CONFIG_DRIFT`, and a game that lacks a term
 with `REDO_TERMS_UNKNOWN`. A failed check queues nothing, records why as
 `requeue_refused`, and the run plays on. The
-retired worker never takes the redo. A peer takes it when it frees up. If no
-worker is left, the controller starts one more under the launch gate. The
-machines already used plus one more worker's reservation must fit the run's
-infrastructure cap. If the controller can't start one, the run stops with
-`REDO_WORKER_REFUSED` and the position keeps its original attempt. Once the
-import confirms the failure, the operator can redo that position on the
-stopped run, as described next, after checking that the infrastructure cap and
-the launch gate now leave room. The redo spends from the same run budget,
+retired worker never takes the redo.
+
+A game cut off by its worker's lifetime is requeued the same way. A worker can
+start a game with less than `max_run_hours` left, and that game's limit is then
+the worker's deadline. When a game that isn't its worker's first ends there
+(`deadline`) before its own limit, after moves were seen, it is an infrastructure
+end, not a result: its worker retires, the redo fills the position, and the
+cut-off attempt shows in Cloud Workers as "deadline, no result". A worker's
+first game is bounded by its lifetime by design, so one that ends at `deadline`
+ends the run as before.
+
+A worker of a running run that ends after playing a game, while positions or
+redos remain unclaimed, is replaced one for one: the controller starts a fresh
+worker in its place under the launch gate. The machines already used plus one
+more worker's reservation must fit the run's infrastructure cap. A worker that
+never reached a game is not replaced, so a failing boot can't loop. If the
+controller can't start a replacement while another worker of the run is live,
+nothing is recorded: the live workers keep claiming positions, and the
+controller tries the replacement again on its next pass. Once no worker of the
+run is left and a replacement still can't start, the run stops with
+`REPLACEMENT_WORKER_REFUSED`, and each position keeps the attempt it has: an
+unclaimed one never started. Once the imports settle, the operator can redo
+the failed or cut-off positions on the stopped run with `bh cloud retry-dnf`,
+as described next, after checking that the infrastructure cap and the launch
+gate now leave room. The redo spends from the same run budget,
 and a run stopped by its cap queues no redo. `max_dnf_redos_per_position` in
 the cloud config bounds how many redos a position gets (2 unless set; 0 turns
 requeue off). It counts every redo at the position, an operator's included,

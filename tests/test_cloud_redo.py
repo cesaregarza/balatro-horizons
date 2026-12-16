@@ -12,9 +12,10 @@ from balatro_horizons.cloud import pool
 VARIANT = {"preset": "luna", "effort": "low"}
 
 
-def run(launch, token, cap, *, variants=(VARIANT,), spends=(), prior=None, skip=0):
-    """A one-worker benchmark run on the shared run cap, keeping its request ID as a signed
-    dashboard launch does. Each played game measures its spend from `spends`, in order."""
+def run(launch, token, cap, *, variants=(VARIANT,), spends=(), prior=None, skip=0, workers=1):
+    """A benchmark run on `workers` workers and the shared run cap, keeping its request ID as
+    a signed dashboard launch does. Each game the first worker plays measures its spend from
+    `spends`, in order."""
     from balatro_horizons.cli.cloud import launch_controller
     from balatro_horizons.cloud.access import load_access
     from balatro_horizons.cloud.launch.benchmark import Panel, quote
@@ -23,7 +24,7 @@ def run(launch, token, cap, *, variants=(VARIANT,), spends=(), prior=None, skip=
 
     settings, sha = read_settings(launch.settings_path)
     ctl = launch_controller(launch.ledger, launch.provider, settings, load_access(launch.access_path))
-    request = PrepareItem(preset="fixed", count=1, stake="GOLD", preview_hash="0" * 64,
+    request = PrepareItem(preset="fixed", count=workers, stake="GOLD", preview_hash="0" * 64,
                           request_id=token * 32, ledger_id=launch.ledger_id,
                           benchmark={"variants": list(variants), "model_cap": cap,
                                      "cap_scope": "run"})
@@ -31,7 +32,8 @@ def run(launch, token, cap, *, variants=(VARIANT,), spends=(), prior=None, skip=
     assert not reasons
     terms["run_ids"] = terms["run_ids"][skip:]
     plan = Panel(settings, launch.ledger, terms, continuation_of=prior)
-    result, = ctl.launch_batch(terms["run_ids"], choice=plan.choices[0], workers=1, panel=plan)
+    result, *_ = ctl.launch_batch(terms["run_ids"], choice=plan.choices[0], workers=workers,
+                                  panel=plan)
     if result["outcome"] != "launched":
         return ctl, result
     charge(ctl, result["run_id"], list(spends))
