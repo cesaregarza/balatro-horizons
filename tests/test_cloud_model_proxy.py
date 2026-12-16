@@ -573,12 +573,19 @@ EXPOSURES = {
 }
 
 
-@pytest.mark.parametrize("answer", EXPOSURES.values(), ids=EXPOSURES)
-def test_every_dispatched_attempt_without_a_measured_usage_keeps_its_reservation(ten, answer):
+@pytest.mark.parametrize("name", EXPOSURES)
+def test_every_dispatched_attempt_without_a_measured_usage_keeps_its_reservation(ten, name):
     ten.provider.counts = [50_000]
-    ten.provider.replies = [answer]
+    ten.provider.replies = [EXPOSURES[name]]
     attempt = uuid.uuid4().hex
-    ten.post(harness_body(TEN, TEN_LIMITS), attempt=attempt)
+    try:
+        ten.post(harness_body(TEN, TEN_LIMITS), attempt=attempt)
+        lost = False
+    except httpx.RemoteProtocolError:
+        lost = True
+    # A relay the proxy stopped, on a failed upstream read or on its own parse of the
+    # stream, ends without its last chunk.
+    assert lost == (name in ("disconnect", "error-event"))
     found = attempts(ten)[attempt]
     assert (found.state, found.reserved_micro_usd, found.measured_micro_usd) == (
         "exposure", 6 * UNIT, None)
@@ -615,7 +622,8 @@ def test_the_stream_passes_back_whole_with_only_the_headers_the_harness_reads(te
                                                    "retry-after": "3"})]
     reply = ten.post(harness_body(TEN, TEN_LIMITS))
     assert reply.text == events_of(response)
-    assert dict(reply.headers) == {"content-type": "text/event-stream", "retry-after": "3"}
+    assert dict(reply.headers) == {"content-type": "text/event-stream", "retry-after": "3",
+                                   "transfer-encoding": "chunked", "connection": "close"}
 
 
 @pytest.mark.parametrize("phase", ["final_answer", "commentary", None])

@@ -133,10 +133,20 @@ def test_a_retry_the_runs_cap_cannot_cover_is_never_dispatched(tmp_path, store, 
     assert luna.spend().refusals == {"MODEL_RUN_CAP": 1}
 
 
-def test_invalid_bytes_in_the_stream_end_the_game_at_once(tmp_path, store, monkeypatch):
+AT_ONCE = {
+    "invalid bytes": (b"data: \xff\xfe\n\n", "PROVIDER_STREAM_INVALID"),
+    "error event": (b'data: {"type": "error", "code": "server_error"}\n\n',
+                    "PROVIDER_STREAM_ERROR"),
+}
+
+
+@pytest.mark.parametrize("name", AT_ONCE)
+def test_a_stream_that_broke_its_rules_ends_the_game_at_once(name, tmp_path, store,
+                                                             monkeypatch):
+    tail, code = AT_ONCE[name]
     luna = world(tmp_path)
-    luna.provider.replies = [streamed(cut(), b"data: \xff\xfe\n\n")]
+    luna.provider.replies = [streamed(cut(), tail, events_of(completed()).encode())]
     luna.provider.reply = model_reply()
     summary, _ = run(luna, store, monkeypatch)
-    assert (summary["reason"], summary["provider_calls"]) == ("PROVIDER_STREAM_INVALID", 1)
+    assert (summary["reason"], summary["provider_calls"]) == (code, 1)
     assert len(luna.provider.paid()) == 1

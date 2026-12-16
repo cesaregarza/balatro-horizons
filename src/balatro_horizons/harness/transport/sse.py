@@ -35,13 +35,15 @@ def _lines(response, check_stop):
             buffer += decoder.decode(chunk)
             lines, buffer = _split_lines(buffer)
             yield from lines
-        buffer += decoder.decode(b"", final=True)
     except UnicodeError:
         raise ProviderFailure("PROVIDER_STREAM_INVALID") from None
     check_stop()
     lines, buffer = _split_lines(buffer, final=True)
     yield from lines
-    if buffer:
+    # The strict decoder holds back only the start of a valid character, so bytes still
+    # held at the end are a character the stream ended inside: an early end.
+    pending, _ = decoder.getstate()
+    if buffer or pending:
         raise ended_early()
 
 
