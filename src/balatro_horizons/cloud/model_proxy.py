@@ -463,6 +463,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.parse_request():
             self.server.serve(self)
+        # One request per connection: parsing an HTTP/1.1 request would leave it open.
+        self.close_connection = True
 
     def log_message(self, format, *args):
         """A log line could carry a path or a header, so there is none."""

@@ -5,14 +5,17 @@ upstream read, reaches the worker as a lost response, never sent again. A fake p
 stands behind the proxy; the worker is the real runtime on its socket."""
 
 import json
+import socket
 
 import httpx
 import pytest
 from model_support import (
+    FAKE_TOKEN,
     World,
     allow_unix_sockets,
     completed,
     events_of,
+    harness_body,
     luna_config,
     model_reply,
     paid,
@@ -150,3 +153,24 @@ def test_a_stream_that_broke_its_rules_ends_the_game_at_once(name, tmp_path, sto
     summary, _ = run(luna, store, monkeypatch)
     assert (summary["reason"], summary["provider_calls"]) == (code, 1)
     assert len(luna.provider.paid()) == 1
+
+
+def test_the_proxy_closes_a_connection_after_one_answer(tmp_path):
+    luna = world(tmp_path)
+    payload = json.dumps(luna.proxy.runtime.count_payload(
+        harness_body(luna.model, luna.limits))).encode()
+    request = (b"POST /v1/responses/input_tokens HTTP/1.1\r\nHost: model-proxy\r\n"
+               b"Authorization: Bearer " + FAKE_TOKEN.encode() + b"\r\n"
+               b"Content-Length: " + str(len(payload)).encode() + b"\r\n\r\n" + payload)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(10)
+        connection.connect(str(luna.proxy.socket_path))
+        # The client leaves its side open, as an HTTP/1.1 client may to send again.
+        connection.sendall(request)
+        chunks = []
+        while chunk := connection.recv(65536):
+            chunks.append(chunk)
+    reply = b"".join(chunks)
+    assert reply.startswith(b"HTTP/1.1 200 ") and reply.count(b"HTTP/1.1 ") == 1
+    assert b"\r\nConnection: close\r\n" in reply and reply.endswith(b"0\r\n\r\n")
+    assert len(luna.provider.counted()) == 1
