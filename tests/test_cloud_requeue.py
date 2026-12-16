@@ -24,9 +24,9 @@ def settings_with(launch, **fields):
     launch.settings_path.write_text(text + "".join(f"{k}: {v}\n" for k, v in fields.items()))
 
 
-def played(launch, monkeypatch, fails, spends=(300_000, 200_000, 100_000, 50_000, 40_000)):
-    """A signed one-agent, one-worker run in which each attempt whose claim index is in
-    `fails` fails in play after seven moves, once its worker is running."""
+def failing_in_play(launch, monkeypatch, fails):
+    """Each attempt whose claim index, counted across every run, is in `fails` fails in play
+    after seven moves, once its worker is running."""
     from balatro_horizons.cloud.pool import Queue
 
     claims, failing = [], set()
@@ -59,6 +59,12 @@ def played(launch, monkeypatch, fails, spends=(300_000, 200_000, 100_000, 50_000
 
     monkeypatch.setattr(Queue, "assign", counted)
     monkeypatch.setattr(launch.transport, "run", terminal)
+
+
+def played(launch, monkeypatch, fails, spends=(300_000, 200_000, 100_000, 50_000, 40_000)):
+    """A signed one-agent, one-worker run in which each attempt whose claim index is in
+    `fails` fails in play after seven moves, once its worker is running."""
+    failing_in_play(launch, monkeypatch, fails)
     _, result = run(launch, "a", "2", spends=list(spends))
     assert result["outcome"] == "launched", result
     physical, = pool.pools(launch.ledger)
@@ -266,3 +272,49 @@ def test_a_failure_whose_terms_differ_from_the_live_pool_is_not_requeued(live, m
     assert after.order == physical.order and not retries(after)
     assert [(e.action, e.game, e.reason) for e in after.history[len(physical.history):]] == [
         ("requeue_refused", game.game_id, code)]
+
+
+def test_a_continuation_requeues_its_own_tail_failure_and_the_joined_run_reads(monkeypatch,
+                                                                              capsys):
+    from test_cloud_redo import charge
+    from test_cloud_run_budget import manual_batch
+
+    from balatro_horizons.cloud.settings import read_settings
+    from balatro_horizons.cloud.status import status_report
+
+    with TemporaryDirectory() as short:
+        launch, _ = deployment(Path(short), monkeypatch, capsys, allow_run_cap=True)
+        ledger = launch.ledger
+        # The prefix plays position 1 and stops: its worker can't be reset for another game.
+        launch.transport.fail_reset = True
+        first, result = manual_batch(launch, "a", "2")
+        charge(first, result["run_id"], [350_000])
+        first.supervise()
+        parent, = pool.pools(ledger)
+        assert parent.state == "stopped" and len(parent.order) == 3
+        launch.transport.fail_reset = False
+        # The continuation plays positions 2 and 3; its first game fails in play.
+        failing_in_play(launch, monkeypatch, {0})
+        second, result = manual_batch(launch, "c", "1.65", parent.key, skip=1)
+        assert result["outcome"] == "launched", result
+        charge(second, result["run_id"], [200_000, 100_000, 50_000])
+        second.supervise()
+        tail, = [p for p in pool.pools(ledger) if p.continuation_of]
+        original, redo = tail.order[0], tail.order[-1]
+        assert retries(tail) == [(redo, "2")]
+
+        # The joined run reads: three positions, one attempt chain at position 2, and every
+        # game's spend counted once. Only the first worker of each run is charged here: the
+        # prefix's game and the failed original, which the run still pays for.
+        fail(ledger, original, 7)
+        finish(ledger, redo, "WIN", 40)
+        settings, _ = read_settings(launch.settings_path)
+        now = max(p.history[-1].at for p in pool.pools(ledger))
+        status, = status_report(ledger, settings, now)["benchmarks"]
+        assert len(status["games"]) == 3 and status["model_usd"] == 0.55
+        assert [len(row.get("previous", [])) for row in status["games"]] == [0, 1, 0]
+        assert [(a["role"], a["outcome"], a["model_usd"]) for a in attempts(launch, 2)] == [
+            ("replaced", "INFRASTRUCTURE_FAILURE", 0.2)]
+        row, games = scores(launch)
+        assert row["planned"] == 3
+        assert (games[1]["result"], games[1]["actions"]) == ("win", 40)
