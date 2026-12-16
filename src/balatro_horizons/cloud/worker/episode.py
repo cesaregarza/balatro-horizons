@@ -26,7 +26,6 @@ import json
 import os
 import re
 import stat
-import time
 
 CERTIFICATE_NAME = "certificate.json"
 # Where the run gate reads the certificate, under the harness.
@@ -251,11 +250,10 @@ class KindStages:
             return str(refused)
         except OSError as error:
             return self.base.error_code(error)
-        began = time.monotonic()
         problem = self.setup.pack(members)
         if problem is None and self.capture is not None and self.capture.began_us is not None:
             self.base.guarded("capture", self.capture.augment, self.store, members,
-                              self.setup.evidence, time.monotonic() - began)
+                              self.setup.evidence)
         return problem
 
     def members(self):

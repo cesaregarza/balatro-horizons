@@ -247,11 +247,11 @@ def test_a_game_still_running_at_a_failure_reports_its_memory(machine, layout):
     reads = [(command, timeout) for command, timeout, (_, stage)
              in zip(machine.commands, machine.timeouts, machine.stages, strict=True)
              if command[0] in ("journalctl", "systemctl") and stage == "episode"]
-    # The failure's diagnostics, then the capture's read of how the unit ended.
+    # The failure's diagnostics alone: the capture reads how the unit ended in its own
+    # child process, off the worker's path.
     assert [command[:2] for command, _ in reads] == [
         ["journalctl", "--unit=bh-game-*.service"], ["systemctl", "show"],
-        ["journalctl", f"_SYSTEMD_UNIT={GAME}.service"],
-        ["journalctl", "--unit=bh-game-*.service"]]
+        ["journalctl", f"_SYSTEMD_UNIT={GAME}.service"]]
     assert all(timeout <= 30 for _, timeout in reads)
     journal = reads[0][0]
     assert "--output-fields=MESSAGE_ID,EXIT_CODE,EXIT_STATUS,UNIT_RESULT,UNIT" in journal

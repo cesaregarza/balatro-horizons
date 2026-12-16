@@ -3,12 +3,15 @@ game that ends because the process went away can be explained after the worker i
 
 These are optional diagnostics, never part of the result. The worker first packs the
 episode's own files exactly as it would without them; that core archive is the result,
-and nothing here can change it, its import or the worker's status. Only then are the
-diagnostics staged in the game's own folder, outside the store, and a second archive is
-packed: the core's members and the diagnostics beside them. It replaces the core archive
-only once it is complete, and only when it stays inside the import's member and byte
-limits with a margin, the diagnostics stay inside their own budget, and the time left and
-the free disk cover it. Otherwise the diagnostics are dropped and the core stands.
+and nothing here can change it, its import or the worker's status. Only then, and only
+when the deadline leaves the controller room to read the final status and copy the
+archive, does a forked child stage the diagnostics in a folder of the store, outside the
+episode's folders, and pack a candidate archive there: the core's members and the
+diagnostics beside them, inside the import's member and byte limits with a margin, the
+diagnostics' own budget and the free disk. The worker waits for the child only for a
+fixed budget, then kills it and moves on. Only the worker, once the child exited cleanly
+in time, puts the candidate in the core's place; otherwise the core stands. Whatever the
+child staged stays in the store, which a seeded game's cleanup deletes.
 
 The worker's cleanup deletes the game's request ledger and its Lovely log, and the worker
 itself is torn down, so the diagnostics are the ledger's tail and the log's tail, each
@@ -40,8 +43,10 @@ import mmap
 import os
 import re
 import shutil
+import signal
 import stat
 import tarfile
+import time
 
 RECORD = "game-capture.json"
 LEDGER_COPY = "game-request-ledger.txt"
@@ -51,8 +56,14 @@ SAMPLES_FOLDER = "diagnostics"
 SAMPLES = "game-memory.jsonl"
 LEDGER_BYTES = 1024 * 1024
 SAMPLE_BYTES = 2 * 1024 * 1024
-# Where the diagnostics are staged, in the game's own folder.
+# Where the capture's child stages the diagnostics, packs its candidate and reports it: a
+# folder of the store, outside the episode's own folders, so a seeded game's cleanup
+# deletes it with the store whether the child finished or was abandoned.
 STAGING = "capture"
+CANDIDATE = "candidate.tar.gz"
+REPORT = "report.json"
+KEPT = (RECORD, LEDGER_COPY, LOG_COPY, SAMPLES)
+SHA256 = re.compile(r"[0-9a-f]{64}")
 # The import's own limits, which this standard-library file cannot import from the
 # controller; a test pins each to the controller's.
 STORE_MEMBERS = 8192
@@ -65,8 +76,19 @@ BYTE_MARGIN = 64 << 20
 DISK_MARGIN = 256 << 20
 # A tar member's header and padding, as an upper bound on what it adds compressed.
 MEMBER_OVERHEAD = 1024
-# Time kept after the attempt for the final status and the cleanup.
-TIME_MARGIN_SECONDS = 60
+# The controller's own numbers, which this file cannot import; a test pins each. It copies
+# an archive for at most EVIDENCE_SECONDS, reads a status for at most CALL_SECONDS, and
+# pauses POLL_SECONDS between ticks by default. The capture runs only when the time left
+# covers its own budget and a reserve for the worker's cleanup and final status, one poll,
+# one status read and the longest copy; it is stopped at its budget, so the reserve is
+# always left before the deadline.
+EVIDENCE_SECONDS = 900
+CALL_SECONDS = 60
+POLL_SECONDS = 15
+STATUS_SECONDS = 30
+RESERVE_SECONDS = STATUS_SECONDS + POLL_SECONDS + CALL_SECONDS + EVIDENCE_SECONDS
+CAPTURE_SECONDS = 60
+WAIT_STEP_SECONDS = 0.05
 CHUNK_BYTES = 1024 * 1024
 PROCESS_NAMES_KEPT = 32
 PROCESS_SCAN = 4096
@@ -97,36 +119,71 @@ class Capture:
         self.host = self.base.guarded("capture.host", host_state, self.worker.layout,
                                       fallback=UNAVAILABLE)
 
-    def augment(self, store, core, evidence, core_seconds):
-        """Once the core archive `evidence` is packed from `core`, the members it holds,
-        replace it with one that adds the diagnostics, when they fit; else leave it. The
-        staged copies are removed either way, since the ledger's holds the seed."""
-        try:
-            episode, staged = self.stage(store)
-            extra = [(path, f"private_runs/{episode}/{path.name}") for path in staged]
-            if not extra:
-                return
-            refused = self.refusal(core, extra, evidence, core_seconds)
-            if refused:
-                self.base.log(f"capture dropped: {refused}")
-                return
-            self.pack(core + extra, evidence)
-        finally:
-            self.unstage()
+    def augment(self, store, core, evidence):
+        """Once the core archive `evidence` is packed from `core`, the members it holds, try
+        to replace it with one that adds the diagnostics. A child process stages and packs
+        them; this process waits for it only up to the capture's budget, and only it puts a
+        finished archive in the core's place. A child still running then is killed and left
+        behind: the core stands, and the store's cleanup removes what the child staged."""
+        if self.worker.seconds_left() < RESERVE_SECONDS + CAPTURE_SECONDS:
+            self.base.log("capture dropped: no_time")
+            return
+        staging = store / STAGING
+        child = os.fork()
+        if child == 0:
+            code = 1
+            try:
+                code = self.child(store, staging, core, evidence)
+            finally:
+                os._exit(code)
+        code = waited(child, CAPTURE_SECONDS)
+        if code is None:
+            self.base.log("capture abandoned")
+        elif code != 0:
+            self.base.log(f"capture failed: exit {code}")
+        else:
+            self.promote(staging, evidence)
 
-    def unstage(self):
-        staging = self.worker.layout.game_dir / STAGING
-        if staging.exists():
-            shutil.rmtree(staging)
+    def child(self, store, staging, core, evidence):
+        """In the child: stage the diagnostics, pack the candidate archive under its own
+        name and report it, or report why the diagnostics were dropped; its exit status.
+        It never touches the core archive."""
+        staging.mkdir(mode=0o700)
+        episode, staged = self.stage(store, staging)
+        extra = [(path, f"private_runs/{episode}/{path.name}") for path in staged]
+        refused = "none" if not extra else self.refusal(core, extra, evidence)
+        if refused:
+            report = {"outcome": "dropped", "reason": refused}
+        else:
+            size, digest = pack(core + extra, staging / CANDIDATE)
+            report = {"outcome": "packed", "bytes": size, "sha256": digest}
+        write_new(staging / REPORT, json.dumps(report).encode())
+        return 0
 
-    def stage(self, store):
-        """The episode's ID and the diagnostics, written to a fresh root-only folder in the
-        game's own folder; no episode, no diagnostics."""
+    def promote(self, staging, evidence):
+        """Put the child's finished candidate in the core's place, as its report describes
+        it, and give its size and SHA256 to the status; a dropped one is only logged."""
+        report = json.loads(read_small(staging / REPORT) or "{}")
+        if report.get("outcome") == "dropped":
+            self.base.log(f"capture dropped: {report.get('reason')}")
+            return
+        candidate = staging / CANDIDATE
+        found = os.lstat(candidate)
+        size, digest = report.get("bytes"), report.get("sha256")
+        if not (report.get("outcome") == "packed" and stat.S_ISREG(found.st_mode)
+                and found.st_size == size and isinstance(digest, str) and SHA256.fullmatch(digest)):
+            self.base.log("capture failed: report")
+            return
+        os.replace(candidate, evidence)
+        self.worker.status["evidence_archive"] = {
+            "bytes": size, "sha256": digest, **self.base.identity(self.worker.job)}
+
+    def stage(self, store, staging):
+        """The episode's ID and the diagnostics, written to the fresh root-only `staging`
+        folder; no episode, no diagnostics."""
         folder = episode_folder(store)
         if folder is None:
             return None, []
-        staging = self.worker.layout.game_dir / STAGING
-        staging.mkdir(mode=0o700)
         guarded, game = self.base.guarded, self.worker.layout.game
         ledger = guarded("capture.ledger", self.copy_ledger, game, staging, fallback=UNAVAILABLE)
         log = guarded("capture.log", self.copy_log, game, staging, fallback=UNAVAILABLE)
@@ -138,50 +195,23 @@ class Capture:
         guarded("capture.record", write_new, staging / RECORD,
                 (json.dumps(record, sort_keys=True) + "\n").encode())
         return folder.name, sorted(path for path in staging.iterdir()
-                                   if self.base.regular(path))
+                                   if self.base.regular(path) and path.name in KEPT)
 
-    def refusal(self, core, extra, evidence, core_seconds):
+    def refusal(self, core, extra, evidence):
         """Why the diagnostics cannot go in, or None: each of the import's limits with a
-        margin, their own budget, the time left and the free disk."""
+        margin, their own budget and the free disk."""
         added = sum(path.stat().st_size for path, _ in extra)
         expanded = sum(path.stat().st_size for path, _ in core) + added
         compressed = evidence.stat().st_size + added + MEMBER_OVERHEAD * len(extra)
-        left = self.worker.seconds_left()
         if added > DIAGNOSTIC_BYTES:
             return "over_budget"
         if len(core) + len(extra) > STORE_MEMBERS - MEMBER_MARGIN:
             return "too_many_members"
         if expanded > STORE_BYTES - BYTE_MARGIN or compressed > EVIDENCE_BYTES - BYTE_MARGIN:
             return "too_large"
-        if left < TIME_MARGIN_SECONDS + 2 * core_seconds:
-            return "no_time"
         if shutil.disk_usage(evidence.parent).free < compressed + DISK_MARGIN:
             return "no_disk"
         return None
-
-    def pack(self, members, evidence):
-        """Pack `members` beside the core archive, stopping at the time cutoff, and only once
-        it is whole put it in the core's place and give its size and SHA256 to the status.
-        Whatever stops it removes its own partial file and leaves the core as it was."""
-        cutoff = self.worker.job.deadline.timestamp() - TIME_MARGIN_SECONDS
-        partial = evidence.with_name(evidence.name + ".capture.part")
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
-        try:
-            with (os.fdopen(os.open(partial, flags, 0o600), "wb") as stream,
-                  tarfile.open(fileobj=stream, mode="w:gz") as archive):
-                for path, name in members:
-                    if self.worker.clock().timestamp() >= cutoff:
-                        raise TimeoutError("capture past its cutoff")
-                    archive.add(path, arcname=name, recursive=False)
-            size = partial.stat().st_size
-            if size > EVIDENCE_BYTES - BYTE_MARGIN:
-                raise OSError("capture archive too large")
-            digest = sha256(partial)
-            os.replace(partial, evidence)
-            self.worker.status["evidence_archive"] = {
-                "bytes": size, "sha256": digest, **self.base.identity(self.worker.job)}
-        finally:
-            partial.unlink(missing_ok=True)
 
     def copy_ledger(self, game, folder):
         """The ledger's tail, or the previous copy's while the dispatcher has it aside."""
@@ -227,6 +257,38 @@ class Capture:
                 "stop_finished_at": first(STOP_FINISHED) or "none",
                 "stop_before_exit": "unknown" if None in (stop_at, exit_at)
                 else "yes" if stop_at <= exit_at else "no"}
+
+
+def waited(child, seconds):
+    """The child's exit status once it ends within `seconds`, else None: it is then killed
+    and never waited for again, since a process stuck in I/O may not die at once."""
+    give_up = time.monotonic() + seconds
+    while True:
+        done, status = os.waitpid(child, os.WNOHANG)
+        if done:
+            return os.waitstatus_to_exitcode(status)
+        if time.monotonic() >= give_up:
+            try:
+                os.kill(child, signal.SIGKILL)
+                os.waitpid(child, os.WNOHANG)
+            except OSError:
+                pass
+            return None
+        time.sleep(WAIT_STEP_SECONDS)
+
+
+def pack(members, candidate):
+    """Pack `members`, each a file and its name in the archive, into the new root-only file
+    `candidate`; its size and SHA256, once it is whole and within the copy's limit."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    with (os.fdopen(os.open(candidate, flags, 0o600), "wb") as stream,
+          tarfile.open(fileobj=stream, mode="w:gz") as archive):
+        for path, name in members:
+            archive.add(path, arcname=name, recursive=False)
+    size = candidate.stat().st_size
+    if size > EVIDENCE_BYTES - BYTE_MARGIN:
+        raise OSError("capture archive too large")
+    return size, sha256(candidate)
 
 
 def copy_samples(source, staging):

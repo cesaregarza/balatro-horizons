@@ -8,9 +8,10 @@ counts directly, with no command and no call to the game. The cgroup's own `memo
 sits beside systemd's figure for the same unit, and its process count shows whether the
 game's processes are in that cgroup at all. Every value is a whole number or unavailable.
 
-None of it is on a decision's path. A decision hands its number to a background sampler
-without waiting; a full queue drops the sample. The sampler writes in batches, with no
-sync per decision, and any failure leaves a gap, never a stopped game.
+None of it is on a decision's path. The sampler starts with play, before the first
+decision, and a decision hands it its number without waiting; a full queue drops the
+sample. It writes in batches, with no sync per decision. At the episode's end it is told
+to stop and waited for only briefly, and any failure leaves a gap, never a stopped game.
 """
 
 import json
@@ -38,16 +39,20 @@ WAITING = 4
 BATCH = 16
 SAMPLES_KEPT = 4096
 POLL_SECONDS = 0.1
-# How long the episode's end waits for the last samples to be written.
-CLOSE_SECONDS = 2.0
+# How long the episode's end waits for the last samples to be written; what is still
+# waiting then is a gap.
+CLOSE_SECONDS = 0.25
+
+
+def linux(game):
+    """Whether the game runs on a Linux worker, the only kind whose game has a unit."""
+    return getattr(getattr(game, "environment", None), "platform", None) == "linux"
 
 
 def unit_instance(game):
     """The instance of the Linux unit the game runs in, the only kind sampled, or None."""
-    environment, bridge = getattr(game, "environment", None), getattr(game, "bridge", None)
-    instance = getattr(bridge, "instance_id", None)
-    linux = getattr(environment, "platform", None) == "linux"
-    return instance if linux and isinstance(instance, str) else None
+    instance = getattr(getattr(game, "bridge", None), "instance_id", None)
+    return instance if linux(game) and isinstance(instance, str) else None
 
 
 def sample(game, cgroup_root=CGROUP_ROOT, meminfo=MEMINFO):
@@ -95,7 +100,8 @@ class Sampler:
             self.dropped += 1
 
     def close(self, timeout=None):
-        """Let the sampler finish what is waiting and write it, for at most `timeout`."""
+        """Tell the sampler to finish what is waiting and write it, waiting at most
+        `timeout`; it runs on as a daemon thread, so a stuck write never holds the end."""
         self.stopping.set()
         self.thread.join(CLOSE_SECONDS if timeout is None else timeout)
 

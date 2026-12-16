@@ -606,10 +606,12 @@ keeps its own reason.
 **What a play game keeps of its game process.** A play game's archive may also hold,
 in `private_runs/<episode>/`, diagnostics of how its game process ran. They are
 optional. The episode's own files are packed first, and that archive is the game's
-result. The worker then stages the diagnostics in a root-only folder of its own, outside
-the episode, and packs a second archive with the same files plus the diagnostics. The
-second archive replaces the first only once it is whole, and only the archive in place
-gives the status its size and SHA256. No part of the diagnostics goes in the status, the
+result. A child process the worker forks then stages the diagnostics in a root-only
+`capture/` folder of the store, outside the episode's folders, and packs a candidate
+archive there with the same files plus the diagnostics. The child never touches the
+first archive: it reports the candidate's size and SHA256, and only the worker, once the
+child has exited cleanly within its budget, puts the candidate in the first archive's
+place and gives the status its size and SHA256. No part of the diagnostics goes in the status, the
 public folder or the review. They are for reading a game that ended early, and the
 request ledger's copy holds the seed among the start parameters, so they stay with the
 private episode.
@@ -632,26 +634,31 @@ private episode.
 - `game-memory.jsonl`: on a Linux worker, one line per sampled decision with the game
   unit's current and peak memory, its memory-kill count and process count, from its
   cgroup, and the host's available memory and swap in use, from `/proc/meminfo`. A
-  value that cannot be read is `unavailable`. The harness samples on a background
-  thread with a small queue: a decision whose sample would wait is dropped, writes are
-  batched without a sync, at most 4,096 samples are kept, and a sampler that fails
-  leaves a gap. The samples sit in the store's `diagnostics/<episode>/` folder, outside
+  value that cannot be read is `unavailable`. The harness starts its sampler as play
+  begins, before the first decision, on a background thread with a small queue: a
+  decision whose sample would wait is dropped, writes are batched without a sync, at
+  most 4,096 samples are kept, and a sampler that fails leaves a gap. At the episode's
+  end it is told to stop and waited for at most a quarter of a second. The samples sit in the store's `diagnostics/<episode>/` folder, outside
   the episode, and at most their last 2 MiB is copied, starting at a whole line.
 
-The diagnostics are dropped, and the first archive kept, when any of these holds. The
-worker logs the reason.
+The worker skips the capture, logging `capture dropped: no_time`, unless the time left
+before the deadline covers the capture's 60-second budget and a reserve of 1,005
+seconds: 30 for the worker's cleanup and final status, the controller's 15-second poll,
+its 60-second status read and its 900-second archive copy. It waits for the child only
+for that budget, then kills it and moves on without waiting again, logging
+`capture abandoned`, so the reserve is always left. The child drops the diagnostics,
+and the first archive is kept, when any of these holds; the worker logs the reason.
 
 - `over_budget`: they come to more than 4 MiB.
 - `too_many_members`: the archive would come within 16 files of the import's 8,192.
 - `too_large`: it would come within 64 MiB of the import's 4 GiB expanded or 1 GiB
   compressed limit.
-- `no_time`: less time is left before the deadline than a minute plus twice what the
-  first archive took to pack.
 - `no_disk`: the free space is less than the archive's estimated size plus 256 MiB.
 
-A second archive that fails to write, or that reaches a minute before the deadline,
-removes its partial file and leaves the first in place. The staged copies are removed
-once the archive is settled, kept or dropped. An archive with none of these
+A child that fails, or is abandoned, leaves the first archive in place. Whatever it
+staged stays in the store, which a seeded game's cleanup deletes before the final
+status, so no copy of the ledger outlives the game but the archive's. An archive with
+none of these
 files had its diagnostics dropped, and a capture that fails never changes the game's
 outcome. These files take effect on a worker once the controller is deployed with
 them, since the controller copies the worker's files from its own source.

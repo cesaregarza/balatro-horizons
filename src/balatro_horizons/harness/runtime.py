@@ -197,6 +197,7 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
     def play(self):
         """Run the observe/checkpoint/decide/commit cycle until terminal."""
         self._log_episode_start()
+        self._start_memory()
         self._record_study()
         decision = self.start
         while True:
@@ -293,19 +294,25 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
             "observation", self.observation.model_dump(mode="json"), observation_id=decision
         )
 
-    def _keep_memory(self, decision):
-        """Hand this decision to the background memory sampler, started with the first
-        decision whose game has a unit; nothing here waits on a sample or can stop play."""
+    def _start_memory(self):
+        """Start the background memory sampler as play begins, on a Linux worker's game;
+        one that cannot start leaves a gap, never a stopped game."""
         try:
-            if self.memory_sampler is None and game_memory.unit_instance(self.game):
+            if game_memory.linux(self.game):
                 self.memory_sampler = game_memory.Sampler(self.store.root, self.eid, self.game)
+        except Exception:
+            self.memory_sampler = None
+
+    def _keep_memory(self, decision):
+        """Hand this decision to the sampler; nothing here waits on a sample."""
+        try:
             if self.memory_sampler is not None:
                 self.memory_sampler.offer(decision)
         except Exception:
             pass
 
     def _close_memory(self):
-        """Write the samples still waiting, for a bounded time; a sampler that cannot
+        """Tell the sampler to stop, waiting only its short bound; a sampler that cannot
         finish leaves a gap, never a different ending."""
         try:
             if self.memory_sampler is not None:
