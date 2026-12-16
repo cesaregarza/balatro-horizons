@@ -109,11 +109,6 @@ function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolea
       {run.rows.map((row) => <article className="score-card" style={agentStyle(row)} key={row.preset + "/" + row.effort}>
         <h3>{[row.model ?? row.agent, row.effort].filter(Boolean).join(" · ")}</h3>
         <span className="muted">{row.preset}{row.model && " · " + row.agent}</span>
-        {row.harness_revisions && <p className="muted">Harness revision changed
-          {row.harness_revisions.map(({ revision, games }) => <span key={revision}>
-            <br /><code>{revision}</code> · {games} {games === 1 ? "game" : "games"}
-          </span>)}
-        </p>}
         <div className="score-rate"><strong>{row.win_rate === null ? "—" : percent.format(row.win_rate)}</strong> win rate</div>
         {row.win_rate !== null && <div className="score-track"><span style={{ width: row.win_rate * 100 + "%" }} /></div>}
         <dl>
@@ -133,6 +128,11 @@ function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolea
           <dt>Scored model spend</dt><dd>{row.model_usd === null ? "—" : money(row.model_usd)}{row.model_pending && !closed && " so far"}</dd>
           {!!row.held_usd && <><dt>Held for unpriced calls</dt><dd>{money(row.held_usd)}</dd></>}
         </dl>
+        {row.harness_revisions && <p className="muted">Harness revision changed
+          {row.harness_revisions.map(({ revision, games }) => <span key={revision}>
+            <br /><code>{revision}</code> · {games} {games === 1 ? "game" : "games"}
+          </span>)}
+        </p>}
         {row.synthetic > 0 && <small>Synthetic games excluded · {row.synthetic}</small>}
       </article>)}
     </div>
