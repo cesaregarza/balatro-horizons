@@ -485,13 +485,37 @@ test("a named harness revision qualifies the harness term as a note", async ({ p
   await page.goto("/#study");
   const terms = page.getByRole("list", { name: "Protocol across reasoning levels" });
   const harness = terms.getByRole("listitem").nth(3);
-  await expect(harness).toHaveText("Harness: same, with a named revision");
+  await expect(harness).toHaveText("Harness: same, with a named revision; totals pooled across its commits");
   await expect(harness).toHaveClass(/protocol-note/);
   // Without a revision the same term reads plainly.
   await page.route("**/api/cloud/scores", route => route.fulfill({ json: [{ ...card, rows: first.rows }] }));
   await page.reload();
   await expect(harness).toHaveText("Harness: same");
   await expect(harness).not.toHaveClass(/protocol-note/);
+});
+
+test("each named revision shows its own scored games and spend, under a pooled label", async ({ page }) => {
+  await mockStudy(page, () => ({ body: study }), () => []);
+  const { first } = breakdownLaunches();
+  const same = { configuration: "same", provider: "same", tool_history: "same", harness: "same",
+    scoring_policy: "same" };
+  const card = { ...first, combined: true, paired: 3, infrastructure_usd: null, protocol: same,
+    rows: [first.rows[0], { ...first.rows[1], harness_revisions: [
+      { revision: "1234abcde", games: 1, model_usd: 0.1, held_usd: 0 },
+      { revision: "2222abcde", games: 2, model_usd: 0.5, held_usd: 0.05 },
+      { revision: "3333abcde", games: 3, model_usd: null, held_usd: 0 },
+      { revision: "4444abcde", games: 0, model_usd: 0, held_usd: 0 }] }] };
+  await page.route("**/api/cloud/scores", route => route.fulfill({ json: [card] }));
+  await page.goto("/#study");
+  const revised = page.locator(".score-card").last();
+  await expect(revised).toContainText("Totals pooled across these harness revisions");
+  // A held charge shows apart, and a spend no record measured reads as unknown, never $0.
+  await expect(revised.locator(".revision-line")).toHaveText([
+    "1234abcde · 1 game · $0.10 measured",
+    "2222abcde · 2 games · $0.50 measured · $0.05 held",
+    "3333abcde · 3 games · spend not recorded", "4444abcde · 0 games"]);
+  const terms = page.getByRole("list", { name: "Protocol across reasoning levels" });
+  await expect(terms.getByRole("listitem").nth(3)).toHaveText("Harness: same, with a named revision; totals pooled across its commits");
 });
 
 for (const width of [390, 1280]) {
