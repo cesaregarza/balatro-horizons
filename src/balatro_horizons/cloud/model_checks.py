@@ -43,11 +43,12 @@ BREAKPOINT = {"mode": "explicit"}
 class Refused(Exception):
     """A request the proxy forwards nothing for; the message is the code. `retry_after` is
     the seconds a rate refusal asks the worker to wait. `check` names which check refused
-    it, from a closed set and never from the request, for the proxy's private record only."""
+    it, from a closed set and never from the request, and `status` is the provider's status
+    behind a failed count; both are for the proxy's private record only."""
 
-    def __init__(self, code, retry_after=None, check=None):
+    def __init__(self, code, retry_after=None, check=None, status=None):
         super().__init__(code)
-        self.code, self.retry_after, self.check = code, retry_after, check
+        self.code, self.retry_after, self.check, self.status = code, retry_after, check, status
 
 
 def unsupported(check):
@@ -107,7 +108,7 @@ def check_counted(body, model):
             raise unsupported(problem)
     # Enforce calls-only history on both routes, independently of the worker.
     if model.tool_history == "calls" and reasoning_items(body):
-        raise Refused("MODEL_REASONING_REPLAY_UNBOUNDED")
+        raise Refused("MODEL_REASONING_REPLAY_UNBOUNDED", check="calls_only_history")
 
 
 def first_failed(checks):

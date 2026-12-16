@@ -43,6 +43,8 @@ GameId = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")]
 Cleanup = Literal["deleted", "absent", "failed"]
 # Text the worker reports is capped, so a run record stays small.
 Bounded = Annotated[str, Field(max_length=4000)]
+# A provider's HTTP status, kept as a number and nothing else of its answer.
+HttpStatus = Annotated[int, Field(ge=100, le=599)]
 
 
 class LedgerBusy(RuntimeError):
@@ -208,10 +210,10 @@ class ModelRun(LaterFields):
 class ModelSpend(LaterFields):
     """A model run's spend from its proxy's file: provider-measured spend and held exposure
     apart, any reservation still open, the upstream calls by kind, and the refusals by code
-    and by the check that refused them."""
+    and by the check that refused them, and the provider statuses behind refused counts."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    LATER = ("refusal_checks",)
+    LATER = ("refusal_checks", "count_statuses")
 
     cap_usd: float = Field(ge=0)
     measured_usd: float = Field(ge=0)
@@ -221,6 +223,7 @@ class ModelSpend(LaterFields):
     count_calls: int = Field(ge=0)
     refusals: dict[str, int] = {}
     refusal_checks: dict[str, int] = {}
+    count_statuses: dict[HttpStatus, int] = {}
     reservation_exceeded: bool = False
     final: bool = False
 

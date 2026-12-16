@@ -66,7 +66,7 @@ def check_turn(message, book, *, first, cache):
         # Signed reasoning is opaque. Bind the complete turn, including tool arguments,
         # to this game's stream before even a token count leaves the controller.
         if not book.recorded(digest(content)):
-            raise Refused("MODEL_REASONING_REPLAY_UNVERIFIED")
+            raise Refused("MODEL_REASONING_REPLAY_UNVERIFIED", check="turn_replay_digest")
         return
     if role != "user":
         raise unsupported("turn_role")

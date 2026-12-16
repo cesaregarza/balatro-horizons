@@ -129,13 +129,14 @@ def seal_spend(ledger, runs, models=None):
 
 def with_kept_refusals(found, kept):
     """Refusals only grow, and a proxy's own snapshot may hold one no write landed: each
-    count by code and by check is the larger of the two."""
+    count by code, by check and by count status is the larger of the two."""
     def grown(old, new):
         return {name: max(count, old.get(name, 0)) for name, count in (old | new).items()}
 
     return found.model_copy(update={
         "refusals": grown(kept.refusals, found.refusals),
-        "refusal_checks": grown(kept.refusal_checks, found.refusal_checks)})
+        "refusal_checks": grown(kept.refusal_checks, found.refusal_checks),
+        "count_statuses": grown(kept.count_statuses, found.count_statuses)})
 
 
 def check_config(archive, name):
