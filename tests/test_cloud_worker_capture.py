@@ -355,7 +355,8 @@ def test_a_capture_that_stalls_is_abandoned_and_the_core_reaches_the_controller(
     core_in_place(layout, status, core)
     assert copied(layout, tmp_path, status, machine.clock) == "copied"
     outcome, summary = stores.import_store(
-        results.evidence_path(tmp_path / "controller", "r1"), tmp_path / "ledger", "r1",
+        results.evidence_path(tmp_path / "controller", status["game_id"]), tmp_path / "ledger",
+        "r1",
         Archive.model_validate(status["evidence_archive"]), FakeClock())
     assert (outcome, summary.outcome) == ("imported", "WIN")
 
