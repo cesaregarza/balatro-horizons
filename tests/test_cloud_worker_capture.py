@@ -301,3 +301,19 @@ def test_a_store_without_one_episode_gets_no_capture(tmp_path):
     for name in ("a" * 32, "b" * 32):
         (tmp_path / "private_runs" / name).mkdir()
     assert capture.episode_folder(tmp_path) is None
+
+
+@pytest.mark.parametrize("cause", [None, refused_write, full_disk])
+def test_the_staged_copies_leave_nothing_behind(machine, layout, monkeypatch, cause):
+    """The ledger's copy holds the seed, so the staged diagnostics are gone once the
+    archive is settled, whether they went in or not: only the archive holds them."""
+    the_capture_module(monkeypatch)
+    if cause:
+        cause(monkeypatch, machine)
+    real_episode(machine)
+    harness_leaves(machine, layout, game=[(diagnostics.REQUEST_LEDGER, SENTINEL)])
+    code, _, _ = run(machine, layout)
+    archive = layout.game_dir / "evidence.tar.gz"
+    left = [path for path in layout.game_dir.rglob("*") if path.is_file() and path != archive
+            and SENTINEL in path.read_text(errors="replace")]
+    assert (code, left, (layout.game_dir / capture.STAGING).exists()) == (0, [], False)
