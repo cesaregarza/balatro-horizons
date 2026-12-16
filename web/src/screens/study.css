@@ -43,6 +43,12 @@
   .score-panel .pareto-plot { min-height: 136px; }
 }
 .score-panel select { display: block; width: 100%; max-width: 28rem; margin-top: 6px; }
+.protocol-terms { margin: 0 0 14px; font-size: 13px; color: #b4c3d7; }
+.protocol-terms > span { display: block; margin-bottom: 4px; font-size: 12px; color: #899bb2; text-transform: uppercase; letter-spacing: .06em; }
+.protocol-terms ul { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; padding: 0; list-style: none; }
+.protocol-terms .protocol-differs { color: #f2bd7b; font-weight: 600; }
+.protocol-terms .protocol-not_recorded { color: #899bb2; }
+.protocol-terms .protocol-note { color: #899bb2; font-style: italic; }
 .score-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 255px), 1fr)); }
 .score-grid + p { margin: 14px 0 0; }
 .score-card { background: #0f1926; padding: 18px; border: 1px solid #304257; border-radius: 9px; }

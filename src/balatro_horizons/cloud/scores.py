@@ -20,7 +20,15 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES, VALID_GAME_OUTCOMES
 
-from .comparison import Published, Selection, published, require, selected
+from .comparison import (
+    Published,
+    Selection,
+    protocol,
+    published,
+    read_private,
+    require,
+    selected,
+)
 from .continuation import effective, reports
 from .durable import durable_json
 from .ledger import GameId, Ledger
@@ -266,7 +274,7 @@ def combined(ledger, selection):
         "queue": anchor.queue, "stake": anchor.stake,
         "state": "complete" if scores["paired"] == len(anchor.order) else "stopped",
         "finished": finished, "playing": 0, "awaiting_import": 0,
-        "infrastructure_usd": None, **scores,
+        "infrastructure_usd": None, "protocol": protocol(selection), **scores,
     }
     # A combined card occupies the newest source's place in both Scores and the charts.
     return {source.key: card if source is anchor else None for source in sources}
@@ -342,8 +350,9 @@ def snapshot(ledger):
 
 def prepare_comparison(ledger, settings, selection_path):
     """Check the entire comparison, including native scoring, before publishing anything."""
+    data = read_private(selection_path, "SCORE_SELECTION_NOT_PRIVATE")
     archive, games, workers, history = snapshot(ledger)
-    selection = Selection.model_validate_json(selection_path.read_bytes())
+    selection = Selection.model_validate_json(data)
     match = selected(ledger, settings, history, games, workers, archive, selection)
     combined(ledger, match)
     return Published.attest(match, games, selection.study)

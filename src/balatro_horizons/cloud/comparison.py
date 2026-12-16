@@ -4,6 +4,7 @@ The selection names records, never outcomes, prices, model names or seeds. It ha
 effect on admission, launch history, paid attempts, or the published study.
 """
 
+import errno
 import hashlib
 import json
 import os
@@ -17,6 +18,7 @@ from balatro_horizons.results.view import read_envelope
 from .continuation import chains, effective, failed_attempt, replaceable
 from .homecoming import manifest_evidence
 from .ledger import GameId, GameRecord
+from .model_run import DEFAULT_CONFIG
 from .model_spend import spend_path
 from .pool import Agent, Pool
 from .seeded import bound_seed, marked_root, seeded_run
@@ -50,6 +52,31 @@ class Comparison(NamedTuple):
 def require(ok):
     if not ok:
         raise ValueError("SCORE_COMPARISON_MISMATCH")
+
+
+def read_private(path, code):
+    """The bytes of a regular file, not a link, that only its owner, this user, can read or
+    write. A selection and a receipt both name private runs. The file is checked and read
+    through one open, so a file swapped in after the check is never read. A pipe can't
+    block the open. A missing file raises FileNotFoundError; anything else refuses with
+    the caller's code."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise ValueError(code) from None
+        raise
+    try:
+        info = os.fstat(fd)
+        if not (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                and stat.S_IMODE(info.st_mode) == 0o600):
+            raise ValueError(code)
+        chunks = []
+        while chunk := os.read(fd, 1 << 16):
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
 
 
 def require_source(ok):
@@ -213,6 +240,62 @@ def selected(ledger, settings, reports, games, workers, archive, selection):
     return Comparison(sources, variants, columns, selection.revisions)
 
 
+# A term the records don't carry. A missing term never reads as a match.
+UNRECORDED = object()
+
+
+def launch_harness(harness, revision):
+    """The harness a game was launched with. A gap a named revision filled counts as the
+    revised launch's own harness, so the revision shows on its own line, not as a
+    difference."""
+    if harness is None:
+        return UNRECORDED
+    commit = harness.commit
+    if revision and commit == revision.after:
+        commit = revision.before
+    return commit, harness.native_fingerprint
+
+
+def game_terms(game, source, revision):
+    """The protocol a selected game played under. Only a launch records its tool-history
+    mode, so a restart or a study game, which has no launch of its own here, lacks it."""
+    run = game.model_run
+    own = source is not None and (game.game_id in source.order
+                                  or any(game.game_id in later for later in chains(source).values()))
+    return {
+        "configuration": game.config or DEFAULT_CONFIG,
+        "provider": run.provider if run else UNRECORDED,
+        "tool_history": source.variants[0].tool_history if own else UNRECORDED,
+        "harness": launch_harness(game.harness, revision),
+        "scoring_policy": game.soul_check,
+    }
+
+
+def protocol(comparison):
+    """For each term, whether every selected game played under one value: "same",
+    "differs", or "not_recorded" when some game lacks it and the rest agree. Values never
+    leave this function."""
+    sources, _, columns, revisions = comparison
+    offset = len(columns) - len(sources)
+    seen = {}
+    for i, column in enumerate(columns):
+        source = sources[i - offset] if i >= offset else None
+        revision = revisions.get(source.key) if source else None
+        for game in column:
+            if game is not None:
+                for term, value in game_terms(game, source, revision).items():
+                    seen.setdefault(term, []).append(value)
+    labels = {}
+    for term, values in seen.items():
+        if len({value for value in values if value is not UNRECORDED}) > 1:
+            labels[term] = "differs"
+        elif any(value is UNRECORDED for value in values):
+            labels[term] = "not_recorded"
+        else:
+            labels[term] = "same"
+    return labels
+
+
 class Published(BaseModel):
     """The controller attests to a match. No seeds, seed hashes, manifests or prices."""
     model_config = ConfigDict(extra="forbid")
@@ -245,6 +328,9 @@ class Published(BaseModel):
 
     @classmethod
     def attest(cls, comparison, games, study):
+        differs = [term for term, label in protocol(comparison).items() if label == "differs"]
+        if differs:
+            raise ValueError("SCORE_COMPARISON_PROTOCOL_DIFFERS: " + ", ".join(differs))
         record = cls(sources=[v.key for v in comparison.sources], study=study,
                      study_effort=comparison.variants[0].effort if study else None,
                      revisions=comparison.revisions,
@@ -257,14 +343,11 @@ class Published(BaseModel):
 def receipt(ledger):
     """The controller's published receipt, once its file passes the owner and mode checks and
     it parses, or None when nothing is published. A file that fails either check raises."""
-    path = ledger.root / "score-comparison.json"
     try:
-        info = path.lstat()
+        data = read_private(ledger.root / "score-comparison.json", "SCORE_COMPARISON_MISMATCH")
     except FileNotFoundError:
         return None
-    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
-            and stat.S_IMODE(info.st_mode) == 0o600)
-    return Published.model_validate_json(path.read_bytes())
+    return Published.model_validate_json(data)
 
 
 def unpublished(ledger, key):

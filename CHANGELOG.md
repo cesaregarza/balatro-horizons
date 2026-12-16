@@ -2,6 +2,12 @@
 
 ## 2026-12-15 — Large tool follow-ups
 
+- A combined comparison is published only when every selected game shares
+  its configuration, provider, tool-history mode, harness and scoring policy.
+  The card names each term as same, differs or not recorded, and an earlier
+  receipt still reads with that label. The selection must be an owner-only
+  regular file.
+
 - New requests use the provider stream size limit so encrypted reasoning
   can travel back with tool results. Explicit and saved limits, input
   token checks and spending caps still apply.
