@@ -5,7 +5,7 @@ Wire contract: https://developers.openai.com/api/reference/resources/responses/s
 
 from copy import deepcopy
 
-from balatro_horizons.harness.transport.errors import ProviderFailure, native_code
+from balatro_horizons.harness.transport.errors import ProviderFailure, ended_early, native_code
 
 
 def assemble(stream):
@@ -29,7 +29,7 @@ def assemble(stream):
             completed_items[index] = deepcopy(item)
         elif kind in {"response.completed", "response.failed", "response.incomplete"}:
             return _terminal(event, response_id, completed_items)
-    raise ProviderFailure("PROVIDER_STREAM_INCOMPLETE")
+    raise ended_early()
 
 
 def _terminal(event, response_id, completed_items):

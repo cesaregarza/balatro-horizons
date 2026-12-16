@@ -243,6 +243,7 @@ class ModelProxy:
         relay = Relay(self.upstream_count(body, COUNT_CHECKS["worker"]), handler)
         relay.head()
         relay.drain()
+        relay.finish()
 
     def paid(self, handler, body):
         """A paid request: its shape, its attempt, its reservation, then upstream once."""
@@ -328,12 +329,14 @@ class ModelProxy:
         except Exception:
             self.book.expose(attempt)
             if relayed:
+                relay.finish()
                 return
             raise Refused("MODEL_UPSTREAM_LOST", check="upstream_lost") from None
         if measured is None:
             self.book.expose(attempt, digests)
         else:
             self.book.measure(attempt, measured, digests)
+        relay.finish()
 
     def read(self, response, relay):
         """The measured cost and digests for verifying later replay. The cost is
@@ -371,6 +374,7 @@ class ModelProxy:
         handler.send_response_only(STATUS.get(code, 403))
         handler.send_header("Content-Type", "application/json")
         handler.send_header("Content-Length", str(len(data)))
+        handler.send_header("Connection", "close")
         if retry_after is not None:
             handler.send_header("Retry-After", str(retry_after))
         handler.end_headers()
@@ -384,12 +388,17 @@ def event_stream(response):
 
 class Relay:
     """An upstream response passed back to the worker as the proxy reads it: its status and
-    the headers the harness reads, then each chunk. A worker that goes away gets nothing
-    more, and the proxy reads on."""
+    the headers the harness reads, then each chunk, in chunked framing. The last chunk goes
+    out only when the upstream response ended on its own, so a relay the proxy cut, on its
+    byte cap, a failed upstream read or a stop, reaches the worker as a lost response and
+    never as a stream that ended cleanly. It goes out after the attempt is settled, so the
+    worker's next request finds the settlement in place. A worker that goes away gets
+    nothing more, and the proxy reads on."""
 
     def __init__(self, response, handler, stopped=lambda: None):
         self.response, self.handler, self.stopped = response, handler, stopped
         self.gone = False
+        self.ended = False
         self.size = 0
         self.chunks = self._chunks()
 
@@ -399,6 +408,8 @@ class Relay:
             for name in RELAYED_HEADERS:
                 if name in self.response.headers:
                     self.handler.send_header(name, self.response.headers[name])
+            self.handler.send_header("Transfer-Encoding", "chunked")
+            self.handler.send_header("Connection", "close")
             self.handler.end_headers()
 
         self._send(write)
@@ -417,8 +428,17 @@ class Relay:
             self.size += len(chunk)
             if self.size > PROVIDER_MESSAGE_BYTES:
                 raise ProviderFailure("PROVIDER_STREAM_LIMIT")
-            self._send(lambda data=chunk: self.handler.wfile.write(data))
+            if chunk:
+                # An empty chunk would read as the last one.
+                self._send(lambda data=chunk: self.handler.wfile.write(
+                    b"%x\r\n%s\r\n" % (len(data), data)))
             yield chunk
+        self.ended = True
+
+    def finish(self):
+        """The last chunk, for a response that ended on its own."""
+        if self.ended:
+            self._send(lambda: self.handler.wfile.write(b"0\r\n\r\n"))
 
     def _send(self, write):
         if self.gone:
@@ -430,9 +450,10 @@ class Relay:
 
 
 class Handler(BaseHTTPRequestHandler):
-    """One HTTP/1.0 request, handed to the proxy. Nothing is logged."""
+    """One HTTP/1.1 request per connection, handed to the proxy. Its answer is framed, by
+    length or in chunks, and closes the connection. Nothing is logged."""
 
-    protocol_version = "HTTP/1.0"
+    protocol_version = "HTTP/1.1"
     timeout = WORKER_SECONDS
 
     def handle_one_request(self):
@@ -442,6 +463,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.parse_request():
             self.server.serve(self)
+        # One request per connection: parsing an HTTP/1.1 request would leave it open.
+        self.close_connection = True
 
     def log_message(self, format, *args):
         """A log line could carry a path or a header, so there is none."""

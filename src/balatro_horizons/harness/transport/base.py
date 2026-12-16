@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import time
 import uuid
 from abc import ABC, abstractmethod
 from copy import deepcopy
@@ -144,6 +145,7 @@ class Transport(ABC):
         self.check_input(body)
         self._check_stop()
         admitted = False
+        started = time.monotonic()
         try:
             with self.client.stream("POST", self.endpoint, headers=self.headers(key), json=body) as response:
                 if response.status_code >= 400:
@@ -152,7 +154,13 @@ class Transport(ABC):
                 admitted = True
                 if response.headers.get("content-type", "").split(";")[0].strip().lower() != "text/event-stream":
                     raise ProviderFailure("PROVIDER_STREAM_REQUIRED")
-                result = self.assemble(events(response, self._check_stop))
+                received = Received(response)
+                try:
+                    result = self.assemble(events(received, self._check_stop))
+                except ProviderFailure as failure:
+                    failure.received_bytes = received.bytes
+                    failure.elapsed_seconds = round(time.monotonic() - started, 3)
+                    raise
         except httpx.ReadTimeout:
             raise ProviderFailure("PROVIDER_READ_TIMEOUT") from None
         except (httpx.ReadError, httpx.RemoteProtocolError):
@@ -215,3 +223,15 @@ def single_call(calls):
     if len(calls) != 1:
         raise ProtocolFailure("MULTIPLE_OPERATIONS", operation_count=len(calls))
     return calls[0]
+
+
+class Received:
+    """A response read through a count of the bytes it has delivered so far."""
+
+    def __init__(self, response):
+        self.response, self.bytes = response, 0
+
+    def iter_bytes(self):
+        for chunk in self.response.iter_bytes():
+            self.bytes += len(chunk)
+            yield chunk

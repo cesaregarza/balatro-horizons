@@ -93,11 +93,11 @@ class ProviderRuntimeMixin:
         except (KeyError, ValueError):
             # Preserve the provider failure if the reservation ledger is already inconsistent.
             pass
-        self.log(
-            "provider_error",
-            {"code": error.code, "provider_code": error.provider_code, "usage": "unknown"},
-            request_id=request_id,
-        )
+        record = {"code": error.code, "provider_code": error.provider_code, "usage": "unknown"}
+        if error.received_bytes is not None:
+            record |= {"received_bytes": error.received_bytes,
+                       "elapsed_seconds": error.elapsed_seconds}
+        self.log("provider_error", record, request_id=request_id)
         if not error.retryable or attempt + 1 == self.limits.max_transport_attempts:
             if error.code == "PROVIDER_CANCELLED":
                 raise OperatorAbort from None

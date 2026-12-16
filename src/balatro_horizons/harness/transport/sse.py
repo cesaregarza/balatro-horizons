@@ -5,7 +5,7 @@ import json
 import re
 
 from balatro_horizons.config import PROVIDER_MESSAGE_BYTES
-from balatro_horizons.harness.transport.errors import ProviderFailure
+from balatro_horizons.harness.transport.errors import ProviderFailure, ended_early
 
 
 def strict_json(value):
@@ -35,14 +35,16 @@ def _lines(response, check_stop):
             buffer += decoder.decode(chunk)
             lines, buffer = _split_lines(buffer)
             yield from lines
-        buffer += decoder.decode(b"", final=True)
     except UnicodeError:
         raise ProviderFailure("PROVIDER_STREAM_INVALID") from None
     check_stop()
     lines, buffer = _split_lines(buffer, final=True)
     yield from lines
-    if buffer:
-        raise ProviderFailure("PROVIDER_STREAM_INCOMPLETE")
+    # The strict decoder holds back only the start of a valid character, so bytes still
+    # held at the end are a character the stream ended inside: an early end.
+    pending, _ = decoder.getstate()
+    if buffer or pending:
+        raise ended_early()
 
 
 def _split_lines(buffer, *, final=False):
@@ -69,7 +71,7 @@ def events(response, check_stop):
         elif line.startswith("event:"):
             event_name = line[6:].removeprefix(" ")
     if data:
-        raise ProviderFailure("PROVIDER_STREAM_INCOMPLETE")
+        raise ended_early()
 
 
 def _event(data, name):

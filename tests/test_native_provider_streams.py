@@ -123,7 +123,8 @@ def test_full_tool_arguments_without_terminal_never_complete(provider, monkeypat
     policy, body = connected(provider, monkeypatch, stream_events(provider)[:-1])
     with pytest.raises(ProviderFailure, match="PROVIDER_STREAM_INCOMPLETE") as failure:
         policy.send(body)
-    assert failure.value.retryable is False
+    # A clean end before the final event is transient: the runner may send it again.
+    assert failure.value.retryable is True
     assert policy.last_tool_call is None and policy.last_provider_turn is None
 
 
