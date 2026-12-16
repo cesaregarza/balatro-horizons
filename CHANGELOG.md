@@ -2,6 +2,12 @@
 
 ## 2026-12-15 — Large tool follow-ups
 
+- A combined comparison is published only when every selected game shares
+  its configuration, provider, tool-history mode, harness and scoring policy.
+  The card names each term as same, differs or not recorded, and an earlier
+  receipt still reads with that label. The selection must be an owner-only
+  regular file.
+
 - New requests use the provider stream size limit so encrypted reasoning
   can travel back with tool results. Explicit and saved limits, input
   token checks and spending caps still apply.
@@ -34,6 +40,10 @@
 - A cost range whose ends round to the same cents shows enough digits to keep
   both ends apart. Ends that still agree at six places show the low end plus
   the held increment.
+- Every refusal the model proxy makes names its check in the run's private
+  spend record. A failed token count names its cause and whether it was the
+  worker's count or the proxy's own count for a reservation, and keeps the
+  provider's status as a number.
 
 ## 2026-12-11 — The Linux bundle's isolation file in the repository
 

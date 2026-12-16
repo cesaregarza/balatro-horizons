@@ -1177,7 +1177,11 @@ against the run budget. A failed redo can be redone the same way.
 ### Comparing completed runs
 
 On the controller, run `bh cloud publish-comparison --cloud-config FILE
---data-dir DIR --selection FILE` with a private JSON selection. Its
+--data-dir DIR --selection FILE` with a private JSON selection. The
+selection names private runs, so it must be an owner-only regular file
+(mode 0600, not a link or a pipe), checked and read through one open;
+anything else is refused with `SCORE_SELECTION_NOT_PRIVATE` before it is
+parsed. The receipt is read the same way. Its
 `launches` list names closed, single-agent pool keys in column order.
 Each launch must cover the same distinct games in the same order with the
 same model, agent and stake, at a different reasoning effort. An optional
@@ -1206,6 +1210,18 @@ checks native eligibility against the retained manifests, and reads the
 actual effort there. The study's agent alias stays in the original records.
 The combined display uses the matching launches' name. Missing, duplicate
 or unverified games block publication.
+
+Every selected game must also share one protocol, so the comparison differs
+in effort alone: the configuration, the provider, the tool-history mode, the
+harness and the scoring policy. A gap filled on a named revision counts as
+its launch's harness. A term that differs refuses publication with
+`SCORE_COMPARISON_PROTOCOL_DIFFERS` and the term's name. Only a launch records
+its tool-history mode, and older records may lack a harness, so a study
+column or a manual restart can leave a term unrecorded. That doesn't refuse
+publication, but it is never read as a match: the combined card lists each
+term as same, differs or not recorded, never its value. A receipt published
+before this check is read as before, and its card names any term that
+differs.
 
 Publication writes only an owner-readable `score-comparison.json` receipt
 in the ledger. It contains the ordered game IDs, source references, the
@@ -1612,9 +1628,18 @@ and reads it to its end even once the worker has gone. The attempt then settles:
 
 The run's spend file, `cloud/model/<run_id>/spend.json`, is the record of its model
 spend: each attempt's reservation and how it settled, the upstream calls by kind,
-the refusals by code, and the reasoning digests. A shape refusal also counts its check in
-`refusal_checks`, by a fixed name such as `request_fields`, `message_phase`,
-`assistant_block_annotations` or `private_seed`, and never with any of the request's text. While the run is supervised, only
+the refusals by code, and the reasoning digests. Every refusal the proxy makes also counts
+its check in `refusal_checks`, by a fixed name and never with any of the request's text: a
+shape refusal by names such as `request_fields`, `message_phase`,
+`assistant_block_annotations` or `private_seed`, any other by the one check that raised
+it, such as `token`, `count_rate` or `upstream_lost`. A failed count names its cause and
+the route that asked for it: `count_transport` or `count_oversize` on `.worker` or
+`.reservation`, and `count_status` or `count_answer` on `.reservation` only, since a
+worker's count call passes back whatever status and answer came. For `count_status`,
+`count_statuses` counts the provider's HTTP status as a number; nothing else of the
+answer is kept. A status outside 100–599 isn't counted, though its refusal and check
+still are. The book's own refusals, such as `MODEL_RUN_CAP` and `MODEL_RUN_CLOSED`,
+are counted by code alone. While the run is supervised, only
 its proxy writes it, durably, before the step that changed it goes on. A proxy that
 starts over an existing file loads it, and any attempt still open becomes exposure.
 An attempt ID it recorded is refused there too, never sent again.

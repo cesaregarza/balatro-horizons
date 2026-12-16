@@ -21,13 +21,24 @@ from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from balatro_horizons.config import PROVIDER_TIMEOUT_SECONDS
 from balatro_horizons.harness.transport.openai import request_rates
 
 from .durable import durable_json
-from .ledger import LaterFields, ModelSpend, present
+from .ledger import HttpStatus, LaterFields, ModelSpend, present
+
+HTTP_STATUS = TypeAdapter(HttpStatus)
+
+
+def http_status(status):
+    """The status when it is one the record can hold, else None: a provider can answer with
+    any number, and one the strict reader would refuse must never reach the file."""
+    try:
+        return HTTP_STATUS.validate_python(status, strict=True)
+    except ValidationError:
+        return None
 
 OPEN = ("reserved", "dispatched")
 State = Literal["reserved", "dispatched", "measured", "exposure", "released"]
@@ -83,7 +94,7 @@ class Attempt(BaseModel):
 
 class Spend(LaterFields):
     model_config = ConfigDict(extra="forbid")
-    LATER = ("boundary", "refusal_checks")
+    LATER = ("boundary", "refusal_checks", "count_statuses")
 
     run_id: str
     model: str
@@ -94,6 +105,8 @@ class Spend(LaterFields):
     refusals: dict[str, int] = Field(default_factory=dict)
     # Which check refused a request, by its fixed name: never any of the request's text.
     refusal_checks: dict[str, int] = {}
+    # The provider's status behind each count refused for it: a number, never its answer.
+    count_statuses: dict[HttpStatus, int] = {}
     reservation_exceeded: bool = False
     reasoning_digests: list[str] = Field(default_factory=list)
     # A seeded run's boundary: written before the first request of any kind goes upstream.
@@ -131,6 +144,7 @@ def totals(spend):
         exposure_usd=states["exposure"] / 1e6, open_usd=states["open"] / 1e6,
         paid_calls=spend.upstream_calls["paid"], count_calls=spend.upstream_calls["count"],
         refusals=dict(spend.refusals), refusal_checks=dict(spend.refusal_checks),
+        count_statuses=dict(spend.count_statuses),
         reservation_exceeded=spend.reservation_exceeded,
         final=spend.final)
 
@@ -250,13 +264,16 @@ class SpendBook:
                                                       reserved_micro_usd=reservation)
             self._write()
 
-    def refuse(self, code, check=None):
+    def refuse(self, code, check=None, status=None):
         with self._lock:
             if self.spend.final:
                 return
             self.spend.refusals[code] = self.spend.refusals.get(code, 0) + 1
             if check is not None:
                 self.spend.refusal_checks[check] = self.spend.refusal_checks.get(check, 0) + 1
+            status = http_status(status)
+            if status is not None:
+                self.spend.count_statuses[status] = self.spend.count_statuses.get(status, 0) + 1
             self._write()
 
     def count_call(self):
