@@ -70,6 +70,7 @@ SCRIPT_ENDING = ("AGENT_ABORT", "AGENT_ABORT", 1)
 def unit_game(monkeypatch):
     """A fake game taken to run in a unit. The game itself is left as it is, since each
     decision's checkpoint records it; only the unit lookup is answered."""
+    monkeypatch.setattr(game_memory, "linux", lambda game: True)
     monkeypatch.setattr(game_memory, "unit_instance", lambda game: INSTANCE)
     return FakeGame()
 
@@ -223,3 +224,32 @@ def test_no_review_read_shows_a_sample_or_a_capture(store, config, tmp_path, mon
                      client.get(f"/api/explore/decisions/{decision}/trace", headers=review)]
     assert len(read) > 4 and all(response.status_code == 200 for response in read)
     assert not any(MARK in response.text for response in read)
+
+
+def test_the_sampler_starts_with_play_before_the_first_decision(store, config, monkeypatch):
+    """Its folder and its thread are made as play begins, never on a decision's path."""
+    made = []
+
+    class Watched(game_memory.Sampler):
+        def __init__(self, root, episode, game):
+            made.append(len(list(store.episode_path(episode, True).glob("raw-*.json"))))
+            super().__init__(root, episode, game)
+
+    monkeypatch.setattr(game_memory, "Sampler", Watched)
+    played(store, config, monkeypatch)
+    assert made == [0]
+
+
+def test_a_stuck_writer_never_holds_the_end_past_its_bound(tmp_path, monkeypatch):
+    """The end tells the sampler to stop and waits only its short bound; what was not
+    written is a gap."""
+    stuck = threading.Event()
+    monkeypatch.setattr(game_memory, "sample", lambda game: {"unit_memory_current": "1"})
+    monkeypatch.setattr(game_memory.Sampler, "_write", lambda self: stuck.wait(30))
+    sampler = game_memory.Sampler(tmp_path, "e", object())
+    sampler.offer(0)
+    began = time.monotonic()
+    sampler.close()
+    assert time.monotonic() - began < game_memory.CLOSE_SECONDS + 0.5
+    assert game_memory.CLOSE_SECONDS <= 0.25
+    stuck.set()

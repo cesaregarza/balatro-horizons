@@ -3,13 +3,19 @@ ledger's and the game log's tails, how the host stood as the episode began and h
 game's unit ended, packed before the cleanup deletes what was copied."""
 
 import hashlib
+import inspect
 import json
+import os
 import tarfile
+import threading
+import time
 from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
 from cloud_support import FakeClock, episode_members
+from test_cloud_seeded_worker import SEEDED, fake_play
+from test_cloud_worker_check import push_seed
 from worker_support import (
     EPISODE_ID,
     START,
@@ -20,8 +26,9 @@ from worker_support import (
     run,
 )
 
-from balatro_horizons.cloud import results, stores
-from balatro_horizons.cloud.ledger import WorkerStatus
+from balatro_horizons.cloud import install, results, stores
+from balatro_horizons.cloud.ledger import Archive, WorkerStatus
+from balatro_horizons.cloud.settings import CloudSettings
 from balatro_horizons.cloud.worker import worker
 from balatro_horizons.harness import game_memory
 
@@ -258,17 +265,9 @@ def refused_write(monkeypatch, machine):
     monkeypatch.setattr(capture, "tarfile", SimpleNamespace(open=refusing))
 
 
-def past_cutoff(monkeypatch, machine):
-    """The attempt is let through, then the clock reaches its cutoff before any member."""
-    def late(self, *arguments):
-        machine.clock.now = self.worker.job.deadline - timedelta(
-            seconds=capture.TIME_MARGIN_SECONDS)
-
-    monkeypatch.setattr(capture.Capture, "refusal", late)
-
-
 def no_time(monkeypatch, machine):
-    monkeypatch.setattr(capture, "TIME_MARGIN_SECONDS", 10 ** 9)
+    """Less time left than the controller's reserve and the capture's own budget."""
+    monkeypatch.setattr(capture, "RESERVE_SECONDS", 10 ** 9)
 
 
 def full_disk(monkeypatch, machine):
@@ -277,8 +276,8 @@ def full_disk(monkeypatch, machine):
 
 
 @pytest.mark.parametrize(("cause", "logged"), [
-    (refused_write, "capture unavailable"), (past_cutoff, "capture unavailable"),
-    (no_time, "capture dropped: no_time"), (full_disk, "capture dropped: no_disk")])
+    (refused_write, "capture failed: exit 1"), (no_time, "capture dropped: no_time"),
+    (full_disk, "capture dropped: no_disk")])
 def test_a_diagnostics_pack_that_cannot_be_made_leaves_the_core(machine, layout, tmp_path,
                                                                monkeypatch, capsys, cause,
                                                                logged):
@@ -303,17 +302,105 @@ def test_a_store_without_one_episode_gets_no_capture(tmp_path):
     assert capture.episode_folder(tmp_path) is None
 
 
-@pytest.mark.parametrize("cause", [None, refused_write, full_disk])
-def test_the_staged_copies_leave_nothing_behind(machine, layout, monkeypatch, cause):
-    """The ledger's copy holds the seed, so the staged diagnostics are gone once the
-    archive is settled, whether they went in or not: only the archive holds them."""
+def test_the_capture_reserve_is_the_controllers():
+    """The capture runs only when the time left covers its own budget and the reserve:
+    the worker's cleanup and final status, one controller poll and one status read, and
+    the longest copy the controller makes of an archive."""
+    assert (capture.EVIDENCE_SECONDS, capture.CALL_SECONDS, capture.POLL_SECONDS) == (
+        results.EVIDENCE_SECONDS, install.CALL_SECONDS,
+        CloudSettings.model_fields["poll_seconds"].default)
+    assert (capture.STATUS_SECONDS, capture.CAPTURE_SECONDS) == (30, 60)
+    assert capture.RESERVE_SECONDS == 30 + 15 + 60 + 900
+
+
+def in_the_child(monkeypatch, owner, name, real=None):
+    """Replace `owner.name` so that in the capture's child it blocks for good on an event
+    that never fires; the worker itself still runs the real one."""
+    worker_pid = os.getpid()
+    real = real or getattr(owner, name)
+    never = threading.Event()
+
+    def blocked(*arguments, **keywords):
+        if os.getpid() != worker_pid:
+            never.wait()
+        return real(*arguments, **keywords)
+
+    monkeypatch.setattr(owner, name, blocked)
+
+
+STALLS = {
+    "staging": lambda monkeypatch: in_the_child(monkeypatch, capture, "copy_samples"),
+    "last write": lambda monkeypatch: in_the_child(monkeypatch, tarfile.TarFile, "close"),
+    "hash": lambda monkeypatch: in_the_child(monkeypatch, capture, "sha256"),
+}
+
+
+@pytest.mark.parametrize("stall", sorted(STALLS))
+def test_a_capture_that_stalls_is_abandoned_and_the_core_reaches_the_controller(
+        machine, layout, tmp_path, monkeypatch, capsys, stall):
+    """A capture that never returns, in its staging, its archive's last write or its hash,
+    is stopped at its budget: the final status is written within it, names the core, and
+    the controller's own copy and import take the core."""
     the_capture_module(monkeypatch)
-    if cause:
-        cause(monkeypatch, machine)
+    monkeypatch.setattr(capture, "CAPTURE_SECONDS", 1)
+    STALLS[stall](monkeypatch)
+    core = real_episode(machine)
+    machine.store_files[f"{capture.SAMPLES_FOLDER}/{EPISODE_ID}/{capture.SAMPLES}"] = "{}\n"
+    harness_leaves(machine, layout, game=[(diagnostics.REQUEST_LEDGER, SENTINEL)])
+    began = time.monotonic()
+    code, status, _ = run(machine, layout)
+    assert time.monotonic() - began < capture.CAPTURE_SECONDS + 5
+    assert (code, status["state"]) == (0, "finished")
+    assert "capture abandoned" in capsys.readouterr().out
+    core_in_place(layout, status, core)
+    assert copied(layout, tmp_path, status, machine.clock) == "copied"
+    outcome, summary = stores.import_store(
+        results.evidence_path(tmp_path / "controller", "r1"), tmp_path / "ledger", "r1",
+        Archive.model_validate(status["evidence_archive"]), FakeClock())
+    assert (outcome, summary.outcome) == ("imported", "WIN")
+
+
+def copied(layout, tmp_path, status, clock):
+    """The controller's own copy of the game's archive, through a link that reads the
+    worker's file, against the archive the status names."""
+    archive = Archive.model_validate(status["evidence_archive"])
+
+    def call(worker, command, *, stdout, timeout):
+        stdout.write_bytes((layout.game_dir / "evidence.tar.gz").read_bytes())
+        return SimpleNamespace(ok=True, outcome="ok")
+
+    game = SimpleNamespace(game_id=status["game_id"], assignment=status["assignment"],
+                           worker_id=status["worker_id"], deadline=START + timedelta(hours=2))
+    return results.copy_evidence(SimpleNamespace(call=call), SimpleNamespace(deadline=None),
+                                 game, archive, tmp_path / "controller", clock)
+
+
+def test_only_the_worker_puts_a_capture_in_the_cores_place():
+    """The child packs under its own name and reports; the one replace of the archive is
+    the worker's own, after the child exited cleanly within its budget."""
+    source = inspect.getsource(capture)
+    assert source.count("os.replace(") == 1 and "rename(" not in source
+    assert "os.replace(" in inspect.getsource(capture.Capture.promote)
+
+
+@pytest.mark.parametrize("ending", ["kept", "dropped", "abandoned"])
+def test_a_seeded_capture_leaves_no_ledger_copy(machine, layout, monkeypatch, ending):
+    """The ledger's copy holds the seed. Whether the diagnostics went in, were dropped or
+    their capture was abandoned, the seeded cleanup the worker runs before its final
+    status removes every staged copy: only the archive holds one."""
+    the_capture_module(monkeypatch)
+    if ending == "dropped":
+        full_disk(monkeypatch, machine)
+    if ending == "abandoned":
+        monkeypatch.setattr(capture, "CAPTURE_SECONDS", 1)
+        in_the_child(monkeypatch, capture, "copy_samples")
+    push_seed(layout)
+    fake_play(machine, layout)
     real_episode(machine)
     harness_leaves(machine, layout, game=[(diagnostics.REQUEST_LEDGER, SENTINEL)])
-    code, _, _ = run(machine, layout)
+    code, status, _ = run(machine, layout, episode=SEEDED)
     archive = layout.game_dir / "evidence.tar.gz"
     left = [path for path in layout.game_dir.rglob("*") if path.is_file() and path != archive
             and SENTINEL in path.read_text(errors="replace")]
-    assert (code, left, (layout.game_dir / capture.STAGING).exists()) == (0, [], False)
+    assert (code, status["state"], left) == (0, "finished", [])
+    assert (PRIVATE + capture.LEDGER_COPY in packed(layout)) == (ending == "kept")
