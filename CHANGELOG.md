@@ -17,10 +17,16 @@
 
 ## 2026-12-15 — Benchmark restarts
 
-- Cesar decided that a worker failure followed by a restart should count as
-  one game. Study & Scores uses the replacement for the result, model spend
-  and Pareto comparison. Cloud Workers keeps both attempts in Game records
-  and counts both toward the run budget.
+- A worker failure followed by a restart counts as one game. Study & Scores
+  uses the replacement for the result, model spend and Pareto comparison.
+  Cloud Workers keeps every attempt in Game records and counts each toward
+  the run budget.
+- A restart stopped before its game existed is shown as never started and
+  leaves the position open to another restart within what the run has left.
+  A restart on a running run refuses when the live pool's settings differ
+  from the failed game's.
+- A run that's a source of the published comparison can't be restarted.
+  Changing a published comparison means publishing it again.
 - A private selection can bring completed runs and a matching earlier study
   into a single scorecard and model breakdown. Each position must have a
   verified native result at every reasoning level.
@@ -30,6 +36,10 @@
 - A cost range whose ends round to the same cents shows enough digits to keep
   both ends apart. Ends that still agree at six places show the low end plus
   the held increment.
+- Every refusal the model proxy makes names its check in the run's private
+  spend record. A failed token count names its cause and whether it was the
+  worker's count or the proxy's own count for a reservation, and keeps the
+  provider's status as a number.
 
 ## 2026-12-11 — The Linux bundle's isolation file in the repository
 

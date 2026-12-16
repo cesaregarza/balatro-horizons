@@ -14,7 +14,9 @@ from balatro_horizons.cloud.scores import ScoreArchive, combined
 from balatro_horizons.cloud.stores import stores_path
 
 
-def test_comparison_matches_the_study_alias_and_a_manual_restart(tmp_path, monkeypatch):
+def restart_case(tmp_path, monkeypatch):
+    """One stopped launch whose only game failed, a manual queue that replayed it, and an
+    archived study as the second column, all bound to the same synthetic seed."""
     ledger, view, games = per_game_launch(tmp_path / "data")
     ledger.root.mkdir(parents=True, exist_ok=True)
     root = tmp_path / "bindings"
@@ -56,9 +58,21 @@ def test_comparison_matches_the_study_alias_and_a_manual_restart(tmp_path, monke
     history = [(view, False), (manual, False)]
     selection = comparison.Selection(launches=[view.key],
                                       restarts={failed.game_id: replay.game_id}, study=study)
+    done = SimpleNamespace(state="torn_down", verified_at=view.history[0].at, settled_usd=0.1)
+    return SimpleNamespace(ledger=ledger, view=view, games=games, root=root, settings=settings,
+                           archive=archive, history=history, selection=selection, study=study,
+                           episode=episode, store=store, failed=failed, replay=replay, old=old,
+                           pair=pair, manual=manual, workers={"worker-1": done, "worker-2": done})
+
+
+def test_comparison_matches_the_study_alias_and_a_manual_restart(tmp_path, monkeypatch):
+    case = restart_case(tmp_path, monkeypatch)
+    ledger, view, games, settings = case.ledger, case.view, case.games, case.settings
+    archive, history, selection, study = case.archive, case.history, case.selection, case.study
+    episode, store, failed, replay, old = case.episode, case.store, case.failed, case.replay, case.old
 
     def card():
-        choice = comparison.selected(ledger, settings, history, games, archive, selection)
+        choice = comparison.selected(ledger, settings, history, games, case.workers, archive, selection)
         return combined(ledger, choice)[view.key]
 
     result = card()
@@ -74,7 +88,7 @@ def test_comparison_matches_the_study_alias_and_a_manual_restart(tmp_path, monke
     for secret in (SEEDS[0], study, episode, "player", failed.game_id, replay.game_id):
         assert secret not in json.dumps(result)
 
-    choice = comparison.selected(ledger, settings, history, games, archive, selection)
+    choice = comparison.selected(ledger, settings, history, games, case.workers, archive, selection)
     proof = comparison.Published.attest(choice, games, study)
     assert SEEDS[0] not in proof.model_dump_json()
     # A receipt already published must keep verifying: no record is rewritten for display.
@@ -111,6 +125,102 @@ def test_comparison_matches_the_study_alias_and_a_manual_restart(tmp_path, monke
         card()
 
 
+def ended_with_no_result(game, *, pending=False):
+    """The game ended when its worker could not be reset: nothing imported and, unless
+    `pending`, nothing copied home that an import could still score."""
+    game.result, game.seeded_summary, game.store_import = "worker_reset_failed", None, None
+    game.results_copy = "copied" if pending else None
+
+
+def chained(case, *, pending=False):
+    """A second manual queue between the launch and the replay: its game ended with no
+    result, and the replay replaced it."""
+    middle = case.replay.model_copy(update={"game_id": "middle-4", "worker_id": "worker-2"})
+    ended_with_no_result(middle, pending=pending)
+    case.games[middle.game_id] = middle
+    seeded.bind(case.root, middle.game_id, 0, SEEDS[0], case.pair)
+    record = seeded.seeded_run(case.root, middle.game_id)
+    record.start_sent = True
+    seeded.save_run(case.root, record)
+    earlier = case.manual.model_copy(update={"order": [middle.game_id], "workers": ["worker-2"]})
+    case.history.append((earlier, False))
+    case.selection.restarts = {case.failed.game_id: middle.game_id,
+                               middle.game_id: case.replay.game_id}
+
+
+def score(case):
+    choice = comparison.selected(case.ledger, case.settings, case.history, case.games,
+                                 case.workers, case.archive, case.selection)
+    return combined(case.ledger, choice)[case.view.key]
+
+
+def test_a_restart_replaces_an_attempt_that_ended_with_no_result(tmp_path, monkeypatch):
+    case = restart_case(tmp_path, monkeypatch)
+    ended_with_no_result(case.failed)
+    result = score(case)
+    assert result["paired"] == 1 and [r["model_usd"] for r in result["rows"]] == [0.2, 0.3]
+    # A worker that isn't verified gone and settled could still bill, so nothing replaces it.
+    case.workers["worker-1"] = SimpleNamespace(state="torn_down", verified_at=None, settled_usd=None)
+    with pytest.raises(ValueError, match="SCORE_COMPARISON_MISMATCH"):
+        score(case)
+
+
+def test_restarts_follow_a_chain_through_an_attempt_with_no_result(tmp_path, monkeypatch):
+    case = restart_case(tmp_path, monkeypatch)
+    chained(case)
+    result = score(case)
+    assert result["paired"] == 1 and [r["model_usd"] for r in result["rows"]] == [0.2, 0.3]
+
+
+def test_a_restart_never_replaces_an_attempt_whose_import_is_pending(tmp_path, monkeypatch):
+    case = restart_case(tmp_path, monkeypatch)
+    chained(case, pending=True)
+    with pytest.raises(ValueError, match="SCORE_COMPARISON_MISMATCH"):
+        score(case)
+
+
+# The receipt digest that the published comparison's format gives this case. A receipt
+# already on a dashboard must verify without being published again.
+RECEIPT_DIGEST = "06d9239bf73330e7c90d23e12307547412734d960f30b0c46835946aeee6a69e"
+
+
+def unlinked(case):
+    """Another manual queue's attempt at the failed position ended with no result, and the
+    selection maps the failure straight to the replay without naming it."""
+    middle = case.replay.model_copy(update={"game_id": "middle-4", "worker_id": "worker-2"})
+    ended_with_no_result(middle)
+    case.games[middle.game_id] = middle
+    seeded.bind(case.root, middle.game_id, 0, SEEDS[0], case.pair)
+    record = seeded.seeded_run(case.root, middle.game_id)
+    record.start_sent = True
+    seeded.save_run(case.root, record)
+    case.history.append((case.manual.model_copy(update={"order": [middle.game_id],
+                                                       "workers": ["worker-2"]}), False))
+
+
+@pytest.mark.parametrize("intermediate", [False, True])
+def test_a_published_receipt_keeps_its_digest(tmp_path, monkeypatch, intermediate):
+    case = restart_case(tmp_path, monkeypatch)
+    if intermediate:
+        unlinked(case)
+    choice = comparison.selected(case.ledger, case.settings, case.history, case.games,
+                                 case.workers, case.archive, case.selection)
+    proof = comparison.Published.attest(choice, case.games, case.study)
+    assert proof.digest == RECEIPT_DIGEST
+    assert proof.columns[-1] == [case.replay.game_id]
+    result = score(case)
+    assert result["paired"] == 1 and [r["model_usd"] for r in result["rows"]] == [0.2, 0.3]
+
+
+def test_a_redo_pool_is_never_a_comparison_source(tmp_path, monkeypatch):
+    case = restart_case(tmp_path, monkeypatch)
+    choice = comparison.selected(case.ledger, case.settings, case.history, case.games,
+                                 case.workers, case.archive, case.selection)
+    choice.sources[0].redo_of = case.old.game_id
+    with pytest.raises(ValueError, match="SCORE_COMPARISON_REDO_SOURCE"):
+        comparison.Published.attest(choice, case.games, case.study)
+
+
 def test_named_revision_fills_only_infrastructure_and_untouched_slots(tmp_path):
     ledger, view, games = per_game_launch(tmp_path / "data")
     ledger.root.mkdir(parents=True)
@@ -145,7 +255,7 @@ def test_named_revision_fills_only_infrastructure_and_untouched_slots(tmp_path):
                                       restarts={"game-4": "replay-4"})
 
     def publish():
-        match = comparison.selected(ledger, settings, history, games, archive, selection)
+        match = comparison.selected(ledger, settings, history, games, {}, archive, selection)
         proof = comparison.Published.attest(match, games, None)
         receipt = ledger.root / "score-comparison.json"
         receipt.write_text(proof.model_dump_json())
@@ -234,14 +344,14 @@ def two_launches(tmp_path):
                                   "history": view.history[:1], "variants": view.variants[:1]})
     high = low.model_copy(update={"order": ["game-2"], "variants": view.variants[1:]})
     return SimpleNamespace(
-        ledger=ledger, games=games, settings=SimpleNamespace(seeded_root=root),
+        ledger=ledger, games=games, workers={}, settings=SimpleNamespace(seeded_root=root),
         history=[(low, False), (high, False)], archive=ScoreArchive(studies=[], pools=[]),
         selection=comparison.Selection(launches=["game-1", "game-2"]))
 
 
 def matched(case):
     return comparison.selected(case.ledger, case.settings, case.history, case.games,
-                               case.archive, case.selection)
+                               case.workers, case.archive, case.selection)
 
 
 def dashboard_card(case, monkeypatch):

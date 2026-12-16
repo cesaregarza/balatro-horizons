@@ -73,11 +73,18 @@ def configure_parser(parser):
     operations.add_parser("status", help="Ledger, launch gate and alerts; no provider call")
     publish = operations.add_parser("publish-comparison", help="Verify selected results for Scores")
     publish.add_argument("--selection", type=Path, required=True)
-    retry = operations.add_parser("retry-dnf", help="Queue one imported infrastructure failure "
-                                  "on a live manual benchmark continuation, under the existing run cap")
+    retry = operations.add_parser("retry-dnf", help="Redo imported infrastructure failures in their "
+                                  "own positions, within what the run has left")
     retry.add_argument("--ledger-id", required=True)
     retry.add_argument("--created-at", required=True, help="Original benchmark timestamp from status")
-    retry.add_argument("--position", type=int, required=True, help="One-based benchmark position")
+    retry.add_argument("--position", type=int, action="append", required=True, dest="positions",
+                       help="One-based benchmark position; repeat for each")
+    retry.add_argument("--model-cap-usd", type=float,
+                       help="A stopped run's redo model cap; at most, and by default, what is left")
+    retry.add_argument("--infrastructure-cap-usd", type=float,
+                       help="A stopped run's redo machine cap; at most, and by default, what is left")
+    retry.add_argument("--access-config", type=Path, default=ACCESS_PATH,
+                       help="The private SSH key, firewall and bundle settings, for a stopped run")
     intent = retry.add_mutually_exclusive_group(required=True)
     intent.add_argument("--check", action="store_true")
     intent.add_argument("--allow-paid", action="store_true")
@@ -132,12 +139,10 @@ def run(args):
         if operation == "status":
             return show_status(ledger, settings)
         if operation == "publish-comparison":
-            from balatro_horizons.cloud.durable import durable_json
-            from balatro_horizons.cloud.scores import prepare_comparison
+            from balatro_horizons.cloud.scores import publish_comparison
 
             try:
-                proof = prepare_comparison(ledger, settings, args.selection)
-                durable_json(ledger.root / "score-comparison.json", proof.model_dump(), private=True)
+                proof = publish_comparison(ledger, settings, args.selection)
             except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
                 return emit({"error": "SCORE_COMPARISON_UNVERIFIED"}, 1)
             return emit({"columns": len(proof.columns), "positions": len(proof.columns[0])})
@@ -159,8 +164,13 @@ def run(args):
 
             if not args.check and not (args.allow_provider_calls and args.allow_paid):
                 return emit({"error": "PROVIDER_CALLS_NOT_ALLOWED"}, 2)
-            return emit(retry_dnf(ledger, settings, args.created_at, args.position, utc_now(),
-                                  check=args.check))
+            def start():
+                return launch_controller(ledger, client_from_environment(), settings,
+                                         load_access(args.access_config))
+
+            return emit(retry_dnf(ledger, settings, args.created_at, args.positions, utc_now(),
+                                  check=args.check, start=start, model_cap_usd=args.model_cap_usd,
+                                  infrastructure_cap_usd=args.infrastructure_cap_usd))
         if not args.allow_provider_calls:
             return emit({"error": "PROVIDER_CALLS_NOT_ALLOWED"}, 2)
         if operation == "stage":
