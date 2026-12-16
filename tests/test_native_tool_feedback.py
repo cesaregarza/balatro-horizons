@@ -156,7 +156,11 @@ def test_invalid_tool_input_does_not_weaken_stream_or_usage_guards(fault, code, 
     runner, policy, spending = run_fixture(store, monkeypatch, "anthropic", with_input_count(receive))
     result = runner.run()
     assert result["reason"] == code and result["outcome"] == "INFRASTRUCTURE_FAILURE"
-    assert result["provider_calls"] == len(generated) == 1 and result["committed_actions"] == 0
-    (entry,) = json.loads(spending.path.read_text()).values()
-    assert not entry["settled"] and entry["cost"] == reservation_usd(policy.model, policy.limits)
+    # A stream that only ended early is sent again up to the attempt limit; the rest end at once.
+    sends = runner.limits.max_transport_attempts if fault == "missing_terminal" else 1
+    assert result["provider_calls"] == len(generated) == sends and result["committed_actions"] == 0
+    entries = list(json.loads(spending.path.read_text()).values())
+    assert len(entries) == sends
+    assert all(not entry["settled"] and entry["cost"] == reservation_usd(policy.model, policy.limits)
+               for entry in entries)
     assert not any(event["type"] == "action_rejected" for event in store.events(result["episode_id"]))
