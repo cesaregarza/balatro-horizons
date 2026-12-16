@@ -201,7 +201,7 @@ def validate_config(model, limits):
         raise ProviderFailure("EXPLICIT_CACHE_REQUIRES_GPT_5_6_OR_LATER")
     if model.cache_write_input_usd_per_million is None:
         raise ProviderFailure("EXPLICIT_CACHE_PRICING_REQUIRED")
-    if limits.max_input_tokens_per_call > STANDARD_INPUT_TOKENS:
+    if request_rates(model, limits.max_input_tokens_per_call) is None:
         raise ProviderFailure("CACHE_LONG_CONTEXT_PRICING_NOT_CONFIGURED")
 
 

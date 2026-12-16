@@ -39,12 +39,14 @@ CONDITIONS = [
 
 
 def historical_configs(tmp_path):
-    """Reproduce the pre-worker and v1 plans with their original transport default."""
+    """Reproduce the pre-worker and v1 plans with their original transport default and the
+    default input cap their configs ran under."""
     root = tmp_path / "historical"
     (root / "configs").mkdir(parents=True)
     for condition in CONDITIONS:
         config = yaml.safe_load((ROOT / condition.config).read_bytes())
         config.setdefault("budgets", {}).setdefault("max_request_bytes", 262_144)
+        config["budgets"].pop("max_input_tokens_per_call", None)
         (root / condition.config).write_text(yaml.safe_dump(config))
     return root
 

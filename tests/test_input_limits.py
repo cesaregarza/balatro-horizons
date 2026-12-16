@@ -3,6 +3,7 @@ from copy import deepcopy
 
 import httpx
 import pytest
+from model_support import luna_config, paid
 from provider_transport import stream_response
 from test_boundary import project
 from test_provider_continuations import model
@@ -168,3 +169,36 @@ def test_helper_overflow_has_safe_size_and_retention_diagnostics():
     assert error.value.details["stage"] == "helper_followup"
     assert error.value.details["retained_provider_turns"] == 1
     assert "PRIVATE_SENTINEL" not in json.dumps(error.value.public())
+
+
+@pytest.mark.parametrize(("counted", "sent"), [(1_016_720, True), (1_016_721, False)])
+def test_a_request_is_sent_up_to_its_cap_less_the_margin_and_never_past_it(
+        tmp_path, monkeypatch, counted, sent):
+    # The benchmark agent's own cap less the safety margin, with the full output allowance
+    # still reserved and the byte limit unchanged.
+    config = luna_config(tmp_path)
+    model_config, limits = config.models["luna6"], paid(config.budgets)
+    assert limits.max_output_tokens_per_call == 32_768
+    assert limits.max_request_bytes == Limits().max_request_bytes
+    paths = []
+
+    def receive(request):
+        paths.append(request.url.path)
+        if request.url.path.endswith("/input_tokens"):
+            return httpx.Response(200, json={"input_tokens": counted})
+        return stream_response({"status": "completed", "output": []}, model_config.provider)
+
+    policy = DirectProvider(model_config, limits,
+                            httpx.Client(transport=httpx.MockTransport(receive)))
+    monkeypatch.setenv(policy.key_name, "mock-only")
+    body = policy.request(*decision_context(project(FakeGame().observe_private()), []))
+    if sent:
+        assert policy.check_input(body)["input_tokens"] == counted
+        policy.send(body)
+        assert paths == ["/v1/responses/input_tokens", "/v1/responses"]
+    else:
+        with pytest.raises(HarnessFailure) as error:
+            policy.send(body)
+        assert (error.value.code, error.value.public()["stage"]) == (
+            "INPUT_TOKEN_LIMIT", "input_token_count")
+        assert paths == ["/v1/responses/input_tokens"]

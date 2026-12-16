@@ -139,8 +139,12 @@ def test_cache_category_cost_and_long_context_refusal(configured):
     )
     assert policy.usage_cost({"usage": {"input_tokens": 1000, "output_tokens": 200}}, 1) == 1
     policy = DirectProvider(model, Limits(max_input_tokens_per_call=272001))
-    with pytest.raises(ProviderFailure, match="CACHE_LONG_CONTEXT_PRICING_NOT_CONFIGURED"):
-        policy.request(context(project(FakeGame().observe_private())), [])
+    if model.long_context is None:
+        # Above the standard rates' limit, only a priced tier can bound the call.
+        with pytest.raises(ProviderFailure, match="CACHE_LONG_CONTEXT_PRICING_NOT_CONFIGURED"):
+            policy.request(context(project(FakeGame().observe_private())), [])
+    else:
+        assert policy.request(context(project(FakeGame().observe_private())), [])["input"]
 
 
 def test_registration_is_additive_preserving_existing_defaults(configured):

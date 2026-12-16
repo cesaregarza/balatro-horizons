@@ -11,6 +11,16 @@
 - A receipt with no later commits is unchanged. One that names later commits
   can't be read by an earlier release.
 
+## 2026-12-16 — Benchmark context cap
+
+- The benchmark agent's config may send up to its window less one full answer
+  (1,017,232 input tokens). A tool call that follows a long answer no longer
+  ends the game as `INPUT_TOKEN_LIMIT`.
+- A model with a long-context tier may set an input cap above 272,000 tokens.
+  A model without one is still refused as
+  `CACHE_LONG_CONTEXT_PRICING_NOT_CONFIGURED`.
+- The per-call hold at that config is 0.278884 USD, up from 0.02048 USD.
+
 ## 2026-12-16 — Benchmark play time
 
 - Study & Scores shows the median and longest play time for each effort,
