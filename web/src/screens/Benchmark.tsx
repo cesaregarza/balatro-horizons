@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   stopBenchmark, stopChallenge,
-  type AgentRun, type BenchmarkRun, type LaunchTerms,
+  type AgentRun, type Attempt, type BenchmarkRun, type LaunchTerms,
 } from "../api/client";
 import { signWithPasskey } from "../passkey";
 import { agentStyle } from "./benchmarkColor";
@@ -10,6 +10,23 @@ import { gameChoiceLabel } from "./run-library/RunConfiguration";
 
 function label(agent: AgentRun) {
   return [agent.model ?? agent.agent, agent.effort, agent.preset, agent.tool_history && "tool calls only"].filter(Boolean).join(" · ");
+}
+
+// An imported outcome reads as a phrase; an attempt with none is named by how it ended, or
+// by its state while it plays.
+function attemptResult(attempt: Attempt) {
+  if (attempt.outcome !== null) {
+    const words = attempt.outcome.replace(/_/g, " ").toLowerCase();
+    return words.charAt(0).toUpperCase() + words.slice(1);
+  }
+  return attempt.ending ? attempt.ending.replace(/_/g, " ") + ", no result" : attempt.state;
+}
+
+// Whether the position's shown attempt replaced this one, or this one is an extra the position
+// doesn't score; an extra with a result of its own says why.
+function attemptRole(attempt: Attempt) {
+  if (attempt.role === "replaced") return "replaced";
+  return "extra, not scored" + (attempt.outcome !== null ? ": the first result stands" : "");
 }
 
 export function BenchmarkSummary({ terms }: { terms: LaunchTerms }) {
@@ -55,6 +72,8 @@ function Stop({ id }: { id: string }) {
     {message && <span role="status">{message}</span>}</div>;
 }
 
+const ACTIVE = ["assigned", "started", "playing"];
+
 function AgentResults({ run }: { run: BenchmarkRun }) {
   if (!run.variants.length) return null;
   return <div className="bench-results">{run.variants.map((agent, index) => {
@@ -62,12 +81,14 @@ function AgentResults({ run }: { run: BenchmarkRun }) {
     const wins = games.filter((game) => game.scored && game.outcome === "WIN").length;
     const losses = games.filter((game) => game.scored && game.outcome === "GAME_LOSS").length;
     const waiting = games.filter((game) => game.result === "import_pending").length;
-    const live = games.filter((game) => ["assigned", "started", "playing"].includes(game.state));
+    const live = games.filter((game) => ACTIVE.includes(game.state));
+    // A redo still playing beside the attempt its position shows is active work too.
+    const extras = games.flatMap((game) => game.previous ?? []).filter((attempt) => attempt.state !== null && ACTIVE.includes(attempt.state));
     const scored = games.filter((game) => game.scored);
     const cost = scored.reduce((total, game) => total + (game.model_usd ?? 0), 0);
     return <div key={label(agent)} style={agentStyle(agent)}>
       <strong>{label(agent)}</strong>
-      <div>{wins} won · {losses} lost · {live.length} active
+      <div>{wins} won · {losses} lost · {live.length + extras.length} active
         {scored.length > 0 && ` · ${money(cost)} on scored games`}</div>
       {games.map((game) => game.previous && game.state === "queued" &&
         <small key={game.number}>Seed #{game.seed_number} · Restart queued</small>)}
@@ -99,7 +120,7 @@ export function BenchmarkHistory({ runs, launches }: { runs: BenchmarkRun[]; lau
           {run.stake && gameChoiceLabel(run.stake) + " Stake · "}{done} / {run.games.length} games · {phase}</strong>
           <span className="muted">{when(run.created_at)}</span></div>
         <progress aria-label="Games ended" value={done} max={run.games.length} />
-        <p>{run.live} workers live · {run.workers} total · {unstarted ? `${unstarted} never started` : `${waiting} queued`} · Model {money(run.model_usd)}
+        <p>{run.live} {run.live === 1 ? "worker" : "workers"} live · {run.workers} total · {unstarted ? `${unstarted} never started` : `${waiting} queued`} · Model {money(run.model_usd)}
           {run.model_cap_usd !== null && " of " + money(run.model_cap_usd)}
           {run.cap_scope === "run" && " shared run cap"}
           {run.model_pending && " measured so far"}{run.exposure_usd > 0 && " · Held " + money(run.exposure_usd)}
@@ -117,8 +138,9 @@ export function BenchmarkHistory({ runs, launches }: { runs: BenchmarkRun[]; lau
             Game #{game.number} · {attempt.attempt === 1 ? "First attempt" : "Attempt " + attempt.attempt}
             {attempt.worker !== null && " · Worker " + attempt.worker}
             {" · "}{attempt.ending === "never_started" ? "Never started"
-              : <>{attempt.outcome === null ? (attempt.ending ?? "ended").replace(/_/g, " ") + ", no result" : "Infrastructure failure"}
-                {" after "}{attempt.actions} actions · {attempt.paid_calls} calls · {money(attempt.model_usd)} measured</>}
+              : <>{attemptResult(attempt)}
+                {" after "}{attempt.actions} actions · {attempt.paid_calls} calls · {money(attempt.model_usd)} measured
+                {" · "}{attemptRole(attempt)}</>}
           </p>))}
           <div className="table-wrap"><table><thead><tr><th>Game</th><th>Seed #</th><th>Agent</th><th>Worker</th><th>Started</th><th>State</th><th>Result</th><th>Actions</th><th>Calls</th><th>Model cost</th><th>Import</th></tr></thead>
             <tbody>{run.games.map((g) => <tr key={g.number}><td>{g.number}</td><td>{g.seed_number}</td>

@@ -29,7 +29,7 @@ from .comparison import (
     require,
     selected,
 )
-from .continuation import effective, reports
+from .continuation import reports, scored_attempts
 from .durable import durable_json
 from .ledger import GameId, Ledger
 from .pool import cleared, closed_charge
@@ -224,11 +224,11 @@ def compare(ledger, pool, games, workers):
     # Order is seed-major. Pair on position within this launch, never on completion
     # order, queue name, worker or any identifier derived from the seed.
     width = len(pool.variants)
-    later = effective(pool, games, workers)
+    shown = scored_attempts(pool, games, workers)
     columns = []
     for i in range(width):
         names = pool.order[i::width]
-        entries = [games.get(later[name][-1] if name in later else name) for name in names]
+        entries = [games.get(shown[name]) for name in names]
         columns.append(entries)
     assigned = [game for entries in columns for game in entries if game]
     costs = []

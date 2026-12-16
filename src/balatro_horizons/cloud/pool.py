@@ -6,6 +6,7 @@ in another process. The interrupted queue and all unclaimed games remain as evid
 """
 
 import hashlib
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
@@ -202,6 +203,7 @@ class Queue:
         self.panel = panel
         self.budget = panel.budget if panel is not None else None
         self.choice = choice
+        self.shared = shared
         self.harness, self.certificate, self.model, pair = shared
         ledger, settings = controller.ledger, controller.settings
         root = private_root(settings, ledger.root)
@@ -287,9 +289,40 @@ class Queue:
                 return False
             if (reason == "worker_failed:episode" and self.budget and game.model_run
                     and game.actions_seen and game.import_pending and game.ended):
-                # Retire this worker. The other workers can finish untouched games.
+                # Retire this worker. The other workers can finish untouched games, and a
+                # redo of this one, which never goes back to it.
+                from .retry import requeue
+
+                requeue(ctl.ledger, ctl.settings, pool, self, game, ctl.clock())
                 return False
             if reason != "import_pending":
                 pool.stop(ctl.ledger, ctl.clock(), "GAME_FAILED")
                 return False
             return self.assign(worker) is not None
+
+    def replenish(self):
+        """Start a worker for a queued redo once no worker of the run is left to take it, under
+        the launch gate and the run's infrastructure cap. A redo that can't get one stops the
+        run, which then ends with that position as it stood."""
+        from .gate import exposure_usd, launch_refusals
+
+        ctl = self.controller
+        ledger, settings = ctl.ledger, ctl.settings
+        with ctl.teardown.held_samples(), ledger.lock(30):
+            pool = read(ledger, self.key)
+            redos = {e.game for e in pool.history if e.action == "retry"}
+            workers = [ledger.get(name) for name in pool.workers]
+            if (pool.state != "running" or not redos.intersection(pool.unclaimed())
+                    or any(w is not None and w.live for w in workers)):
+                return None
+            now = ctl.clock()
+            spent = sum(Decimal(str(exposure_usd(w, settings, now))) for w in workers if w)
+            cap = Decimal(str(pool.infrastructure_cap_usd or settings.infrastructure_budget_usd))
+            name = worker_ids(pool.key, len(pool.workers) + 1)[-1]
+            if (spent + settings.worker_reservation(1) > cap or ledger.get(name) is not None
+                    or launch_refusals(ledger.read(), settings, now)):
+                pool.stop(ledger, now, "REDO_WORKER_REFUSED")
+                return None
+            pool.workers.append(name)
+            pool.record(ledger, now, "worker", worker=name)
+            return ctl.create(name, "play", self.choice, self.shared, self.key, pooled=True)
