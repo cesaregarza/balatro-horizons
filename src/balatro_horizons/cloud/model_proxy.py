@@ -61,6 +61,15 @@ FENCE_SECONDS = 10
 # Count calls forwarded for the worker in any window.
 COUNT_CALLS, COUNT_WINDOW_SECONDS = 30, 60
 COUNT_BYTES = 64 * 1024
+# The check behind a failed count, by the route that asked for it. A worker's count call
+# passes back whatever status and answer came, so only the reservation's own count can
+# refuse on them.
+COUNT_CHECKS = {
+    "worker": {"transport": "count_transport.worker", "oversize": "count_oversize.worker"},
+    "reservation": {"transport": "count_transport.reservation",
+                    "oversize": "count_oversize.reservation",
+                    "status": "count_status.reservation", "answer": "count_answer.reservation"},
+}
 # A worker that sends nothing for this long is dropped.
 WORKER_SECONDS = 30
 ACCEPT_SECONDS = 0.2
@@ -174,19 +183,20 @@ class ModelProxy:
         try:
             self.route(handler)
         except (Refused, SpendRefused) as refused:
-            self.book.refuse(refused.code, getattr(refused, "check", None))
+            self.book.refuse(refused.code, getattr(refused, "check", None),
+                             getattr(refused, "status", None))
             self.answer(handler, refused.code, getattr(refused, "retry_after", None))
 
     def route(self, handler):
         credentials = handler.headers.get_all(self.auth_header, [])
         if len(credentials) != 1 or not hmac.compare_digest(
                 credentials[0].encode("latin-1"), self.auth):
-            raise Refused("MODEL_TOKEN_REFUSED")
+            raise Refused("MODEL_TOKEN_REFUSED", check="token")
         self.book.gate()
         if handler.path not in (self.paid_path, self.count_path):
-            raise Refused("MODEL_PATH_REFUSED")
+            raise Refused("MODEL_PATH_REFUSED", check="path")
         if handler.command != "POST":
-            raise Refused("MODEL_METHOD_REFUSED")
+            raise Refused("MODEL_METHOD_REFUSED", check="method")
         body = self.read_body(handler)
         # Check the decoded payload before even a free token count or reservation. The
         # worker gets the ordinary refusal, so neither the suspect text nor a match is echoed;
@@ -211,7 +221,7 @@ class ModelProxy:
         if handler.headers.get("Transfer-Encoding") or not LENGTH.fullmatch(length):
             raise unsupported("body_framing")
         if int(length) > self.limits.max_request_bytes:
-            raise Refused("MODEL_REQUEST_TOO_LARGE")
+            raise Refused("MODEL_REQUEST_TOO_LARGE", check="content_length")
         try:
             body = strict_json(handler.rfile.read(int(length)))
         except (ValueError, RecursionError):
@@ -228,9 +238,9 @@ class ModelProxy:
             self.counts.popleft()
         if len(self.counts) >= COUNT_CALLS:
             wait = math.ceil(COUNT_WINDOW_SECONDS - (now - self.counts[0]))
-            raise Refused("MODEL_COUNT_RATE", retry_after=max(wait, 1))
+            raise Refused("MODEL_COUNT_RATE", retry_after=max(wait, 1), check="count_rate")
         self.counts.append(now)
-        relay = Relay(self.upstream_count(body), handler)
+        relay = Relay(self.upstream_count(body, COUNT_CHECKS["worker"]), handler)
         relay.head()
         relay.drain()
 
@@ -238,7 +248,7 @@ class ModelProxy:
         """A paid request: its shape, its attempt, its reservation, then upstream once."""
         attempt = handler.headers.get(ATTEMPT_HEADER, "")
         if not ATTEMPT_ID.fullmatch(attempt):
-            raise Refused("MODEL_ATTEMPT_MISSING")
+            raise Refused("MODEL_ATTEMPT_MISSING", check="attempt_header")
         self.book.gate(attempt)
         self.book.admit(attempt, self.reservation(body))
         self.dispatch(handler, attempt, body)
@@ -250,47 +260,53 @@ class ModelProxy:
             # any five-minute cache writes. Counts never set the price of a replay.
             tokens = self.own_count(body)
             if tokens + INPUT_TOKEN_SAFETY_MARGIN > self.limits.max_input_tokens_per_call:
-                raise Refused("MODEL_INPUT_OVER_LIMIT")
+                raise Refused("MODEL_INPUT_OVER_LIMIT", check="input_limit_margin")
             return micro_usd(ceiling_charges(self.model, self.limits))
         items = reasoning_items(body)
         if items:
             charges = ceiling_charges(self.model, self.limits)
             if charges is None:
-                raise Refused("MODEL_REASONING_REPLAY_UNBOUNDED")
+                raise Refused("MODEL_REASONING_REPLAY_UNBOUNDED", check="replay_ceiling")
             if not all(self.book.recorded(digest(item)) for item in items):
-                raise Refused("MODEL_REASONING_REPLAY_UNVERIFIED")
+                raise Refused("MODEL_REASONING_REPLAY_UNVERIFIED", check="replay_digest")
             return micro_usd(charges)
         tokens = self.own_count(body)
         if tokens > self.limits.max_input_tokens_per_call:
-            raise Refused("MODEL_INPUT_OVER_LIMIT")
+            raise Refused("MODEL_INPUT_OVER_LIMIT", check="input_limit")
         charges = count_charges(self.model, self.limits, tokens)
         if charges is None:
-            raise Refused("MODEL_INPUT_UNBOUNDED")
+            raise Refused("MODEL_INPUT_UNBOUNDED", check="count_price")
         return micro_usd(charges)
 
     def own_count(self, body):
-        """The provider's count of this request's count payload."""
-        response = self.upstream_count(self.runtime.count_payload(body))
+        """The provider's count of this request's count payload. A refusal for a status
+        keeps the status as a number; nothing else of the answer is kept."""
+        checks = COUNT_CHECKS["reservation"]
+        response = self.upstream_count(self.runtime.count_payload(body), checks)
+        if response.status_code != 200:
+            raise Refused("MODEL_COUNT_UNAVAILABLE", check=checks["status"],
+                          status=response.status_code)
         try:
-            found = response.json() if response.status_code == 200 else None
+            found = response.json()
         except ValueError:
             found = None
         tokens = found.get("input_tokens") if isinstance(found, dict) else None
         if type(tokens) is not int or tokens < 0:
-            raise Refused("MODEL_COUNT_UNAVAILABLE")
+            raise Refused("MODEL_COUNT_UNAVAILABLE", check=checks["answer"])
         return tokens
 
-    def upstream_count(self, payload):
-        """One count call upstream, read whole, counted before it is sent."""
+    def upstream_count(self, payload, checks):
+        """One count call upstream, read whole, counted before it is sent. `checks` names
+        the route's check for each cause."""
         self.book.count_call()
         # Nothing that can wait sits between the handoff and the send.
         try:
             response = self.upstream.post(self.runtime.count_endpoint, headers=self.headers(),
                                           content=encode(payload))
         except httpx.HTTPError:
-            raise Refused("MODEL_COUNT_UNAVAILABLE") from None
+            raise Refused("MODEL_COUNT_UNAVAILABLE", check=checks["transport"]) from None
         if len(response.content) > COUNT_BYTES:
-            raise Refused("MODEL_COUNT_UNAVAILABLE")
+            raise Refused("MODEL_COUNT_UNAVAILABLE", check=checks["oversize"])
         return response
 
     def dispatch(self, handler, attempt, body):
@@ -308,12 +324,12 @@ class ModelProxy:
                 measured, digests = self.read(response, relay)
         except (httpx.ConnectError, httpx.ConnectTimeout):
             self.book.release(attempt)
-            raise Refused("MODEL_UPSTREAM_UNREACHABLE") from None
+            raise Refused("MODEL_UPSTREAM_UNREACHABLE", check="upstream_connect") from None
         except Exception:
             self.book.expose(attempt)
             if relayed:
                 return
-            raise Refused("MODEL_UPSTREAM_LOST") from None
+            raise Refused("MODEL_UPSTREAM_LOST", check="upstream_lost") from None
         if measured is None:
             self.book.expose(attempt, digests)
         else:

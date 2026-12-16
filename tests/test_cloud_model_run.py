@@ -777,8 +777,8 @@ def test_the_status_shows_measured_spend_and_exposure_apart_from_the_file_then_t
         502, {"code": "MODEL_UPSTREAM_LOST"})
     spend = {"cap_usd": 1.0, "measured_usd": 200 / 1e6, "exposure_usd": 16_397 / 1e6,
              "open_usd": 0.0, "paid_calls": 2, "count_calls": 2,
-             "refusals": {"MODEL_UPSTREAM_LOST": 1}, "reservation_exceeded": False,
-             "final": False}
+             "refusals": {"MODEL_UPSTREAM_LOST": 1}, "refusal_checks": {"upstream_lost": 1},
+             "reservation_exceeded": False, "final": False}
     assert run_status(play).get("model") == {"agent": "luna6", "model": "gpt-6-luna",
                                              "cap_usd": 1.0, "link": None, "spend": spend}
     controller.cancel("r1", now=True)
@@ -953,7 +953,7 @@ def test_the_key_and_token_appear_nowhere_a_model_launch_writes_pushes_or_prints
     assert run["model"]["spend"] == {
         "cap_usd": 1.0, "measured_usd": 200 / 1e6, "exposure_usd": 0.0, "open_usd": 0.0,
         "paid_calls": 1, "count_calls": 2, "refusals": {"MODEL_TOKEN_REFUSED": 1},
-        "reservation_exceeded": False, "final": True}
+        "refusal_checks": {"token": 1}, "reservation_exceeded": False, "final": True}
     # The launch tears the run down with its import pending, then imports its store: the
     # run ends as its import finds the episode.
     game = ledger.game_of(ledger.get("r1"))
