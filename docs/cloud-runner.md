@@ -1254,10 +1254,28 @@ When an operator approves finishing a drained launch on a new harness,
 Use `restarts` only for an imported infrastructure failure or a position
 whose private binding, start history and spending records prove it never
 started. The native fingerprint, certificate, inputs and player must match.
-Completed games stay on their original revision. Scores shows the revision
-counts and labels each scored position. Until all gaps have replacements,
+An optional `later` list names further commits, in display order, whose
+games may also fill gaps. Every commit in a revision must be distinct, or
+the selection is refused with `SCORE_REVISION_COMMIT_REPEATED`. A fill from
+a commit the revision doesn't name is refused, and so is a fill that is
+itself an imported infrastructure failure (`SCORE_COMPARISON_FILL_FAILED`).
+A scored game is never replaced.
+Completed games stay on their original revision. Scores shows, for each
+declared commit, its scored games and the model spend measured on them,
+with held charges apart. A commit whose games lack a spend record shows its
+spend as not recorded, never as zero. The column's totals are labelled as
+pooled across those revisions: a measure across named harness revisions,
+not one identical protocol. Each scored position is labelled with its
+commit. A game on a commit the revision doesn't declare is refused with
+`SCORE_COMPARISON_UNDECLARED_COMMIT`. Until all gaps have replacements,
 the card says partial and the chart compares only shared scored positions.
 Without a named revision change, the original strict comparison rules apply.
+
+A revision with no `later` commits is written exactly as before, so its
+receipt keeps its digest. A receipt whose revision names `later` commits
+can't be read by a release from before this field. Before one is
+published, confirm that the production reader and a named fallback release
+can both read it, and keep the prior receipt so it can be restored.
 
 An optional `study` names one archived study to include as a column.
 The controller pairs its successful games by private seed, deck and stake,

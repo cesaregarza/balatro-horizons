@@ -275,8 +275,8 @@ def test_named_revision_fills_only_infrastructure_and_untouched_slots(tmp_path):
     selection.restarts["gap"] = "new-3"
     result = publish()
     assert (result["state"], result["finished"], result["paired"]) == ("complete", 6, 3)
-    assert result["rows"][1]["harness_revisions"] == [
-        {"revision": first.commit[:9], "games": 1}, {"revision": second.commit[:9], "games": 2}]
+    assert [(line["revision"], line["games"]) for line in result["rows"][1]["harness_revisions"]] == [
+        (first.commit[:9], 1), (second.commit[:9], 2)]
     assert result["positions"][2]["games"][1]["harness_revision"] == second.commit[:9]
     assert games["game-4"].seeded_summary.outcome == "INFRASTRUCTURE_FAILURE"
     assert "gap" not in games
@@ -489,3 +489,218 @@ def test_a_link_or_a_pipe_is_refused_as_a_selection_or_a_receipt(tmp_path, kind)
     made(ledger.root / "score-comparison.json")
     with pytest.raises(ValueError, match="SCORE_COMPARISON_MISMATCH"):
         comparison.published(ledger, [], {}, None)
+
+
+BEFORE, AFTER, LATER = "b" * 40, "d" * 40, "9" * 40
+
+
+def revised_launch(tmp_path, *, later=True):
+    """A complete low-effort launch and a stopped high-effort one over six positions. The
+    stopped launch scored one game on its own commit, `BEFORE`, lost two to infrastructure
+    and never started three. Manual fills take its gaps: two from `AFTER`, and with `later`
+    three more from `LATER`. So the commits hold 1, 2 and 3 scored games, each game with its
+    own measured spend; without `later` the last three positions stay open."""
+    ledger, view, games = per_game_launch(tmp_path / "data")
+    ledger.root.mkdir(parents=True)
+    root = tmp_path / "bindings"
+    root.mkdir(mode=0o700)
+    seeded.confirm_marker(root)
+    first = Harness(bytes=12, sha256="a" * 64, commit=BEFORE, native_fingerprint="c" * 64)
+    games["game-4"].results_copy = "copied"
+    pair = LaunchPair(deck="RED", stake="GOLD")
+    made = {}
+
+    def game(name, template, slot, commit=BEFORE, measured=None, started=True):
+        record = games[template].model_copy(deep=True, update={
+            "game_id": name, "harness": first.model_copy(update={"commit": commit})})
+        if measured is not None:
+            record.model_spend.measured_usd = measured
+        made[name] = record
+        seeded.bind(root, name, slot, SEEDS[slot], pair)
+        if started:
+            run = seeded.seeded_run(root, name)
+            run.start_sent = True
+            seeded.save_run(root, run)
+        return name
+
+    references = [game(f"ref-{n + 1}", "game-1", n) for n in range(6)]
+    revised_order = [game("rev-1", "replay-4", 0, measured=0.1),
+                     game("rev-2", "game-4", 1), game("rev-3", "game-4", 2)]
+    for n in range(3, 6):
+        seeded.bind(root, f"rev-{n + 1}", n, SEEDS[n], pair)
+        revised_order.append(f"rev-{n + 1}")
+    fills = {"rev-2": game("fill-2", "replay-4", 1, AFTER, 0.2),
+             "rev-3": game("fill-3", "replay-4", 2, AFTER, 0.3)}
+    made["fill-2"].model_spend.exposure_usd = 0.05
+    if later:
+        fills |= {f"rev-{n + 1}": game(f"fill-{n + 1}", "replay-4", n, LATER, (n + 1) / 10)
+                  for n in range(3, 6)}
+    reference = view.model_copy(update={"order": references, "state": "complete",
+                                        "history": view.history[:1], "variants": view.variants[:1]})
+    revised = reference.model_copy(update={"order": revised_order, "state": "stopped",
+                                           "variants": view.variants[1:]})
+    manual = reference.model_copy(update={"order": list(fills.values()), "variants": []})
+    revision = comparison.Revision(before=BEFORE, after=AFTER, **({"later": [LATER]} if later else {}))
+    return SimpleNamespace(
+        ledger=ledger, games=made, workers={}, settings=SimpleNamespace(seeded_root=root),
+        history=[(p, False) for p in (reference, revised, manual)],
+        archive=ScoreArchive(studies=[], pools=[]), reference=reference, revised=revised,
+        selection=comparison.Selection(launches=[reference.key, revised.key], restarts=fills,
+                                       revisions={revised.key: revision}))
+
+
+def receipt_bytes(case):
+    return (case.ledger.root / "score-comparison.json").read_bytes()
+
+
+# A one-revision receipt as the deployed writer writes it, before a revision could name
+# later commits: written by that code from `revised_launch(later=False)`.
+ONE_REVISION_DIGEST = "fb8b27ff8990dbce2408c62233d32b9d48799ea749ad182452f18c4ed8ff8535"
+ONE_REVISION_RECEIPT = (
+    '{"sources":["ref-1","rev-1"],"columns":[["ref-1","ref-2","ref-3","ref-4","ref-5","ref-6"],'
+    '["rev-1","fill-2","fill-3",null,null,null]],"revisions":{"rev-1":{"before":"' + BEFORE
+    + '","after":"' + AFTER + '"}},"study":null,"study_effort":null,"digest":"'
+    + ONE_REVISION_DIGEST + '"}')
+
+
+def test_a_one_revision_receipt_from_before_later_commits_reads_and_verifies_unchanged(
+        tmp_path, monkeypatch):
+    case = revised_launch(tmp_path, later=False)
+    proof = comparison.Published.attest(matched(case), case.games, None)
+    assert (proof.model_dump_json(), proof.digest) == (ONE_REVISION_RECEIPT, ONE_REVISION_DIGEST)
+    # The receipt file the controller writes carries no new key, and the old bytes read back
+    # as themselves.
+    assert "later" not in json.dumps(proof.model_dump())
+    read = comparison.Published.model_validate_json(ONE_REVISION_RECEIPT)
+    assert read.model_dump_json() == ONE_REVISION_RECEIPT
+    (case.ledger.root / "score-comparison.json").write_text(ONE_REVISION_RECEIPT)
+    (case.ledger.root / "score-comparison.json").chmod(0o600)
+    card = dashboard_card(case, monkeypatch)
+    assert card["rows"][1]["valid"] == 3 and [line["games"] for line in
+                                              card["rows"][1]["harness_revisions"]] == [1, 2]
+
+
+def test_a_revision_s_later_commits_fill_the_remaining_gaps_and_count_apart(
+        tmp_path, monkeypatch):
+    case = revised_launch(tmp_path)
+    proof = comparison.Published.attest(matched(case), case.games, None)
+    write_receipt(case, proof)
+    # The receipt keeps every commit whole; only the card abbreviates them.
+    assert json.loads(receipt_bytes(case))["revisions"] == {
+        case.revised.key: {"before": BEFORE, "after": AFTER, "later": [LATER]}}
+    card = dashboard_card(case, monkeypatch)
+    row = card["rows"][1]
+    assert (card["state"], card["paired"], row["valid"]) == ("complete", 6, 6)
+    assert row["harness_revisions"] == [
+        {"revision": BEFORE[:9], "games": 1, "model_usd": 0.1, "held_usd": 0.0},
+        {"revision": AFTER[:9], "games": 2, "model_usd": 0.5, "held_usd": 0.05},
+        {"revision": LATER[:9], "games": 3, "model_usd": 1.5, "held_usd": 0.0}]
+    # Each commit's line is the measured spend of its own scored games, and the lines add
+    # up to the column's pooled totals.
+    assert round(sum(line["model_usd"] for line in row["harness_revisions"]), 6) == row["model_usd"]
+    assert sum(line["held_usd"] for line in row["harness_revisions"]) == row["held_usd"]
+    assert [p["games"][1]["harness_revision"] for p in card["positions"]] == [
+        BEFORE[:9], AFTER[:9], AFTER[:9], LATER[:9], LATER[:9], LATER[:9]]
+    # The pooled headline is a measure across the named revisions, which the harness term
+    # reads as the launch's own, not as one identical protocol: the revision lines say so.
+    assert card["protocol"]["harness"] == "same" and len(row["harness_revisions"]) == 3
+
+
+def test_a_commit_whose_scored_games_lack_a_spend_record_shows_its_spend_as_unknown(
+        tmp_path, monkeypatch):
+    case = revised_launch(tmp_path)
+    case.games["fill-5"].model_spend = None
+    write_receipt(case, comparison.Published.attest(matched(case), case.games, None))
+    lines = dashboard_card(case, monkeypatch)["rows"][1]["harness_revisions"]
+    # Never zero and never the whole run's bill: the commit's spend isn't known.
+    assert [(line["games"], line["model_usd"]) for line in lines] == [(1, 0.1), (2, 0.5),
+                                                                       (3, None)]
+
+
+def undeclared(case):
+    case.selection.revisions[case.revised.key].later = []
+
+
+def repeated(case):
+    case.selection.revisions[case.revised.key].later = [LATER, LATER]
+
+
+def names_before(case):
+    case.selection.revisions[case.revised.key].later = [LATER, BEFORE]
+
+
+def names_after(case):
+    case.selection.revisions[case.revised.key].later = [AFTER, LATER]
+
+
+def fills_a_scored_position(case):
+    case.selection.restarts["rev-1"] = case.selection.restarts.pop("rev-6")
+
+
+def another_fingerprint(case):
+    case.games["fill-4"].harness.native_fingerprint = "f" * 64
+
+
+def failed_fill(case, name):
+    failure = case.games["rev-2"]
+    case.games[name] = failure.model_copy(deep=True, update={
+        "game_id": name, "harness": case.games[name].harness})
+
+
+def failed_after_fill(case):
+    failed_fill(case, "fill-2")
+
+
+def failed_later_fill(case):
+    failed_fill(case, "fill-5")
+
+
+@pytest.mark.parametrize(("change", "code"), [
+    (undeclared, "SCORE_COMPARISON_MISMATCH"),
+    (repeated, "SCORE_REVISION_COMMIT_REPEATED"),
+    (names_before, "SCORE_REVISION_COMMIT_REPEATED"),
+    (names_after, "SCORE_REVISION_COMMIT_REPEATED"),
+    (fills_a_scored_position, "SCORE_COMPARISON_MISMATCH"),
+    (another_fingerprint, "SCORE_COMPARISON_MISMATCH"),
+    (failed_after_fill, "SCORE_COMPARISON_FILL_FAILED"),
+    (failed_later_fill, "SCORE_COMPARISON_FILL_FAILED"),
+])
+def test_a_refused_publication_leaves_the_published_receipt_as_it_was(
+        tmp_path, monkeypatch, change, code):
+    from balatro_horizons.cloud import scores
+
+    case = revised_launch(tmp_path)
+    write_receipt(case, comparison.Published.attest(matched(case), case.games, None))
+    published = receipt_bytes(case)
+    change(case)
+    selection = tmp_path / "selection.json"
+    selection.write_text(json.dumps(case.selection.model_dump()))
+    selection.chmod(0o600)
+    monkeypatch.setattr(scores, "snapshot", lambda _: (case.archive, case.games, {}, case.history))
+    with pytest.raises(ValueError, match=code):
+        scores.publish_comparison(case.ledger, case.settings, selection)
+    assert receipt_bytes(case) == published
+
+
+def test_a_card_never_counts_a_game_on_a_commit_its_revision_does_not_declare(tmp_path):
+    case = revised_launch(tmp_path)
+    match = matched(case)
+    case.games["fill-6"].harness.commit = "7" * 40
+    with pytest.raises(ValueError, match="SCORE_COMPARISON_UNDECLARED_COMMIT"):
+        combined(case.ledger, match)
+
+
+def test_a_fill_that_is_itself_a_failed_attempt_is_refused_even_from_after(tmp_path):
+    case = revised_launch(tmp_path, later=False)
+    failed_after_fill(case)
+    with pytest.raises(ValueError, match="SCORE_COMPARISON_FILL_FAILED"):
+        matched(case)
+
+
+def test_a_declared_commit_with_no_scored_games_shows_none_and_measured_nothing(
+        tmp_path, monkeypatch):
+    case = revised_launch(tmp_path, later=False)
+    case.selection.revisions[case.revised.key].later = [LATER]
+    write_receipt(case, comparison.Published.attest(matched(case), case.games, None))
+    lines = dashboard_card(case, monkeypatch)["rows"][1]["harness_revisions"]
+    assert [(line["games"], line["model_usd"]) for line in lines] == [(1, 0.1), (2, 0.5), (0, 0)]

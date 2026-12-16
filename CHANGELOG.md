@@ -11,6 +11,17 @@
 - None of it reaches the status, the public journal, the agent or the review.
   The worker files take effect once the controller is deployed.
 
+## 2026-12-16 — Later commits in a named revision
+
+- A named harness revision may list `later` commits whose games fill the
+  launch's remaining gaps. A scored game is never replaced.
+- A revised column shows each commit's scored games and their measured model
+  spend, and labels its totals as pooled across those revisions.
+- A fill that is itself a failed attempt, a repeated commit, and a game on an
+  undeclared commit are each refused with a named code.
+- A receipt with no later commits is unchanged. One that names later commits
+  can't be read by an earlier release.
+
 ## 2026-12-16 — Benchmark context cap
 
 - The benchmark agent's config may send up to its window less one full answer

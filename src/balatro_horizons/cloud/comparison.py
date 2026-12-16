@@ -11,13 +11,13 @@ import os
 import stat
 from typing import Annotated, NamedTuple
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from balatro_horizons.results.view import read_envelope
 
 from .continuation import chains, failed_attempt, replaceable, scored_attempts
 from .homecoming import manifest_evidence
-from .ledger import GameId, GameRecord
+from .ledger import GameId, GameRecord, LaterFields
 from .model_run import DEFAULT_CONFIG
 from .model_spend import spend_path
 from .pool import Agent, Pool
@@ -28,10 +28,33 @@ from .stores import stores_path
 Commit = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
 
 
-class Revision(BaseModel):
+class Revision(LaterFields):
+    """A drained launch's own commit, `before`, and the commits whose games may fill its
+    gaps: `after`, then each of `later` in display order. With no later commits it writes
+    exactly as a revision did before `later` existed, so a published receipt keeps its
+    digest."""
+
     model_config = ConfigDict(extra="forbid")
+    LATER = ("later",)
+
     before: Commit
     after: Commit
+    later: list[Commit] = []
+
+    @model_validator(mode="after")
+    def distinct(self):
+        if len(set(self.commits)) != len(self.commits):
+            raise ValueError("SCORE_REVISION_COMMIT_REPEATED")
+        return self
+
+    @property
+    def commits(self):
+        return [self.before, self.after, *self.later]
+
+    @property
+    def fills(self):
+        """The commits a gap's fill may come from."""
+        return self.commits[1:]
 
 
 class Selection(BaseModel):
@@ -160,7 +183,7 @@ def revised_column(ledger, root, source, games, keys, extra, revision):
     """Admit a named change on a drained launch. Only gaps can use the new revision."""
     first = games[source.key]
     require(source.state == "stopped" and first.harness and first.start_sent_at
-            and first.harness.commit == revision.before != revision.after and not chains(source))
+            and first.harness.commit == revision.before and not chains(source))
     column = []
     changed = False
     for name, key in zip(source.order, keys, strict=True):
@@ -180,9 +203,12 @@ def revised_column(ledger, root, source, games, keys, extra, revision):
             column.append(None)
             continue
         game = games[extra.pop(name)]
-        require(game.harness and game.harness.commit == revision.after and game.start_sent_at
+        require(game.harness and game.harness.commit in revision.fills and game.start_sent_at
                 and game.harness.native_fingerprint == first.harness.native_fingerprint
                 and binding(root, game.game_id) == key)
+        if failed_attempt(game):
+            # Named here, ahead of the card's own check that every filled slot scores.
+            raise ValueError("SCORE_COMPARISON_FILL_FAILED")
         same_player(first, game)
         column.append(game)
         changed = True
@@ -245,13 +271,13 @@ UNRECORDED = object()
 
 
 def launch_harness(harness, revision):
-    """The harness a game was launched with. A gap a named revision filled counts as the
-    revised launch's own harness, so the revision shows on its own line, not as a
-    difference."""
+    """The harness a game was launched with. A gap a named revision filled, from any of its
+    commits, counts as the revised launch's own harness, so the revision shows on its own
+    lines, not as a difference."""
     if harness is None:
         return UNRECORDED
     commit = harness.commit
-    if revision and commit == revision.after:
+    if revision and commit in revision.fills:
         commit = revision.before
     return commit, harness.native_fingerprint
 

@@ -317,7 +317,10 @@ export type BenchmarkScore = {
   queue: string | null; created_at: string; state: string; paired: number;
   infrastructure_usd: number | null;
   rows: (Pick<AgentRun, "preset" | "agent" | "model" | "effort"> & {
-    harness_revisions?: { revision: string; games: number }[];
+    // Each declared commit of a revised column: its scored games and the spend measured on
+    // them, null when a game has no spend record; held charges apart.
+    harness_revisions?: { revision: string; games: number; model_usd: number | null;
+      held_usd: number }[];
     planned: number; valid: number; wins: number; game_losses: number; other_endings: number;
     held_usd?: number;
     synthetic: number; win_rate: number | null; paired_wins: number;
