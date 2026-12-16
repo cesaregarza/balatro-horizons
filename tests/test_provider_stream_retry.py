@@ -43,7 +43,8 @@ def early_end(provider):
 
 
 def raw(text):
-    return httpx.Response(200, headers=SSE, content=text.encode())
+    data = text if isinstance(text, bytes) else text.encode()
+    return httpx.Response(200, headers=SSE, content=data)
 
 
 def episode(store, monkeypatch, provider, replies, cap=5):
@@ -185,6 +186,21 @@ def test_a_body_that_ends_inside_a_line_or_an_event_is_retryable(provider, cut, 
     failure = sent_once(provider, monkeypatch, text)
     assert (failure.code, failure.retryable) == ("PROVIDER_STREAM_INCOMPLETE", True)
     assert failure.received_bytes == len(text.encode())
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_a_body_that_ends_inside_a_character_is_retryable(provider, monkeypatch):
+    data = early_end(provider).encode() + 'data: {"type": "\u20ac'.encode()[:-1]
+    failure = sent_once(provider, monkeypatch, data)
+    assert (failure.code, failure.retryable) == ("PROVIDER_STREAM_INCOMPLETE", True)
+    assert failure.received_bytes == len(data)
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_invalid_bytes_in_the_stream_are_never_retried(provider, monkeypatch):
+    data = early_end(provider).encode() + b"data: \xff\xfe\n\n" + complete(provider).encode()
+    failure = sent_once(provider, monkeypatch, data)
+    assert (failure.code, failure.retryable) == ("PROVIDER_STREAM_INVALID", False)
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
