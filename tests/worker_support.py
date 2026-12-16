@@ -409,12 +409,24 @@ def layout_in(directory, game_id=GAME_ID):
     write_table(layout, roots)
     # The cgroup tree a game's unit is read from.
     layout.cgroup_root = directory / "cgroup"
+    # The host the capture reads as an episode begins: its memory counts, a process table of
+    # the test's own and the shared-memory and temporary filesystems among the mounts.
+    layout.meminfo = tables / "meminfo"
+    layout.meminfo.write_text("MemTotal: 8000000 kB\nMemAvailable: 6000000 kB\n"
+                              "SwapTotal: 1000 kB\nSwapFree: 400 kB\n")
+    layout.proc_root = directory / "proc"
+    layout.proc_root.mkdir()
+    layout.shared_memory, layout.temporary = roots_named(roots, "shm", "tmp")
     layout.worker.mkdir(parents=True)
     for root in roots:
         root.mkdir()
     (layout.worker / "bundle.tar").write_bytes(BUNDLE)
     (layout.worker / "harness.tar.gz").write_bytes(HARNESS)
     return bind(layout, game_id)
+
+
+def roots_named(roots, *names):
+    return [next(root for root in roots if root.name == name) for name in names]
 
 
 def bind(layout, game_id):

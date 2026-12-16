@@ -247,9 +247,11 @@ def test_a_game_still_running_at_a_failure_reports_its_memory(machine, layout):
     reads = [(command, timeout) for command, timeout, (_, stage)
              in zip(machine.commands, machine.timeouts, machine.stages, strict=True)
              if command[0] in ("journalctl", "systemctl") and stage == "episode"]
+    # The failure's diagnostics, then the capture's read of how the unit ended.
     assert [command[:2] for command, _ in reads] == [
         ["journalctl", "--unit=bh-game-*.service"], ["systemctl", "show"],
-        ["journalctl", f"_SYSTEMD_UNIT={GAME}.service"]]
+        ["journalctl", f"_SYSTEMD_UNIT={GAME}.service"],
+        ["journalctl", "--unit=bh-game-*.service"]]
     assert all(timeout <= 30 for _, timeout in reads)
     journal = reads[0][0]
     assert "--output-fields=MESSAGE_ID,EXIT_CODE,EXIT_STATUS,UNIT_RESULT,UNIT" in journal
@@ -778,8 +780,8 @@ def test_the_shipped_pins_are_the_public_pilot_downloads():
 def test_the_controller_starts_the_worker_where_the_worker_expects_to_be():
     layout = worker.Layout()
     assert (install.WORKER_DIR, install.WORKER_FILES) == (
-        str(layout.worker), ("worker.py", "reset.py", "diagnostics.py", "harness_setup.py",
-                             "pins.toml"))
+        str(layout.worker), ("worker.py", "reset.py", "diagnostics.py", "capture.py",
+                             "harness_setup.py", "pins.toml"))
     assert install.KIND_FILES == {kind: f"{name}.py" for kind, name in worker.KIND_FILES.items()}
     reads = install.status_command(GAME_ID)
     layout.bind(GAME_ID)

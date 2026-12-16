@@ -42,6 +42,7 @@ PLAY_STAGES = [*SETUP_STAGES, "reset", "bundle", "harness", "user", "display", "
 PACKED = [f"public_runs/{EPISODE_ID}/events.jsonl", f"public_runs/{EPISODE_ID}/manifest.json",
           f"public_runs/{EPISODE_ID}/summary.json",
           f"private_runs/{EPISODE_ID}/checkpoint-0.json",
+          f"private_runs/{EPISODE_ID}/game-capture.json",
           f"private_runs/{EPISODE_ID}/manifest.json", f"review/{EPISODE_ID}-exposure.jsonl"]
 
 

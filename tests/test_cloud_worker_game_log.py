@@ -199,6 +199,7 @@ def test_a_log_that_grows_while_it_is_read_costs_no_more_than_its_tail(machine, 
     class Growing:
         def __init__(self, stream):
             self.stream = stream
+            reads.append(0)
 
         def __getattr__(self, name):
             return getattr(self.stream, name)
@@ -217,7 +218,7 @@ def test_a_log_that_grows_while_it_is_read_costs_no_more_than_its_tail(machine, 
 
         def read(self, *arguments):
             data = self.stream.read(*arguments)
-            reads.append(len(data))
+            reads[-1] += len(data)
             return data
 
     def opening(descriptor, *arguments, **options):
@@ -229,7 +230,8 @@ def test_a_log_that_grows_while_it_is_read_costs_no_more_than_its_tail(machine, 
 
     monkeypatch.setattr(os, "fdopen", opening)
     summary = summary_of(machine, layout, "INFO - [G] a line\n" * 1000)
-    assert reads and sum(reads) <= TAIL_BYTES
+    # The summary and the capture each open the log once; neither reads past its tail.
+    assert reads and all(read <= TAIL_BYTES for read in reads)
     assert summary.startswith("log=read crash=no error=none where=none")
 
 
