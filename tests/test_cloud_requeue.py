@@ -387,6 +387,106 @@ def test_a_replacement_over_the_infrastructure_cap_stops_the_run(live, monkeypat
     assert retries(physical) == [(redo, "2")] and live.ledger.get_game(redo) is None
 
 
+def beside_a_live_worker(launch, monkeypatch, released):
+    """A signed two-worker run in which the first claim fails in play, while the worker that
+    made the second keeps playing it, a move more on each read, until `released(passes)`:
+    `passes` holds, for each pass at a replacement so far, whether it started one and how
+    many replacements were then owed."""
+    from balatro_horizons.cloud.pool import Queue, replacements_owed
+
+    failing_in_play(launch, monkeypatch, {0})
+    claims, reads, passes = [], [0], []
+    assign, replenish = Queue.assign, Queue.replenish
+
+    def counted(self, worker):
+        game = assign(self, worker)
+        if game is not None:
+            claims.append(game.game_id)
+        return game
+
+    def watched(self):
+        started = replenish(self)
+        ledger = self.controller.ledger
+        now = pool.read(ledger, self.key)
+        passes.append((started is not None,
+                       replacements_owed(ledger, now, [ledger.get(w) for w in now.workers])))
+        return started
+
+    original = launch.transport.run
+
+    def held(argv, **options):
+        reply = original(argv, **options)
+        if len(claims) > 1 and f"/games/{claims[1]}/status.json" in argv[-1]:
+            worker = launch.ledger.get(launch.ledger.get_game(claims[1]).worker_id)
+            # A bound on the hold, so a pass that never comes fails the test, not hangs it.
+            if worker.state == "provisioning" or (not released(passes) and reads[0] < 200):
+                reads[0] += worker.state != "provisioning"
+                status = json.loads(reply.stdout)
+                status.update(state="running", actions=reads[0])
+                status.pop("evidence_archive", None)
+                reply.stdout = json.dumps(status).encode()
+        return reply
+
+    monkeypatch.setattr(Queue, "assign", counted)
+    monkeypatch.setattr(Queue, "replenish", watched)
+    monkeypatch.setattr(launch.transport, "run", held)
+    _, result = run(launch, "a", "2", spends=[300_000, 200_000], workers=2)
+    assert result["outcome"] == "launched", result
+    physical, = pool.pools(launch.ledger)
+    return physical, passes
+
+
+def stops(physical):
+    return [e.reason for e in physical.history if e.action == "stop"]
+
+
+def test_a_replacement_over_the_cap_waits_while_another_worker_plays_on(live, monkeypatch):
+    from balatro_horizons.cloud import gate
+
+    exposure = gate.exposure_usd
+
+    def settled_dear(worker, settings, now):
+        return exposure(worker, settings, now) + (1000 if worker.state == "torn_down" else 0)
+
+    monkeypatch.setattr(gate, "exposure_usd", settled_dear)
+    physical, passes = beside_a_live_worker(
+        live, monkeypatch, lambda passes: any(not started and owed > 0 for started, owed in passes))
+    ledger = live.ledger
+    # The replacement the failed worker was owed was refused while the second worker played:
+    # nothing stops the run, and no third worker starts.
+    assert (False, 1) in passes
+    assert not stops(physical) and physical.workers == pool.worker_ids(physical.key, 2)
+    # The live worker plays on, through the last position and the failure's redo.
+    first, second, third = physical.order[:3]
+    redo = physical.order[-1]
+    assert retries(physical) == [(redo, "1")]
+    assert [ledger.get_game(n).worker_id for n in (first, second, third, redo)] == [
+        physical.workers[0], physical.workers[1], physical.workers[1], physical.workers[1]]
+    assert all(ledger.get_game(n).ended for n in physical.order)
+    assert all(not w.live for w in ledger.runs())
+
+
+def test_a_replacement_refused_for_concurrency_starts_once_a_later_pass_clears(live, monkeypatch):
+    from balatro_horizons.cloud import gate
+
+    busy = ["CONCURRENCY_LIMIT"]
+    refusals = gate.launch_refusals
+
+    def once_busy(*arguments, **options):
+        # The launch reads the gate it imported; only a replacement pass reads it from here.
+        return [busy.pop()] if busy else refusals(*arguments, **options)
+
+    monkeypatch.setattr(gate, "launch_refusals", once_busy)
+    physical, passes = beside_a_live_worker(
+        live, monkeypatch, lambda passes: any(started for started, _ in passes))
+    ledger = live.ledger
+    assert not busy and (False, 1) in passes and (True, 0) in passes
+    assert not stops(physical) and physical.workers == pool.worker_ids(physical.key, 3)
+    assert [e.worker for e in physical.history if e.action == "worker"] == physical.workers[2:]
+    assert all(ledger.get_game(n).ended for n in physical.order)
+    assert all(not w.live for w in ledger.runs())
+
+
 def test_a_worker_that_never_reached_a_game_is_not_replaced(live, monkeypatch):
     from balatro_horizons.cloud.pool import Queue
 
