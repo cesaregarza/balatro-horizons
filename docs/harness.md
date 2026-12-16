@@ -327,8 +327,12 @@ Standard global API USD/million, verified 2026-11-22:
 | `claude-haiku-5-5` | 0.10 | 0.01 | 0.125 | 0.50 |
 
 Haiku's preset covers at most 100,000 total input tokens (including cached input).
-Larger input ceilings refuse before counting or generation because long-context
-pricing is unconfigured. All presets keep the existing 32,768 input ceiling.
+An input ceiling above 272,000 tokens refuses before counting or generation unless the
+model has a long-context tier, which prices such a request. All presets keep the
+existing 32,768 input ceiling. The benchmark agent's config sets its ceiling to 1,017,232
+tokens: its 1,050,000-token window less the 32,768-token output ceiling. A tool
+follow-up can then carry a full answer's reasoning back. Its per-call hold is reserved
+at the long-context tier: 0.278884 USD.
 The full worst-case reservation must fit the chosen dollar cap; for example,
 Fable 5.1's default per-call reservation is $2.048 and Fable 5.2's is $1.638. Saving a model never raises a cap.
 
