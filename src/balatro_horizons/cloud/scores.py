@@ -12,7 +12,7 @@ can't read or verify is shown on its own.
 import hashlib
 import json
 import re
-from statistics import fmean
+from statistics import fmean, median
 from typing import Annotated
 
 import yaml
@@ -111,6 +111,17 @@ def mark_frontier(rows):
         row["on_frontier"] = score == best
 
 
+def play_seconds(game):
+    """Use one episode's clock. A worker can play several games before teardown."""
+    status = game.worker_status
+    if not status or status.stage != "episode" or status.state != "finished":
+        return None
+    start, end = status.started_at.get("episode"), status.finished_at
+    if not start or not end or end <= start:
+        return None
+    return (end - start).total_seconds()
+
+
 def column(variant, games, valid, paired):
     paired_wins = sum(valid[index].outcome == "WIN" for index in paired)
     summaries = list(valid.values())
@@ -118,6 +129,7 @@ def column(variant, games, valid, paired):
     losses = sum(s.outcome == "GAME_LOSS" for s in summaries)
     spend = [games[i].model_spend for i in valid if games[i].model_run]
     measured = [s.measured_usd for s in spend if s]
+    durations = [seconds for i in valid if (seconds := play_seconds(games[i])) is not None]
 
     def mean(field):
         values = [getattr(s, field) for s in summaries if getattr(s, field) is not None]
@@ -137,6 +149,9 @@ def column(variant, games, valid, paired):
         "on_frontier": None,
         "held_usd": round(sum(s.exposure_usd for s in spend if s), 6),
         "mean_ante": mean("ante"), "mean_rounds": mean("rounds"), "mean_actions": mean("actions"),
+        "timed_games": len(durations),
+        "median_play_seconds": median(durations) if durations else None,
+        "longest_play_seconds": max(durations, default=None),
         "model_usd": round(sum(measured), 6) if measured or not variant.model else None,
         "model_pending": any(not cleared(s) for s in spend),
     }
@@ -197,6 +212,7 @@ def game_entry(game, scored_summary, open_launch):
         "ending": ending(game) if game and result in ("other", "not_scored") else None,
         "ante": summary.ante if summary else None, "rounds": summary.rounds if summary else None,
         "actions": summary.actions if summary else None, **spend_of(game),
+        "play_seconds": play_seconds(game) if scored_summary else None,
         "settled": settled(game),
     }
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-16 — Benchmark play time
+
+- Study & Scores shows the median and longest play time for each effort,
+  how many scored games have timings, and the duration of each timed game.
+  Existing games use their recorded episode times.
+
 ## 2026-12-15 — Large tool follow-ups
 
 - A combined comparison is published only when every selected game shares

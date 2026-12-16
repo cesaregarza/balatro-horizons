@@ -353,13 +353,13 @@ for (const width of [390, 1280]) {
     const win = { ...blank, result: "win", ante: 8, rounds: 24, actions: 300, model_usd: 0.2, held_usd: 0 };
     const loss = { ...blank, result: "game_loss", ante: 4, rounds: 11, actions: 90, model_usd: 0.1, held_usd: 0.02 };
     const failed = { ...blank, result: "not_scored", ending: "worker_failed:episode", model_usd: 0.03, held_usd: 0 };
-    const replayed = { ...win, model_usd: 0.3,
+    const replayed = { ...win, model_usd: 0.3, play_seconds: 4840,
       replayed: { ending: "worker_failed:episode", model_usd: 0.04, held_usd: 0.01 } };
     const two = { created_at: study.computed_at, queue: "paired", stake: "GOLD", state: "running", paired: 1,
       finished: 4, playing: 1, awaiting_import: 0, infrastructure_usd: null,
-      rows: [row, { ...row, effort: "high" }],
+      rows: [row, { ...row, effort: "high", timed_games: 2, median_play_seconds: 3035, longest_play_seconds: 4840 }],
       positions: [
-        { position: 1, games: [win, loss] },
+        { position: 1, games: [win, { ...loss, play_seconds: 1230 }] },
         { position: 2, games: [failed, replayed] },
         { position: 3, games: [{ ...blank, state: "playing", model_usd: 0.01, held_usd: 0 },
           { ...blank, state: "queued" }] }] };
@@ -384,6 +384,15 @@ for (const width of [390, 1280]) {
     await expect(rows.nth(0).locator("td").nth(0)).toContainText("Ante 8 · 24 rounds · 300 actions");
     await expect(rows.nth(0).locator("td").nth(1)).toContainText("Game loss");
     await expect(rows.nth(0).locator("td").nth(1)).toContainText("$0.10 + $0.02 held");
+    const cards = scores.locator(".score-card");
+    await expect(cards.last().locator('dt:has-text("Median play time") + dd')).toHaveText("50m 35s");
+    await expect(cards.last().locator('dt:has-text("Longest game") + dd')).toHaveText("1h 21m");
+    await expect(cards.last().locator('dt:has-text("Games timed") + dd')).toHaveText("2 / 2");
+    await expect(cards.first()).not.toContainText("Median play time");
+    await expect(rows.nth(0)).toContainText("Play time · 20m 30s");
+    await expect(rows.nth(1)).toContainText("Play time · 1h 21m");
+    await expect(rows.nth(2)).not.toContainText("Play time");
+    expect(await cards.last().evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
     await expect(rows.nth(1).locator("td").nth(0)).toContainText("Not scored · worker_failed:episode");
     const again = rows.nth(1).locator("td").nth(1);
     await expect(again).toContainText("Win");
