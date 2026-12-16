@@ -144,6 +144,15 @@ when carried by HTTP 429; bounded transient retries honor Retry-After. Free toke
 counting retries do not consume generation allowance. Missing final usage, stream
 errors and interrupted responses retain uncertain spending. No SDK retry or hidden
 continuation request is permitted.
+A stream that ends cleanly before its final event, including a body that ends inside
+a line or an event, is `PROVIDER_STREAM_INCOMPLETE` and is retryable: its reservation
+stays retained, and the request is sent again with a new reservation under the same
+attempt bound, backoff and cost cap. Past the bound the episode ends with that code.
+A stream error event, a stream that breaks its own rules (`PROVIDER_STREAM_INVALID`;
+a final event with a block still open or no stop reason; a thinking block closed
+without its signature) and the harness's own size cap (`PROVIDER_STREAM_LIMIT`) still
+end the episode at once. The `provider_error` record of a failure raised while the
+stream was read carries `received_bytes` and `elapsed_seconds`, counted from the send.
 An explicit HTTP 408 is retryable because it reports request timeout/rejection,
 unlike an ambiguous client read or write timeout. HTTP 409 is not automatically
 retried: an unclassified conflict needs diagnosis. Other transient statuses are
