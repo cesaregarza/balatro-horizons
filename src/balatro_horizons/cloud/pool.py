@@ -51,6 +51,8 @@ class Pool(BaseModel):
     variants: list[Agent] = []
     request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     continuation_of: GameId | None = None
+    # A redo pool replays failed positions of a stopped run, named by its first game.
+    redo_of: GameId | None = None
 
     @property
     def key(self):
@@ -58,6 +60,14 @@ class Pool(BaseModel):
 
     def record(self, ledger, now, action, worker=None, game=None, reason=None):
         self.history.append(Event(at=now, action=action, worker=worker, game=game, reason=reason))
+        self.save(ledger)
+
+    def retry(self, ledger, now, redone):
+        """Name the run position each new game redoes, all in one durable write."""
+        self.history += retries(now, redone)
+        self.save(ledger)
+
+    def save(self, ledger):
         durable_json(location(ledger, self.key), self.model_dump(mode="json"), private=True)
 
     def stop(self, ledger, now, reason):
@@ -68,6 +78,12 @@ class Pool(BaseModel):
     def unclaimed(self):
         taken = {e.game for e in self.history if e.action == "claim"}
         return [name for name in self.order if name not in taken]
+
+
+def retries(now, redone):
+    """A retry event for each new game and the run position it redoes."""
+    return [Event(at=now, action="retry", game=name, reason=str(position))
+            for name, position in redone]
 
 
 def worker_ids(first, width):
@@ -204,12 +220,18 @@ class Queue:
                                             else float(panel.infrastructure_cap)),
                     cap_scope="run" if self.budget else "game",
                     continuation_of=None if panel is None else panel.continuation_of,
+                    redo_of=None if panel is None else panel.redo_of,
                     request_id=None if panel is None else panel.request_id,
                     queue=None if panel is None else panel.queue_name,
                     stake=pair.stake if pair else None,
                     variants=variants,
                     worker_reserve_usd=settings.worst_case_usd)
-        pool.record(ledger, controller.clock(), "binding")
+        now = controller.clock()
+        if panel is not None and panel.redo_of:
+            # The redo pool's first write already names every position it redoes, so a
+            # stop at any later write leaves a whole redo, never one its run can't join.
+            pool.history = retries(now, zip(order, panel.positions, strict=True))
+        pool.record(ledger, now, "binding")
         # Bind all inputs exactly once, before creating even the first machine.
         for slot, (name, seed) in enumerate(zip(order, seeds, strict=True)):
             if seeded_run(root, name) is not None:

@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from balatro_horizons.results.view import read_envelope
 
-from .continuation import failed_attempt, replacements
+from .continuation import chains, effective, failed_attempt, replaceable
 from .homecoming import manifest_evidence
 from .ledger import GameId, GameRecord
 from .model_spend import spend_path
@@ -52,6 +52,11 @@ def require(ok):
         raise ValueError("SCORE_COMPARISON_MISMATCH")
 
 
+def require_source(ok):
+    if not ok:
+        raise ValueError("SCORE_COMPARISON_REDO_SOURCE")
+
+
 def binding(root, name, *, untouched=False):
     run = seeded_run(root, name)
     require(run and run.run_id == name and run.configuration)
@@ -68,6 +73,15 @@ def same_player(original, game):
             and all(getattr(game.model_run, field) == getattr(original.model_run, field)
                     for field in ("provider", "agent", "model", "reasoning_effort"))
             and game.config == original.config)
+
+
+def restarted(root, original, previous, game, workers):
+    """`game` replaced `previous`, an attempt a redo may replace, with the inputs of the
+    position's original game."""
+    require(replaceable(previous, workers) and game.harness and game.harness == original.harness
+            and binding(root, original.game_id) == binding(root, game.game_id))
+    same_player(original, game)
+    return game
 
 
 def study_game(root, game, key):
@@ -119,7 +133,7 @@ def revised_column(ledger, root, source, games, keys, extra, revision):
     """Admit a named change on a drained launch. Only gaps can use the new revision."""
     first = games[source.key]
     require(source.state == "stopped" and first.harness and first.start_sent_at
-            and first.harness.commit == revision.before != revision.after and not replacements(source))
+            and first.harness.commit == revision.before != revision.after and not chains(source))
     column = []
     changed = False
     for name, key in zip(source.order, keys, strict=True):
@@ -149,25 +163,22 @@ def revised_column(ledger, root, source, games, keys, extra, revision):
     return column
 
 
-def launch_column(root, source, games, keys, extra):
-    retries = replacements(source)
+def launch_column(root, source, games, workers, keys, extra):
+    later = effective(source, games, workers)
     column = []
     for name, key in zip(source.order, keys, strict=True):
         require(binding(root, name) == key)
-        game = games[retries.get(name, name)]
-        if game.game_id in extra:
-            original = game
-            game = games[extra.pop(original.game_id)]
-            require(failed_attempt(original) and game.harness and game.harness == original.harness
-                    and binding(root, original.game_id) == key)
-            same_player(original, game)
+        game = games[later[name][-1] if name in later else name]
+        # A restart may itself be restarted; only the chain's last game is scored.
+        while game.game_id in extra:
+            game = restarted(root, games[name], game, games[extra.pop(game.game_id)], workers)
         if game.game_id != name:
             require(binding(root, game.game_id) == key)
         column.append(game)
     return column
 
 
-def selected(ledger, settings, reports, games, archive, selection):
+def selected(ledger, settings, reports, games, workers, archive, selection):
     """Controller only. Verify the private inputs and recover the recorded effort."""
     root = marked_root(settings, ledger.root)
     visible = {view.key: view for view, hidden in reports if not hidden}
@@ -191,7 +202,7 @@ def selected(ledger, settings, reports, games, archive, selection):
         variants.append(variant)
         revision = selection.revisions.get(source.key)
         columns.append(revised_column(ledger, root, source, games, keys, extra, revision)
-                       if revision else launch_column(root, source, games, keys, extra))
+                       if revision else launch_column(root, source, games, workers, keys, extra))
     require(not extra)
     if selection.study:
         require(selection.study in archive.studies)
@@ -218,7 +229,10 @@ class Published(BaseModel):
         omit = {"digest"} if self.revisions else {"digest", "revisions"}
         h = hashlib.sha256(self.model_dump_json(exclude=omit).encode())
         for source in sources:
-            h.update(source.model_dump_json().encode())
+            # A source is a launch's own view; a redo pool joins the run it redoes. Without
+            # the empty field, a source hashes as receipts already published hashed it.
+            require_source(source.redo_of is None)
+            h.update(source.model_dump_json(exclude={"redo_of"}).encode())
         names = {name for column in self.columns for name in column if name}
         names.update(name for source in sources for name in source.order)
         for name in sorted(names):
@@ -240,14 +254,39 @@ class Published(BaseModel):
         return record
 
 
+def receipt(ledger):
+    """The controller's published receipt, once its file passes the owner and mode checks and
+    it parses, or None when nothing is published. A file that fails either check raises."""
+    path = ledger.root / "score-comparison.json"
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+            and stat.S_IMODE(info.st_mode) == 0o600)
+    return Published.model_validate_json(path.read_bytes())
+
+
+def unpublished(ledger, key):
+    """Refuse a redo of the run `key` while the published comparison draws on it. A redo
+    joins the run it redoes, and the receipt hashes each source run, so it would silently
+    invalidate the receipt. Changing a published comparison is a re-publication of its own,
+    so a source refuses, as does a receipt that can't be read. Its caller holds the ledger
+    lock when it admits the redo, so no publication can come between the check and the
+    write."""
+    try:
+        proof = receipt(ledger)
+    except (OSError, ValueError) as error:
+        raise ValueError("REDO_PUBLISHED_UNREADABLE") from error
+    if proof is not None and key in proof.sources:
+        raise ValueError("REDO_SOURCE_PUBLISHED")
+
+
 def published(ledger, history, games, archive):
     """Dashboard only. Check the controller's receipt against the current ledger, without
     opening the private root. The score reader still checks every result and soul policy."""
-    path = ledger.root / "score-comparison.json"
-    info = path.lstat()
-    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
-            and stat.S_IMODE(info.st_mode) == 0o600)
-    proof = Published.model_validate_json(path.read_bytes())
+    proof = receipt(ledger)
+    require(proof is not None)
     visible = {v.key: v for v, hidden in history if not hidden}
     sources = [visible[name] for name in proof.sources]
     require(proof.digest == proof.fingerprint(sources, games))
@@ -257,7 +296,7 @@ def published(ledger, history, games, archive):
             and all(len(c) == len(sources[0].order) for c in columns))
     manual = {name for v in visible.values() if not v.variants for name in v.order}
     for v, column in zip(sources, columns[-len(sources):], strict=True):
-        allowed = set(v.order) | set(replacements(v).values()) | manual
+        allowed = set(v.order) | {game for attempts in chains(v).values() for game in attempts} | manual
         require(all(game.game_id in allowed if game else v.key in proof.revisions for game in column))
     if proof.study:
         require(proof.study in archive.studies and proof.study_effort)
