@@ -12,6 +12,7 @@ boot_timeout_seconds: 1200
 heartbeat_grace_seconds: 300
 cleanup_verify_seconds: 600
 overdue_after_minutes: 30
+max_dnf_redos_per_position: 2
 retry_base_seconds: 2
 retry_max_seconds: 60
 poll_seconds: 15

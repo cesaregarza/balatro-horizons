@@ -137,9 +137,9 @@ test("a queued restart keeps every earlier attempt in game records on mobile", a
     model_usd: 0.2, model_cap_usd: 30, infrastructure_usd: 0.1,
     variants: [{ preset: "luna", model: "gpt-6-luna", effort: "high" }],
     games: [{ number: 1, variant: 0, seed_number: 1, state: "queued",
-      previous: [{ attempt: 1, worker: 1, actions: 99, paid_calls: 121, model_usd: 0.15, outcome: "INFRASTRUCTURE_FAILURE" },
-        { attempt: 2, worker: 2, actions: 27, paid_calls: 9, model_usd: 0.05, outcome: null, ending: "worker_reset_failed" },
-        { attempt: 3, worker: null, actions: 0, paid_calls: 0, model_usd: 0, outcome: null, ending: "never_started" }] }],
+      previous: [{ attempt: 1, role: "replaced", worker: 1, actions: 99, paid_calls: 121, model_usd: 0.15, outcome: "INFRASTRUCTURE_FAILURE" },
+        { attempt: 2, role: "replaced", worker: 2, actions: 27, paid_calls: 9, model_usd: 0.05, outcome: null, ending: "worker_reset_failed" },
+        { attempt: 3, role: "replaced", worker: null, state: null, actions: 0, paid_calls: 0, model_usd: 0, outcome: null, ending: "never_started" }] }],
   }] } }));
   await page.goto("/#cloud");
   const history = page.getByRole("region", { name: "Benchmark history" });
@@ -148,13 +148,37 @@ test("a queued restart keeps every earlier attempt in game records on mobile", a
   await expect(history.getByText(/Infrastructure failure after 99 actions/)).toBeHidden();
   await history.getByText("Game records").click();
   await expect(history.getByText(/Infrastructure failure after 99 actions/)).toBeVisible();
-  await expect(history).toContainText("Game #1 · First attempt · Worker 1 · Infrastructure failure after 99 actions · 121 calls · $0.15 measured");
+  await expect(history).toContainText("Game #1 · First attempt · Worker 1 · Infrastructure failure after 99 actions · 121 calls · $0.15 measured · replaced");
   // An attempt with no result is named by how it ended.
-  await expect(history).toContainText("Game #1 · Attempt 2 · Worker 2 · worker reset failed, no result after 27 actions · 9 calls · $0.05 measured");
+  await expect(history).toContainText("Game #1 · Attempt 2 · Worker 2 · worker reset failed, no result after 27 actions · 9 calls · $0.05 measured · replaced");
   // An attempt stopped before its machine or game existed shows as never started.
   await expect(history).toContainText("Game #1 · Attempt 3 · Never started");
   await expect(history).not.toContainText("Attempt 3 · Worker");
   await expect(history).toContainText("0 / 1 games");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("game records list a redo the original's result outlived, by its own outcome", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockCloud(page, () => ({ body: { ...quiet, benchmarks: [{
+    state: "running", queue: "full", stake: "GOLD", created_at: report.read_at, workers: 3, live: 1,
+    model_usd: 0.3, model_cap_usd: 30, infrastructure_usd: 0.1,
+    variants: [{ preset: "sample", model: "example", effort: "high" }],
+    games: [{ number: 1, variant: 0, seed_number: 1, state: "ended", outcome: "GAME_LOSS", actions: 7, scored: true,
+      previous: [{ attempt: 2, role: "extra", worker: 2, state: "ended", actions: 40, paid_calls: 12, model_usd: 0.1,
+        outcome: "WIN", ending: null },
+      { attempt: 3, role: "extra", worker: 3, state: "playing", actions: 12, paid_calls: 3, model_usd: 0.02,
+        outcome: null, ending: null }] }],
+  }] } }));
+  await page.goto("/#cloud");
+  const history = page.getByRole("region", { name: "Benchmark history" });
+  await history.getByText("Game records").click();
+  // An extra with a result of its own says why it isn't scored; one still playing counts as active.
+  await expect(history).toContainText("Game #1 · Attempt 2 · Worker 2 · Win after 40 actions · 12 calls · $0.10 measured · extra, not scored: the first result stands");
+  await expect(history).toContainText("Game #1 · Attempt 3 · Worker 3 · playing after 12 actions · 3 calls · $0.02 measured · extra, not scored");
+  await expect(history).toContainText("0 won · 1 lost · 1 active");
+  await expect(history).toContainText("1 worker live · 3 total");
+  await expect(history).not.toContainText("First attempt");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 

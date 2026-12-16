@@ -193,13 +193,15 @@ def per_game_launch(tmp_path):
         game("game-2", "high", outcome="GAME_LOSS", ante=4, rounds=11, actions=90, measured=0.1,
              held=0.02),
         game("game-3", "low", outcome="AGENT_ABORT", ante=2, rounds=5, actions=40, measured=0.05),
-        game("game-4", "high", outcome="INFRASTRUCTURE_FAILURE", ante=1, measured=0.04,
-             held=0.01, result="worker_failed:episode", evidence="excluded"),
+        game("game-4", "high", outcome="INFRASTRUCTURE_FAILURE", ante=1, actions=12,
+             measured=0.04, held=0.01, result="worker_failed:episode"),
         game("game-5", "low", result="worker_failed:episode", measured=0.03),
         game("game-6", "high", state="playing", result=None, measured=0.01),
         game("game-7", "low", state="assigned", result=None),
         game("replay-4", "high", outcome="WIN", ante=8, rounds=25, actions=310, measured=0.3),
     ]
+    # The import confirmed game-4 failed for infrastructure, so its replay takes the position.
+    games[3].results_copy = "copied"
     at = datetime(2030, 1, 1, tzinfo=UTC)
     order = [f"game-{n}" for n in range(1, 9)]
     view = pool.Pool(order=order, workers=["worker-1"], state="running", model_cap_usd=8,
@@ -325,15 +327,19 @@ def test_per_game_entries_hold_only_the_listed_fields_and_no_identifier(tmp_path
         assert name not in shown
 
 
-def test_a_replacement_uses_its_own_settlement_even_if_the_worker_failure_has_an_open_charge(tmp_path):
+def test_a_replacement_uses_its_own_settlement_once_the_failure_it_replaces_is_closed(tmp_path):
     from balatro_horizons.cloud.scores import compare
 
     ledger, view, games = per_game_launch(tmp_path)
-    games["game-4"].model_spend.open_usd = 0.01  # the failed attempt behind the replay
     games["game-1"].model_spend.reservation_exceeded = True
     games["game-3"].model_run = games["game-3"].model_spend = None  # a heuristic: no charge
     first, second, *_ = compare(ledger, view, games, {})["positions"]
     assert [g["settled"] for g in first["games"] + second["games"]] == [False, True, True, True]
+    assert second["games"][1]["result"] == "win"
+    # Until its charge closes, the failed attempt could still bill, so nothing replaces it.
+    games["game-4"].model_spend.open_usd = 0.01
+    _, second, *_ = compare(ledger, view, games, {})["positions"]
+    assert (second["games"][1]["result"], second["games"][1]["settled"]) == ("not_scored", False)
 
 
 def test_a_position_that_never_started_is_queued_only_while_the_launch_can_start_it(tmp_path):

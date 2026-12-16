@@ -202,19 +202,32 @@ def effective(view, games, workers):
     return {name: attempts for name, attempts in later.items() if attempts}
 
 
-def replaced(view, games, workers):
-    """Every attempt that counts before a position's last must be one a redo may replace."""
-    for name, later in effective(view, games, workers).items():
-        if not all(replaceable(games.get(attempt), workers) for attempt in [name, *later[:-1]]):
-            raise LedgerDamaged("POOL_DAMAGED")
+def scored_attempts(view, games, workers):
+    """The attempt each position shows: the first one a redo may not replace, which is a
+    result, a pending import or a game still to play; otherwise the last one that counts. A
+    void attempt never counts. A redo queued before its original's import is an extra when
+    that import finds a real result."""
+    later = effective(view, games, workers)
+    shown = {}
+    for name in view.order:
+        tried = [name, *later.get(name, [])]
+        shown[name] = next((a for a in tried if not replaceable(games.get(a), workers)), tried[-1])
+    return shown
+
+
+def extras(pool):
+    """A live pool's redos, which must be the tail of its queue and never a position."""
+    extra = [e.game for e in pool.history if e.action == "retry"]
+    count = len(pool.order) - len(extra)
+    if count <= 0 or extra != pool.order[count:] or (extra and len(pool.variants) != 1):
+        raise LedgerDamaged("POOL_DAMAGED")
+    return extra, count
 
 
 def joined(prior, original, pool, games):
     # A retry is appended to the physical queue, never to the benchmark denominator.
-    extra = [e.game for e in pool.history if e.action == "retry"]
-    count = len(pool.order) - len(extra)
-    if (pool.request_id or pool.cap_scope != "run" or count <= 0
-            or extra != pool.order[count:] or (extra and len(pool.variants) != 1)
+    _, count = extras(pool)
+    if (pool.request_id or pool.cap_scope != "run"
             or not matches(prior, pool.queue, pool.stake, pool.variants, count, pool.model_cap_usd, games)
             or set(original.workers).intersection(pool.workers)
             or set(original.order).intersection(pool.order)):
@@ -225,7 +238,10 @@ def joined(prior, original, pool, games):
         "infrastructure_cap_usd": min((n for n in (original.infrastructure_cap_usd,
                                                    pool.infrastructure_cap_usd) if n), default=None),
         "workers": original.workers + pool.workers})
-    if any(name not in original.order[:-count] for name in chains(view)):
+    # A continuation retries the prefix it continues, by an operator's redo, or the tail it
+    # plays itself, by its live requeue. Any other retry is damage.
+    allowed = set(original.order[:-count]) | set(pool.order[:count])
+    if any(name not in allowed for name in chains(view)):
         raise LedgerDamaged("POOL_DAMAGED")
     return view
 
@@ -274,9 +290,9 @@ def reports(ledger, games, workers, archived):
             prior, original, hidden = previous
             view = joined(prior, original, pool, games)
             retired |= hidden
-        elif any(e.action == "retry" for e in pool.history):
-            raise LedgerDamaged("POOL_DAMAGED")
+        else:
+            _, count = extras(pool)
+            view = pool.model_copy(update={"order": pool.order[:count]})
+            chains(view)
         result[pool.key] = (pool, view, retired)
-    for _, view, _ in result.values():
-        replaced(view, games, workers)
     return [(view, retired) for _, view, retired in reversed(result.values())]

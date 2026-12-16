@@ -27,6 +27,10 @@
   uses the replacement for the result, model spend and Pareto comparison.
   Cloud Workers keeps every attempt in Game records and counts each toward
   the run budget.
+- A single-agent run requeues a game that fails in play, up to
+  `max_dnf_redos_per_position` times (2 unless set; 0 turns it off). The
+  redo replaces the failure only if the import confirms it; a real result
+  stands and the redo becomes an extra attempt in Cloud Workers.
 - A restart stopped before its game existed is shown as never started and
   leaves the position open to another restart within what the run has left.
   A restart on a running run refuses when the live pool's settings differ
