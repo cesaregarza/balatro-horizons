@@ -2,10 +2,14 @@
 ledger's and the game log's tails, how the host stood as the episode began and how the
 game's unit ended, packed before the cleanup deletes what was copied."""
 
+import hashlib
 import json
 import tarfile
+from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
+from cloud_support import FakeClock, episode_members
 from worker_support import (
     EPISODE_ID,
     START,
@@ -16,8 +20,10 @@ from worker_support import (
     run,
 )
 
+from balatro_horizons.cloud import results, stores
 from balatro_horizons.cloud.ledger import WorkerStatus
 from balatro_horizons.cloud.worker import worker
+from balatro_horizons.harness import game_memory
 
 capture = worker.load_beside("capture")
 diagnostics = worker.load_beside("diagnostics")
@@ -163,12 +169,130 @@ def test_a_capture_that_fails_never_changes_the_game(machine, layout, monkeypatc
     def broken(*arguments):
         raise RuntimeError("the capture broke")
 
-    monkeypatch.setattr(capture.Capture, "keep", broken)
-    monkeypatch.setattr(worker, "load_beside", lambda name, real=worker.load_beside:
-                        capture if name == "capture" else real(name))
+    monkeypatch.setattr(capture.Capture, "augment", broken)
+    the_capture_module(monkeypatch)
     code, status, _ = run(machine, layout)
     assert (code, status["state"]) == (0, "finished")
     assert PRIVATE + capture.RECORD not in packed(layout)
+
+
+def the_capture_module(monkeypatch):
+    """The worker loads this test's capture module, so a change to it reaches the run."""
+    monkeypatch.setattr(worker, "load_beside", lambda name, real=worker.load_beside:
+                        capture if name == "capture" else real(name))
+
+
+def real_episode(machine, padding=0):
+    """The fake harness leaves a real episode, written by the store's own code, with
+    `padding` more private files; the names of the core pack's members."""
+    files = {name: data.decode() for name, data in episode_members(episode=EPISODE_ID).items()}
+    files |= {f"{PRIVATE}pad-{index}.json": "{}\n" for index in range(padding)}
+    machine.store_files = files
+    return sorted(files)
+
+
+def imported(layout, tmp_path, status):
+    """The real import of the archive in place, checked against the status's descriptor."""
+    described = SimpleNamespace(**{key: status["evidence_archive"][key]
+                                   for key in ("bytes", "sha256")})
+    return stores.import_store(layout.game_dir / "evidence.tar.gz", tmp_path / "ledger", "r1",
+                               described, FakeClock())
+
+
+def core_in_place(layout, status, core):
+    """The archive in place is the core pack, whole, and the status names that very file."""
+    archive = layout.game_dir / "evidence.tar.gz"
+    assert sorted(packed(layout)) == core
+    assert status["evidence_archive"]["sha256"] == hashlib.sha256(archive.read_bytes()).hexdigest()
+    assert not [path.name for path in layout.game_dir.iterdir() if path.name.endswith(".part")]
+
+
+def test_the_mirrored_limits_are_the_controllers():
+    assert (capture.STORE_MEMBERS, capture.STORE_BYTES, capture.EVIDENCE_BYTES) == (
+        stores.STORE_MEMBERS, stores.STORE_BYTES, results.EVIDENCE_BYTES)
+    assert (capture.SAMPLES_FOLDER, capture.SAMPLES) == (game_memory.DIAGNOSTICS,
+                                                         game_memory.SAMPLES)
+    assert all(stores.MEMBER.fullmatch(PRIVATE + name) for name in (
+        capture.RECORD, capture.LEDGER_COPY, capture.LOG_COPY, capture.SAMPLES))
+
+
+def test_a_core_at_the_member_limit_still_imports_its_score(machine, layout, tmp_path,
+                                                            monkeypatch, capsys):
+    """The core alone holds exactly the import's member limit: the diagnostics would cross
+    it, so they are dropped, and the core imports with its score."""
+    limit = 48
+    monkeypatch.setattr(stores, "STORE_MEMBERS", limit)
+    monkeypatch.setattr(capture, "STORE_MEMBERS", limit)
+    the_capture_module(monkeypatch)
+    core = real_episode(machine)
+    core = real_episode(machine, padding=limit - len(core))
+    harness_leaves(machine, layout, game=[(diagnostics.REQUEST_LEDGER, SENTINEL)])
+    code, status, _ = run(machine, layout)
+    assert (code, status["state"], len(core)) == (0, "finished", limit)
+    assert "capture dropped: too_many_members" in capsys.readouterr().out
+    core_in_place(layout, status, core)
+    outcome, summary = imported(layout, tmp_path, status)
+    assert (outcome, summary.outcome) == ("imported", "WIN")
+
+
+def test_diagnostics_within_the_limits_pass_the_real_import(machine, layout, tmp_path):
+    core = real_episode(machine)
+    machine.store_files[f"{capture.SAMPLES_FOLDER}/{EPISODE_ID}/{capture.SAMPLES}"] = \
+        '{"decision": 0}\n'
+    harness_leaves(machine, layout, game=[(diagnostics.REQUEST_LEDGER, SENTINEL), (LOG, SENTINEL)])
+    code, status, _ = run(machine, layout)
+    added = [PRIVATE + name for name in (capture.RECORD, capture.SAMPLES, capture.LEDGER_COPY,
+                                         capture.LOG_COPY)]
+    assert code == 0 and sorted(packed(layout)) == sorted(core + added)
+    outcome, summary = imported(layout, tmp_path, status)
+    assert (outcome, summary.outcome) == ("imported", "WIN")
+    store = tmp_path / "ledger" / "stores" / "r1" / PRIVATE
+    assert (store / capture.SAMPLES).read_text() == '{"decision": 0}\n'
+    assert (store / capture.LEDGER_COPY).read_text() == SENTINEL
+
+
+def refused_write(monkeypatch, machine):
+    def refusing(*arguments, **keywords):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(capture, "tarfile", SimpleNamespace(open=refusing))
+
+
+def past_cutoff(monkeypatch, machine):
+    """The attempt is let through, then the clock reaches its cutoff before any member."""
+    def late(self, *arguments):
+        machine.clock.now = self.worker.job.deadline - timedelta(
+            seconds=capture.TIME_MARGIN_SECONDS)
+
+    monkeypatch.setattr(capture.Capture, "refusal", late)
+
+
+def no_time(monkeypatch, machine):
+    monkeypatch.setattr(capture, "TIME_MARGIN_SECONDS", 10 ** 9)
+
+
+def full_disk(monkeypatch, machine):
+    monkeypatch.setattr(capture.shutil, "disk_usage",
+                        lambda path: SimpleNamespace(total=1, used=1, free=0))
+
+
+@pytest.mark.parametrize(("cause", "logged"), [
+    (refused_write, "capture unavailable"), (past_cutoff, "capture unavailable"),
+    (no_time, "capture dropped: no_time"), (full_disk, "capture dropped: no_disk")])
+def test_a_diagnostics_pack_that_cannot_be_made_leaves_the_core(machine, layout, tmp_path,
+                                                               monkeypatch, capsys, cause,
+                                                               logged):
+    the_capture_module(monkeypatch)
+    cause(monkeypatch, machine)
+    core = real_episode(machine)
+    harness_leaves(machine, layout, game=[(diagnostics.REQUEST_LEDGER, SENTINEL)])
+    code, status, _ = run(machine, layout)
+    assert (code, status["state"]) == (0, "finished")
+    assert logged in capsys.readouterr().out
+    WorkerStatus.model_validate(status)
+    core_in_place(layout, status, core)
+    outcome, summary = imported(layout, tmp_path, status)
+    assert (outcome, summary.outcome) == ("imported", "WIN")
 
 
 def test_a_store_without_one_episode_gets_no_capture(tmp_path):

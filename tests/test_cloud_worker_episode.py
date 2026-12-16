@@ -39,11 +39,12 @@ PLAY_STAGES = [*SETUP_STAGES, "reset", "bundle", "harness", "user", "display", "
                "certificate", "episode"]
 # What the archive holds after the fake episode: the files of the episode's folders but
 # its lock, then its exposure log.
-PACKED = [f"public_runs/{EPISODE_ID}/events.jsonl", f"public_runs/{EPISODE_ID}/manifest.json",
-          f"public_runs/{EPISODE_ID}/summary.json",
-          f"private_runs/{EPISODE_ID}/checkpoint-0.json",
-          f"private_runs/{EPISODE_ID}/game-capture.json",
-          f"private_runs/{EPISODE_ID}/manifest.json", f"review/{EPISODE_ID}-exposure.jsonl"]
+# The episode's own files, the core pack, then the capture's record after them.
+CORE = [f"public_runs/{EPISODE_ID}/events.jsonl", f"public_runs/{EPISODE_ID}/manifest.json",
+        f"public_runs/{EPISODE_ID}/summary.json", f"private_runs/{EPISODE_ID}/checkpoint-0.json",
+        f"private_runs/{EPISODE_ID}/manifest.json", f"review/{EPISODE_ID}-exposure.jsonl"]
+CAPTURED = f"private_runs/{EPISODE_ID}/game-capture.json"
+PACKED = [*CORE, CAPTURED]
 
 
 @pytest.fixture
@@ -213,7 +214,7 @@ def test_an_episode_without_an_exposure_log_is_packed_without_one(machine, layou
     machine.store_files = {name: text for name, text in episode_files().items()
                            if not name.endswith("-exposure.jsonl")}
     code, _, _ = run(machine, layout)
-    assert code == 0 and [member.name for member in archived(layout)] == PACKED[:-1]
+    assert code == 0 and [member.name for member in archived(layout)] == [*CORE[:-1], CAPTURED]
 
 
 def test_a_failed_episode_packs_its_store_before_its_final_status(machine, layout,
