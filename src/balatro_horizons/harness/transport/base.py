@@ -27,6 +27,8 @@ from balatro_horizons.harness.transport.sse import events
 # the key: the variable named by `key_name` then carries only the run's token.
 PROXY_SOCKET = "BH_MODEL_PROXY_SOCKET"
 PROXY_ORIGIN = "http://model-proxy"
+PROGRESS_PATH = "/bh/position"
+PREFLIGHT_PATH = "/bh/measure"
 # Each paid send's own ID, so the proxy dispatches it once at most.
 ATTEMPT_HEADER = "X-Bh-Attempt"
 PROXY_REFUSAL = re.compile(r"MODEL_[A-Z_]{1,60}")
@@ -47,7 +49,7 @@ def paid(message):
 
 
 def with_attempt(request):
-    if paid(request):
+    if paid(request) and ATTEMPT_HEADER not in request.headers:
         request.headers[ATTEMPT_HEADER] = uuid.uuid4().hex
 
 
@@ -138,7 +140,7 @@ class Transport(ABC):
         self._check_stop()
         return self.input_counter.check(self, body)
 
-    def send(self, body):
+    def send(self, body, *, attempt_id=None):
         key = os.environ.get(self.key_name)
         if not key:
             raise ProviderFailure("MISSING_PROVIDER_CREDENTIAL")
@@ -146,8 +148,11 @@ class Transport(ABC):
         self._check_stop()
         admitted = False
         started = time.monotonic()
+        headers = self.headers(key)
+        if attempt_id and self.endpoint.startswith(PROXY_ORIGIN + "/"):
+            headers[ATTEMPT_HEADER] = attempt_id
         try:
-            with self.client.stream("POST", self.endpoint, headers=self.headers(key), json=body) as response:
+            with self.client.stream("POST", self.endpoint, headers=headers, json=body) as response:
                 if response.status_code >= 400:
                     response.read()
                 check_status(response, self.model.provider)

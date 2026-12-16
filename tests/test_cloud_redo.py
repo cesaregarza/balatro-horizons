@@ -184,6 +184,40 @@ def test_a_redo_never_spends_past_what_the_run_has_left(stopped):
     assert redo(launch, created_at, [1], check=True, model_cap_usd=1.4)["outcome"] == "eligible"
 
 
+@pytest.mark.parametrize("partial", [False, True])
+def test_parallel_redos_use_original_width_within_the_remaining_budget(monkeypatch, capsys, partial):
+    with TemporaryDirectory() as short:
+        launch, _ = deployment(Path(short), monkeypatch, capsys, allow_run_cap=True)
+        ledger = launch.ledger
+        run(launch, "a", "2", workers=2, spends=[300_000, 200_000])
+        original, = pool.pools(ledger)
+        created = original.history[0].at.isoformat()
+        # The fixture meters the first worker, which played the first and third games.
+        for name in original.order[::2]:
+            fail(ledger, name, 12)
+        finish(ledger, original.order[1], "GAME_LOSS", 20)
+        assert redo(launch, created, [1], check=True)["new_workers"] == 1
+        limited = redo(launch, created, [1, 3], check=True, infrastructure_cap_usd=0.19)
+        assert limited["new_workers"] == 1
+        assert redo(launch, created, [1, 3], check=True)["new_workers"] == 2
+        assert not redone(ledger)
+        if partial:
+            create = launch.provider.create_droplet
+
+            def only_first(*arguments, **options):
+                worker = create(*arguments, **options)
+                launch.provider.fail_create = True
+                return worker
+
+            monkeypatch.setattr(launch.provider, "create_droplet", only_first)
+        width = 1 if partial else 2
+        assert redo(launch, created, [1, 3], check=False)["new_workers"] == width
+        replay, = redone(ledger)
+        assert len(replay.order) == 2 and len(replay.workers) == 2
+        assert {ledger.get_game(n).worker_id for n in replay.order} == set(replay.workers[:width])
+        assert all(ledger.get(w).verified_at for w in replay.workers)
+
+
 def attempts(launch, position):
     """Cloud Workers' earlier attempts at a one-based position, oldest first."""
     from balatro_horizons.cloud.settings import read_settings

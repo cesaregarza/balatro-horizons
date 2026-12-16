@@ -15,7 +15,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from . import games
 from .durable import durable_json
 from .ledger import GameId, LedgerDamaged, json_files
-from .seeded import bind, private_root, seeded_run
+from .progress import Position, Session
+from .seeded import bind, private_dir, private_root, seeded_run
 from .settings import Effort, PresetName, Stake
 
 
@@ -188,6 +189,12 @@ def failed_in_play(game, reason):
     return reason == "worker_failed:episode" and game.import_pending
 
 
+def lost_worker(game, reason):
+    """No archive to import. The proxy must close and the machine must settle first."""
+    return reason == "heartbeat_lost" or (reason == "worker_failed:episode"
+                                           and not game.import_pending)
+
+
 def cut_off(worker, game, reason, settings):
     """A game its worker's deadline ended before its own limit, and not the worker's first:
     a first game's limit is its worker's lifetime by design, and ends it as its own."""
@@ -197,10 +204,59 @@ def cut_off(worker, game, reason, settings):
             and game.deadline < game.start_sent_at + timedelta(hours=settings.max_run_hours))
 
 
+def retryable(worker, game, reason, settings):
+    from .continuation import first_move_attempted, no_result
+
+    if lost_worker(game, reason):
+        return (worker.teardown_reason == reason and game.result == reason
+                and no_result(game, worker) and bool(game.actions_seen or game.replayed
+                                                     or game.replay_failed or game.model_spend.paid_calls))
+    if not (game.actions_seen or first_move_attempted(game) or game.replay_failed):
+        return False
+    return failed_in_play(game, reason) or cut_off(worker, game, reason, settings)
+
+
 def played_a_game(ledger, worker):
     """Whether any game of the worker was started."""
     started = (ledger.get_game(name) for name in games.ids(worker))
     return any(game is not None and game.start_sent_at is not None for game in started)
+
+
+def replacement_fits(pool, workers, settings, now):
+    from .gate import exposure_usd
+
+    spent = sum(Decimal(str(exposure_usd(w, settings, now))) for w in workers if w)
+    cap = Decimal(str(pool.infrastructure_cap_usd or settings.infrastructure_budget_usd))
+    return spent + settings.worker_reservation(1) <= cap
+
+
+def can_retire(ledger, settings, pool, worker, now):
+    """Check the launch gate as it would stand after this one worker leaves."""
+    from .gate import launch_refusals
+
+    workers = [ledger.get(name) for name in pool.workers]
+    # Keep the retiring worker's full reservation in the cost estimate.
+    if not replacement_fits(pool, workers, settings, now):
+        return False
+    records = ledger.read()
+    remaining = [w for w in records.runs if w.run_id != worker.run_id]
+    name = worker_ids(pool.key, len(pool.workers) + 1)[-1]
+    return (ledger.get(name) is None
+            and not launch_refusals(records.model_copy(update={"runs": remaining}), settings, now))
+
+
+def short_on_time(pool, worker, now):
+    """Estimate room for a repeat from this agent's observed start-to-copy times.
+
+    Reserving the full game limit here would disable reuse whenever the worker
+    lifetime equals that limit. Leave a first claim and mixed-agent pools alone.
+    """
+    if not worker.games or len(pool.variants) != 1:
+        return False
+    left = worker.deadline - now
+    starts = {e.game: e.at for e in pool.history if e.action == "start"}
+    return any(e.at - starts[e.game] >= left for e in pool.history
+               if e.action == "end" and e.reason == "import_pending" and e.game in starts)
 
 
 def replacements_owed(ledger, pool, workers):
@@ -234,6 +290,8 @@ class Queue:
         self.harness, self.certificate, self.model, pair = shared
         ledger, settings = controller.ledger, controller.settings
         root = private_root(settings, ledger.root)
+        self.progress_root = root
+        self.progress = {}
         cap = choice.max_batch_cost_usd if panel is None else panel.model_cap
         if panel is None:
             model = self.model[0] if self.model else None
@@ -269,6 +327,22 @@ class Queue:
         pool.state = "running"
         pool.record(ledger, controller.clock(), "admitted")
 
+    def session(self, pool, name):
+        """Share a position only with its verified retries in this same single-agent pool."""
+        from .retry import live_position
+
+        if not self.budget or len(pool.variants) != 1:
+            return None
+        slot = live_position(self.controller.ledger, pool, name)
+        if slot not in self.progress:
+            self.progress[slot] = Position(private_dir(self.progress_root, "progress"))
+        return Session(self.progress[slot])
+
+    def close_progress(self):
+        for position in self.progress.values():
+            position.close()
+        self.progress.clear()
+
     def assign(self, worker):
         """The caller owns the ledger lock and, after creation, the worker lock."""
         ctl = self.controller
@@ -281,6 +355,10 @@ class Queue:
         waiting = pool.unclaimed()
         if not waiting:
             return None
+        if (self.budget and short_on_time(pool, worker, now)
+                and can_retire(ctl.ledger, ctl.settings, pool, worker, now)):
+            pool.record(ctl.ledger, now, "retire", worker.run_id, reason="short_lease")
+            return None
         name = waiting[0]
         if ctl.ledger.get_game(name) is not None:
             raise LedgerDamaged("POOL_DAMAGED")
@@ -290,7 +368,8 @@ class Queue:
         if self.panel is not None:
             choice, model = self.panel.job(pool.order.index(name))
         if model is not None:
-            model_run = ctl.models.prepare(name, choice, *model, budget=self.budget)
+            model_run = ctl.models.prepare(name, choice, *model, budget=self.budget,
+                                           progress=self.session(pool, name))
         pool.record(ctl.ledger, now, "claim", worker.run_id, name)
         game = games.assign(
             ctl.ledger, name, worker.run_id, now, batch_id=self.key, harness=self.harness,
@@ -308,15 +387,22 @@ class Queue:
         with ctl.ledger.lock(30):
             pool = read(ctl.ledger, self.key)
             pool.record(ctl.ledger, ctl.clock(), "end", worker.run_id, game.game_id, reason)
+            # A failed reconstruction is never evidence for another replay. Keep
+            # the attempt and its bill, and start the next allowed retry fresh.
+            if self.progress and (game.replay_failed or reason == "import_pending"):
+                from .retry import live_position
+
+                slot = live_position(ctl.ledger, pool, game.game_id)
+                if position := self.progress.pop(slot, None):
+                    position.close()
             if self.budget and self.budget.reason:
                 pool.stop(ctl.ledger, ctl.clock(), self.budget.reason)
                 return False
             if not charged(self.budget, game):
                 pool.stop(ctl.ledger, ctl.clock(), "GAME_FAILED")
                 return False
-            if (self.budget and game.model_run and game.actions_seen and game.ended
-                    and (failed_in_play(game, reason)
-                         or cut_off(worker, game, reason, ctl.settings))):
+            if self.budget and game.model_run and game.ended and retryable(
+                    worker, game, reason, ctl.settings):
                 # Retire this worker. The other workers can finish untouched games, and a
                 # redo of this one, which never goes back to it.
                 from .retry import requeue
@@ -335,7 +421,7 @@ class Queue:
         a game is not replaced, so a failing boot can't loop. A replacement that can't start
         is tried again on a later pass while another worker of the run is live, and stops
         the run once none is, which then ends with its positions as they stood."""
-        from .gate import exposure_usd, launch_refusals
+        from .gate import launch_refusals
 
         ctl = self.controller
         ledger, settings = ctl.ledger, ctl.settings
@@ -346,10 +432,8 @@ class Queue:
                     or replacements_owed(ledger, pool, workers) <= 0):
                 return None
             now = ctl.clock()
-            spent = sum(Decimal(str(exposure_usd(w, settings, now))) for w in workers if w)
-            cap = Decimal(str(pool.infrastructure_cap_usd or settings.infrastructure_budget_usd))
             name = worker_ids(pool.key, len(pool.workers) + 1)[-1]
-            if (spent + settings.worker_reservation(1) > cap or ledger.get(name) is not None
+            if (not replacement_fits(pool, workers, settings, now) or ledger.get(name) is not None
                     or launch_refusals(ledger.read(), settings, now)):
                 if not any(w is not None and w.live for w in workers):
                     pool.stop(ledger, now, "REPLACEMENT_WORKER_REFUSED")

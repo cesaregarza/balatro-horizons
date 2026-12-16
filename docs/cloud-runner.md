@@ -629,7 +629,8 @@ private episode.
   of the main process's exit, the time of a memory kill, and `stop_before_exit`, `yes`
   when a stop job began before the process exited, or `none` when there is no such
   unit; and `request_ledger`, `game_log` and `game_memory`, each copy's size and
-  whether it was cut.
+  whether it was cut. If the engine restarted during this episode,
+  `prior_unit_ends` holds the earlier exits in launch order.
 
 - `game-memory.jsonl`: on a Linux worker, one line per sampled decision with the game
   unit's current and peak memory, its memory-kill count and process count, from its
@@ -642,8 +643,9 @@ private episode.
   the episode, and at most their last 2 MiB is copied, starting at a whole line.
 
 The worker skips the capture, logging `capture dropped: no_time`, unless the time left
-before the deadline covers the capture's 60-second budget and a reserve of 1,005
-seconds: 30 for the worker's cleanup and final status, the controller's 15-second poll,
+before the deadline covers the capture's 60-second budget, one second to reap
+the child and a reserve of 1,005 seconds. The reserve covers 30 seconds for
+the worker's cleanup and final status, the controller's 15-second poll,
 its 60-second status read and its 900-second archive copy. It waits for the child only
 for that budget, then kills it, looks for it a second more and moves on, logging
 `capture abandoned`, so the reserve is always left. The child drops the diagnostics,
@@ -1127,10 +1129,78 @@ shows the combined cost against the original run cap. Study & Scores counts
 each position once. Retiring either pool hides the whole scorecard.
 An ordinary launch or controller restart never requests a continuation.
 
+**Recovering a game in progress.** A seeded Linux runner can recover a lost
+engine while it still holds the original, unassisted game. If the transport
+loses an action or the next inspection, the runner checks the last journal
+entry against the move it already chose, the certified environment, frozen
+protocol and private checkpoint. It closes the old process before starting
+a different instance with the same private seed, deck and stake.
+
+The new engine must reproduce the opening and each recorded step up to
+the decision, including public and private state and the same action handles.
+The runner then applies the recorded move with its original request ID on
+the new engine. No new decision or model call is made during recovery.
+The original episode keeps its history, notebook, charges and Soul check.
+Private `recovering-N.json` and `recovered-N.json` receipts mark the start
+and success of recovery at decision N. Only one recovery can start per move.
+A rejected move, missing proof, failed shutdown or divergent replay never
+authorizes further play.
+
+**Losing the runner or worker.** A running single-agent benchmark with
+a shared budget also saves progress outside the machine. Before applying
+a chosen move, the worker waits for the controller to save it. Each active
+position has an unnamed, owner-only temporary file in the private seed
+directory under `progress/`. It holds hashes of the request, state and
+choice, local receipts and the controller's replies. The authenticated
+`/bh/position` socket route never contacts a provider. The worker cannot
+pick a file, pool or position.
+
+A replacement uses the original queue entry and a fresh game process and
+store. The live controller checks the agent, protocol and environment and
+releases one recorded decision at a time. At each step the runner verifies
+public and private state, handles, the request, tools, notes and chosen
+action. It repeats the original Soul check along the same path. No token
+count or generation goes upstream during replay. A mismatch or missing
+record stops the attempt. The private episode records `replay-start.json`
+and `replay-complete.json` distinguish a started replay from a verified one.
+
+A failed replay discards the entire temporary history for that position.
+This includes a contract mismatch before the first action or model call.
+The next allowed retry plays the original seed, deck and stake from the
+beginning under the existing caps. The failed attempt stays in the ledger.
+An operator can also replace an imported infrastructure failure at move
+zero when the controller recorded the failed replay. Its original unplayed
+verdict stays intact if neither the worker nor the proxy crossed a boundary.
+
+On either recovery path, an observation that previously passed the Soul
+check must pass again. A new offer or an unreadable state at that point
+is a divergence. The runner retains a private receipt and reports an
+infrastructure failure. The first observation beyond the previously
+checked history still receives the ordinary study check and can stop play.
+
+Only decisions saved before the interruption carry forward. A call still
+in flight or a partially completed decision can cost money again. Scores
+include the time and cost through the last saved decision once, excluding
+the replacement's time spent reconstructing that history. Each paid attempt
+has its own ID. If a reply reaches the controller but the worker retries,
+the recorded error identifies the lost reply and only the accepted response
+is replayed. The spend book keeps both charges. A controller unable to price
+a completed response holds its reservation. A worker that cannot verify
+usage still stops before acting on the response.
+
+The controller closes a position's temporary file after success or a
+failed replay and closes any remaining files when supervision ends.
+If the controller dies the OS releases the files automatically. The
+verification hashes live only in the controller. A restart or retry in
+another pool cannot reuse them. Permanent journals and charges remain.
+
 For shared-budget benchmarks, a worker that fails during play retires.
 Peers may continue if the controller saw committed moves (including moves
-first reported in the terminal status), copied the
-episode and closed the charge. A later continuation requires an imported
+first reported in the terminal status), copied the episode and closed the
+charge. If the first move lost its acknowledgement, a worker's first-action
+mark together with a paid call also suffices for a retry. Only an imported
+native infrastructure failure can be replaced in that case.
+A later continuation requires an imported
 native result and proof of play for that position. Infrastructure failures
 remain visible in the game history and contribute costs, but earn no score.
 
@@ -1145,6 +1215,21 @@ A difference is refused with `REDO_CONFIG_DRIFT`, and a game that lacks a term
 with `REDO_TERMS_UNKNOWN`. A failed check queues nothing, records why as
 `requeue_refused`, and the run plays on. The
 retired worker never takes the redo.
+
+A lost heartbeat or an episode failure without an archive follows this
+path only after the controller closes model
+access, verifies deletion, settles both charges and rules out any pending or
+completed import. The game must have reported actions, used a paid call
+or received progress from the previous attempt.
+The usual retry count and spending limits still apply.
+
+Before assigning a second or later game in a single-agent pool with a shared
+budget, the controller compares the time left with the longest observed time
+from game start to archive copy in that pool. If the worker has at most that
+long left, it retires with `short_lease` only if another full reservation
+fits and the launch gate would admit a replacement after this worker leaves.
+Otherwise it takes the next game. The controller checks the gate again
+at creation time.
 
 A game cut off by its worker's lifetime is requeued the same way. A worker can
 start a game with less than `max_run_hours` left, and that game's limit is then
@@ -1208,9 +1293,15 @@ config. A mismatch refuses the request as `REDO_CONFIG_DRIFT`, and terms that
 can't be read from either record refuse it as `REDO_TERMS_UNKNOWN`.
 
 On a stopped run, the command takes the controller lock and acts as the
-controller. It creates one worker in a new pool that plays only the named
-positions, supervises it to teardown, and keeps the run's signed request
-link for audit; it never rewrites the request or its record. The pool's
+controller. A new pool plays only the named positions. Its width is the
+smallest of the number of positions, the original launch width, the current
+concurrency limit and the number of full worker reservations the remaining
+infrastructure budget can cover. Replacements never increase the original
+width. `--check` reports the planned worker count. The controller supervises
+the workers that started through teardown and retains the signed request.
+Once a retry fills the last missing score, both dashboard tabs report the
+benchmark as complete. This also applies to earlier runs. Cloud Workers
+retains the original stop reason, and the pool's recorded state stays intact. The pool's
 model cap is what the run has left: the run cap less every attempt's
 maximum charge, held charges included. Its machine cap is the run's
 infrastructure cap less every settled machine. `--model-cap-usd` and
@@ -1652,6 +1743,14 @@ worker must be exactly the count payload, the counted fields alone. Count calls 
 free: they reserve nothing, and at most 30 a minute go upstream from each run's
 proxy. Simultaneous games on one provider share that key's rate limits.
 
+During live play on a position with controller checkpoints, the harness
+sends the complete request to the private `/bh/measure` route for its input
+check. The controller validates it and builds the provider count payload.
+The resulting count can satisfy the next reservation once if the entire
+request matches. A different request needs its own count. Ordinary worker
+counts never set a reservation. The existing reasoning and Claude price
+ceilings still apply.
+
 | Code | Status | Refused when |
 | --- | --- | --- |
 | `MODEL_TOKEN_REFUSED` | 401 | The request lacks the correct token for this game and provider. |
@@ -1695,8 +1794,9 @@ For **OpenAI**, each request has one of two bounds.
   rate any input up to it pays, plus the output cap at the highest output rate. A
   reasoning item is admitted only if its SHA256, over its canonical JSON with sorted
   keys and no whitespace, matches one this run's completed responses returned, so
-  one changed in any way is refused as `MODEL_REASONING_REPLAY_UNVERIFIED`. Only the
-  digests are kept. A model with no window refuses the request as
+  one changed in any way is refused as `MODEL_REASONING_REPLAY_UNVERIFIED`. The
+  spend file keeps only the digests. The private position files described above
+  separately hold the replies for replay. A model with no window refuses the request as
   `MODEL_REASONING_REPLAY_UNBOUNDED`.
 
 For `gpt-6-luna` the figures are its documented context window, 1,050,000 tokens,
@@ -2297,13 +2397,15 @@ neither is a game result or retried. The stop writes `soul-trigger.json` to the 
 private folder with the store's exclusive, synced write, then syncs the folder: the
 observation's index, its state, and the area, card index and matched field, or the
 problem. If any part of that fails, the stop keeps its outcome and its reason is
-`SOUL_RECEIPT_UNWRITTEN`, so only `SOUL_OFFERED` vouches for the receipt. A restored game
-isn't under the check, and a restore of a Soul-stopped episode is refused
-(`RESTORE_SOUL_STOPPED`).
+`SOUL_RECEIPT_UNWRITTEN`, so only `SOUL_OFFERED` vouches for the receipt.
+Workbench Restore refuses a Soul-stopped episode (`RESTORE_SOUL_STOPPED`).
+When the live runner replaces its engine, the same check reads every replay
+observation at its original index. Any stop still ends the game. Repeated
+reads during verification never increase the count of played observations.
 
 **Coverage.** A fresh checked game writes `soul-policy.json`, its check and policy, to its
-private folder before its first observation, so a restore of a checked game cut short is
-refused (`RESTORE_STUDY_UNSUPPORTED`): only fresh attempts are supported. If that write or
+private folder before its first observation. Workbench Restore refuses a
+checked game cut short (`RESTORE_STUDY_UNSUPPORTED`). If that write or
 either sync fails, the game ends there as `INFRASTRUCTURE_FAILURE` with reason
 `SOUL_POLICY_UNWRITTEN`, before any checkpoint, decision, provider call or action, so the
 attempt is unplayed and has nothing to restore. With a run ID, a game the
@@ -2357,6 +2459,13 @@ included, is the rollback cutoff: after it, recover forward, and never strip or 
 over records that may carry unsettled exposure.
 
 ## Compatibility
+
+**Recovery rollout and rollback.** Before enabling recovery, verify a real
+Linux engine crash and a handoff between isolated worker stores. Update all
+ledger readers together while idle. As soon as a game record includes
+`replayed` or `replay_failed`, earlier readers reject the ledger because
+they reject unknown fields. Recover forward with a compatible build. Never
+remove those fields or restore an older ledger over new charges.
 
 A record leaves out each later field while it holds its default, so a record
 written before a field existed still reads. A certify run's record adds `kind`,

@@ -47,6 +47,7 @@ from .model_spend import (
     spend_path,
     totals,
 )
+from .progress import Session
 from .seed_checks import read_seed
 from .ssh import tunnel_argv
 
@@ -253,6 +254,7 @@ class Prepared:
     key: str
     token: str
     budget: RunBudget | None = None
+    progress: Session | None = None
 
 
 @dataclass
@@ -292,10 +294,10 @@ class ModelLinks:
             raise ChoiceRefused("MODEL_KEY_MISSING")
         return key
 
-    def prepare(self, run_id, choice, model, limits, *, budget=None):
+    def prepare(self, run_id, choice, model, limits, *, budget=None, progress=None):
         """Each assignment gets its own provider, token and public record."""
         self.prepared[run_id] = Prepared(model, limits, self.key_for(model), secrets.token_hex(32),
-                                         budget)
+                                         budget, progress)
         return ModelRun(agent=choice.agent, model=model.model, provider=model.provider,
                         reasoning_effort=model.settings.get("reasoning_effort"),
                         max_episode_cost_usd=choice.max_episode_cost_usd,
@@ -331,7 +333,8 @@ class ModelLinks:
                              seeded=game.classification == "seeded", budget=prepared.budget)
             proxy = ModelProxy(book, prepared.model, prepared.limits, prepared.key,
                                prepared.token, socket_path(self.root, game.game_id),
-                               upstream=self.upstream, private_seed=private_seed)
+                               upstream=self.upstream, private_seed=private_seed,
+                               progress=prepared.progress)
             proxy.start()
         except (OSError, ValueError):
             return "model_link_unavailable"
@@ -360,6 +363,9 @@ class ModelLinks:
         try:
             if link is not None:
                 stop(link)
+                if link.proxy.progress:
+                    game.replay_failed = link.proxy.progress.replay_failed
+                    game.replayed = link.proxy.progress.replayed
             game.model_spend = final_spend(self.root, game)
         except Exception:
             # The spend file keeps what was written; the teardown must not wait on it.

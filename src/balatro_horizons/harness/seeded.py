@@ -57,14 +57,33 @@ class SeededGame:
     """The game, with the seed checked at its first observation and the boundary written
     before its first action. Everything else passes through."""
 
-    def __init__(self, game, seed, boundary):
+    def __init__(self, game, seed, boundary, *, start=None):
         self._game = game
+        self._start = start
         self._seed = seed
         self._boundary = boundary
         self._checked = self._crossed = False
 
     def __getattr__(self, name):
         return getattr(self._game, name)
+
+    def restart_engine(self, seed):
+        """Retire the owned process before launching another with the same pair and seed.
+
+        Keep the durable first-action mark. The new process must pass the seed check
+        again, this time before replay can send even the first recorded move.
+        """
+        if not self._start or not self._crossed or seed != self._seed:
+            raise ValueError("RECOVERY_GAME_MISMATCH")
+        instance = self.bridge.instance_id
+        if not instance:
+            raise ValueError("RECOVERY_INSTANCE_MISSING")
+        self._game.close()
+        self._game = self._start()
+        self._checked = False
+        if not self.bridge.instance_id or instance == self.bridge.instance_id:
+            raise ValueError("RECOVERY_INSTANCE_UNCHANGED")
+        return self
 
     def observe_private(self):
         raw = self._game.observe_private()

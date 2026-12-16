@@ -1,5 +1,38 @@
 # Changelog
 
+## 2026-12-16 — Continue after a worker disappears
+
+- A running single-agent benchmark with a shared budget saves each chosen
+  move privately on the controller. A replacement can replay it with the
+  same model replies, tools, notes and Soul check, even if the original
+  worker lost its archive. Replay stops on any mismatch before new calls.
+  A failed replay discards only that position's temporary replies. Its
+  next allowed attempt starts fresh on the same seed, deck and stake.
+- Scores include the time and price of recovered decisions once. Each
+  worker's actual charges remain on its own record. Play time excludes
+  the replacement worker's reconstruction of previous moves.
+- A worker near its deadline keeps playing if the launch gate would
+  refuse its replacement. A completed benchmark retains any earlier
+  stop reason in Cloud Workers.
+- The controller can use its own input count for the immediately following
+  identical request. This removes a duplicate trip to the provider.
+- Random note and operation event IDs stay in the audit trail and no longer
+  change the prompt when the same game is reconstructed.
+
+## 2026-12-16 — Keep a benchmark moving after an interrupted move
+
+- A seeded Linux game can replace a lost engine while its runner is still
+  alive. It verifies the recorded history and plays the already chosen move
+  without another model call. The same episode keeps its spend, memory and
+  Soul check. Private receipts record each recovery attempt.
+- Single-agent benchmarks with a shared budget use observed game times to
+  avoid starting another game on a worker about to expire. A lost heartbeat
+  can return a position to the queue once the machine is verified gone and
+  its charges have closed.
+- Stopped runs can retry several positions in parallel within the original
+  worker count and remaining caps. Cloud Workers and Study & Scores show a
+  completed benchmark when replacements have filled every score.
+
 ## 2026-12-16 — A stream that ended early
 
 - A provider stream that ends cleanly before its final event is sent again,

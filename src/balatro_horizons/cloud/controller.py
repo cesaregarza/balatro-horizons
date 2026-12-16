@@ -656,6 +656,12 @@ class Controller:
         if (record.pool_id and self.queue is not None and record.pool_id == self.queue.key
                 and not record.cancel_requested):
             self.close_link(record)
+            if pool.lost_worker(game, reason):
+                # A silent machine may still be playing. Close its proxy and prove
+                # deletion before offering the position to any other worker.
+                ended = self.resolver.tear_down(record, reason)
+                self.queue.advance(ended, self.ledger.get_game(game.game_id), reason)
+                return ended
             if self.queue.advance(record, self.ledger.get_game(game.game_id), reason):
                 return record
         return self.resolver.tear_down(record, reason)
@@ -743,9 +749,9 @@ class Controller:
             return
         if held_only and not self.models.holds(game.game_id):
             return
-        before = game.model_spend
+        before = game.model_spend, game.replayed, game.replay_failed
         self.models.close(game)
-        if game.model_spend != before:
+        if (game.model_spend, game.replayed, game.replay_failed) != before:
             self.ledger.save_game(game)
 
     def check_boot(self, record, game):
@@ -845,6 +851,8 @@ class Controller:
         finally:
             if self.models is not None:
                 self.models.close_all()
+            if self.queue is not None:
+                self.queue.close_progress()
         self.home.import_stores()
         with self.ledger.lock(LOCK_WAIT_SECONDS):
             pool.settle(self.ledger, self.clock())

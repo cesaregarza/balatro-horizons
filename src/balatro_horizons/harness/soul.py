@@ -160,13 +160,17 @@ class SoulGame:
 
     def observe_private(self):
         raw = self._game.observe_private()
+        self.check(raw, self._observations)
+        self._observations += 1
+        return raw
+
+    def check(self, raw, observation):
+        """Replay verifies earlier observations again without advancing the study count."""
         found = soul_check(raw)
         if found is not None:
             code, detail = found
             self._stopped = True
-            raise SoulStop(code, {"check": CHECK, "observation": self._observations, **detail})
-        self._observations += 1
-        return raw
+            raise SoulStop(code, {"check": CHECK, "observation": observation, **detail})
 
     def study_record(self):
         """The policy record a fresh checked game writes before its first action."""

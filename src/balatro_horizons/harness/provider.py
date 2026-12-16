@@ -20,12 +20,18 @@ class ProviderRuntimeMixin:
             bind_stop(self.stop.is_set)
         body = policy.request(ctx, exchanges)
         self._check_provider_budget()
+        if self.progress is not None and self.progress.move is not None:
+            return self.progress.answer(self, body)
         self._log_provider_input(policy, body)
         reserve = reservation_usd(policy.model, self.limits)
         for attempt in range(self.limits.max_transport_attempts):
             request_id = self._reserve_provider_attempt(body, reserve, attempt)
             try:
-                response = policy.send(body)
+                if self.progress is not None:
+                    # Bind even an interrupted send to its checkpoint error receipt.
+                    response = policy.send(body, attempt_id=request_id)
+                else:
+                    response = policy.send(body)
             except ProviderFailure as error:
                 if self._handle_provider_failure(error, request_id, attempt):
                     continue

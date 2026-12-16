@@ -1,8 +1,8 @@
 """Operator-requested redo of verified infrastructure failures, each in its own position.
 
 A running run takes a redo at the back of its live queue. A stopped run takes its redos in a
-new one-worker pool that this process drives as the controller. Either way a redo replays the
-failed attempt's exact inputs, and spends only what the run has left.
+pool no wider than the original launch. Each redo replays the failed attempt's exact inputs
+and spends only what the run has left.
 """
 
 import secrets
@@ -102,9 +102,13 @@ def verified_input(ledger, settings, pool, games, workers, name, position):
     worker = ledger.get(source.worker_id)
     book = read_spend(spend_path(ledger.root, name))
     bound = seeded_run(private_root(settings, ledger.root), name)
+    # A replay rejected before move zero has neither an action nor a paid
+    # request. Preserve the unplayed verdict on that specific attempt.
+    refused_replay = (source.replay_failed and bound and bound.attempt == "unplayed"
+                      and bound.attempt_evidence == "both_marks_absent")
     if (not worker or worker.state != "torn_down" or not worker.verified_at or worker.settled_usd is None
             or not book or book.run_id != name or totals(book) != source.model_spend or not bound
-            or bound.attempt != "played"):
+            or (bound.attempt != "played" and not refused_replay)):
         raise ValueError("RETRY_ATTEMPT_UNSETTLED")
     return same_inputs(settings, ledger, pool, first.harness, first.certificate_used, source, position)
 
@@ -238,7 +242,19 @@ def caps(settings, left, model_cap_usd, infrastructure_cap_usd):
     return model, infrastructure
 
 
-def redo_terms(view, ids, model, infrastructure, certificate):
+def redo_width(ledger, view, settings, infrastructure, positions):
+    """Replacement machines and earlier redo pools never increase authorized parallelism."""
+    original = read(ledger, view.key)
+    replacements = sum(e.action == "worker" for e in original.history)
+    authorized = len(original.workers) - replacements
+    affordable = int(infrastructure // settings.worker_reservation(1))
+    width = min(authorized, len(positions), settings.max_concurrent_workers, affordable)
+    if width < 1:
+        raise ValueError("INVALID_BENCHMARK_WIDTH")
+    return width
+
+
+def redo_terms(view, ids, model, infrastructure, certificate, width):
     """The redo pool's launch terms, all taken from the stopped run's own pool record."""
     variant = view.variants[0]
     return {"preset": {"name": view.queue}, "run_ids": ids, "request_id": view.request_id,
@@ -246,7 +262,7 @@ def redo_terms(view, ids, model, infrastructure, certificate):
             "infrastructure": {"budget_usd": float(infrastructure)},
             "benchmark": {"variants": [variant.model_dump(mode="json")
                                        | {"per_game_cap_usd": model / 1_000_000}],
-                          "workers": 1, "model_cap_usd": model / 1_000_000, "cap_scope": "run"}}
+                          "workers": width, "model_cap_usd": model / 1_000_000, "cap_scope": "run"}}
 
 
 def redo_stopped(ledger, settings, view, games, workers, positions, *, check, start,
@@ -260,11 +276,12 @@ def redo_stopped(ledger, settings, view, games, workers, positions, *, check, st
         pinned = recorded_terms(view, sources)
         model, infrastructure = caps(settings, unused_balance(ledger, view, games),
                                      model_cap_usd, infrastructure_cap_usd)
-    summary = {"positions": positions, "stake": view.stake, "new_workers": 1}
+        width = redo_width(ledger, view, settings, infrastructure, positions)
+    summary = {"positions": positions, "stake": view.stake, "new_workers": width}
     if check:
         return summary | {"outcome": "eligible"}
     ids = ["r-" + secrets.token_hex(9) for _ in positions]
-    terms = redo_terms(view, ids, model, infrastructure, sources[0].certificate_used)
+    terms = redo_terms(view, ids, model, infrastructure, sources[0].certificate_used, width)
     panel = Panel(settings, ledger, terms,
                   redo={"of": view.key, "positions": positions, "inputs": inputs,
                         "terms": pinned})
@@ -273,11 +290,14 @@ def redo_stopped(ledger, settings, view, games, workers, positions, *, check, st
     harness = sources[0].harness
     controller.checkout = PinnedCheckout(controller.checkout, {
         "commit": harness.commit, "native_fingerprint": harness.native_fingerprint})
-    result, = controller.launch_batch(ids, "play", panel.choices[0], workers=1, panel=panel)
-    if result["outcome"] != "launched":
-        raise ValueError((result.get("reasons") or [result["outcome"].upper()])[0])
+    results = controller.launch_batch(ids, "play", panel.choices[0], workers=width, panel=panel)
+    launched = sum(item["outcome"] == "launched" for item in results)
+    if not launched:
+        refusal = results[0]
+        raise ValueError((refusal.get("reasons") or [refusal["outcome"].upper()])[0])
+    # A later create can fail after a peer started. Always supervise the live subset.
     controller.supervise()
-    return summary | {"outcome": "launched"}
+    return summary | {"outcome": "launched", "new_workers": launched}
 
 
 def redo_live(ledger, settings, view, games, workers, positions, now, *, check):

@@ -106,7 +106,13 @@ class RuntimeDiagnosticsMixin:
             self.log("action_status_unknown", {"code": reason})
             return "INFRASTRUCTURE_FAILURE", reason, None
         if isinstance(error, SoulStop):
-            return error.outcome, self._soul_reason(error), None
+            reason = self._soul_reason(error)
+            if self.progress is not None and error.receipt["observation"] < self.progress.checked:
+                # This observation was clean on the original worker. The replay
+                # diverged before it could reproduce the expected private hash.
+                self.log("action_status_unknown", {"code": "NATIVE_BRIDGE_FAILURE"})
+                return "INFRASTRUCTURE_FAILURE", "NATIVE_BRIDGE_FAILURE", None
+            return error.outcome, reason, None
         if isinstance(error, (SeededStop, ConfigurationStop, StudyStop)):
             return "INFRASTRUCTURE_FAILURE", error.code, None
         if isinstance(error, HarnessFailure):

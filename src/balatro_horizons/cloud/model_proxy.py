@@ -16,9 +16,11 @@ the end even if the worker has gone and settles the attempt from the final usage
 A count call from the worker passes the same token, admission, path, size and shape checks
 and a rate limit, and goes upstream once with no reservation: counts are free.
 
-Nothing is logged: no body, header, key or token.
+No request body, header, key or token is logged. A live benchmark keeps completed
+replies for each chosen move in a private, unnamed file until the position ends.
 """
 
+import hashlib
 import hmac
 import json
 import math
@@ -39,7 +41,7 @@ from balatro_horizons.config import (
     PROVIDER_TIMEOUT_SECONDS,
 )
 from balatro_horizons.harness.transport import anthropic, openai, runtime_type
-from balatro_horizons.harness.transport.base import ATTEMPT_HEADER
+from balatro_horizons.harness.transport.base import ATTEMPT_HEADER, PREFLIGHT_PATH, PROGRESS_PATH
 from balatro_horizons.harness.transport.errors import ProviderFailure
 from balatro_horizons.harness.transport.sse import events, strict_json
 from balatro_horizons.results.screen import leaks
@@ -99,8 +101,10 @@ def encode(body):
 
 class ModelProxy:
     def __init__(self, book, model, limits, key, token, socket_path, *, upstream=None,
-                 monotonic=time.monotonic, private_seed=None):
+                 monotonic=time.monotonic, private_seed=None, progress=None):
         self.book, self.model, self.limits = book, model, limits
+        self.progress = progress
+        self.last_count = None
         self.key = key
         # Compare in the same JSON encoding even for punctuation in supplied panels.
         self._private_seed = encode(private_seed)[1:-1].decode() if private_seed else None
@@ -193,7 +197,14 @@ class ModelProxy:
                 credentials[0].encode("latin-1"), self.auth):
             raise Refused("MODEL_TOKEN_REFUSED", check="token")
         self.book.gate()
-        if handler.path not in (self.paid_path, self.count_path):
+        if handler.path != self.paid_path:
+            self.last_count = None
+        if handler.path == PROGRESS_PATH and self._private_seed and handler.command == "POST":
+            return self.checkpoint(handler)
+        if self.progress and self.progress.replaying:
+            raise unsupported("path")
+        measure = handler.path == PREFLIGHT_PATH and self.progress and self.progress.live
+        if not measure and handler.path not in (self.paid_path, self.count_path):
             raise Refused("MODEL_PATH_REFUSED", check="path")
         if handler.command != "POST":
             raise Refused("MODEL_METHOD_REFUSED", check="method")
@@ -203,16 +214,39 @@ class ModelProxy:
         # only the private spend file names the check.
         if self._private_seed and leaks({"request": encode(body)}, [self._private_seed]):
             raise unsupported("private_seed")
-        paid = handler.path == self.paid_path
+        paid = handler.path == self.paid_path or bool(measure)
         if self.claude:
             claude_checks.check_request(body, self.model, self.limits, self.book, paid=paid)
         elif paid:
             check_paid(body, self.model, self.limits)
         else:
             check_count(body, self.model)
+        if measure:
+            return self.count(handler, self.runtime.count_payload(body),
+                              binding=hashlib.sha256(encode(body)).digest())
         if paid:
-            return self.paid(handler, body)
+            try:
+                return self.paid(handler, body)
+            finally:
+                self.last_count = None
         return self.count(handler, body)
+
+    def checkpoint(self, handler):
+        """Local-only, authenticated by this game's token. Never forwarded upstream."""
+        message = self.read_body(handler)
+        if leaks({"request": encode(message)}, [self._private_seed]):
+            raise unsupported("private_seed")
+        try:
+            result = self.progress.exchange(message, self.book) if self.progress else {}
+        except (KeyError, TypeError, OSError, ValueError):
+            raise unsupported("path") from None
+        data = encode(result)
+        handler.send_response_only(200)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header("Content-Length", str(len(data)))
+        handler.send_header("Connection", "close")
+        handler.end_headers()
+        handler.wfile.write(data)
 
     def read_body(self, handler):
         """The body, within the config's request bytes, as strict JSON: no repeated key and
@@ -230,7 +264,7 @@ class ModelProxy:
             raise unsupported("body_not_object")
         return body
 
-    def count(self, handler, body):
+    def count(self, handler, body, *, binding=None):
         """A worker's count call: its own shape, the rate limit, then upstream once, and the
         answer passed back as it came."""
         now = self.monotonic()
@@ -240,7 +274,14 @@ class ModelProxy:
             wait = math.ceil(COUNT_WINDOW_SECONDS - (now - self.counts[0]))
             raise Refused("MODEL_COUNT_RATE", retry_after=max(wait, 1), check="count_rate")
         self.counts.append(now)
-        relay = Relay(self.upstream_count(body, COUNT_CHECKS["worker"]), handler)
+        response = self.upstream_count(body, COUNT_CHECKS["worker"])
+        if binding and response.status_code == 200:
+            # Only a count this proxy got directly from the provider, usable once.
+            try:
+                self.last_count = binding, count_tokens(response)
+            except ValueError:
+                pass
+        relay = Relay(response, handler)
         relay.head()
         relay.drain()
         relay.finish()
@@ -283,18 +324,17 @@ class ModelProxy:
         """The provider's count of this request's count payload. A refusal for a status
         keeps the status as a number; nothing else of the answer is kept."""
         checks = COUNT_CHECKS["reservation"]
-        response = self.upstream_count(self.runtime.count_payload(body), checks)
+        payload = self.runtime.count_payload(body)
+        if self.last_count and self.last_count[0] == hashlib.sha256(encode(body)).digest():
+            return self.last_count[1]
+        response = self.upstream_count(payload, checks)
         if response.status_code != 200:
             raise Refused("MODEL_COUNT_UNAVAILABLE", check=checks["status"],
                           status=response.status_code)
         try:
-            found = response.json()
+            return count_tokens(response)
         except ValueError:
-            found = None
-        tokens = found.get("input_tokens") if isinstance(found, dict) else None
-        if type(tokens) is not int or tokens < 0:
-            raise Refused("MODEL_COUNT_UNAVAILABLE", check=checks["answer"])
-        return tokens
+            raise Refused("MODEL_COUNT_UNAVAILABLE", check=checks["answer"]) from None
 
     def upstream_count(self, payload, checks):
         """One count call upstream, read whole, counted before it is sent. `checks` names
@@ -322,7 +362,7 @@ class ModelProxy:
                                       content=encode(body)) as response:
                 relay = Relay(response, handler, self.stopped)
                 relayed = relay.head()
-                measured, digests = self.read(response, relay)
+                measured, digests, reply = self.read(response, relay)
         except (httpx.ConnectError, httpx.ConnectTimeout):
             self.book.release(attempt)
             raise Refused("MODEL_UPSTREAM_UNREACHABLE", check="upstream_connect") from None
@@ -336,6 +376,9 @@ class ModelProxy:
             self.book.expose(attempt, digests)
         else:
             self.book.measure(attempt, measured, digests)
+        if self.progress and reply is not None:
+            # A complete reply is independent of whether its usage could be priced.
+            self.progress.received(attempt, body, reply)
         relay.finish()
 
     def read(self, response, relay):
@@ -344,7 +387,7 @@ class ModelProxy:
         stream, or a usage that can't be priced."""
         if response.status_code >= 400 or not event_stream(response):
             relay.drain()
-            return None, []
+            return None, [], None
         result = self.runtime.assemble(events(relay, self.stopped))
         try:
             relay.drain()
@@ -358,7 +401,7 @@ class ModelProxy:
             charges = openai.usage_charges(self.model, result)
             digests = ([digest(item) for item in result["output"] if item.get("type") == "reasoning"]
                        if result.get("status") == "completed" else [])
-        return (None if charges is None else micro_usd(charges)), digests
+        return (None if charges is None else micro_usd(charges)), digests, result
 
     def stopped(self):
         """Past the final snapshot, reading on settles nothing."""
@@ -379,6 +422,14 @@ class ModelProxy:
             handler.send_header("Retry-After", str(retry_after))
         handler.end_headers()
         handler.wfile.write(data)
+
+
+def count_tokens(response):
+    found = response.json()
+    tokens = found.get("input_tokens") if isinstance(found, dict) else None
+    if type(tokens) is not int or tokens < 0:
+        raise ValueError("MODEL_COUNT_UNAVAILABLE")
+    return tokens
 
 
 def event_stream(response):
