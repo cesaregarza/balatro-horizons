@@ -6,6 +6,7 @@ in another process. The interrupted queue and all unclaimed games remain as evid
 """
 
 import hashlib
+from datetime import timedelta
 from decimal import Decimal
 from typing import Literal
 
@@ -182,6 +183,32 @@ def completed_within_budget(pool, games):
     return pool.cap_scope == "game" or charged <= round((pool.model_cap_usd or 0) * 1_000_000)
 
 
+def failed_in_play(game, reason):
+    """A worker episode failure whose evidence came home for its import."""
+    return reason == "worker_failed:episode" and game.import_pending
+
+
+def cut_off(worker, game, reason, settings):
+    """A game its worker's deadline ended before its own limit, and not the worker's first:
+    a first game's limit is its worker's lifetime by design, and ends it as its own."""
+    return (reason == "deadline" and game.start_sent_at is not None
+            and games.ids(worker).index(game.game_id) > 0
+            and game.deadline == worker.deadline
+            and game.deadline < game.start_sent_at + timedelta(hours=settings.max_run_hours))
+
+
+def played_a_game(ledger, worker):
+    """Whether any game of the worker was started."""
+    started = (ledger.get_game(name) for name in games.ids(worker))
+    return any(game is not None and game.start_sent_at is not None for game in started)
+
+
+def replacements_owed(ledger, pool, workers):
+    """Workers of the run that ended after playing a game, less the replacements started."""
+    ended = sum(w is not None and not w.live and played_a_game(ledger, w) for w in workers)
+    return ended - sum(e.action == "worker" for e in pool.history)
+
+
 def charged(budget, game):
     """An unknown price may advance only when its full reservation is already committed."""
     if not game.model_run or cleared(game.model_spend):
@@ -287,8 +314,9 @@ class Queue:
             if not charged(self.budget, game):
                 pool.stop(ctl.ledger, ctl.clock(), "GAME_FAILED")
                 return False
-            if (reason == "worker_failed:episode" and self.budget and game.model_run
-                    and game.actions_seen and game.import_pending and game.ended):
+            if (self.budget and game.model_run and game.actions_seen and game.ended
+                    and (failed_in_play(game, reason)
+                         or cut_off(worker, game, reason, ctl.settings))):
                 # Retire this worker. The other workers can finish untouched games, and a
                 # redo of this one, which never goes back to it.
                 from .retry import requeue
@@ -301,19 +329,20 @@ class Queue:
             return self.assign(worker) is not None
 
     def replenish(self):
-        """Start a worker for a queued redo once no worker of the run is left to take it, under
-        the launch gate and the run's infrastructure cap. A redo that can't get one stops the
-        run, which then ends with that position as it stood."""
+        """Start a fresh worker in place of a worker of the running run that ended after
+        playing a game, while positions, ordinary or redone, remain unclaimed: one for one,
+        under the launch gate and the run's infrastructure cap. A worker that never reached
+        a game is not replaced, so a failing boot can't loop. A replacement that can't start
+        stops the run, which then ends with its positions as they stood."""
         from .gate import exposure_usd, launch_refusals
 
         ctl = self.controller
         ledger, settings = ctl.ledger, ctl.settings
         with ctl.teardown.held_samples(), ledger.lock(30):
             pool = read(ledger, self.key)
-            redos = {e.game for e in pool.history if e.action == "retry"}
             workers = [ledger.get(name) for name in pool.workers]
-            if (pool.state != "running" or not redos.intersection(pool.unclaimed())
-                    or any(w is not None and w.live for w in workers)):
+            if (pool.state != "running" or not pool.unclaimed()
+                    or replacements_owed(ledger, pool, workers) <= 0):
                 return None
             now = ctl.clock()
             spent = sum(Decimal(str(exposure_usd(w, settings, now))) for w in workers if w)
@@ -321,7 +350,7 @@ class Queue:
             name = worker_ids(pool.key, len(pool.workers) + 1)[-1]
             if (spent + settings.worker_reservation(1) > cap or ledger.get(name) is not None
                     or launch_refusals(ledger.read(), settings, now)):
-                pool.stop(ledger, now, "REDO_WORKER_REFUSED")
+                pool.stop(ledger, now, "REPLACEMENT_WORKER_REFUSED")
                 return None
             pool.workers.append(name)
             pool.record(ledger, now, "worker", worker=name)
