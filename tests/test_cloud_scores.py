@@ -154,7 +154,7 @@ def test_the_front_ranks_overlapping_ranges_on_their_high_end():
 
 
 GAME_FIELDS = {"state", "result", "ending", "ante", "rounds", "actions", "model_usd", "held_usd",
-               "settled"}
+               "settled", "play_seconds"}
 
 
 def per_game_launch(tmp_path):
@@ -214,7 +214,7 @@ def test_each_position_lists_every_agents_game_from_the_ledger_once(tmp_path):
 
     ledger, view, games = per_game_launch(tmp_path)
     result = compare(ledger, view, games, {})
-    ended = {"state": "ended", "settled": True}
+    ended = {"state": "ended", "settled": True, "play_seconds": None}
     assert result["positions"] == [
         {"position": 1, "games": [
             ended | {"result": "win", "ending": None, "ante": 8, "rounds": 24, "actions": 300,
@@ -225,21 +225,72 @@ def test_each_position_lists_every_agents_game_from_the_ledger_once(tmp_path):
             ended | {"result": "other", "ending": "AGENT_ABORT", "ante": 2, "rounds": 5,
                      "actions": 40, "model_usd": 0.05, "held_usd": 0},
             # A replacement looks exactly like an ordinary game.
-            {"state": "ended", "result": "win", "ending": None, "ante": 8, "rounds": 25,
-             "actions": 310, "model_usd": 0.3, "held_usd": 0, "settled": True}]},
+            ended | {"result": "win", "ending": None, "ante": 8, "rounds": 25,
+                     "actions": 310, "model_usd": 0.3, "held_usd": 0}]},
         {"position": 3, "games": [
             ended | {"result": "not_scored", "ending": "worker_failed:episode", "ante": None,
                      "rounds": None, "actions": None, "model_usd": 0.03, "held_usd": 0},
             {"state": "playing", "result": None, "ending": None, "ante": None, "rounds": None,
-             "actions": None, "model_usd": 0.01, "held_usd": 0, "settled": False}]},
+             "actions": None, "model_usd": 0.01, "held_usd": 0, "settled": False,
+             "play_seconds": None}]},
         {"position": 4, "games": [
             {"state": "queued", "result": None, "ending": None, "ante": None, "rounds": None,
-             "actions": None, "model_usd": None, "held_usd": None, "settled": False},
+             "actions": None, "model_usd": None, "held_usd": None, "settled": False,
+             "play_seconds": None},
             {"state": "queued", "result": None, "ending": None, "ante": None, "rounds": None,
-             "actions": None, "model_usd": None, "held_usd": None, "settled": False}]},
+             "actions": None, "model_usd": None, "held_usd": None, "settled": False,
+             "play_seconds": None}]},
     ]
     # The cards read the same games: the replay's position counts once.
     assert [row["valid"] for row in result["rows"]] == [2, 2]
+
+
+def test_play_time_uses_each_scored_episode_once_on_a_reused_worker(tmp_path):
+    from datetime import timedelta
+
+    from balatro_horizons.cloud.ledger import WorkerStatus
+    from balatro_horizons.cloud.scores import compare
+
+    ledger, view, games = per_game_launch(tmp_path)
+    for index, (name, minutes) in enumerate([
+        ("game-2", 20), ("game-4", 100), ("game-5", 200), ("game-6", 300), ("replay-4", 80),
+    ]):
+        game = games[name]
+        start = game.start_sent_at + timedelta(hours=index * 6, minutes=5)
+        game.worker_status = WorkerStatus(
+            stage="episode", state="finished", started_at={"episode": start},
+            finished_at=start + timedelta(minutes=minutes))
+    result = compare(ledger, view, games, {})
+    low, high = result["rows"]
+    assert high["timed_games"] == high["valid"] == 2
+    assert high["median_play_seconds"] == 50 * 60 and high["longest_play_seconds"] == 80 * 60
+    assert low["timed_games"] == 0 and low["valid"] == 2
+    assert low["median_play_seconds"] is low["longest_play_seconds"] is None
+    assert [[g["play_seconds"] for g in p["games"]] for p in result["positions"]] == [
+        [None, 1200], [None, 4800], [None, None], [None, None]]
+    assert "2030-" not in json.dumps(result["positions"])
+
+
+def test_incomplete_or_reversed_clock_never_changes_the_score(tmp_path):
+    from datetime import timedelta
+
+    from balatro_horizons.cloud.ledger import WorkerStatus
+    from balatro_horizons.cloud.scores import compare
+
+    ledger, view, games = per_game_launch(tmp_path)
+    start = games["game-1"].start_sent_at
+    good = WorkerStatus(stage="episode", state="finished", started_at={"episode": start},
+                        finished_at=start + timedelta(seconds=42))
+    games["game-1"].worker_status = good
+    for change in ({"finished_at": None}, {"started_at": {}}, {"stage": "reset"},
+                   {"finished_at": start}, {"finished_at": start - timedelta(seconds=1)},
+                   {"state": "running"}, {"state": "failed"}):
+        games["game-3"].worker_status = good.model_copy(update=change)
+        result = compare(ledger, view, games, {})
+        low = result["rows"][0]
+        assert low["timed_games"] == 1 and low["valid"] == 2
+        assert low["median_play_seconds"] == low["longest_play_seconds"] == 42
+        assert result["positions"][1]["games"][0]["play_seconds"] is None
 
 
 def test_restart_scores_like_a_clean_game_even_with_held_charges(tmp_path):
@@ -290,7 +341,7 @@ def test_a_position_that_never_started_is_queued_only_while_the_launch_can_start
 
     ledger, view, games = per_game_launch(tmp_path)
     unstarted = {"result": None, "ending": None, "ante": None, "rounds": None, "actions": None,
-                 "settled": False}
+                 "settled": False, "play_seconds": None}
     # Still running: the assigned game and the unclaimed slot will be played.
     queued = compare(ledger, view, games, {})["positions"][3]["games"]
     assert [g["state"] for g in queued] == ["queued", "queued"]

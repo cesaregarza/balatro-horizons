@@ -9,6 +9,15 @@ import { StudyScores } from "./StudyScores";
 import { gameChoiceLabel } from "./run-library/RunConfiguration";
 
 const average = (value: number | null) => value === null ? "—" : value.toFixed(1);
+function playTime(seconds: number | null) {
+  if (seconds == null) return "—";
+  if (seconds < 1) return "<1s";
+  const total = Math.round(seconds);
+  if (total < 60) return total + "s";
+  if (total < 3600) return Math.floor(total / 60) + "m " + (total % 60) + "s";
+  const minutes = Math.round(seconds / 60);
+  return Math.floor(minutes / 60) + "h " + (minutes % 60) + "m";
+}
 const percent = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
 const name = (run: BenchmarkScore) => [run.combined ? "Combined benchmark" : run.queue ?? "CLI", run.stake && gameChoiceLabel(run.stake) + " Stake",
   when(run.created_at)].filter(Boolean).join(" · ");
@@ -116,6 +125,11 @@ function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolea
           <dt>Mean ante</dt><dd>{average(row.mean_ante)}</dd>
           <dt>Mean rounds</dt><dd>{average(row.mean_rounds)}</dd>
           <dt>Mean actions</dt><dd>{average(row.mean_actions)}</dd>
+          {row.timed_games != null && <>
+            <dt>Median play time</dt><dd>{playTime(row.median_play_seconds)}</dd>
+            <dt>Longest game</dt><dd>{playTime(row.longest_play_seconds)}</dd>
+            <dt>Games timed</dt><dd>{row.timed_games} / {row.valid}</dd>
+          </>}
           <dt>Scored model spend</dt><dd>{row.model_usd === null ? "—" : money(row.model_usd)}{row.model_pending && !closed && " so far"}</dd>
           {!!row.held_usd && <><dt>Held for unpriced calls</dt><dd>{money(row.held_usd)}</dd></>}
         </dl>
@@ -123,6 +137,7 @@ function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolea
       </article>)}
     </div>
     <p className="muted">Scores update after import. Only verified native games count. Agent failures and budget stops count as non-wins.
+      {run.rows.some((row) => row.timed_games > 0) && " Play time includes model calls during scored games and excludes setup, discarded attempts and imports."}
       {paired && " Shared seeds include only positions scored by every agent."} Each position counts once. <a href="#cloud">Cloud Workers</a> shows the full bill.</p>
     <GamesByPosition run={run} />
   </>;
@@ -141,6 +156,7 @@ function GameCell({ game }: { game: PositionGame }) {
     <strong>{(game.state === "not_run" ? [STATES.not_run, "not scored", game.ending]
       : [game.result ? RESULTS[game.result] : STATES[game.state], game.ending]).filter(Boolean).join(" · ")}</strong>
     {reached && <div>{reached}</div>}
+    {game.play_seconds != null && <div>Play time · {playTime(game.play_seconds)}</div>}
     {spent(game) && <div>{spent(game)}</div>}
     {game.harness_revision && <div>Harness <code>{game.harness_revision}</code></div>}
   </td>;

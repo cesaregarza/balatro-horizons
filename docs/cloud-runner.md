@@ -1145,6 +1145,15 @@ budget. A failed redo can be redone the same way.
 
 ### Comparing completed runs
 
+Study & Scores reports median and longest play time for each effort. The
+worker times each episode from the start of play through its final report,
+before packing the results. This includes model calls and excludes setup,
+worker resets, imports and teardown. Each scored position uses only its
+selected attempt. Missing, incomplete or reversed timestamps reduce the
+number of games timed without changing scores. The position table shows
+individual durations. Parallel games can overlap, so their durations do
+not measure the elapsed time of the batch.
+
 On the controller, run `bh cloud publish-comparison --cloud-config FILE
 --data-dir DIR --selection FILE` with a private JSON selection. The
 selection names private runs, so it must be an owner-only regular file

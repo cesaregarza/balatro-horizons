@@ -297,6 +297,7 @@ export type CloudStatus = {
 // One agent's game at one launch position; the position is its only key.
 export type PositionGame = {
   harness_revision?: string;
+  play_seconds: number | null;
   state: "queued" | "playing" | "awaiting_import" | "ended" | "not_run";
   result: "win" | "game_loss" | "other" | "not_scored" | null; ending: string | null;
   ante: number | null; rounds: number | null; actions: number | null;
@@ -323,6 +324,7 @@ export type BenchmarkScore = {
     paired_model_usd_per_game_range: { low: number; high: number } | null;
     on_frontier: boolean | null;
     mean_ante: number | null; mean_rounds: number | null; mean_actions: number | null;
+    timed_games: number; median_play_seconds: number | null; longest_play_seconds: number | null;
     model_usd: number | null; model_pending: boolean;
   })[];
   // Each position in launch order, its games in the order of `rows`.
