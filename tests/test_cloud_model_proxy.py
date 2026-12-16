@@ -951,9 +951,72 @@ def test_a_long_context_request_is_priced_in_full_reasoning_output_included(tmp_
 def test_the_harness_reservation_uses_the_tier_its_input_limit_falls_in(tmp_path):
     config = luna_config(tmp_path)
     model = config.models["luna6"]
-    assert reservation_usd(model, config.budgets) == pytest.approx(0.02048)
-    over = config.budgets.model_copy(update={"max_input_tokens_per_call": 300_000})
-    assert reservation_usd(model, over) == pytest.approx((300_000 * 0.25 + 32_768 * 0.75) / 1e6)
+    # The config's own cap lies above the standard rates' limit, so the hold is at the
+    # long-context tier.
+    assert reservation_usd(model, config.budgets) == pytest.approx(
+        (1_017_232 * 0.25 + 32_768 * 0.75) / 1e6)
+    under = config.budgets.model_copy(update={"max_input_tokens_per_call": 32_768})
+    assert reservation_usd(model, under) == pytest.approx(0.02048)
+
+
+def test_the_benchmark_agent_may_send_its_window_less_one_full_answer(tmp_path):
+    config = luna_config(tmp_path)
+    budgets, model = config.budgets, config.models["luna6"]
+    assert (budgets.max_input_tokens_per_call + budgets.max_output_tokens_per_call
+            == model.context_window_tokens)
+
+
+@pytest.mark.parametrize(("input_tokens", "usd"), [
+    # 122,000 uncached, 100,000 cached reads, 50,000 cache writes and 10,000 output tokens,
+    # at the standard rates.
+    (272_000, 0.02445),
+    # One more uncached token, and every part is billed at the long-context tier's rates.
+    (272_001, 0.0464002),
+])
+def test_long_context_usage_bills_each_part_once_at_its_tier(tmp_path, input_tokens, usd):
+    model = luna_config(tmp_path).models["luna6"]
+    response = {"usage": {
+        "input_tokens": input_tokens, "output_tokens": 10_000,
+        "input_tokens_details": {"cached_tokens": 100_000, "cache_write_tokens": 50_000},
+    }}
+    charges = usage_charges(model, response)
+    assert [tokens for tokens, _ in charges] == [input_tokens - 150_000, 100_000, 50_000, 10_000]
+    assert usage_cost(model, response, 1) == pytest.approx(usd)
+
+
+ABORT = {"type": "function_call", "call_id": "call_abort", "status": "completed",
+         "name": "abort_run", "arguments": json.dumps({"reason": "checked"})}
+
+
+@pytest.mark.parametrize(("short", "dispatched", "reason"), [
+    # The game's ledger takes the game's cap, so both caps refuse.
+    (0.000001, 1, "EPISODE_AND_CAMPAIGN_COST_CAP"),
+    (0, 2, "AGENT_ABORT"),
+])
+def test_a_call_the_game_s_budget_left_cant_hold_at_the_long_context_tier_is_never_sent(
+        tmp_path, store, monkeypatch, short, dispatched, reason):
+    # A helper call spends `first`; the follow-up then needs the full hold, reserved at the
+    # long-context tier the cap falls in, from what the game's cap has left.
+    config = luna_config(tmp_path)
+    model = config.models["luna6"]
+    hold = reservation_usd(model, config.budgets)
+    first = usage_cost(model, {"usage": USAGE}, hold)
+    config.budgets = paid(config.budgets, episode=hold + first - short)
+    replies = [completed(), completed(output=[ABORT])]
+    generations = []
+
+    def receive(request):
+        if request.url.path == COUNT_PATH:
+            return httpx.Response(200, json={"input_tokens": USAGE["input_tokens"]})
+        generations.append(request)
+        return sse(replies[len(generations) - 1])
+
+    policy = DirectProvider(model, config.budgets,
+                            httpx.Client(transport=httpx.MockTransport(receive)))
+    monkeypatch.setenv(policy.key_name, "mock-only")
+    summary = Runner(store, config, FakeGame(), policy, episode_spending(store, config)).run()
+    assert len(generations) == dispatched
+    assert summary["reason"] == reason, summary
 
 
 def test_amounts_round_up_to_the_next_micro_dollar():
