@@ -16,7 +16,7 @@ from balatro_horizons.game.contract import (
     NativeFailure,
     NativeRejected,
 )
-from balatro_horizons.harness import game_memory, native_recovery
+from balatro_horizons.harness import game_memory, native_recovery, position
 from balatro_horizons.harness.context.freeze import freeze_protocol, restore_protocol
 from balatro_horizons.harness.context.memory import (
     RunNotebook,
@@ -85,6 +85,7 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
         self.issuer = HandleIssuer()
         self.eid = None
         self.memory_sampler = None
+        self.progress = None
         # Set once a fresh checked game's policy record is durable; only then can it attest.
         self._study_recorded = False
         self.observation = None
@@ -106,6 +107,8 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
         event = self.store.append(self.eid, kind, payload, **kwargs)
         self.working_memory.consume(event)
         self.model_references.consume(event)
+        if self.progress is not None:
+            self.progress.record(kind, payload, event["request_id"])
         return event
 
     def bind_ledger(self):
@@ -199,6 +202,7 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
         self._log_episode_start()
         self._start_memory()
         self._record_study()
+        self.progress = position.connect(self)
         decision = self.start
         while True:
             self._check_play_stop()
@@ -256,6 +260,8 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
     def _play_decision(self, decision):
         raw, obs_event = self._observe_decision(decision)
         terminal = self.game.terminal_status()
+        if self.progress is not None:
+            self.progress.observe(self, decision, raw, terminal)
         if terminal:
             return terminal, "VERIFIED_ENGINE_TERMINAL"
         if self.committed >= self.limits.max_game_actions:
@@ -263,6 +269,8 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
         self._write_checkpoint(decision, raw, obs_event)
         envelope, failure = self._decision(self.observation)
         if failure:
+            if self.progress is not None and self.progress.move is not None:
+                raise NativeFailure("POSITION_REPLAY_MISMATCH")
             return failure, failure
         return self._commit_action(envelope, decision, obs_event)
 
@@ -363,7 +371,8 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
         }
 
     def _commit_action(self, envelope, decision, obs_event):
-        request_id = uuid.uuid4().hex
+        move = self.progress.move if self.progress is not None else None
+        request_id = move["request_id"] if move is not None else uuid.uuid4().hex
         intent = self.log(
             "action_intent",
             envelope.model_dump(mode="json"),
@@ -371,6 +380,8 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
             observation_id=decision,
             request_id=request_id,
         )
+        if self.progress is not None:
+            self.progress.intent(self, intent)
         try:
             self.game.apply_public_action(envelope.action, self.issuer, request_id)
         except NativeRejected as error:

@@ -1144,8 +1144,32 @@ The original episode keeps its history, notebook, charges and Soul check.
 Private `recovering-N.json` and `recovered-N.json` receipts mark the start
 and success of recovery at decision N. Only one recovery can start per move.
 A rejected move, missing proof, failed shutdown or divergent replay never
-authorizes further play. Losing the runner or the entire worker still
-requires a new attempt at the position.
+authorizes further play.
+
+**Losing the runner or worker.** A running single-agent benchmark with
+a shared budget also saves progress outside the machine. Before applying
+a chosen move, the worker waits for the controller to save it. The private
+seed directory holds one owner-only file per move under
+`progress/<pool>/<position>/<decision>.json`. It contains hashes of the
+request, state and choice, local receipts and the controller's measured
+replies. The authenticated `/bh/position` socket route never contacts a
+provider. The worker cannot pick a file, pool or position.
+
+A replacement uses the original queue entry and a fresh game process and
+store. The live controller checks the agent, protocol and environment and
+releases one recorded decision at a time. At each step the runner verifies
+public and private state, handles, the request, tools, notes and chosen
+action. It repeats the original Soul check along the same path. No token
+count or generation goes upstream during replay. A mismatch or missing
+record stops the attempt. The private episode records `replay-start.json`
+and `replay-complete.json` distinguish a started replay from a verified one.
+
+Only decisions saved before the interruption carry forward. A call still
+in flight or a partially completed decision can cost money again. Scores
+include the time and cost through the last saved decision once. Every
+actual charge stays on its original worker and counts against the run cap.
+The live controller holds the verification hashes. A controller restart,
+an operator retry in another pool or a different launch cannot use these files.
 
 For shared-budget benchmarks, a worker that fails during play retires.
 Peers may continue if the controller saw committed moves (including moves
@@ -1169,9 +1193,11 @@ with `REDO_TERMS_UNKNOWN`. A failed check queues nothing, records why as
 `requeue_refused`, and the run plays on. The
 retired worker never takes the redo.
 
-A lost heartbeat follows this path only after the controller closes model
+A lost heartbeat or an episode failure without an archive follows this
+path only after the controller closes model
 access, verifies deletion, settles both charges and rules out any pending or
-completed import. The game must have reported actions or used a paid call.
+completed import. The game must have reported actions, used a paid call
+or received progress from the previous attempt.
 The usual retry count and spending limits still apply.
 
 Before assigning a second or later game in a single-agent pool with a shared
@@ -1692,6 +1718,14 @@ worker must be exactly the count payload, the counted fields alone. Count calls 
 free: they reserve nothing, and at most 30 a minute go upstream from each run's
 proxy. Simultaneous games on one provider share that key's rate limits.
 
+During live play on a position with controller checkpoints, the harness
+sends the complete request to the private `/bh/measure` route for its input
+check. The controller validates it and builds the provider count payload.
+The resulting count can satisfy the next reservation once if the entire
+request matches. A different request needs its own count. Ordinary worker
+counts never set a reservation. The existing reasoning and Claude price
+ceilings still apply.
+
 | Code | Status | Refused when |
 | --- | --- | --- |
 | `MODEL_TOKEN_REFUSED` | 401 | The request lacks the correct token for this game and provider. |
@@ -1735,8 +1769,9 @@ For **OpenAI**, each request has one of two bounds.
   rate any input up to it pays, plus the output cap at the highest output rate. A
   reasoning item is admitted only if its SHA256, over its canonical JSON with sorted
   keys and no whitespace, matches one this run's completed responses returned, so
-  one changed in any way is refused as `MODEL_REASONING_REPLAY_UNVERIFIED`. Only the
-  digests are kept. A model with no window refuses the request as
+  one changed in any way is refused as `MODEL_REASONING_REPLAY_UNVERIFIED`. The
+  spend file keeps only the digests. The private position files described above
+  separately hold the replies for replay. A model with no window refuses the request as
   `MODEL_REASONING_REPLAY_UNBOUNDED`.
 
 For `gpt-6-luna` the figures are its documented context window, 1,050,000 tokens,

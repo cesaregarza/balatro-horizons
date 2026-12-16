@@ -50,11 +50,13 @@ from balatro_horizons.cloud.model_spend import (
     read_spend,
     totals,
 )
+from balatro_horizons.cloud.progress import Position, Session
 from balatro_horizons.game.fake import FakeGame
 from balatro_horizons.harness.context.build import context
 from balatro_horizons.harness.loop import Runner
 from balatro_horizons.harness.money import reservation_usd
 from balatro_horizons.harness.transport import DirectProvider, ProviderFailure
+from balatro_horizons.harness.transport.base import PREFLIGHT_PATH, PROGRESS_PATH
 from balatro_horizons.harness.transport.openai import (
     OpenAIResponsesRuntime,
     native_messages,
@@ -302,6 +304,43 @@ def test_a_count_the_worker_got_is_never_the_reservation(ten):
     ten.post(body, attempt=attempt)
     assert attempts(ten)[attempt].reserved_micro_usd == 6 * UNIT
     assert ten.spend().upstream_calls == {"paid": 1, "count": 2}
+
+
+def test_position_protocol_is_private_and_closed_during_replay(ten, tmp_path):
+    body = harness_body(TEN, TEN_LIMITS)
+    ten.proxy._private_seed = "SECRET_FIXTURE"
+    ten.proxy.progress = Session(Position(tmp_path / "progress"))
+    begin = {"contract": "a" * 64}
+    assert ten.post(begin, path=PROGRESS_PATH, token=None).status_code == 401
+    assert ten.post(begin | {"note": "SECRET_FIXTURE"}, path=PROGRESS_PATH).status_code == 400
+    assert ten.post(begin | {"note": "unexpected"}, path=PROGRESS_PATH).status_code == 400
+    assert ten.post(begin, path=PROGRESS_PATH).json()["steps"] == 0
+    assert ten.post(body).status_code == 400
+    assert ten.post(body, path=PREFLIGHT_PATH).status_code == 400
+    assert ten.provider.requests == [] and attempts(ten) == {}
+
+
+@pytest.mark.parametrize("mode", ["same", "different", "worker_count"])
+def test_only_one_identical_request_can_reuse_a_controller_preflight(ten, tmp_path, mode):
+    ten.proxy._private_seed = "SECRET_FIXTURE"
+    ten.proxy.progress = Session(Position(tmp_path / "progress"))
+    ten.post({"contract": "a" * 64}, path=PROGRESS_PATH).raise_for_status()
+    ten.post({"decision": 0, "state": "b" * 64}, path=PROGRESS_PATH).raise_for_status()
+    body = harness_body(TEN, TEN_LIMITS)
+    ten.provider.counts = [1, 50_000]
+    if mode == "worker_count":
+        ten.post(OpenAIResponsesRuntime.count_payload(body), path=COUNT_PATH).raise_for_status()
+    else:
+        assert ten.post(body, path=PREFLIGHT_PATH).json()["input_tokens"] == 1
+        if mode == "different":
+            body = with_input(body, {"role": "user", "content": "a different prompt"})
+        else:
+            ten.post(body).raise_for_status()
+            assert ten.spend().upstream_calls == {"paid": 1, "count": 1}
+    attempt = uuid.uuid4().hex
+    ten.post(body, attempt=attempt).raise_for_status()
+    assert attempts(ten)[attempt].reserved_micro_usd == 6 * UNIT
+    assert ten.spend().upstream_calls["count"] == 2
 
 
 FAILED_COUNTS = {

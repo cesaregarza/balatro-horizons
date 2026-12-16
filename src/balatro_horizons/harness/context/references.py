@@ -12,7 +12,7 @@ OBJECT_LISTS = frozenset({
 })
 AUDIT_FIELDS = frozenset({
     "hash", "previous_hash", "content_hash", "entry_hash", "public_state_hash",
-    "event_id", "action_event_id", "request_id",
+    "event_id", "action_event_id", "note_event_id", "operation_event_id", "request_id",
 })
 VERBATIM_FIELDS = frozenset({"entries", "entry", "counters", "effects", "note_update"})
 HANDLE = re.compile(r"h_[0-9a-f]{20}")

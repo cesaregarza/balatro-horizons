@@ -77,6 +77,18 @@ def scored(root, game, variant):
     return True
 
 
+def score_spend(game):
+    """The price of the decisions used in this game. Never change a worker's bill."""
+    spend = game.model_spend
+    prior = game.replayed
+    if not prior or not spend:
+        return spend
+    return spend.model_copy(update={
+        "measured_usd": round(spend.measured_usd + prior.measured / 1e6, 6),
+        "exposure_usd": round(spend.exposure_usd + prior.held / 1e6, 6),
+    })
+
+
 def paired_cost(games, paired):
     """Price exactly the scored games behind the paired win rate, including their holds."""
     if not paired:
@@ -86,11 +98,12 @@ def paired_cost(games, paired):
         game = games[index]
         if game.model_run is None:  # Heuristic, with no model calls.
             continue
-        most = closed_charge(game.model_spend)
+        spend = score_spend(game)
+        most = closed_charge(spend)
         if most is None:
             return None
         # Sum in the proxy's whole micro-dollars so equal costs tie in any order.
-        spent = round(game.model_spend.measured_usd * 1_000_000)
+        spent = round(spend.measured_usd * 1_000_000)
         measured, held = measured + spent, held + most - spent
     per_game = 1_000_000 * len(paired)
     return {"low": measured / per_game, "high": (measured + held) / per_game}
@@ -119,7 +132,7 @@ def play_seconds(game):
     start, end = status.started_at.get("episode"), status.finished_at
     if not start or not end or end <= start:
         return None
-    return (end - start).total_seconds()
+    return (end - start).total_seconds() + (game.replayed.seconds if game.replayed else 0)
 
 
 def column(variant, games, valid, paired):
@@ -127,7 +140,7 @@ def column(variant, games, valid, paired):
     summaries = list(valid.values())
     wins = sum(s.outcome == "WIN" for s in summaries)
     losses = sum(s.outcome == "GAME_LOSS" for s in summaries)
-    spend = [games[i].model_spend for i in valid if games[i].model_run]
+    spend = [score_spend(games[i]) for i in valid if games[i].model_run]
     measured = [s.measured_usd for s in spend if s]
     durations = [seconds for i in valid if (seconds := play_seconds(games[i])) is not None]
 
@@ -171,7 +184,7 @@ def ending(game):
 
 
 def spend_of(game):
-    spend = game.model_spend if game else None
+    spend = score_spend(game) if game else None
     return {"model_usd": spend.measured_usd if spend else None,
             "held_usd": spend.exposure_usd if spend else None}
 
@@ -279,7 +292,7 @@ def revision_line(commit, games):
     on them, with held charges apart. If any of them has no spend record, the commit's spend
     is unknown, never zero and never the run's whole bill. A commit with no scored games
     measured nothing."""
-    spend = [game.model_spend for game in games if game.model_run]
+    spend = [score_spend(game) for game in games if game.model_run]
     return {"revision": commit[:9], "games": len(games),
             "model_usd": round(sum(s.measured_usd for s in spend), 6) if all(spend) else None,
             "held_usd": round(sum(s.exposure_usd for s in spend if s), 6)}

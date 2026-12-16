@@ -313,6 +313,28 @@ def test_restart_scores_like_a_clean_game_even_with_held_charges(tmp_path):
     assert queued["rows"][1]["valid"] == 1 and queued["rows"][1]["model_usd"] == 0.1
 
 
+def test_resumed_game_counts_its_played_prefix_once_without_charging_it_again(tmp_path):
+    from datetime import timedelta
+
+    from balatro_horizons.cloud.ledger import Replayed, WorkerStatus
+    from balatro_horizons.cloud.scores import compare
+
+    ledger, view, games = per_game_launch(tmp_path)
+    game = games["replay-4"]
+    spend = game.model_spend.model_copy(deep=True)
+    game.replayed = Replayed(actions=12, measured=100_000, held=20_000, seconds=600)
+    game.worker_status = WorkerStatus(
+        stage="episode", state="finished", started_at={"episode": game.start_sent_at},
+        finished_at=game.start_sent_at + timedelta(minutes=3))
+    result = compare(ledger, view, games, {})
+    row = result["rows"][1]
+    assert row["model_usd"] == 0.5 and row["held_usd"] == 0.04
+    assert row["paired_model_usd_per_game_range"] == {"low": 0.25, "high": 0.27}
+    entry = result["positions"][1]["games"][1]
+    assert entry["play_seconds"] == row["median_play_seconds"] == 780
+    assert entry["model_usd"] == 0.4 and game.model_spend == spend
+
+
 def test_per_game_entries_hold_only_the_listed_fields_and_no_identifier(tmp_path):
     from balatro_horizons.cloud.scores import compare
 

@@ -47,7 +47,7 @@ class InputCounter:
             credential = os.environ.get(policy.key_name)
             if not credential:
                 raise HarnessFailure("TOKEN_COUNT_UNAVAILABLE", stage="input_token_count")
-            response = _count_response(policy, credential, payload)
+            response = _count_response(policy, credential, payload, body)
             try:
                 result = response.json()
                 tokens = result.get("input_tokens") if isinstance(result, dict) else None
@@ -76,7 +76,7 @@ class InputCounter:
         }
 
 
-def _count_response(policy, credential, payload):
+def _count_response(policy, credential, payload, body):
     from balatro_horizons.harness.transport.errors import (
         InputCountFailure,
         ProviderFailure,
@@ -84,9 +84,13 @@ def _count_response(policy, credential, payload):
     )
 
     policy._check_stop()
+    # A participating controller derives the count payload from the full request
+    # itself. The ordinary count endpoint continues to receive just the payload.
+    preflight = getattr(policy, "preflight_endpoint", None)
     try:
         response = policy.client.post(
-            policy.count_endpoint, headers=policy.headers(credential), json=payload
+            preflight or policy.count_endpoint, headers=policy.headers(credential),
+            json=body if preflight else payload,
         )
     except httpx.TransportError:
         # Counting is free and has no generation side effect, including a lost response.

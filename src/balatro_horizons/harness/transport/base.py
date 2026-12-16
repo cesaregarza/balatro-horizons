@@ -27,6 +27,8 @@ from balatro_horizons.harness.transport.sse import events
 # the key: the variable named by `key_name` then carries only the run's token.
 PROXY_SOCKET = "BH_MODEL_PROXY_SOCKET"
 PROXY_ORIGIN = "http://model-proxy"
+PROGRESS_PATH = "/bh/position"
+PREFLIGHT_PATH = "/bh/measure"
 # Each paid send's own ID, so the proxy dispatches it once at most.
 ATTEMPT_HEADER = "X-Bh-Attempt"
 PROXY_REFUSAL = re.compile(r"MODEL_[A-Z_]{1,60}")

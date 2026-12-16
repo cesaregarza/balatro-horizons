@@ -24,7 +24,7 @@ def settings_with(launch, **fields):
     launch.settings_path.write_text(text + "".join(f"{k}: {v}\n" for k, v in fields.items()))
 
 
-def failing_in_play(launch, monkeypatch, fails, *, first_move=False):
+def failing_in_play(launch, monkeypatch, fails, *, first_move=False, archive=True):
     """Each attempt whose claim index, counted across every run, is in `fails` fails in play
     after seven moves, once its worker is running."""
     from balatro_horizons.cloud.pool import Queue
@@ -56,6 +56,8 @@ def failing_in_play(launch, monkeypatch, fails, *, first_move=False):
                 status.update(state="failed", actions=0, boundary="crossed")
             else:
                 status.update(state="failed", actions=7)
+                if not archive:
+                    del status["evidence_archive"]
             reply.stdout = json.dumps(status).encode()
         return reply
 
@@ -105,6 +107,34 @@ def test_a_failure_in_play_queues_a_redo_that_a_new_worker_plays(live, monkeypat
     assert [g["actions"] for g in games][0] == 40
     previous = attempts(live, 1)
     assert [(a["outcome"], a["actions"]) for a in previous] == [("INFRASTRUCTURE_FAILURE", 7)]
+
+
+def test_worker_without_an_archive_hands_off_only_to_its_own_position(live, monkeypatch):
+    from balatro_horizons.cloud.model_run import ModelLinks
+
+    original = ModelLinks.start_link
+    assigned = {}
+
+    def capture(self, worker, game, private_seed):
+        result = original(self, worker, game, private_seed)
+        assigned[game.game_id] = self.links[game.game_id].proxy.progress
+        return result
+
+    monkeypatch.setattr(ModelLinks, "start_link", capture)
+    failing_in_play(live, monkeypatch, {0}, archive=False)
+    run(live, "a", "2", spends=[100_000])
+    physical, = pool.pools(live.ledger)
+    first, second, third, redo = physical.order
+    failure = live.ledger.get_game(first)
+    machine = live.ledger.get(failure.worker_id)
+    assert failure.model_spend.final and not failure.import_pending and not failure.seeded_summary
+    event, = [event for event in physical.history if event.action == "retry"]
+    assert event.at >= machine.verified_at and event.game == redo
+    assert assigned[first] is not assigned[redo]
+    assert assigned[first].position is assigned[redo].position
+    assert len({assigned[name].position for name in [first, second, third]}) == 3
+    finish(live.ledger, redo, "WIN", 54)
+    assert scores(live)[1][0]["result"] == "win"
 
 
 def test_loss_at_the_first_paid_move_can_be_replaced_without_a_commit(live, monkeypatch):

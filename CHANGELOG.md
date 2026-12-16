@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-16 — Continue after a worker disappears
+
+- A running single-agent benchmark with a shared budget saves each chosen
+  move privately on the controller. A replacement can replay it with the
+  same model replies, tools, notes and Soul check, even if the original
+  worker lost its archive. Replay stops on any mismatch before new calls.
+- Scores include the time and price of recovered decisions once. Each
+  worker's actual charges remain on its own record.
+- The controller can use its own input count for the immediately following
+  identical request. This removes a duplicate trip to the provider.
+- Random note and operation event IDs stay in the audit trail and no longer
+  change the prompt when the same game is reconstructed.
+
 ## 2026-12-16 — Keep a benchmark moving after an interrupted move
 
 - A seeded Linux game can replace a lost engine while its runner is still

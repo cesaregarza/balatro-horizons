@@ -15,7 +15,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from . import games
 from .durable import durable_json
 from .ledger import GameId, LedgerDamaged, json_files
-from .seeded import bind, private_root, seeded_run
+from .progress import Position, Session
+from .seeded import bind, private_dir, private_root, seeded_run
 from .settings import Effort, PresetName, Stake
 
 
@@ -188,6 +189,12 @@ def failed_in_play(game, reason):
     return reason == "worker_failed:episode" and game.import_pending
 
 
+def lost_worker(game, reason):
+    """No archive to import. The proxy must close and the machine must settle first."""
+    return reason == "heartbeat_lost" or (reason == "worker_failed:episode"
+                                           and not game.import_pending)
+
+
 def cut_off(worker, game, reason, settings):
     """A game its worker's deadline ended before its own limit, and not the worker's first:
     a first game's limit is its worker's lifetime by design, and ends it as its own."""
@@ -200,9 +207,10 @@ def cut_off(worker, game, reason, settings):
 def retryable(worker, game, reason, settings):
     from .continuation import first_move_attempted, no_result
 
-    if reason == "heartbeat_lost":
+    if lost_worker(game, reason):
         return (worker.teardown_reason == reason and game.result == reason
-                and no_result(game, worker) and bool(game.actions_seen or game.model_spend.paid_calls))
+                and no_result(game, worker) and bool(game.actions_seen or game.replayed
+                                                     or game.model_spend.paid_calls))
     if not game.actions_seen and not first_move_attempted(game):
         return False
     return failed_in_play(game, reason) or cut_off(worker, game, reason, settings)
@@ -267,6 +275,8 @@ class Queue:
         self.harness, self.certificate, self.model, pair = shared
         ledger, settings = controller.ledger, controller.settings
         root = private_root(settings, ledger.root)
+        self.progress_root = root
+        self.progress = {}
         cap = choice.max_batch_cost_usd if panel is None else panel.model_cap
         if panel is None:
             model = self.model[0] if self.model else None
@@ -302,6 +312,18 @@ class Queue:
         pool.state = "running"
         pool.record(ledger, controller.clock(), "admitted")
 
+    def session(self, pool, name):
+        """Share a position only with its verified retries in this same single-agent pool."""
+        from .retry import live_position
+
+        if not self.budget or len(pool.variants) != 1:
+            return None
+        slot = live_position(self.controller.ledger, pool, name)
+        if slot not in self.progress:
+            folder = private_dir(self.progress_root, "progress") / self.key / str(slot)
+            self.progress[slot] = Position(folder)
+        return Session(self.progress[slot])
+
     def assign(self, worker):
         """The caller owns the ledger lock and, after creation, the worker lock."""
         ctl = self.controller
@@ -330,7 +352,8 @@ class Queue:
         if self.panel is not None:
             choice, model = self.panel.job(pool.order.index(name))
         if model is not None:
-            model_run = ctl.models.prepare(name, choice, *model, budget=self.budget)
+            model_run = ctl.models.prepare(name, choice, *model, budget=self.budget,
+                                           progress=self.session(pool, name))
         pool.record(ctl.ledger, now, "claim", worker.run_id, name)
         game = games.assign(
             ctl.ledger, name, worker.run_id, now, batch_id=self.key, harness=self.harness,

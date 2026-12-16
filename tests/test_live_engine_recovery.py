@@ -86,6 +86,8 @@ def play(tmp_path, harness, monkeypatch):
                 if trial.fault == "cancel":
                     owner.stop.set()
             super().apply_public_action(action, issuer, request_id)
+            if trial.fail == "worker" and self.committed == trial.at + 1:
+                raise NativeFailure("SYNTHETIC_WORKER_LOSS")
             if not self.second and trial.fail == "after" and self.committed == trial.at + 1:
                 raise NativeFailure("RPC_TRANSPORT_UNKNOWN")
 

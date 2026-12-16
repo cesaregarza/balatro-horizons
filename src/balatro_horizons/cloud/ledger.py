@@ -452,13 +452,25 @@ class RunRecord(LaterFields):
         self.history.append(Transition(at=at, state=state, reason=reason))
 
 
-class GameRecord(BaseModel):
+class Replayed(BaseModel):
+    """Already paid on prior attempts. Only the logical score includes this prefix."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    actions: int = Field(gt=0)
+    measured: int = Field(ge=0)
+    held: int = Field(ge=0)
+    seconds: float = Field(ge=0)
+
+
+class GameRecord(LaterFields):
     """One game: what it plays, how it went and what came home. Its worker's record holds
     the machine and the money; a game holds neither, and no create field, so nothing reads
     a game as a create to resolve."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
+    LATER = ("replayed",)
+    replayed: Replayed | None = None
     game_id: GameId
     worker_id: GameId
     assignment: int = Field(default=1, ge=1)
