@@ -39,7 +39,7 @@ function ProtocolLabel({ run }: { run: BenchmarkScore }) {
       {TERMS.map(([term, label]) => {
         const note = term === "harness" && revised && protocol[term] === "same";
         return <li key={term} className={note ? "protocol-note" : "protocol-" + protocol[term]}>
-          {label}: {protocol[term].replace("_", " ")}{note && ", with a named revision"}</li>;
+          {label}: {protocol[term].replace("_", " ")}{note && ", with a named revision; totals pooled across its commits"}</li>;
       })}
     </ul>
   </div>;
@@ -128,9 +128,11 @@ function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolea
           <dt>Scored model spend</dt><dd>{row.model_usd === null ? "—" : money(row.model_usd)}{row.model_pending && !closed && " so far"}</dd>
           {!!row.held_usd && <><dt>Held for unpriced calls</dt><dd>{money(row.held_usd)}</dd></>}
         </dl>
-        {row.harness_revisions && <p className="muted">Harness revision changed
-          {row.harness_revisions.map(({ revision, games }) => <span key={revision}>
-            <br /><code>{revision}</code> · {games} {games === 1 ? "game" : "games"}
+        {row.harness_revisions && <p className="muted">Totals pooled across these harness revisions
+          {row.harness_revisions.map(({ revision, games, model_usd, held_usd }) => <span key={revision}>
+            <br /><span className="revision-line"><code>{revision}</code> · {games} {games === 1 ? "game" : "games"}
+              {games > 0 && " · " + (model_usd == null ? "spend not recorded" : money(model_usd) + " measured")}
+              {!!held_usd && " · " + money(held_usd) + " held"}</span>
           </span>)}
         </p>}
         {row.synthetic > 0 && <small>Synthetic games excluded · {row.synthetic}</small>}
