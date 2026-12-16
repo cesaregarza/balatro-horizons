@@ -333,7 +333,8 @@ class Queue:
         playing a game, while positions, ordinary or redone, remain unclaimed: one for one,
         under the launch gate and the run's infrastructure cap. A worker that never reached
         a game is not replaced, so a failing boot can't loop. A replacement that can't start
-        stops the run, which then ends with its positions as they stood."""
+        is tried again on a later pass while another worker of the run is live, and stops
+        the run once none is, which then ends with its positions as they stood."""
         from .gate import exposure_usd, launch_refusals
 
         ctl = self.controller
@@ -350,7 +351,8 @@ class Queue:
             name = worker_ids(pool.key, len(pool.workers) + 1)[-1]
             if (spent + settings.worker_reservation(1) > cap or ledger.get(name) is not None
                     or launch_refusals(ledger.read(), settings, now)):
-                pool.stop(ledger, now, "REPLACEMENT_WORKER_REFUSED")
+                if not any(w is not None and w.live for w in workers):
+                    pool.stop(ledger, now, "REPLACEMENT_WORKER_REFUSED")
                 return None
             pool.workers.append(name)
             pool.record(ledger, now, "worker", worker=name)

@@ -1100,7 +1100,10 @@ redos remain unclaimed, is replaced one for one: the controller starts a fresh
 worker in its place under the launch gate. The machines already used plus one
 more worker's reservation must fit the run's infrastructure cap. A worker that
 never reached a game is not replaced, so a failing boot can't loop. If the
-controller can't start a replacement, the run stops with
+controller can't start a replacement while another worker of the run is live,
+nothing is recorded: the live workers keep claiming positions, and the
+controller tries the replacement again on its next pass. Once no worker of the
+run is left and a replacement still can't start, the run stops with
 `REPLACEMENT_WORKER_REFUSED`, and each position keeps the attempt it has: an
 unclaimed one never started. Once the imports settle, the operator can redo
 the failed or cut-off positions on the stopped run with `bh cloud retry-dnf`,

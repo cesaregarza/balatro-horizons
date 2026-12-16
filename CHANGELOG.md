@@ -19,9 +19,10 @@
 
 - A game cut off by its worker's lifetime, other than the worker's first, is
   requeued like a failure in play instead of stopping the run. A worker that
-  ends after playing, with positions left, is replaced by a fresh one; a
-  replacement the cap or the launch gate refuses stops the run with
-  `REPLACEMENT_WORKER_REFUSED`.
+  ends after playing, with positions left, is replaced by a fresh one. A
+  replacement the cap or the launch gate refuses is tried again while another
+  worker of the run plays on, and stops the run with
+  `REPLACEMENT_WORKER_REFUSED` once none is left.
 - A worker failure followed by a restart counts as one game. Study & Scores
   uses the replacement for the result, model spend and Pareto comparison.
   Cloud Workers keeps every attempt in Game records and counts each toward
