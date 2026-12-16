@@ -88,6 +88,7 @@ POLL_SECONDS = 15
 STATUS_SECONDS = 30
 RESERVE_SECONDS = STATUS_SECONDS + POLL_SECONDS + CALL_SECONDS + EVIDENCE_SECONDS
 CAPTURE_SECONDS = 60
+REAP_SECONDS = 1
 WAIT_STEP_SECONDS = 0.05
 CHUNK_BYTES = 1024 * 1024
 PROCESS_NAMES_KEPT = 32
@@ -137,12 +138,11 @@ class Capture:
             finally:
                 os._exit(code)
         code = waited(child, CAPTURE_SECONDS)
-        if code is None:
-            self.base.log("capture abandoned")
-        elif code != 0:
-            self.base.log(f"capture failed: exit {code}")
-        else:
+        if code == 0:
             self.promote(staging, evidence)
+            return
+        self.base.log("capture abandoned" if code is None else f"capture failed: exit {code}")
+        (staging / CANDIDATE).unlink(missing_ok=True)
 
     def child(self, store, staging, core, evidence):
         """In the child: stage the diagnostics, pack the candidate archive under its own
@@ -261,18 +261,26 @@ class Capture:
 
 def waited(child, seconds):
     """The child's exit status once it ends within `seconds`, else None: it is then killed
-    and never waited for again, since a process stuck in I/O may not die at once."""
+    and looked for only REAP_SECONDS more, since a process stuck in I/O may not die at
+    once, and one still there is left behind."""
+    code = ended(child, seconds)
+    if code is None:
+        try:
+            os.kill(child, signal.SIGKILL)
+            ended(child, REAP_SECONDS)
+        except OSError:
+            pass
+    return code
+
+
+def ended(child, seconds):
+    """The child's exit status once it ends within `seconds`, else None."""
     give_up = time.monotonic() + seconds
     while True:
         done, status = os.waitpid(child, os.WNOHANG)
         if done:
             return os.waitstatus_to_exitcode(status)
         if time.monotonic() >= give_up:
-            try:
-                os.kill(child, signal.SIGKILL)
-                os.waitpid(child, os.WNOHANG)
-            except OSError:
-                pass
             return None
         time.sleep(WAIT_STEP_SECONDS)
 

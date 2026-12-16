@@ -645,7 +645,7 @@ The worker skips the capture, logging `capture dropped: no_time`, unless the tim
 before the deadline covers the capture's 60-second budget and a reserve of 1,005
 seconds: 30 for the worker's cleanup and final status, the controller's 15-second poll,
 its 60-second status read and its 900-second archive copy. It waits for the child only
-for that budget, then kills it and moves on without waiting again, logging
+for that budget, then kills it, looks for it a second more and moves on, logging
 `capture abandoned`, so the reserve is always left. The child drops the diagnostics,
 and the first archive is kept, when any of these holds; the worker logs the reason.
 
@@ -655,8 +655,8 @@ and the first archive is kept, when any of these holds; the worker logs the reas
   compressed limit.
 - `no_disk`: the free space is less than the archive's estimated size plus 256 MiB.
 
-A child that fails, or is abandoned, leaves the first archive in place. Whatever it
-staged stays in the store, which a seeded game's cleanup deletes before the final
+A child that fails, or is abandoned, leaves the first archive in place, and the worker
+removes its candidate. Whatever else it staged stays in the store, which a seeded game's cleanup deletes before the final
 status, so no copy of the ledger outlives the game but the archive's. An archive with
 none of these
 files had its diagnostics dropped, and a capture that fails never changes the game's
