@@ -749,9 +749,9 @@ class Controller:
             return
         if held_only and not self.models.holds(game.game_id):
             return
-        before = game.model_spend, game.replayed
+        before = game.model_spend, game.replayed, game.replay_failed
         self.models.close(game)
-        if (game.model_spend, game.replayed) != before:
+        if (game.model_spend, game.replayed, game.replay_failed) != before:
             self.ledger.save_game(game)
 
     def check_boot(self, record, game):
@@ -851,6 +851,8 @@ class Controller:
         finally:
             if self.models is not None:
                 self.models.close_all()
+            if self.queue is not None:
+                self.queue.close_progress()
         self.home.import_stores()
         with self.ledger.lock(LOCK_WAIT_SECONDS):
             pool.settle(self.ledger, self.clock())

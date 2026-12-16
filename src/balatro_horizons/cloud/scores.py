@@ -132,7 +132,11 @@ def play_seconds(game):
     start, end = status.started_at.get("episode"), status.finished_at
     if not start or not end or end <= start:
         return None
-    return (end - start).total_seconds() + (game.replayed.seconds if game.replayed else 0)
+    seconds = (end - start).total_seconds()
+    if game.replayed:
+        # Clock durations include reconstructing the saved moves on the replacement.
+        seconds = game.replayed.seconds + max(0, seconds - game.replayed.replay_seconds)
+    return seconds
 
 
 def column(variant, games, valid, paired):

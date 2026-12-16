@@ -460,6 +460,7 @@ class Replayed(BaseModel):
     measured: int = Field(ge=0)
     held: int = Field(ge=0)
     seconds: float = Field(ge=0)
+    replay_seconds: float = Field(default=0, ge=0)
 
 
 class GameRecord(LaterFields):
@@ -469,8 +470,9 @@ class GameRecord(LaterFields):
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
-    LATER = ("replayed",)
+    LATER = ("replayed", "replay_failed")
     replayed: Replayed | None = None
+    replay_failed: bool = False
     game_id: GameId
     worker_id: GameId
     assignment: int = Field(default=1, ge=1)

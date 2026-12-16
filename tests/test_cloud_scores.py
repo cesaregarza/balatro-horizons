@@ -322,7 +322,8 @@ def test_resumed_game_counts_its_played_prefix_once_without_charging_it_again(tm
     ledger, view, games = per_game_launch(tmp_path)
     game = games["replay-4"]
     spend = game.model_spend.model_copy(deep=True)
-    game.replayed = Replayed(actions=12, measured=100_000, held=20_000, seconds=600)
+    game.replayed = Replayed(actions=12, measured=100_000, held=20_000, seconds=600,
+                             replay_seconds=20)
     game.worker_status = WorkerStatus(
         stage="episode", state="finished", started_at={"episode": game.start_sent_at},
         finished_at=game.start_sent_at + timedelta(minutes=3))
@@ -331,7 +332,7 @@ def test_resumed_game_counts_its_played_prefix_once_without_charging_it_again(tm
     assert row["model_usd"] == 0.5 and row["held_usd"] == 0.04
     assert row["paired_model_usd_per_game_range"] == {"low": 0.25, "high": 0.27}
     entry = result["positions"][1]["games"][1]
-    assert entry["play_seconds"] == row["median_play_seconds"] == 780
+    assert entry["play_seconds"] == row["median_play_seconds"] == 760
     assert entry["model_usd"] == 0.4 and game.model_spend == spend
 
 

@@ -1148,12 +1148,12 @@ authorizes further play.
 
 **Losing the runner or worker.** A running single-agent benchmark with
 a shared budget also saves progress outside the machine. Before applying
-a chosen move, the worker waits for the controller to save it. The private
-seed directory holds one owner-only file per move under
-`progress/<pool>/<position>/<decision>.json`. It contains hashes of the
-request, state and choice, local receipts and the controller's measured
-replies. The authenticated `/bh/position` socket route never contacts a
-provider. The worker cannot pick a file, pool or position.
+a chosen move, the worker waits for the controller to save it. Each active
+position has an unnamed, owner-only temporary file in the private seed
+directory under `progress/`. It holds hashes of the request, state and
+choice, local receipts and the controller's replies. The authenticated
+`/bh/position` socket route never contacts a provider. The worker cannot
+pick a file, pool or position.
 
 A replacement uses the original queue entry and a fresh game process and
 store. The live controller checks the agent, protocol and environment and
@@ -1164,12 +1164,35 @@ count or generation goes upstream during replay. A mismatch or missing
 record stops the attempt. The private episode records `replay-start.json`
 and `replay-complete.json` distinguish a started replay from a verified one.
 
+A failed replay discards the entire temporary history for that position.
+This includes a contract mismatch before the first action or model call.
+The next allowed retry plays the original seed, deck and stake from the
+beginning under the existing caps. The failed attempt stays in the ledger.
+An operator can also replace an imported infrastructure failure at move
+zero when the controller recorded the failed replay. Its original unplayed
+verdict stays intact if neither the worker nor the proxy crossed a boundary.
+
+On either recovery path, an observation that previously passed the Soul
+check must pass again. A new offer or an unreadable state at that point
+is a divergence. The runner retains a private receipt and reports an
+infrastructure failure. The first observation beyond the previously
+checked history still receives the ordinary study check and can stop play.
+
 Only decisions saved before the interruption carry forward. A call still
 in flight or a partially completed decision can cost money again. Scores
-include the time and cost through the last saved decision once. Every
-actual charge stays on its original worker and counts against the run cap.
-The live controller holds the verification hashes. A controller restart,
-an operator retry in another pool or a different launch cannot use these files.
+include the time and cost through the last saved decision once, excluding
+the replacement's time spent reconstructing that history. Each paid attempt
+has its own ID. If a reply reaches the controller but the worker retries,
+the recorded error identifies the lost reply and only the accepted response
+is replayed. The spend book keeps both charges. A controller unable to price
+a completed response holds its reservation. A worker that cannot verify
+usage still stops before acting on the response.
+
+The controller closes a position's temporary file after success or a
+failed replay and closes any remaining files when supervision ends.
+If the controller dies the OS releases the files automatically. The
+verification hashes live only in the controller. A restart or retry in
+another pool cannot reuse them. Permanent journals and charges remain.
 
 For shared-budget benchmarks, a worker that fails during play retires.
 Peers may continue if the controller saw committed moves (including moves
@@ -1203,9 +1226,10 @@ The usual retry count and spending limits still apply.
 Before assigning a second or later game in a single-agent pool with a shared
 budget, the controller compares the time left with the longest observed time
 from game start to archive copy in that pool. If the worker has at most that
-long left and another full reservation fits, it retires with `short_lease`.
-The next position stays unclaimed for a peer or a replacement. With no spare
-reservation it keeps the existing worker available.
+long left, it retires with `short_lease` only if another full reservation
+fits and the launch gate would admit a replacement after this worker leaves.
+Otherwise it takes the next game. The controller checks the gate again
+at creation time.
 
 A game cut off by its worker's lifetime is requeued the same way. A worker can
 start a game with less than `max_run_hours` left, and that game's limit is then
@@ -1276,7 +1300,8 @@ infrastructure budget can cover. Replacements never increase the original
 width. `--check` reports the planned worker count. The controller supervises
 the workers that started through teardown and retains the signed request.
 Once a retry fills the last missing score, both dashboard tabs report the
-benchmark as complete. The original pool's stop record remains intact. The pool's
+benchmark as complete. This also applies to earlier runs. Cloud Workers
+retains the original stop reason, and the pool's recorded state stays intact. The pool's
 model cap is what the run has left: the run cap less every attempt's
 maximum charge, held charges included. Its machine cap is the run's
 infrastructure cap less every settled machine. `--model-cap-usd` and
@@ -2434,6 +2459,13 @@ included, is the rollback cutoff: after it, recover forward, and never strip or 
 over records that may carry unsettled exposure.
 
 ## Compatibility
+
+**Recovery rollout and rollback.** Before enabling recovery, verify a real
+Linux engine crash and a handoff between isolated worker stores. Update all
+ledger readers together while idle. As soon as a game record includes
+`replayed` or `replay_failed`, earlier readers reject the ledger because
+they reject unknown fields. Recover forward with a compatible build. Never
+remove those fields or restore an older ledger over new charges.
 
 A record leaves out each later field while it holds its default, so a record
 written before a field existed still reads. A certify run's record adds `kind`,

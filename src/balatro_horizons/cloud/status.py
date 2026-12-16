@@ -208,7 +208,7 @@ def pool_rows(ledger, records, settings, now):
         yield {"state": state, "created_at": pool.history[0].at.isoformat(),
                "request_id": pool.request_id, "stake": pool.stake, "archived": retired,
                "workers": len(pool.workers), "live": sum(w.live for w in owners),
-               "reason": None if state == "complete" else stop,
+               "reason": stop,
                "queue": pool.queue, "variants": [v.model_dump() for v in pool.variants],
                "games": rows, "model_pending": any(r["model_pending"] for r in rows),
                "exposure_usd": round(sum(r["exposure_usd"] or 0 for r in attempts), 6),

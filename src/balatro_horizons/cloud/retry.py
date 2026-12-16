@@ -102,9 +102,13 @@ def verified_input(ledger, settings, pool, games, workers, name, position):
     worker = ledger.get(source.worker_id)
     book = read_spend(spend_path(ledger.root, name))
     bound = seeded_run(private_root(settings, ledger.root), name)
+    # A replay rejected before move zero has neither an action nor a paid
+    # request. Preserve the unplayed verdict on that specific attempt.
+    refused_replay = (source.replay_failed and bound and bound.attempt == "unplayed"
+                      and bound.attempt_evidence == "both_marks_absent")
     if (not worker or worker.state != "torn_down" or not worker.verified_at or worker.settled_usd is None
             or not book or book.run_id != name or totals(book) != source.model_spend or not bound
-            or bound.attempt != "played"):
+            or (bound.attempt != "played" and not refused_replay)):
         raise ValueError("RETRY_ATTEMPT_UNSETTLED")
     return same_inputs(settings, ledger, pool, first.harness, first.certificate_used, source, position)
 

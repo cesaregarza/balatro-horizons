@@ -27,7 +27,11 @@ class ProviderRuntimeMixin:
         for attempt in range(self.limits.max_transport_attempts):
             request_id = self._reserve_provider_attempt(body, reserve, attempt)
             try:
-                response = policy.send(body)
+                if self.progress is not None:
+                    # Bind even an interrupted send to its checkpoint error receipt.
+                    response = policy.send(body, attempt_id=request_id)
+                else:
+                    response = policy.send(body)
             except ProviderFailure as error:
                 if self._handle_provider_failure(error, request_id, attempt):
                     continue

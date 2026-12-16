@@ -30,10 +30,12 @@ def recorded(game, *, for_retry=False):
     if game.result == "succeeded":
         return True
     summary = game.seeded_summary
+    zero_move_failure = (for_retry and summary and summary.outcome == "INFRASTRUCTURE_FAILURE"
+                         and game.replay_failed)
     return (game.result in ("worker_failed:episode", "episode_incomplete")
             and game.classification == "seeded" and summary is not None
             and summary.evidence == "native"
-            and (bool(summary.actions) or (for_retry and first_move_attempted(game)))
+            and (bool(summary.actions) or (for_retry and first_move_attempted(game)) or zero_move_failure)
             and summary.outcome in VALID_GAME_OUTCOMES | {"INFRASTRUCTURE_FAILURE"})
 
 

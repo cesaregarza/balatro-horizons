@@ -6,8 +6,14 @@
   move privately on the controller. A replacement can replay it with the
   same model replies, tools, notes and Soul check, even if the original
   worker lost its archive. Replay stops on any mismatch before new calls.
+  A failed replay discards only that position's temporary replies. Its
+  next allowed attempt starts fresh on the same seed, deck and stake.
 - Scores include the time and price of recovered decisions once. Each
-  worker's actual charges remain on its own record.
+  worker's actual charges remain on its own record. Play time excludes
+  the replacement worker's reconstruction of previous moves.
+- A worker near its deadline keeps playing if the launch gate would
+  refuse its replacement. A completed benchmark retains any earlier
+  stop reason in Cloud Workers.
 - The controller can use its own input count for the immediately following
   identical request. This removes a duplicate trip to the provider.
 - Random note and operation event IDs stay in the audit trail and no longer

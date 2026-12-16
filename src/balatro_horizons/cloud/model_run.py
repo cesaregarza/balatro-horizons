@@ -363,7 +363,8 @@ class ModelLinks:
         try:
             if link is not None:
                 stop(link)
-                if link.proxy.progress and link.proxy.progress.replayed:
+                if link.proxy.progress:
+                    game.replay_failed = link.proxy.progress.replay_failed
                     game.replayed = link.proxy.progress.replayed
             game.model_spend = final_spend(self.root, game)
         except Exception:

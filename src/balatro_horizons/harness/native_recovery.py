@@ -11,7 +11,7 @@ from balatro_horizons.game.replay import restore_seed_prefix
 from balatro_horizons.harness.context.freeze import restore_protocol, validate_continuation
 from balatro_horizons.harness.launch_pair import ConfigurationStop
 from balatro_horizons.harness.seeded import SeededStop
-from balatro_horizons.harness.soul import SoulGame
+from balatro_horizons.harness.soul import SoulGame, SoulStop
 from balatro_horizons.observations.projection import HandleIssuer, project_public
 from balatro_horizons.storage.journal import digest
 
@@ -28,6 +28,11 @@ def recover(runner, error, move):
     try:
         checkpoint, opening, receipt = verified_move(runner, move)
         restore_engine(runner, checkpoint, opening, move)
+    except SoulStop as divergence:
+        # Every inspected observation in this prefix already passed the check.
+        # Retain the discrepancy privately and propagate the original failure.
+        runner._soul_reason(divergence)
+        return False
     except (KeyError, OSError, TypeError, ValueError, NativeFailure, NativeRejected,
             ConfigurationStop, SeededStop) as failure:
         runner._record_failure(failure)

@@ -24,19 +24,19 @@ def settings_with(launch, **fields):
     launch.settings_path.write_text(text + "".join(f"{k}: {v}\n" for k, v in fields.items()))
 
 
-def failing_in_play(launch, monkeypatch, fails, *, first_move=False, archive=True):
+def failing_in_play(launch, monkeypatch, fails, *, first_move=False, archive=True, replay_at=None):
     """Each attempt whose claim index, counted across every run, is in `fails` fails in play
     after seven moves, once its worker is running."""
     from balatro_horizons.cloud.pool import Queue
 
-    claims, failing = [], set()
+    claims, failing = [], {}
     assign = Queue.assign
 
     def counted(self, worker):
         game = assign(self, worker)
         if game is not None:
             if len(claims) in fails:
-                failing.add(game.game_id)
+                failing[game.game_id] = len(claims)
             claims.append(game.game_id)
         return game
 
@@ -54,6 +54,9 @@ def failing_in_play(launch, monkeypatch, fails, *, first_move=False, archive=Tru
                 del status["evidence_archive"]
             elif first_move:
                 status.update(state="failed", actions=0, boundary="crossed")
+            elif replay_at is not None and failing[name] > 0:
+                status.update(state="failed", actions=replay_at)
+                status.pop("boundary", None)
             else:
                 status.update(state="failed", actions=7)
                 if not archive:
@@ -135,6 +138,73 @@ def test_worker_without_an_archive_hands_off_only_to_its_own_position(live, monk
     assert len({assigned[name].position for name in [first, second, third]}) == 3
     finish(live.ledger, redo, "WIN", 54)
     assert scores(live)[1][0]["result"] == "win"
+
+
+def refuse_first_replay(monkeypatch, fault):
+    """The fourth claim is the first position's retry, followed by its fresh attempt."""
+    from balatro_horizons.cloud.model_run import ModelLinks
+
+    original = ModelLinks.start_link
+    opened = []
+    contract, state = "a" * 64, "b" * 64
+
+    def inject(self, worker, game, private_seed):
+        result = original(self, worker, game, private_seed)
+        proxy = self.links[game.game_id].proxy
+        session = proxy.progress
+        if session in opened:
+            return result
+        opened.append(session)
+        if len(opened) == 1:
+            session.begin({"contract": contract})
+            for _ in range(2):
+                session.position.append({"state": state, "contract": contract})
+        if len(opened) == 4:
+            assert session.position is opened[0].position
+            with pytest.raises(ValueError, match="PROGRESS_MISMATCH"):
+                session.exchange({"contract": "c" * 64 if fault == "contract" else contract}, proxy.book)
+                session.exchange({"state": state, "decision": 0}, proxy.book)
+                session.exchange({"state": "d" * 64, "decision": 1}, proxy.book)
+        if len(opened) == 5:
+            assert opened[0].position.stream.closed
+            assert session.position is not opened[0].position
+            assert session.begin({"contract": contract})["steps"] == 0
+            assert session.observe({"state": state, "decision": 0}) == {"move": None}
+        return result
+
+    monkeypatch.setattr(ModelLinks, "start_link", inject)
+    return opened
+
+
+@pytest.mark.parametrize(("fault", "limit"), [("contract", 2), ("state", 2), ("contract", 1)])
+def test_failed_replay_fences_the_prefix_and_keeps_the_position_retryable(
+        live, monkeypatch, fault, limit):
+    from test_cloud_redo import redo
+
+    from balatro_horizons.cloud.continuation import failed_attempt
+
+    settings_with(live, max_dnf_redos_per_position=limit)
+    opened = refuse_first_replay(monkeypatch, fault)
+    at = int(fault == "state")
+    failing_in_play(live, monkeypatch, {0, 3}, replay_at=at)
+    run(live, "a", "2", spends=[100_000])
+    ledger = live.ledger
+    physical, = pool.pools(ledger)
+    first, _, _, refused, *fresh = physical.order
+    assert len(opened) == 3 + limit and not stops(physical)
+    assert retries(physical) == [(name, "1") for name in [refused, *fresh]]
+    fail(ledger, first, 7)
+    fail(ledger, refused, at)
+    failed = ledger.get_game(refused)
+    assert failed.replay_failed and not failed.replayed and failed_attempt(failed)
+    assert failed.model_spend.paid_calls == 0
+    if limit == 1:
+        check = redo(live, physical.history[0].at.isoformat(), [1], check=True)
+        assert check["outcome"] == "eligible"
+    else:
+        finish(ledger, fresh[0], "GAME_LOSS", 38)
+        assert scores(live)[1][0]["actions"] == 38
+        assert len(attempts(live, 1)) == 2
 
 
 def test_loss_at_the_first_paid_move_can_be_replaced_without_a_commit(live, monkeypatch):
@@ -395,6 +465,15 @@ def test_a_short_lease_is_replaced_before_spending_on_the_next_position(live, mo
     assert all(not w.live for w in live.ledger.runs())
 
 
+def test_keep_the_worker_if_the_gate_would_refuse_the_replacement(live, monkeypatch):
+    from balatro_horizons.cloud import gate
+
+    monkeypatch.setattr(gate, "launch_refusals", lambda *_: ["INVENTORY_UNVERIFIED"])
+    physical, claims = aged(live, monkeypatch, [50, 12, 10], 1.5)
+    assert claims == physical.order and len(claims) == 3
+    assert len(physical.workers) == 1 and not retries(physical) and not stops(physical)
+
+
 def test_keep_the_worker_when_there_is_no_spare_reservation(live, monkeypatch):
     from balatro_horizons.cloud import gate
 
@@ -435,6 +514,10 @@ def test_heartbeat_loss_requeues_only_after_verified_deletion(live, monkeypatch)
     status, = status_report(live.ledger, settings, physical.history[-1].at)["benchmarks"]
     assert status["state"] == benchmark_scores(live.data)[0]["state"] == "complete"
     assert pool.read(live.ledger, physical.key).state == "stopped"
+    # Even a fully recovered older run keeps its original reason in history.
+    physical.record(live.ledger, physical.history[-1].at, "stop", reason="GAME_FAILED")
+    status, = status_report(live.ledger, settings, physical.history[-1].at)["benchmarks"]
+    assert (status["state"], status["reason"]) == ("complete", "GAME_FAILED")
 
 
 def test_a_game_its_worker_cut_off_is_requeued_and_fresh_workers_play_the_rest(live, monkeypatch):

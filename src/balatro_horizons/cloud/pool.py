@@ -210,8 +210,8 @@ def retryable(worker, game, reason, settings):
     if lost_worker(game, reason):
         return (worker.teardown_reason == reason and game.result == reason
                 and no_result(game, worker) and bool(game.actions_seen or game.replayed
-                                                     or game.model_spend.paid_calls))
-    if not game.actions_seen and not first_move_attempted(game):
+                                                     or game.replay_failed or game.model_spend.paid_calls))
+    if not (game.actions_seen or first_move_attempted(game) or game.replay_failed):
         return False
     return failed_in_play(game, reason) or cut_off(worker, game, reason, settings)
 
@@ -228,6 +228,21 @@ def replacement_fits(pool, workers, settings, now):
     spent = sum(Decimal(str(exposure_usd(w, settings, now))) for w in workers if w)
     cap = Decimal(str(pool.infrastructure_cap_usd or settings.infrastructure_budget_usd))
     return spent + settings.worker_reservation(1) <= cap
+
+
+def can_retire(ledger, settings, pool, worker, now):
+    """Check the launch gate as it would stand after this one worker leaves."""
+    from .gate import launch_refusals
+
+    workers = [ledger.get(name) for name in pool.workers]
+    # Keep the retiring worker's full reservation in the cost estimate.
+    if not replacement_fits(pool, workers, settings, now):
+        return False
+    records = ledger.read()
+    remaining = [w for w in records.runs if w.run_id != worker.run_id]
+    name = worker_ids(pool.key, len(pool.workers) + 1)[-1]
+    return (ledger.get(name) is None
+            and not launch_refusals(records.model_copy(update={"runs": remaining}), settings, now))
 
 
 def short_on_time(pool, worker, now):
@@ -320,9 +335,13 @@ class Queue:
             return None
         slot = live_position(self.controller.ledger, pool, name)
         if slot not in self.progress:
-            folder = private_dir(self.progress_root, "progress") / self.key / str(slot)
-            self.progress[slot] = Position(folder)
+            self.progress[slot] = Position(private_dir(self.progress_root, "progress"))
         return Session(self.progress[slot])
+
+    def close_progress(self):
+        for position in self.progress.values():
+            position.close()
+        self.progress.clear()
 
     def assign(self, worker):
         """The caller owns the ledger lock and, after creation, the worker lock."""
@@ -336,13 +355,10 @@ class Queue:
         waiting = pool.unclaimed()
         if not waiting:
             return None
-        if self.budget and short_on_time(pool, worker, now):
-            workers = [ctl.ledger.get(name) for name in pool.workers]
-            # Count even the retiring worker's full reservation. If there is no
-            # spare capacity, leave this worker available to finish the queue.
-            if replacement_fits(pool, workers, ctl.settings, now):
-                pool.record(ctl.ledger, now, "retire", worker.run_id, reason="short_lease")
-                return None
+        if (self.budget and short_on_time(pool, worker, now)
+                and can_retire(ctl.ledger, ctl.settings, pool, worker, now)):
+            pool.record(ctl.ledger, now, "retire", worker.run_id, reason="short_lease")
+            return None
         name = waiting[0]
         if ctl.ledger.get_game(name) is not None:
             raise LedgerDamaged("POOL_DAMAGED")
@@ -371,6 +387,14 @@ class Queue:
         with ctl.ledger.lock(30):
             pool = read(ctl.ledger, self.key)
             pool.record(ctl.ledger, ctl.clock(), "end", worker.run_id, game.game_id, reason)
+            # A failed reconstruction is never evidence for another replay. Keep
+            # the attempt and its bill, and start the next allowed retry fresh.
+            if self.progress and (game.replay_failed or reason == "import_pending"):
+                from .retry import live_position
+
+                slot = live_position(ctl.ledger, pool, game.game_id)
+                if position := self.progress.pop(slot, None):
+                    position.close()
             if self.budget and self.budget.reason:
                 pool.stop(ctl.ledger, ctl.clock(), self.budget.reason)
                 return False

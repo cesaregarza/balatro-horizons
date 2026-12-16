@@ -130,6 +130,21 @@ test("paused assignments keep active games and pending results visible", async (
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
+test("a completed benchmark keeps an earlier stop reason in its history", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockCloud(page, () => ({ body: { ...quiet, benchmarks: [{
+    state: "complete", queue: "full", stake: "GOLD", created_at: report.read_at, workers: 2, live: 0,
+    reason: "MODEL_RUN_CAP", model_usd: 0.3, model_cap_usd: 30, infrastructure_usd: 0.1,
+    variants: [], games: [{ number: 1, seed_number: 1, state: "ended", scored: true, variant: null }],
+  }] } }));
+  await page.goto("/#cloud");
+  const history = page.getByRole("region", { name: "Benchmark history" });
+  await expect(history).toContainText("1 / 1 games · complete");
+  await expect(history).not.toContainText("Remaining games were skipped");
+  await history.getByText("Game records").click();
+  await expect(history.getByText("Earlier stop · MODEL_RUN_CAP")).toBeVisible();
+});
+
 test("a queued restart keeps every earlier attempt in game records on mobile", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await mockCloud(page, () => ({ body: { ...quiet, benchmarks: [{

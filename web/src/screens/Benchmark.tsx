@@ -127,13 +127,14 @@ export function BenchmarkHistory({ runs, launches }: { runs: BenchmarkRun[]; lau
           {" · Infrastructure " + money(run.infrastructure_usd)}
           {run.games.some((game) => game.previous) && " · Includes all attempts"}</p>
         {run.archived ? <p className="muted">Archived · Excluded from scores</p> : <AgentResults run={run} />}
-        {!run.archived && run.reason && <p role="status">{run.reason === "MODEL_RUN_CAP"
+        {!run.archived && run.state !== "complete" && run.reason && <p role="status">{run.reason === "MODEL_RUN_CAP"
           ? "The next model call would exceed the run cap. Remaining games were skipped."
           : run.reason.startsWith("RESET_")
           ? <>Worker cleanup could not be verified. New assignments stopped. <code>{run.reason}</code></>
           : run.reason.replace(/_/g, " ")}</p>}
         {launches && run.request_id && run.state === "running" && <Stop id={run.request_id} />}
         <details><summary>Game records</summary>
+          {run.state === "complete" && run.reason && <p>Earlier stop · <code>{run.reason}</code></p>}
           {run.games.flatMap((game) => (game.previous ?? []).map((attempt) => <p key={game.number + "-" + attempt.attempt}>
             Game #{game.number} · {attempt.attempt === 1 ? "First attempt" : "Attempt " + attempt.attempt}
             {attempt.worker !== null && " · Worker " + attempt.worker}

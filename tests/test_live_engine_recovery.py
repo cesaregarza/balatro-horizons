@@ -156,12 +156,9 @@ def test_soul_offered_after_recovery_still_stops_before_next_decision(play):
 
 
 @pytest.mark.parametrize("fault", ["replay_soul", "unreadable"])
-def test_study_stop_during_replay_uses_the_original_observation_number(play, fault):
-    from balatro_horizons.harness.soul import OUTCOMES, SOUL_CHECK_UNREADABLE, SOUL_OFFERED
-
+def test_divergent_replay_keeps_the_study_receipt_and_fails_as_infrastructure(play, fault):
     play.fault = fault
-    code = SOUL_OFFERED if fault == "replay_soul" else SOUL_CHECK_UNREADABLE
-    assert play.run()["outcome"] == OUTCOMES[code]
+    assert play.run()["outcome"] == "INFRASTRUCTURE_FAILURE"
     assert play.coverage is None and len(play.calls) == play.at + 1
     assert json.loads((play.private / "soul-trigger.json").read_text())["observation"] == 1
     assert len(play.games[1].moves) == 1

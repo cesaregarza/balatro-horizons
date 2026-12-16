@@ -16,8 +16,8 @@ the end even if the worker has gone and settles the attempt from the final usage
 A count call from the worker passes the same token, admission, path, size and shape checks
 and a rate limit, and goes upstream once with no reservation: counts are free.
 
-No request body, header, key or token is logged. An enabled benchmark keeps the
-measured replies for each chosen move in its private progress directory.
+No request body, header, key or token is logged. A live benchmark keeps completed
+replies for each chosen move in a private, unnamed file until the position ends.
 """
 
 import hashlib
@@ -376,8 +376,9 @@ class ModelProxy:
             self.book.expose(attempt, digests)
         else:
             self.book.measure(attempt, measured, digests)
-            if self.progress:
-                self.progress.measured(body, reply)
+        if self.progress and reply is not None:
+            # A complete reply is independent of whether its usage could be priced.
+            self.progress.received(attempt, body, reply)
         relay.finish()
 
     def read(self, response, relay):

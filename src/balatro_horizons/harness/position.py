@@ -50,6 +50,8 @@ def connect(runner):
     policy.preflight_endpoint = PROXY_ORIGIN + PREFLIGHT_PATH
     runner.issuer = HandleIssuer(bytes.fromhex(welcome["salt"]))
     session.steps = welcome["steps"]
+    # A call in flight may already have checked the observation after the last move.
+    session.checked = session.steps + int(welcome["frontier"])
     if session.steps:
         runner.store.private_json(runner.eid, "replay-start.json",
                                   {"moves": session.steps, "contract": contract})
