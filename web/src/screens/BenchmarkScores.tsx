@@ -18,6 +18,10 @@ function playTime(seconds: number | null) {
   const minutes = Math.round(seconds / 60);
   return Math.floor(minutes / 60) + "h " + (minutes % 60) + "m";
 }
+// A pooled figure that leaves out a revision's unrecorded spend is only what was recorded,
+// never the column's whole bill.
+const unrecorded = (row: BenchmarkScore["rows"][number]) =>
+  !!row.harness_revisions?.some(({ games, model_usd }) => games > 0 && model_usd === null);
 const percent = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
 const name = (run: BenchmarkScore) => [run.combined ? "Combined benchmark" : run.queue ?? "CLI", run.stake && gameChoiceLabel(run.stake) + " Stake",
   when(run.created_at)].filter(Boolean).join(" · ");
@@ -125,7 +129,8 @@ function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolea
             <dt>Longest game</dt><dd>{playTime(row.longest_play_seconds)}</dd>
             <dt>Games timed</dt><dd>{row.timed_games} / {row.valid}</dd>
           </>}
-          <dt>Scored model spend</dt><dd>{row.model_usd === null ? "—" : money(row.model_usd)}{row.model_pending && !closed && " so far"}</dd>
+          <dt>Scored model spend</dt><dd>{row.model_usd === null ? "—" : money(row.model_usd)}{unrecorded(row)
+            ? row.model_usd !== null && " recorded so far" : row.model_pending && !closed && " so far"}</dd>
           {!!row.held_usd && <><dt>Held for unpriced calls</dt><dd>{money(row.held_usd)}</dd></>}
         </dl>
         {row.harness_revisions && <p className="muted">Totals pooled across these harness revisions

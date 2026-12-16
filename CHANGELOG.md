@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-16 — Partial pooled spend
+
+- When a named revision's games have no spend record, a pooled card's scored
+  model spend reads "recorded so far". The figure itself is unchanged.
+
 ## 2026-12-16 — Later commits in a named revision
 
 - A named harness revision may list `later` commits whose games fill the
