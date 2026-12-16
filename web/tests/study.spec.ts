@@ -518,6 +518,27 @@ test("each named revision shows its own scored games and spend, under a pooled l
   await expect(terms.getByRole("listitem").nth(3)).toHaveText("Harness: same, with a named revision; totals pooled across its commits");
 });
 
+test("a pooled spend with an unrecorded revision reads as recorded so far, never the full bill", async ({ page }) => {
+  await mockStudy(page, () => ({ body: study }), () => []);
+  const { first } = breakdownLaunches();
+  const same = { configuration: "same", provider: "same", tool_history: "same", harness: "same",
+    scoring_policy: "same" };
+  const pooled = (lines: object[]) => ({ ...first, combined: true, paired: 3, infrastructure_usd: null,
+    state: "complete", protocol: same, rows: [first.rows[0], { ...first.rows[1], harness_revisions: lines }] });
+  const spend = () => page.locator(".score-card").last().locator("dt:text-is('Scored model spend') + dd");
+  await page.route("**/api/cloud/scores", route => route.fulfill({ json: [pooled([
+    { revision: "1234abcde", games: 1, model_usd: 0.35, held_usd: 0 },
+    { revision: "3333abcde", games: 2, model_usd: null, held_usd: 0 }])] }));
+  await page.goto("/#study");
+  await expect(spend()).toHaveText("$0.35 recorded so far");
+  // Every revision recorded, or one with no scored games: the figure reads as before.
+  await page.route("**/api/cloud/scores", route => route.fulfill({ json: [pooled([
+    { revision: "1234abcde", games: 1, model_usd: 0.35, held_usd: 0 },
+    { revision: "4444abcde", games: 0, model_usd: 0, held_usd: 0 }])] }));
+  await page.reload();
+  await expect(spend()).toHaveText("$0.35");
+});
+
 for (const width of [390, 1280]) {
   test(`model breakdown compares every agent on one stake and game set at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
