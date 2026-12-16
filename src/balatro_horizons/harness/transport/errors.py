@@ -33,7 +33,15 @@ class ProviderFailure(RuntimeError):
     def __init__(self, code, retryable=False, provider_code=None, retry_after=None):
         self.code, self.retryable = code, retryable
         self.provider_code, self.retry_after = provider_code, retry_after
+        # Set by the transport when the failure came while reading a response stream.
+        self.received_bytes = self.elapsed_seconds = None
         super().__init__(code)
+
+
+def ended_early():
+    """A response stream that ended cleanly before its final event. Nothing in it was
+    wrong, so the runner may send the request again; its reservation stays as exposure."""
+    return ProviderFailure("PROVIDER_STREAM_INCOMPLETE", retryable=True)
 
 
 class ProtocolFailure(ValueError):

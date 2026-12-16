@@ -5,7 +5,7 @@ import json
 import re
 
 from balatro_horizons.config import PROVIDER_MESSAGE_BYTES
-from balatro_horizons.harness.transport.errors import ProviderFailure
+from balatro_horizons.harness.transport.errors import ProviderFailure, ended_early
 
 
 def strict_json(value):
@@ -42,7 +42,7 @@ def _lines(response, check_stop):
     lines, buffer = _split_lines(buffer, final=True)
     yield from lines
     if buffer:
-        raise ProviderFailure("PROVIDER_STREAM_INCOMPLETE")
+        raise ended_early()
 
 
 def _split_lines(buffer, *, final=False):
@@ -69,7 +69,7 @@ def events(response, check_stop):
         elif line.startswith("event:"):
             event_name = line[6:].removeprefix(" ")
     if data:
-        raise ProviderFailure("PROVIDER_STREAM_INCOMPLETE")
+        raise ended_early()
 
 
 def _event(data, name):
