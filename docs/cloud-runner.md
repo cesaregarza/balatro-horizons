@@ -626,7 +626,8 @@ private episode.
   episode began, with the times the stop job began and finished, the time and the code
   of the main process's exit, the time of a memory kill, and `stop_before_exit`, `yes`
   when a stop job began before the process exited, or `none` when there is no such
-  unit; and `request_ledger` and `game_log`, each copy's size and whether it was cut.
+  unit; and `request_ledger`, `game_log` and `game_memory`, each copy's size and
+  whether it was cut.
 
 - `game-memory.jsonl`: on a Linux worker, one line per sampled decision with the game
   unit's current and peak memory, its memory-kill count and process count, from its
@@ -649,7 +650,8 @@ worker logs the reason.
 - `no_disk`: the free space is less than the archive's estimated size plus 256 MiB.
 
 A second archive that fails to write, or that reaches a minute before the deadline,
-removes its partial file and leaves the first in place. An archive with none of these
+removes its partial file and leaves the first in place. The staged copies are removed
+once the archive is settled, kept or dropped. An archive with none of these
 files had its diagnostics dropped, and a capture that fails never changes the game's
 outcome. These files take effect on a worker once the controller is deployed with
 them, since the controller copies the worker's files from its own source.

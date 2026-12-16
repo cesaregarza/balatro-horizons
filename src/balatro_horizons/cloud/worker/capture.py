@@ -99,16 +99,25 @@ class Capture:
 
     def augment(self, store, core, evidence, core_seconds):
         """Once the core archive `evidence` is packed from `core`, the members it holds,
-        replace it with one that adds the diagnostics, when they fit; else leave it."""
-        episode, staged = self.stage(store)
-        extra = [(path, f"private_runs/{episode}/{path.name}") for path in staged]
-        if not extra:
-            return
-        refused = self.refusal(core, extra, evidence, core_seconds)
-        if refused:
-            self.base.log(f"capture dropped: {refused}")
-            return
-        self.pack(core + extra, evidence)
+        replace it with one that adds the diagnostics, when they fit; else leave it. The
+        staged copies are removed either way, since the ledger's holds the seed."""
+        try:
+            episode, staged = self.stage(store)
+            extra = [(path, f"private_runs/{episode}/{path.name}") for path in staged]
+            if not extra:
+                return
+            refused = self.refusal(core, extra, evidence, core_seconds)
+            if refused:
+                self.base.log(f"capture dropped: {refused}")
+                return
+            self.pack(core + extra, evidence)
+        finally:
+            self.unstage()
+
+    def unstage(self):
+        staging = self.worker.layout.game_dir / STAGING
+        if staging.exists():
+            shutil.rmtree(staging)
 
     def stage(self, store):
         """The episode's ID and the diagnostics, written to a fresh root-only folder in the
@@ -137,7 +146,7 @@ class Capture:
         added = sum(path.stat().st_size for path, _ in extra)
         expanded = sum(path.stat().st_size for path, _ in core) + added
         compressed = evidence.stat().st_size + added + MEMBER_OVERHEAD * len(extra)
-        left = (self.worker.job.deadline - self.worker.clock()).total_seconds()
+        left = self.worker.seconds_left()
         if added > DIAGNOSTIC_BYTES:
             return "over_budget"
         if len(core) + len(extra) > STORE_MEMBERS - MEMBER_MARGIN:
