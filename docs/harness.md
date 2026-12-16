@@ -145,7 +145,7 @@ counting retries do not consume generation allowance. Missing final usage, strea
 errors and interrupted responses retain uncertain spending. No SDK retry or hidden
 continuation request is permitted.
 A stream that ends cleanly before its final event, including a body that ends inside
-a line or an event, is `PROVIDER_STREAM_INCOMPLETE` and is retryable: its reservation
+a line, an event or a character, is `PROVIDER_STREAM_INCOMPLETE` and is retryable: its reservation
 stays retained, and the request is sent again with a new reservation under the same
 attempt bound, backoff and cost cap. Past the bound the episode ends with that code.
 A stream error event, a stream that breaks its own rules (`PROVIDER_STREAM_INVALID`;

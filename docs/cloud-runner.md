@@ -1736,6 +1736,14 @@ and reads it to its end even once the worker has gone. The attempt then settles:
   or failed, a missing, malformed or unclassified usage, a timeout, or a lost
   connection.
 
+Each answer closes its connection. A relayed answer is sent in chunked framing, and
+its last chunk goes out, after the attempt settles, only when the upstream answer
+ended on its own. A relay the proxy stopped, on its response-byte cap, a failed
+upstream read or the run's stop, ends without it, so the worker reads a lost
+response, which the harness never sends again. A stream the provider ended cleanly
+before its final event keeps its last chunk, and the harness may send it again as a
+new attempt.
+
 ### The spend file
 
 The run's spend file, `cloud/model/<run_id>/spend.json`, is the record of its model

@@ -10,6 +10,10 @@
   own size cap still end the game at once.
 - A broken stream's error record names the bytes received and the seconds
   elapsed since the send.
+- The cloud model proxy sends a relayed stream in chunked framing, with its
+  last chunk only when the provider's stream ended on its own. A stream the
+  proxy cut, on its byte cap, a failed upstream read or a stop, reaches the
+  worker as a lost response and is never sent again.
 
 ## 2026-12-16 — How a cloud game's process ran
 
