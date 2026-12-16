@@ -79,6 +79,12 @@ class KindStages:
         self.seed = game / SEED_NAME
         self.boundary = game / base.BOUNDARY_NAME
         self.token = None
+        # How the game process ran, kept privately in the episode; a capture that cannot
+        # load costs the game nothing.
+        try:
+            self.capture = base.load_beside("capture").Capture(worker, base)
+        except base.StageFailed:
+            self.capture = None
 
     def stages(self):
         link = (("model_link", self.model_link),) if self.model_run else ()
@@ -136,6 +142,8 @@ class KindStages:
         exactly the job's pair before `bh run` starts."""
         self.check_catalog()
         self.store.mkdir(mode=0o700)
+        if self.capture is not None:
+            self.capture.start()
         self.dispatch(*self.arguments())
 
     def check_catalog(self):
@@ -233,7 +241,10 @@ class KindStages:
 
     def pack(self):
         """Pack the store's one episode; None once packed, else the check or the error's
-        code that stopped it."""
+        code that stopped it. What the capture keeps goes into the episode first, so the
+        pack carries it before the cleanup deletes what it copied."""
+        if self.capture is not None and self.capture.began_us is not None:
+            self.base.guarded("capture", self.capture.keep, self.store)
         try:
             members = self.members()
         except PackRefused as refused:

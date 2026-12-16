@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-16 — How a cloud game's process ran
+
+- Every cloud play game keeps, privately with its episode, the tail of its
+  request ledger and game log, how the worker stood as the episode began, and
+  how systemd saw the game's unit end, including whether a stop began before
+  the process exited.
+- On a Linux worker, each decision also keeps the game unit's and the host's
+  memory beside its raw observation.
+- None of it reaches the status, the public journal, the agent or the review.
+  The worker files take effect once the controller is deployed.
+
 ## 2026-12-16 — Benchmark context cap
 
 - The benchmark agent's config may send up to its window less one full answer

@@ -44,7 +44,8 @@ GAMES_DIR = f"{WORKER_DIR}/games"
 WORKER_SOURCE = Path(__file__).parent / "worker"
 # The worker, its reset, its failure diagnostics, the stages both jobs share and the pins;
 # the worker loads the rest and each job's own stages from their files, by their paths.
-WORKER_FILES = ("worker.py", "reset.py", "diagnostics.py", "harness_setup.py", "pins.toml")
+WORKER_FILES = ("worker.py", "reset.py", "diagnostics.py", "capture.py", "harness_setup.py",
+                "pins.toml")
 KIND_FILES = {"play": "episode.py", "certify": "certify.py", "check": "check.py"}
 # A check job installs its certificate with the play job's own stage, loaded beside it.
 KIND_NEEDS = {"check": ("play",)}

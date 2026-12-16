@@ -293,7 +293,7 @@ the start passes its size and SHA256.
 
 The worker is a standard-library Python program in `cloud/worker/`. It is copied to
 the Droplet with `reset.py`, the reset before each game; `diagnostics.py`, which reads
-what a failure leaves; `harness_setup.py`, the stages both jobs share; the job's own
+what a failure leaves; `capture.py`, which keeps a play game's own record of how its game process ran; `harness_setup.py`, the stages both jobs share; the job's own
 stages, `episode.py` for play or `certify.py` for certify; and `pins.toml`, which
 pins each download by URL, size and SHA256. It runs under `python3 -I`, which keeps
 its own directory off the import path, so it loads each of these files by its path, as
@@ -602,6 +602,35 @@ A finished episode that cannot be packed fails the stage with
 `evidence not packed: <code>`, where the code is one of those names, or for an
 error its errno name, such as `ENOSPC`, or else the error's type. A failed episode
 keeps its own reason.
+
+**What a play game keeps of its game process.** Every play game, finished or failed,
+keeps three private files in `private_runs/<episode>/`, written into the store at the
+start of the pack, owner-only and never over an existing file. No part of them goes in
+the status, the public folder or the review: they are for reading a game that ended
+early, and the request ledger's copy holds the seed among the start parameters, so they
+stay with the private episode.
+
+- `game-request-ledger.txt`: the last 1 MiB of the game's request ledger, or of its
+  previous copy when only that is left.
+- `game-log-tail.txt`: the last 256 KiB of the newest Lovely log, the tail the
+  failure summary reads.
+- `game-capture.json`: `host_start`, how the worker stood as the episode began: its
+  order among the games the worker has run, available memory, swap, shared memory and
+  temporary space in use, in bytes, the process count and, for at most 32 process
+  names, how many ran and their resident memory; `unit_end`, how the game's unit
+  ended, from systemd's records of the newest bridge unit that started after the
+  episode began, with the times the stop job began and finished, the time and the code
+  of the main process's exit, the time of a memory kill, and `stop_before_exit`, `yes`
+  when a stop job began before the process exited, or `none` when there is no such
+  unit; and `request_ledger` and `game_log`, each copy's size and whether it was cut.
+
+A copy that cannot be made is left out, and a capture that fails never changes the
+game's outcome. On a Linux worker the harness also keeps, beside each decision's
+`raw-<decision>.json`, `memory-<decision>.json`: the game unit's current and peak
+memory, its memory-kill count and process count, from its cgroup, and the host's
+available memory and swap in use, from `/proc/meminfo`. A value that cannot be read
+is `unavailable`. These files take effect on a worker once the controller is deployed
+with them, since the controller copies the worker's files from its own source.
 
 ### The status file
 

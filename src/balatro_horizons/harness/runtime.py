@@ -16,6 +16,7 @@ from balatro_horizons.game.contract import (
     NativeFailure,
     NativeRejected,
 )
+from balatro_horizons.harness import game_memory
 from balatro_horizons.harness.context.freeze import freeze_protocol, restore_protocol
 from balatro_horizons.harness.context.memory import (
     RunNotebook,
@@ -267,6 +268,7 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
         self.game.wait_ready()
         raw = self.game.observe_private()
         self.store.private_json(self.eid, f"raw-{decision}.json", raw)
+        self._keep_memory(decision)
         if self.resume and decision == self.start:
             self.observation = Observation.model_validate(self.resume["observation"])
             self.observation.episode_id = self.eid
@@ -289,6 +291,17 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
         return raw, self.log(
             "observation", self.observation.model_dump(mode="json"), observation_id=decision
         )
+
+    def _keep_memory(self, decision):
+        """The game's and the host's memory at this decision, privately; a game with no
+        unit keeps none, and a sample that cannot be written never stops the game."""
+        found = game_memory.sample(self.game)
+        if found is None:
+            return
+        try:
+            self.store.private_json(self.eid, f"memory-{decision}.json", found)
+        except (OSError, ValueError):
+            pass
 
     def _write_checkpoint(self, decision, raw, obs_event):
         try:
