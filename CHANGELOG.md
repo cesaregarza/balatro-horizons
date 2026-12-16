@@ -6,8 +6,11 @@
   request ledger and game log, how the worker stood as the episode began, and
   how systemd saw the game's unit end, including whether a stop began before
   the process exited.
-- On a Linux worker, each decision also keeps the game unit's and the host's
-  memory beside its raw observation.
+- On a Linux worker, the harness samples the game unit's and the host's memory
+  at each decision, off the decision path. A sample that would wait is dropped.
+- These diagnostics go in a second archive that replaces the episode's own only
+  when it is whole and within the import's limits, the time left and the free
+  disk. Otherwise the episode's own archive stands, and the worker logs why.
 - None of it reaches the status, the public journal, the agent or the review.
   The worker files take effect once the controller is deployed.
 

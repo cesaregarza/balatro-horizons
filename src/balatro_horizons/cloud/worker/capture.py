@@ -1,9 +1,19 @@
 """What a play game keeps of how its game process ran, privately in its own episode, so a
 game that ends because the process went away can be explained after the worker is gone.
 
+These are optional diagnostics, never part of the result. The worker first packs the
+episode's own files exactly as it would without them; that core archive is the result,
+and nothing here can change it, its import or the worker's status. Only then are the
+diagnostics staged in the game's own folder, outside the store, and a second archive is
+packed: the core's members and the diagnostics beside them. It replaces the core archive
+only once it is complete, and only when it stays inside the import's member and byte
+limits with a margin, the diagnostics stay inside their own budget, and the time left and
+the free disk cover it. Otherwise the diagnostics are dropped and the core stands.
+
 The worker's cleanup deletes the game's request ledger and its Lovely log, and the worker
-itself is torn down, so both are copied into the episode's private folder before the store
-is packed: the ledger's tail and the log's tail, each bounded. Beside them goes one record:
+itself is torn down, so the diagnostics are the ledger's tail and the log's tail, each
+bounded; the harness's memory samples, which it keeps outside the episode's folders; and
+one record:
 - how the host stood as the episode began: the game's order on this worker, available
   memory, swap in use, bytes used on the shared-memory and temporary filesystems, and each
   process name's count and resident memory, the largest first;
@@ -12,28 +22,52 @@ is packed: the ledger's tail and the log's tail, each bounded. Beside them goes 
   and when the stop job finished, each time in microseconds since the epoch. A stop job
   that began before the main process exited means something stopped the unit; one that
   began after means the process ended first.
-- what was kept of the ledger and the log, and whether each was cut to its bound.
+- what was kept of the ledger, the log and the samples, and whether each was cut.
 
-These files go only into the private folder, which the import keeps in the run's store and
-nothing else reads: never the status file, the public journal or the agent. A seeded
-game's ledger names its seed, as its private manifest already does. Nothing here can fail
-or change the game: each part that cannot be read is recorded as unavailable.
+They are packed only under the private folder's name, which the import keeps in the run's
+store and nothing else reads: never the status file, the public journal or the agent. A
+seeded game's ledger names its seed, as its private manifest already does. Nothing here
+can fail or change the game: each part that cannot be read is recorded as unavailable.
 
 The worker loads this file by its path for a play job and hands it the worker and the
 worker's module. It uses only the standard library and imports nothing from the
 controller's package.
 """
 
+import hashlib
 import json
 import mmap
 import os
 import re
+import shutil
 import stat
+import tarfile
 
 RECORD = "game-capture.json"
 LEDGER_COPY = "game-request-ledger.txt"
 LOG_COPY = "game-log-tail.txt"
+# The harness's memory samples, kept in the store beside the episode's folders.
+SAMPLES_FOLDER = "diagnostics"
+SAMPLES = "game-memory.jsonl"
 LEDGER_BYTES = 1024 * 1024
+SAMPLE_BYTES = 2 * 1024 * 1024
+# Where the diagnostics are staged, in the game's own folder.
+STAGING = "capture"
+# The import's own limits, which this standard-library file cannot import from the
+# controller; a test pins each to the controller's.
+STORE_MEMBERS = 8192
+STORE_BYTES = 4 << 30
+EVIDENCE_BYTES = 1 << 30
+# The most the diagnostics may add, and the room each limit keeps beyond them.
+DIAGNOSTIC_BYTES = 4 << 20
+MEMBER_MARGIN = 16
+BYTE_MARGIN = 64 << 20
+DISK_MARGIN = 256 << 20
+# A tar member's header and padding, as an upper bound on what it adds compressed.
+MEMBER_OVERHEAD = 1024
+# Time kept after the attempt for the final status and the cleanup.
+TIME_MARGIN_SECONDS = 60
+CHUNK_BYTES = 1024 * 1024
 PROCESS_NAMES_KEPT = 32
 PROCESS_SCAN = 4096
 PID = re.compile(r"[1-9][0-9]{0,9}")
@@ -63,19 +97,82 @@ class Capture:
         self.host = self.base.guarded("capture.host", host_state, self.worker.layout,
                                       fallback=UNAVAILABLE)
 
-    def keep(self, store):
-        """Write the copies and the record into the store's one episode, if it has one."""
+    def augment(self, store, core, evidence, core_seconds):
+        """Once the core archive `evidence` is packed from `core`, the members it holds,
+        replace it with one that adds the diagnostics, when they fit; else leave it."""
+        episode, staged = self.stage(store)
+        extra = [(path, f"private_runs/{episode}/{path.name}") for path in staged]
+        if not extra:
+            return
+        refused = self.refusal(core, extra, evidence, core_seconds)
+        if refused:
+            self.base.log(f"capture dropped: {refused}")
+            return
+        self.pack(core + extra, evidence)
+
+    def stage(self, store):
+        """The episode's ID and the diagnostics, written to a fresh root-only folder in the
+        game's own folder; no episode, no diagnostics."""
         folder = episode_folder(store)
         if folder is None:
-            return
+            return None, []
+        staging = self.worker.layout.game_dir / STAGING
+        staging.mkdir(mode=0o700)
         guarded, game = self.base.guarded, self.worker.layout.game
-        ledger = guarded("capture.ledger", self.copy_ledger, game, folder, fallback=UNAVAILABLE)
-        log = guarded("capture.log", self.copy_log, game, folder, fallback=UNAVAILABLE)
+        ledger = guarded("capture.ledger", self.copy_ledger, game, staging, fallback=UNAVAILABLE)
+        log = guarded("capture.log", self.copy_log, game, staging, fallback=UNAVAILABLE)
+        samples = guarded("capture.samples", copy_samples, store / SAMPLES_FOLDER / folder.name,
+                          staging, fallback=UNAVAILABLE)
         record = {"host_start": self.host or UNAVAILABLE,
                   "unit_end": guarded("capture.unit", self.unit_end, fallback=UNAVAILABLE),
-                  "request_ledger": ledger, "game_log": log}
-        guarded("capture.record", write_new, folder / RECORD,
+                  "request_ledger": ledger, "game_log": log, "game_memory": samples}
+        guarded("capture.record", write_new, staging / RECORD,
                 (json.dumps(record, sort_keys=True) + "\n").encode())
+        return folder.name, sorted(path for path in staging.iterdir()
+                                   if self.base.regular(path))
+
+    def refusal(self, core, extra, evidence, core_seconds):
+        """Why the diagnostics cannot go in, or None: each of the import's limits with a
+        margin, their own budget, the time left and the free disk."""
+        added = sum(path.stat().st_size for path, _ in extra)
+        expanded = sum(path.stat().st_size for path, _ in core) + added
+        compressed = evidence.stat().st_size + added + MEMBER_OVERHEAD * len(extra)
+        left = (self.worker.job.deadline - self.worker.clock()).total_seconds()
+        if added > DIAGNOSTIC_BYTES:
+            return "over_budget"
+        if len(core) + len(extra) > STORE_MEMBERS - MEMBER_MARGIN:
+            return "too_many_members"
+        if expanded > STORE_BYTES - BYTE_MARGIN or compressed > EVIDENCE_BYTES - BYTE_MARGIN:
+            return "too_large"
+        if left < TIME_MARGIN_SECONDS + 2 * core_seconds:
+            return "no_time"
+        if shutil.disk_usage(evidence.parent).free < compressed + DISK_MARGIN:
+            return "no_disk"
+        return None
+
+    def pack(self, members, evidence):
+        """Pack `members` beside the core archive, stopping at the time cutoff, and only once
+        it is whole put it in the core's place and give its size and SHA256 to the status.
+        Whatever stops it removes its own partial file and leaves the core as it was."""
+        cutoff = self.worker.job.deadline.timestamp() - TIME_MARGIN_SECONDS
+        partial = evidence.with_name(evidence.name + ".capture.part")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+        try:
+            with (os.fdopen(os.open(partial, flags, 0o600), "wb") as stream,
+                  tarfile.open(fileobj=stream, mode="w:gz") as archive):
+                for path, name in members:
+                    if self.worker.clock().timestamp() >= cutoff:
+                        raise TimeoutError("capture past its cutoff")
+                    archive.add(path, arcname=name, recursive=False)
+            size = partial.stat().st_size
+            if size > EVIDENCE_BYTES - BYTE_MARGIN:
+                raise OSError("capture archive too large")
+            digest = sha256(partial)
+            os.replace(partial, evidence)
+            self.worker.status["evidence_archive"] = {
+                "bytes": size, "sha256": digest, **self.base.identity(self.worker.job)}
+        finally:
+            partial.unlink(missing_ok=True)
 
     def copy_ledger(self, game, folder):
         """The ledger's tail, or the previous copy's while the dispatcher has it aside."""
@@ -121,6 +218,25 @@ class Capture:
                 "stop_finished_at": first(STOP_FINISHED) or "none",
                 "stop_before_exit": "unknown" if None in (stop_at, exit_at)
                 else "yes" if stop_at <= exit_at else "no"}
+
+
+def copy_samples(source, staging):
+    """The tail of the harness's memory samples, from its first whole line when cut."""
+    found = read_regular_tail(source / SAMPLES, SAMPLE_BYTES)
+    if found is None:
+        return "none"
+    data, cut = found
+    if cut:
+        data = data[data.find(b"\n") + 1:]
+    return kept(staging / SAMPLES, data, cut)
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while chunk := stream.read(CHUNK_BYTES):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def microseconds(value):

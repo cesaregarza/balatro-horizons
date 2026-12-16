@@ -603,12 +603,16 @@ A finished episode that cannot be packed fails the stage with
 error its errno name, such as `ENOSPC`, or else the error's type. A failed episode
 keeps its own reason.
 
-**What a play game keeps of its game process.** Every play game, finished or failed,
-keeps three private files in `private_runs/<episode>/`, written into the store at the
-start of the pack, owner-only and never over an existing file. No part of them goes in
-the status, the public folder or the review: they are for reading a game that ended
-early, and the request ledger's copy holds the seed among the start parameters, so they
-stay with the private episode.
+**What a play game keeps of its game process.** A play game's archive may also hold,
+in `private_runs/<episode>/`, diagnostics of how its game process ran. They are
+optional. The episode's own files are packed first, and that archive is the game's
+result. The worker then stages the diagnostics in a root-only folder of its own, outside
+the episode, and packs a second archive with the same files plus the diagnostics. The
+second archive replaces the first only once it is whole, and only the archive in place
+gives the status its size and SHA256. No part of the diagnostics goes in the status, the
+public folder or the review. They are for reading a game that ended early, and the
+request ledger's copy holds the seed among the start parameters, so they stay with the
+private episode.
 
 - `game-request-ledger.txt`: the last 1 MiB of the game's request ledger, or of its
   previous copy when only that is left.
@@ -624,13 +628,31 @@ stay with the private episode.
   when a stop job began before the process exited, or `none` when there is no such
   unit; and `request_ledger` and `game_log`, each copy's size and whether it was cut.
 
-A copy that cannot be made is left out, and a capture that fails never changes the
-game's outcome. On a Linux worker the harness also keeps, beside each decision's
-`raw-<decision>.json`, `memory-<decision>.json`: the game unit's current and peak
-memory, its memory-kill count and process count, from its cgroup, and the host's
-available memory and swap in use, from `/proc/meminfo`. A value that cannot be read
-is `unavailable`. These files take effect on a worker once the controller is deployed
-with them, since the controller copies the worker's files from its own source.
+- `game-memory.jsonl`: on a Linux worker, one line per sampled decision with the game
+  unit's current and peak memory, its memory-kill count and process count, from its
+  cgroup, and the host's available memory and swap in use, from `/proc/meminfo`. A
+  value that cannot be read is `unavailable`. The harness samples on a background
+  thread with a small queue: a decision whose sample would wait is dropped, writes are
+  batched without a sync, at most 4,096 samples are kept, and a sampler that fails
+  leaves a gap. The samples sit in the store's `diagnostics/<episode>/` folder, outside
+  the episode, and at most their last 2 MiB is copied, starting at a whole line.
+
+The diagnostics are dropped, and the first archive kept, when any of these holds. The
+worker logs the reason.
+
+- `over_budget`: they come to more than 4 MiB.
+- `too_many_members`: the archive would come within 16 files of the import's 8,192.
+- `too_large`: it would come within 64 MiB of the import's 4 GiB expanded or 1 GiB
+  compressed limit.
+- `no_time`: less time is left before the deadline than a minute plus twice what the
+  first archive took to pack.
+- `no_disk`: the free space is less than the archive's estimated size plus 256 MiB.
+
+A second archive that fails to write, or that reaches a minute before the deadline,
+removes its partial file and leaves the first in place. An archive with none of these
+files had its diagnostics dropped, and a capture that fails never changes the game's
+outcome. These files take effect on a worker once the controller is deployed with
+them, since the controller copies the worker's files from its own source.
 
 ### The status file
 

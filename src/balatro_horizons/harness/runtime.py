@@ -84,6 +84,7 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
         self.recent = []
         self.issuer = HandleIssuer()
         self.eid = None
+        self.memory_sampler = None
         # Set once a fresh checked game's policy record is durable; only then can it attest.
         self._study_recorded = False
         self.observation = None
@@ -293,14 +294,23 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
         )
 
     def _keep_memory(self, decision):
-        """The game's and the host's memory at this decision, privately; a game with no
-        unit keeps none, and a sample that cannot be written never stops the game."""
-        found = game_memory.sample(self.game)
-        if found is None:
-            return
+        """Hand this decision to the background memory sampler, started with the first
+        decision whose game has a unit; nothing here waits on a sample or can stop play."""
         try:
-            self.store.private_json(self.eid, f"memory-{decision}.json", found)
-        except (OSError, ValueError):
+            if self.memory_sampler is None and game_memory.unit_instance(self.game):
+                self.memory_sampler = game_memory.Sampler(self.store.root, self.eid, self.game)
+            if self.memory_sampler is not None:
+                self.memory_sampler.offer(decision)
+        except Exception:
+            pass
+
+    def _close_memory(self):
+        """Write the samples still waiting, for a bounded time; a sampler that cannot
+        finish leaves a gap, never a different ending."""
+        try:
+            if self.memory_sampler is not None:
+                self.memory_sampler.close()
+        except Exception:
             pass
 
     def _write_checkpoint(self, decision, raw, obs_event):
@@ -401,6 +411,7 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
 
     def finish(self, outcome, reason, cost_context=None):
         """Write the terminal journal record and always close the game session."""
+        self._close_memory()
         coverage = self._attest(outcome)
         self.store.finish(
             self.eid,

@@ -26,6 +26,7 @@ import json
 import os
 import re
 import stat
+import time
 
 CERTIFICATE_NAME = "certificate.json"
 # Where the run gate reads the certificate, under the harness.
@@ -241,17 +242,21 @@ class KindStages:
 
     def pack(self):
         """Pack the store's one episode; None once packed, else the check or the error's
-        code that stopped it. What the capture keeps goes into the episode first, so the
-        pack carries it before the cleanup deletes what it copied."""
-        if self.capture is not None and self.capture.began_us is not None:
-            self.base.guarded("capture", self.capture.keep, self.store)
+        code that stopped it. The episode's own files are packed first and are the result;
+        only then may the capture add its diagnostics, before the cleanup deletes what they
+        copy, and nothing it does can change that result."""
         try:
             members = self.members()
         except PackRefused as refused:
             return str(refused)
         except OSError as error:
             return self.base.error_code(error)
-        return self.setup.pack(members)
+        began = time.monotonic()
+        problem = self.setup.pack(members)
+        if problem is None and self.capture is not None and self.capture.began_us is not None:
+            self.base.guarded("capture", self.capture.augment, self.store, members,
+                              self.setup.evidence, time.monotonic() - began)
+        return problem
 
     def members(self):
         """Each file of the episode's folders but its lock, and its exposure log when it
