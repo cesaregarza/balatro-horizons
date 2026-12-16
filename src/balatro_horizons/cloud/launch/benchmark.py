@@ -14,12 +14,14 @@ from balatro_horizons.results.screen import leaks
 from balatro_horizons.storage.journal import digest
 
 from ..certificates import CertificateRefused, selected_certificate
+from ..comparison import unpublished
 from ..durable import sync_directory
 from ..gate import launch_refusals
 from ..harness import harness_path
 from ..ledger import LaunchPair
 from ..model_run import (
     CONFIG_PATH,
+    DEFAULT_CONFIG,
     ChoiceRefused,
     cap_micro_usd,
     episode_config,
@@ -200,7 +202,7 @@ def panel_inputs(settings, ledger, name, *, create=False):
 class Panel:
     """One queue, one pinned harness archive, many agent/config/effort combinations."""
 
-    def __init__(self, settings, ledger, terms, *, create=False, continuation_of=None):
+    def __init__(self, settings, ledger, terms, *, create=False, continuation_of=None, redo=None):
         name = terms["preset"]["name"]
         self.first = terms["run_ids"][0]
         self.request_id = terms["request_id"]
@@ -219,6 +221,16 @@ class Panel:
         self.stake = terms["stake"]
         self.continuation_of = continuation_of
         inputs, policy, source, fingerprint = panel_inputs(settings, ledger, name, create=create)
+        # A redo replays chosen positions of a stopped run, each with the seed and pair its
+        # failed attempt was bound to: {"of": first game, "positions": [...], "inputs": [...]}.
+        self.redo_of = redo and redo["of"]
+        self.positions = redo["positions"] if redo else []
+        self.redone = redo and redo["inputs"]
+        self.pinned = redo and redo["terms"]
+        if redo:
+            if not all(1 <= p <= len(inputs) for p in self.positions):
+                raise ValueError("RETRY_POSITION_INVALID")
+            inputs = [inputs[p - 1] for p in self.positions]
         self.decks = [row.get("deck") for row in inputs]
         self.prefix = []
         if continuation_of is not None:
@@ -270,6 +282,13 @@ class Panel:
         harness, certificate, _, _ = shared
         if self.signed and self.signed != certificate_terms(certificate):
             return ["CLOUD_LAUNCH_PLAN_CHANGED"]
+        if self.redo_of:
+            # Again under the admission's ledger lock: a publication may have come since the
+            # redo's early check, and no pool exists yet.
+            try:
+                unpublished(controller.ledger, self.redo_of)
+            except ValueError as refusal:
+                return [str(refusal)]
         root = controller.ledger.root
         archive = harness_path(root, self.first)
         pairs = []
@@ -279,6 +298,11 @@ class Panel:
                 "config": choice.config,
                 "sha256": hashlib.sha256(packed_config(archive, choice.config)).hexdigest()})
             model = controller.checked_model(config, choice)
+            if self.redo_of and (not model or self.pinned != launch_terms(
+                    choice.config, choice.agent, model[0].provider, model[0].model,
+                    model[0].settings.get("reasoning_effort"), model[0].tool_history,
+                    harness, certificate)):
+                return ["REDO_CONFIG_DRIFT"]
             if (model[0].model if model else None) != expected["model"]:
                 return ["CLOUD_LAUNCH_PLAN_CHANGED"]
             self.models.append(model)
@@ -292,6 +316,8 @@ class Panel:
             if selected_certificate(root, controller.access.bundle.sha256, harness,
                                     pair) != certificate:
                 return ["CLOUD_LAUNCH_PLAN_CHANGED"]
+        if self.redo_of and list(zip(self.seeds, self.pairs, strict=True)) != self.redone:
+            return ["RETRY_INPUT_CHANGED"]
         if self.continuation_of is not None:
             from ..continuation import eligible
 
@@ -303,6 +329,17 @@ class Panel:
     def job(self, index):
         variant = index % len(self.choices)
         return self.choices[variant], self.models[variant]
+
+
+def launch_terms(config, agent, provider, model, effort, tool_history, harness, certificate):
+    """What a game was launched with, as a redo of it must be: the packed config and its
+    agent, the model's provider, ID, reasoning effort and tool-history mode, the harness
+    commit and native fingerprint, and the certificate. The commit fixes the config's bytes.
+    A game records the default config as no config, so both read as the default's path."""
+    return {"config": config or DEFAULT_CONFIG, "agent": agent, "provider": provider, "model": model,
+            "effort": effort, "tool_history": tool_history,
+            "harness": [harness.commit, harness.native_fingerprint],
+            "certificate": certificate_terms(certificate)}
 
 
 def certificate_terms(cert):

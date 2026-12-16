@@ -1074,22 +1074,74 @@ episode and closed the charge. A later continuation requires an imported
 native result and proof of play for that position. Infrastructure failures
 remain visible in the game history and contribute costs, but earn no score.
 
-An operator may explicitly queue a replacement for a native infrastructure
-failure from a previous pool while a single-agent manual continuation is
-running. Check `bh cloud retry-dnf --ledger-id ID --created-at TIMESTAMP
---position N --check` against the same cloud config and data directory.
-Use the original benchmark timestamp from status and the one-based game
-number. After approval, replace `--check` with `--allow-provider-calls
---allow-paid`. This command cannot change a signed dashboard request.
+An operator may redo a native infrastructure failure in its own position,
+on a running or a stopped single-agent run, launched from the dashboard or
+the command line. Check `bh cloud retry-dnf --ledger-id ID --created-at
+TIMESTAMP --position N --check` against the same cloud config and data
+directory, repeating `--position` for each failure. Use the original
+benchmark timestamp from status and the one-based game number. After
+approval, replace `--check` with `--allow-provider-calls --allow-paid`.
 
-The controller assigns the new attempt at the back of the live queue. Its
-private binding reuses the original seed, deck and stake. The queue retains
-the original attempt and records a fresh game ID under the same worker
-deadlines and remaining model budget. A duplicate request for that
-position is refused. A restart replaces the failed attempt in Study & Scores.
-Model spend on the scorecard covers scored games only. The Pareto chart
-prices the same games used for the paired win rate. Cloud Workers keeps
-both attempts in Game records and charges both against the run budget.
+Each redo replays the failed attempt's exact inputs: the same private seed,
+deck and stake, agent, model and effort, harness, certificate and soul
+check. A redo of a stopped run also launches with the terms the failed game
+recorded, not the preset as it now reads: the same packed config, provider
+and tool-history mode. Any drift refuses it as `REDO_CONFIG_DRIFT` before
+anything is created. The `--check` dry run doesn't pack the harness, so it
+can't see this drift. Every check runs in process, and the output names only
+positions and check codes. A position's last attempt may be replaced when it is a
+settled, imported infrastructure failure, or when it ended with no result:
+its machine is torn down, verified gone and settled, its charge is closed,
+and it has no import, done or still to run. Any other attempt is refused,
+so a pending or scored attempt is never replaced and no late import can
+score a position twice.
+
+On a running run, the controller assigns each redo at the back of the live
+queue, under the same worker deadlines and the remaining model budget. Every
+named position is checked first and all are queued in one write, so one
+ineligible position refuses the whole request and leaves the queue as it
+was. The live pool must run with the terms each failed game recorded, read
+from the pool's first game, with no config recorded meaning the default
+config. A mismatch refuses the request as `REDO_CONFIG_DRIFT`, and terms that
+can't be read from either record refuse it as `REDO_TERMS_UNKNOWN`.
+
+On a stopped run, the command takes the controller lock and acts as the
+controller. It creates one worker in a new pool that plays only the named
+positions, supervises it to teardown, and keeps the run's signed request
+link for audit; it never rewrites the request or its record. The pool's
+model cap is what the run has left: the run cap less every attempt's
+maximum charge, held charges included. Its machine cap is the run's
+infrastructure cap less every settled machine. `--model-cap-usd` and
+`--infrastructure-cap-usd` may ask for less, never more. Any unsettled
+charge or machine refuses the redo. The new pool's first write already names
+every position it redoes, so an interrupted admission leaves either no redo
+or a whole one. A run with a redo is never continued. A run that is a source of
+the published comparison refuses every redo, check included, as
+`REDO_SOURCE_PUBLISHED`, and a receipt that fails its file checks or doesn't
+parse refuses as `REDO_PUBLISHED_UNREADABLE`: changing a published comparison is
+a re-publication, never a side effect of a redo. Publication holds the ledger
+lock from its first read through the receipt write, and a stopped run's redo
+checks the receipt again under the lock that admits its pool, so neither can
+slip between the other's check and write.
+
+A redo stopped before its attempt ran is void, once the next controller has
+recovered its pool. Its attempt counts as void only when all of these hold:
+its pool is stopped or complete with no live worker; no start was ever sent
+or recorded for it; it has no spend record, or a closed one with nothing
+measured or held; and it has no import, done or pending. A void attempt
+stays on record and never becomes the position's last attempt, so the
+attempt before it can be redone again. It spends nothing from the run's
+caps, and its machine counts against them only when a record of it exists.
+Until its pool is recovered, the attempt is uncertain and a new redo of that
+position is refused.
+
+A redo replaces the attempt before it in Study & Scores, where each
+position shows its last attempt. Model spend on the scorecard covers scored
+games only, and the Pareto chart prices the same games used for the paired
+win rate. Cloud Workers lists every other attempt under Game records with
+its attempt number, an attempt with no result by how it ended and a void
+attempt as never started, and charges every attempt against the run
+budget. A failed redo can be redone the same way.
 
 ### Comparing completed runs
 
@@ -1098,8 +1150,12 @@ On the controller, run `bh cloud publish-comparison --cloud-config FILE
 `launches` list names closed, single-agent pool keys in column order.
 Each launch must cover the same distinct games in the same order with the
 same model, agent and stake, at a different reasoning effort. An optional
-`restarts` object maps failed game IDs to the imported games from separate
-manual queues. Only a settled infrastructure failure can be replaced.
+`restarts` object maps failed game IDs to the games from separate manual
+queues that replaced them. A restart may itself be restarted, so a chain
+runs from the launch's game to its last replacement, and only that last
+game is scored. Each game in a chain must be one a redo may replace: a
+settled, imported infrastructure failure, or an attempt that ended with no
+result, with its machine settled and no import done or still to run.
 The reader checks the private inputs, harness, certificate, policy and
 model settings. It cannot start a game or edit a launch.
 

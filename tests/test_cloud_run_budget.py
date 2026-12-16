@@ -119,7 +119,7 @@ def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(
             book.expose("unknown")
 
             def retry(position, check=False):
-                return retry_dnf(ledger, settings, status["created_at"], position,
+                return retry_dnf(ledger, settings, status["created_at"], [position],
                                  second.clock(), check=check)
 
             with pytest.raises(ValueError, match="NO_LIVE_CONTROLLER"):
@@ -127,14 +127,46 @@ def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(
             with ledger.controller_lock():
                 with pytest.raises(ValueError, match="RETRY_REQUIRES_IMPORTED_DNF"):
                     retry(2)
+                # One ineligible position refuses the whole request, with nothing queued.
+                queue = {path.name: path.read_bytes() for path in (ledger.root / "pools").iterdir()}
+                with pytest.raises(ValueError, match="RETRY_REQUIRES_IMPORTED_DNF"):
+                    retry_dnf(ledger, settings, status["created_at"], [1, 2], second.clock(),
+                              check=False)
+                assert {path.name: path.read_bytes()
+                        for path in (ledger.root / "pools").iterdir()} == queue
+                # A live redo runs with the live pool's recorded terms, or not at all.
+                running, = [p for p in pool.pools(ledger) if p.state == "running"]
+                live = ledger.get_game(running.key)
+                for change, code in (({"config": "configs/variant.yaml"}, "REDO_CONFIG_DRIFT"),
+                                     ({"certificate_used": None}, "REDO_TERMS_UNKNOWN")):
+                    ledger.save_game(live.model_copy(update=change))
+                    with pytest.raises(ValueError, match=f"^{code}$"):
+                        retry(1, check=True)
+                    with pytest.raises(ValueError, match=f"^{code}$"):
+                        retry(1)
+                    ledger.save_game(live)
+                # A source of the published comparison refuses before anything is queued.
+                # The receipt names every pool, so the run's own key among them.
+                receipt = ledger.root / "score-comparison.json"
+                receipt.write_text(json.dumps({
+                    "sources": [p.key for p in pool.pools(ledger)], "columns": [["a"], ["b"]],
+                    "study": None, "study_effort": None, "digest": ""}))
+                receipt.chmod(0o600)
+                queue = {path.name: path.read_bytes() for path in (ledger.root / "pools").iterdir()}
+                for check in (True, False):
+                    with pytest.raises(ValueError, match="^REDO_SOURCE_PUBLISHED$"):
+                        retry(1, check=check)
+                assert {path.name: path.read_bytes()
+                        for path in (ledger.root / "pools").iterdir()} == queue
+                receipt.unlink()
                 assert retry(1, check=True)["outcome"] == "eligible"
-                assert retry(1) == {"outcome": "queued", "ahead": 1, "position": 1,
+                assert retry(1) == {"outcome": "queued", "ahead": 1, "positions": [1],
                                     "stake": "GOLD", "new_workers": 0}
                 with pytest.raises(ValueError, match="RETRY_ALREADY_RECORDED"):
                     retry(1)
             updated, = status_report(ledger, settings, second.clock())["benchmarks"]
             assert updated["games"][0]["state"] == "queued"
-            assert updated["games"][0]["previous"]["actions"] == 99
+            assert updated["games"][0]["previous"][0]["actions"] == 99
             assert updated["model_usd"] == status["model_usd"]
             assert len(updated["games"]) == 3
         second.supervise()
@@ -166,7 +198,7 @@ def test_manual_continuation_preserves_the_played_prefix_and_the_shared_budget(
             # Cloud Workers still accounts for every charge and reservation.
             assert status["model_usd"] == (350_000 - held) / 1e6
             assert status["exposure_usd"] == 2 * held / 1e6
-            assert status["games"][0]["previous"]["actions"] == 99
+            assert status["games"][0]["previous"][0]["actions"] == 99
         assert score["infrastructure_usd"] == round(sum(w.settled_usd for w in ledger.runs()), 6)
         assert all(seed not in str([status, score]) for seed in SEEDS)
         _, refused = manual("d", "1.65", parent.key, skip=1)

@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from balatro_horizons.harness.terminals import VALID_GAME_OUTCOMES
 
+from .homecoming import IMPORT_PENDING
 from .ledger import LedgerDamaged
 from .model_run import cap_micro_usd
 from .model_spend import read_spend, spend_path, totals
@@ -71,6 +72,8 @@ def eligible(controller, panel, harness, certificate, bindings):
         return False
     games = {g.game_id: g for g in ledger.games()}
     archived = ScoreArchive.read(ledger.root).pools
+    # A redone position has more attempts than the suffix arithmetic below can see.
+    redone = {p.redo_of for p in pools(ledger) if p.redo_of}
     variants = [Agent(**v) for v in panel.variants]
     count, cap = len(panel.seeds), panel.model_cap
     chain = []
@@ -78,7 +81,7 @@ def eligible(controller, panel, harness, certificate, bindings):
     # account for the whole panel, even after several interrupted continuations.
     while True:
         size = len(prior.order)
-        if (prior.key in archived or size > len(bindings)
+        if (prior.key in archived or prior.key in redone or size > len(bindings)
                 or not matches(prior, panel.queue_name, panel.stake, variants, count, cap, games)
                 or not same_bindings(settings, ledger, prior, panel, games, harness, certificate,
                                      bindings[-size:], size - count)):
@@ -134,20 +137,76 @@ def failed_attempt(game):
             and game.model_run and closed_charge(game.model_spend) is not None)
 
 
-def replacements(view):
-    """Map each retried position's original game to its one additional attempt."""
-    pairs = {}
+def no_result(game, worker):
+    """An attempt that ended with nothing left to import: its worker is gone and settled, its
+    charge is closed, and no import ran or is still to run, so no late import can score it."""
+    return bool(game and game.ended and game.start_sent_at and game.model_run
+                and game.result not in (None, "succeeded", IMPORT_PENDING)
+                and game.store_import != "imported" and not game.import_pending
+                and closed_charge(game.model_spend) is not None
+                and worker and worker.state == "torn_down" and worker.verified_at
+                and worker.settled_usd is not None)
+
+
+def replaceable(game, workers):
+    """Whether a redo may take an attempt's position: an imported infrastructure failure, or
+    an attempt that ended with no result."""
+    return bool(failed_attempt(game) or (game and no_result(game, workers.get(game.worker_id))))
+
+
+def chains(view):
+    """Map each retried position's original game to its later attempts, in order."""
+    later, seen = {}, set(view.order)
     for event in view.history:
         if event.action != "retry":
             continue
         pos = event.reason or ""
         if not (pos.isascii() and pos.isdigit() and len(pos) <= 6 and 1 <= int(pos) <= len(view.order)):
             raise LedgerDamaged("POOL_DAMAGED")
-        name = view.order[int(pos) - 1]
-        if name in pairs or not event.game:
+        if not event.game or event.game in seen:
             raise LedgerDamaged("POOL_DAMAGED")
-        pairs[name] = event.game
-    return pairs
+        seen.add(event.game)
+        later.setdefault(view.order[int(pos) - 1], []).append(event.game)
+    return later
+
+
+def void(view, games, workers, name):
+    """Whether an attempt demonstrably never ran, so it can never be a position's result.
+    Every one of these must hold: its own pool has closed, no start was ever sent for it, its
+    machine isn't live, nothing was charged to it, and nothing was imported for it. Anything
+    less certain is not void."""
+    named = [i for i, e in enumerate(view.history) if e.game == name]
+    if not named or any(view.history[i].action == "start" for i in named):
+        return False
+    # Pools join in the order they began, and a later one joins only once the one before it
+    # has closed, so the attempt's own pool has closed exactly when a closing event follows
+    # its first event. Only a pool's settlement writes one.
+    if not any(e.action in ("stopped", "complete") for e in view.history[named[0]:]):
+        return False
+    game = games.get(name)
+    if game is None:
+        return True
+    machine = workers.get(game.worker_id)
+    return (not (machine and machine.live) and game.start_sent_at is None
+            and game.store_import is None and not game.import_pending
+            and game.results_copy is None and game.seeded_summary is None
+            and game.episode_summary is None
+            and (game.model_spend is None or closed_charge(game.model_spend) == 0))
+
+
+def effective(view, games, workers):
+    """Each retried position's attempts that count, in order: a void attempt never does. A
+    position whose later attempts are all void keeps its first."""
+    later = {name: [a for a in attempts if not void(view, games, workers, a)]
+             for name, attempts in chains(view).items()}
+    return {name: attempts for name, attempts in later.items() if attempts}
+
+
+def replaced(view, games, workers):
+    """Every attempt that counts before a position's last must be one a redo may replace."""
+    for name, later in effective(view, games, workers).items():
+        if not all(replaceable(games.get(attempt), workers) for attempt in [name, *later[:-1]]):
+            raise LedgerDamaged("POOL_DAMAGED")
 
 
 def joined(prior, original, pool, games):
@@ -166,10 +225,26 @@ def joined(prior, original, pool, games):
         "infrastructure_cap_usd": min((n for n in (original.infrastructure_cap_usd,
                                                    pool.infrastructure_cap_usd) if n), default=None),
         "workers": original.workers + pool.workers})
-    for name in replacements(view):
-        if name not in original.order[:-count] or not failed_attempt(games.get(name)):
-            raise LedgerDamaged("POOL_DAMAGED")
+    if any(name not in original.order[:-count] for name in chains(view)):
+        raise LedgerDamaged("POOL_DAMAGED")
     return view
+
+
+def redone(view, redo):
+    """A redo pool plays failed positions of a stopped run again. It adds attempts and
+    machines, never positions, and keeps the run's agent, cap, stake and signed request."""
+    extra = [e.game for e in redo.history if e.action == "retry"]
+    if (view.state not in ("stopped", "complete") or not extra or extra != redo.order
+            or redo.continuation_of or redo.request_id != view.request_id
+            or (redo.stake, redo.cap_scope) != (view.stake, "run") or len(view.variants) != 1
+            or columns(redo.variants) != columns(view.variants)
+            or set(view.workers).intersection(redo.workers)
+            or set(view.order).intersection(redo.order)):
+        raise LedgerDamaged("POOL_DAMAGED")
+    live = redo.state not in ("stopped", "complete")
+    return view.model_copy(update={
+        "state": redo.state if live else view.state, "history": view.history + redo.history,
+        "workers": view.workers + redo.workers})
 
 
 def reports(ledger, games, workers, archived):
@@ -184,6 +259,13 @@ def reports(ledger, games, workers, archived):
             if name in workers and workers[name].pool_id != pool.key:
                 raise LedgerDamaged("POOL_DAMAGED")
         retired = pool.key in archived
+        if pool.redo_of:
+            key = next((k for k, (_, view, _) in result.items() if view.key == pool.redo_of), None)
+            if key is None:
+                raise LedgerDamaged("POOL_DAMAGED")
+            physical, view, hidden = result[key]
+            result[key] = (physical, redone(view, pool), hidden or retired)
+            continue
         view = pool
         if pool.continuation_of:
             previous = result.pop(pool.continuation_of, None)
@@ -195,4 +277,6 @@ def reports(ledger, games, workers, archived):
         elif any(e.action == "retry" for e in pool.history):
             raise LedgerDamaged("POOL_DAMAGED")
         result[pool.key] = (pool, view, retired)
+    for _, view, _ in result.values():
+        replaced(view, games, workers)
     return [(view, retired) for _, view, retired in reversed(result.values())]

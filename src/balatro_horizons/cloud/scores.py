@@ -21,9 +21,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from balatro_horizons.harness.terminals import GAME_TERMINAL_OUTCOMES, VALID_GAME_OUTCOMES
 
 from .comparison import Published, Selection, published, require, selected
-from .continuation import replacements, reports
+from .continuation import effective, reports
+from .durable import durable_json
 from .ledger import GameId, Ledger
 from .pool import cleared, closed_charge
+from .reconcile import RECONCILE_LOCK_WAIT_SECONDS
 from .run_facts import MODEL_ID, load_facts
 from .seeded import bound_seed, marked_root, seeded_run
 from .settings import load_settings
@@ -214,11 +216,11 @@ def compare(ledger, pool, games, workers):
     # Order is seed-major. Pair on position within this launch, never on completion
     # order, queue name, worker or any identifier derived from the seed.
     width = len(pool.variants)
-    retries = replacements(pool)
+    later = effective(pool, games, workers)
     columns = []
     for i in range(width):
         names = pool.order[i::width]
-        entries = [games.get(retries.get(name, name)) for name in names]
+        entries = [games.get(later[name][-1] if name in later else name) for name in names]
         columns.append(entries)
     assigned = [game for entries in columns for game in entries if game]
     costs = []
@@ -340,11 +342,21 @@ def snapshot(ledger):
 
 def prepare_comparison(ledger, settings, selection_path):
     """Check the entire comparison, including native scoring, before publishing anything."""
-    archive, games, _, history = snapshot(ledger)
+    archive, games, workers, history = snapshot(ledger)
     selection = Selection.model_validate_json(selection_path.read_bytes())
-    match = selected(ledger, settings, history, games, archive, selection)
+    match = selected(ledger, settings, history, games, workers, archive, selection)
     combined(ledger, match)
     return Published.attest(match, games, selection.study)
+
+
+def publish_comparison(ledger, settings, selection_path, wait_seconds=RECONCILE_LOCK_WAIT_SECONDS):
+    """Publish under the ledger lock, from the snapshot through the receipt write, so no redo
+    can be admitted in between. Nothing is written until every check passes, and the write
+    replaces the receipt whole, so a refusal leaves the published one as it was."""
+    with ledger.lock(wait_seconds):
+        proof = prepare_comparison(ledger, settings, selection_path)
+        durable_json(ledger.root / "score-comparison.json", proof.model_dump(), private=True)
+    return proof
 
 
 def benchmark_scores(data_dir, settings_path=None):
