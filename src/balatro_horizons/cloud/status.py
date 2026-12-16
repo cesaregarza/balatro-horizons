@@ -151,7 +151,7 @@ def attempt(game, number, role, machines, never_started=False):
 def pool_rows(ledger, records, settings, now):
     """All attempts, in plan order. The machine bill appears once per physical worker."""
     from .continuation import chains, reports, scored_attempts, void
-    from .scores import ScoreArchive, played, scored
+    from .scores import ScoreArchive, benchmark_state, played, scored
 
     archive = ScoreArchive.read(ledger.root)
 
@@ -204,10 +204,11 @@ def pool_rows(ledger, records, settings, now):
                     for n, a in enumerate(tried)
                     if n != scored_at and (a in games or void(pool, games, workers, a))]
         attempts = rows + [p for r in rows for p in r.get("previous", [])]
-        yield {"state": pool.state, "created_at": pool.history[0].at.isoformat(),
+        state = benchmark_state(pool, sum(r["scored"] for r in rows))
+        yield {"state": state, "created_at": pool.history[0].at.isoformat(),
                "request_id": pool.request_id, "stake": pool.stake, "archived": retired,
                "workers": len(pool.workers), "live": sum(w.live for w in owners),
-               "reason": stop,
+               "reason": None if state == "complete" else stop,
                "queue": pool.queue, "variants": [v.model_dump() for v in pool.variants],
                "games": rows, "model_pending": any(r["model_pending"] for r in rows),
                "exposure_usd": round(sum(r["exposure_usd"] or 0 for r in attempts), 6),

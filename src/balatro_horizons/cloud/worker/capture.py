@@ -126,7 +126,7 @@ class Capture:
         them; this process waits for it only up to the capture's budget, and only it puts a
         finished archive in the core's place. A child still running then is killed and left
         behind: the core stands, and the store's cleanup removes what the child staged."""
-        if self.worker.seconds_left() < RESERVE_SECONDS + CAPTURE_SECONDS:
+        if self.worker.seconds_left() < RESERVE_SECONDS + CAPTURE_SECONDS + REAP_SECONDS:
             self.base.log("capture dropped: no_time")
             return
         staging = store / STAGING
@@ -189,9 +189,15 @@ class Capture:
         log = guarded("capture.log", self.copy_log, game, staging, fallback=UNAVAILABLE)
         samples = guarded("capture.samples", copy_samples, store / SAMPLES_FOLDER / folder.name,
                           staging, fallback=UNAVAILABLE)
+        endings = guarded("capture.unit", self.unit_endings, fallback=None)
+        last = UNAVAILABLE if endings is None else "none"
+        if endings:
+            last = endings[-1]
         record = {"host_start": self.host or UNAVAILABLE,
-                  "unit_end": guarded("capture.unit", self.unit_end, fallback=UNAVAILABLE),
+                  "unit_end": last,
                   "request_ledger": ledger, "game_log": log, "game_memory": samples}
+        if endings and len(endings) > 1:
+            record["prior_unit_ends"] = endings[:-1]
         guarded("capture.record", write_new, staging / RECORD,
                 (json.dumps(record, sort_keys=True) + "\n").encode())
         return folder.name, sorted(path for path in staging.iterdir()
@@ -225,20 +231,19 @@ class Capture:
         found = self.diagnostics.newest_log_tail(game, self.base)
         return found if isinstance(found, str) else kept(folder / LOG_COPY, *found)
 
-    def unit_end(self):
-        """How the newest game unit started since this episode began ended, from systemd's
-        records about it; none when the bridge started no unit in that time."""
+    def unit_endings(self):
+        """Keep the failed engine's exit as well as its replacement's, in launch order."""
         output = self.worker.diagnostics.unit_read(self.diagnostics.BRIDGE_JOURNAL)
         records = self.diagnostics.journal_records(output)
         if records is None:
-            return UNAVAILABLE
+            return None
         units = {}
         for record in records:
             name, at = record.get("UNIT"), microseconds(record.get("__REALTIME_TIMESTAMP"))
             if isinstance(name, str) and self.diagnostics.BRIDGE_UNIT.fullmatch(name) and at:
                 units.setdefault(name, []).append((at, record))
         ours = [found for found in units.values() if found[0][0] >= self.began_us]
-        return self.ending(ours[-1]) if ours else "none"
+        return [self.ending(found) for found in sorted(ours, key=lambda group: group[0][0])]
 
     def ending(self, records):
         """The first time each kind of the unit's records gives, how its main process

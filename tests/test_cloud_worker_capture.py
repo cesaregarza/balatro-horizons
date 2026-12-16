@@ -120,6 +120,20 @@ def test_a_unit_from_an_earlier_game_on_the_worker_is_never_this_games(machine, 
     assert record_of(members)["unit_end"] == "none"
 
 
+def test_recovered_game_keeps_the_failed_engines_exit_privately(machine, layout):
+    unit_records(machine, EARLIER, {"MESSAGE_ID": diagnostics.OOM_KILLED,
+                                    "__REALTIME_TIMESTAMP": at(5)})
+    unit_records(machine, GAME, {"EXIT_CODE": "exited", "EXIT_STATUS": "0",
+                                 "__REALTIME_TIMESTAMP": at(20)})
+    harness_leaves(machine, layout, game=[(diagnostics.REQUEST_LEDGER, SENTINEL)])
+    code, status, _ = run(machine, layout)
+    record = record_of(packed(layout))
+    assert code == 0 and record["unit_end"]["main"] == "exited/0"
+    earlier, = record["prior_unit_ends"]
+    assert earlier["out_of_memory_at"] == int(at(5))
+    assert "prior_unit_ends" not in str(status) and EARLIER not in str(record)
+
+
 def test_the_host_as_the_episode_began_is_kept_in_numbers(machine, layout):
     (layout.games / "earlier-game").mkdir()
     for pid, name, pages in (("10", "Xvfb", 100), ("11", "python3", 50), ("12", "python3", 30)):
@@ -313,6 +327,15 @@ def test_the_capture_reserve_is_the_controllers():
         CloudSettings.model_fields["poll_seconds"].default)
     assert (capture.STATUS_SECONDS, capture.CAPTURE_SECONDS) == (30, 60)
     assert capture.RESERVE_SECONDS == 30 + 15 + 60 + 900
+
+
+def test_capture_also_leaves_time_to_reap_the_child(tmp_path):
+    messages = []
+    base = SimpleNamespace(load_beside=worker.load_beside, log=messages.append)
+    almost = capture.RESERVE_SECONDS + capture.CAPTURE_SECONDS
+    machine = SimpleNamespace(seconds_left=lambda: almost)
+    capture.Capture(machine, base).augment(tmp_path, [], tmp_path / "core")
+    assert messages == ["capture dropped: no_time"]
 
 
 def in_the_child(monkeypatch, owner, name, real=None):

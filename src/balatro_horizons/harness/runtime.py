@@ -16,7 +16,7 @@ from balatro_horizons.game.contract import (
     NativeFailure,
     NativeRejected,
 )
-from balatro_horizons.harness import game_memory
+from balatro_horizons.harness import game_memory, native_recovery
 from balatro_horizons.harness.context.freeze import freeze_protocol, restore_protocol
 from balatro_horizons.harness.context.memory import (
     RunNotebook,
@@ -267,7 +267,11 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
         return self._commit_action(envelope, decision, obs_event)
 
     def _observe_decision(self, decision):
-        self.game.wait_ready()
+        try:
+            self.game.wait_ready()
+        except NativeFailure as error:
+            if not self.previous_action or not native_recovery.recover(self, error, self.last_commit):
+                raise
         raw = self.game.observe_private()
         self.store.private_json(self.eid, f"raw-{decision}.json", raw)
         self._keep_memory(decision)
@@ -360,7 +364,7 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
 
     def _commit_action(self, envelope, decision, obs_event):
         request_id = uuid.uuid4().hex
-        self.log(
+        intent = self.log(
             "action_intent",
             envelope.model_dump(mode="json"),
             actor=self.action_actor,
@@ -371,6 +375,9 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
             self.game.apply_public_action(envelope.action, self.issuer, request_id)
         except NativeRejected as error:
             return self._reject_native_action(error, request_id)
+        except NativeFailure as error:
+            if not native_recovery.recover(self, error, intent):
+                raise
         self.committed += 1
         self.previous_action = (self.observation, envelope.action)
         commit = self.log(
@@ -380,6 +387,7 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
             observation_id=decision,
             request_id=request_id,
         )
+        self.last_commit = commit
         self._finish_policy_turn(commit, obs_event, envelope)
         return None
 

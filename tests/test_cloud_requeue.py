@@ -24,7 +24,7 @@ def settings_with(launch, **fields):
     launch.settings_path.write_text(text + "".join(f"{k}: {v}\n" for k, v in fields.items()))
 
 
-def failing_in_play(launch, monkeypatch, fails):
+def failing_in_play(launch, monkeypatch, fails, *, first_move=False):
     """Each attempt whose claim index, counted across every run, is in `fails` fails in play
     after seven moves, once its worker is running."""
     from balatro_horizons.cloud.pool import Queue
@@ -52,6 +52,8 @@ def failing_in_play(launch, monkeypatch, fails):
             if worker.state == "provisioning":
                 status.update(state="running", actions=0)
                 del status["evidence_archive"]
+            elif first_move:
+                status.update(state="failed", actions=0, boundary="crossed")
             else:
                 status.update(state="failed", actions=7)
             reply.stdout = json.dumps(status).encode()
@@ -103,6 +105,25 @@ def test_a_failure_in_play_queues_a_redo_that_a_new_worker_plays(live, monkeypat
     assert [g["actions"] for g in games][0] == 40
     previous = attempts(live, 1)
     assert [(a["outcome"], a["actions"]) for a in previous] == [("INFRASTRUCTURE_FAILURE", 7)]
+
+
+def test_loss_at_the_first_paid_move_can_be_replaced_without_a_commit(live, monkeypatch):
+    from balatro_horizons.cloud.continuation import failed_attempt, recorded
+
+    failing_in_play(live, monkeypatch, {0}, first_move=True)
+    run(live, "a", "2", spends=[300_000])
+    physical, = pool.pools(live.ledger)
+    original, redo = physical.order[0], physical.order[-1]
+    assert retries(physical) == [(redo, "1")]
+    fail(live.ledger, original, 0)
+    failed = live.ledger.get_game(original)
+    assert failed_attempt(failed) and not recorded(failed)
+    assert not failed_attempt(failed.model_copy(update={"worker_status": None}))
+    free = failed.model_spend.model_copy(update={"paid_calls": 0})
+    assert not failed_attempt(failed.model_copy(update={"model_spend": free}))
+    finish(live.ledger, redo, "GAME_LOSS", 31)
+    row, games = scores(live)
+    assert row["planned"] == 3 and games[0]["actions"] == 31
 
 
 def test_a_valid_original_stands_and_the_redo_is_an_unscored_extra(live, monkeypatch):
@@ -278,7 +299,7 @@ def test_a_failure_whose_terms_differ_from_the_live_pool_is_not_requeued(live, m
 
 
 
-def aged(launch, monkeypatch, minutes, worker_hours, cut=()):
+def aged(launch, monkeypatch, minutes, worker_hours, cut=(), silent=False):
     """A signed one-agent, one-worker run on workers that live `worker_hours`, in which the
     attempt claimed `n`th takes `minutes[n]` of the clock, the last entry for any later one.
     An attempt whose claim index is in `cut` is still playing when that time is up. The
@@ -317,7 +338,7 @@ def aged(launch, monkeypatch, minutes, worker_hours, cut=()):
                 reads[name] = reads.get(name, 0) + 1
                 if reads[name] > 1:
                     launch.clock.advance(minutes[min(index, len(minutes) - 1)] * 60)
-                status.update(state="running", actions=45 * reads[name])
+                status.update(state="running", actions=45 if silent else 45 * reads[name], beats=2)
                 del status["evidence_archive"]
             elif name not in reads:
                 reads[name] = 1
@@ -333,11 +354,68 @@ def aged(launch, monkeypatch, minutes, worker_hours, cut=()):
     return physical, claims
 
 
+def test_a_short_lease_is_replaced_before_spending_on_the_next_position(live, monkeypatch):
+    physical, claims = aged(live, monkeypatch, [50, 25, 12], 1.5)
+    first, second, third = claims
+    old, fresh = physical.workers
+    assert [live.ledger.get_game(n).worker_id for n in claims] == [old, fresh, fresh]
+    assert claims == physical.order and not retries(physical)
+    assert [(e.worker, e.reason) for e in physical.history if e.action == "retire"] == [
+        (old, "short_lease")]
+    assert all(not w.live for w in live.ledger.runs())
+
+
+def test_keep_the_worker_when_there_is_no_spare_reservation(live, monkeypatch):
+    from balatro_horizons.cloud import gate
+
+    monkeypatch.setattr(gate, "exposure_usd", lambda *_: 1)
+    physical, claims = aged(live, monkeypatch, [50, 12, 10], 1.5)
+    assert claims == physical.order and len(claims) == 3
+    assert len(physical.workers) == 1 and not retries(physical)
+
+
+def test_heartbeat_loss_requeues_only_after_verified_deletion(live, monkeypatch):
+    from balatro_horizons.cloud.scores import benchmark_scores
+    from balatro_horizons.cloud.settings import read_settings
+    from balatro_horizons.cloud.status import status_report
+
+    physical, claims = aged(live, monkeypatch, [10, 3, 3], 1.5, cut={0}, silent=True)
+    failed = live.ledger.get_game(claims[0])
+    lost = live.ledger.get(failed.worker_id)
+    assert failed.result == "heartbeat_lost" and failed.actions_seen == 45
+    assert lost.verified_at and failed.model_spend.final
+    settings, _ = read_settings(live.settings_path)
+    for field in ("verified_at", "settled_usd"):
+        pending = lost.model_copy(update={field: None})
+        assert not pool.retryable(pending, failed, "heartbeat_lost", settings)
+    assert not pool.retryable(lost, failed.model_copy(update={"results_copy": "copied"}),
+                              "heartbeat_lost", settings)
+    event, = [e for e in physical.history if e.action == "retry"]
+    assert event.at >= lost.verified_at and event.reason == "1" and event.game == claims[-1]
+    assert claims == physical.order and len(claims) == 4 and not stops(physical)
+    assert live.ledger.get_game(event.game).worker_id != lost.run_id
+    for name in claims[1:-1]:
+        finish(live.ledger, name, "GAME_LOSS", 20)
+    assert benchmark_scores(live.data)[0]["state"] == "stopped"
+    finish(live.ledger, event.game, "GAME_LOSS", 120)
+    row, games = scores(live)
+    assert row["planned"] == 3 and games[0]["actions"] == 120
+    assert [(a["role"], a["ending"]) for a in attempts(live, 1)] == [
+        ("replaced", "heartbeat_lost")]
+    status, = status_report(live.ledger, settings, physical.history[-1].at)["benchmarks"]
+    assert status["state"] == benchmark_scores(live.data)[0]["state"] == "complete"
+    assert pool.read(live.ledger, physical.key).state == "stopped"
+
+
 def test_a_game_its_worker_cut_off_is_requeued_and_fresh_workers_play_the_rest(live, monkeypatch):
+    from datetime import timedelta
+
+    from balatro_horizons.cloud.ledger import WorkerStatus
+
     # A one-hour game limit on workers of an hour and a half. The worker's first game takes
-    # fifty minutes, so its second, given the forty minutes left, is cut off at the worker's
+    # forty minutes, so its second, given the fifty minutes left, is cut off at the worker's
     # deadline while still playing, with one position still to claim.
-    physical, claims = aged(live, monkeypatch, [50, 50, 10], 1.5, cut={1})
+    physical, claims = aged(live, monkeypatch, [40, 55, 10], 1.5, cut={1})
     ledger = live.ledger
     first, second, third = physical.order[:3]
     # Nothing stops the run: it settles once its last worker is gone.
@@ -357,6 +435,16 @@ def test_a_game_its_worker_cut_off_is_requeued_and_fresh_workers_play_the_rest(l
     # in play that brought nothing home.
     assert [(a["role"], a["ending"], a["actions"]) for a in attempts(live, 2)] == [
         ("replaced", "deadline", 45)]
+    finish(ledger, redo, "GAME_LOSS", 86)
+    replacement = ledger.get_game(redo)
+    start = replacement.start_sent_at
+    replacement.worker_status = WorkerStatus(
+        stage="episode", state="finished", started_at={"episode": start},
+        finished_at=start + timedelta(minutes=10))
+    ledger.save_game(replacement)
+    row, games = scores(live)
+    assert games[1]["actions"] == 86 and games[1]["play_seconds"] == 600
+    assert row["timed_games"] == 1 and row["median_play_seconds"] == 600
 
 
 def test_a_first_game_at_its_worker_deadline_ends_as_its_own_limit(live, monkeypatch):
@@ -378,7 +466,7 @@ def test_a_replacement_over_the_infrastructure_cap_stops_the_run(live, monkeypat
         return exposure(worker, settings, now) + (1000 if worker.state == "torn_down" else 0)
 
     monkeypatch.setattr(gate, "exposure_usd", settled_dear)
-    physical, _ = aged(live, monkeypatch, [50, 50, 10], 1.5, cut={1})
+    physical, _ = aged(live, monkeypatch, [40, 55, 10], 1.5, cut={1})
     assert physical.state == "stopped" and len(physical.workers) == 1
     assert [e.reason for e in physical.history if e.action == "stop"] == [
         "REPLACEMENT_WORKER_REFUSED"]

@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-12-16 — Keep a benchmark moving after an interrupted move
+
+- A seeded Linux game can replace a lost engine while its runner is still
+  alive. It verifies the recorded history and plays the already chosen move
+  without another model call. The same episode keeps its spend, memory and
+  Soul check. Private receipts record each recovery attempt.
+- Single-agent benchmarks with a shared budget use observed game times to
+  avoid starting another game on a worker about to expire. A lost heartbeat
+  can return a position to the queue once the machine is verified gone and
+  its charges have closed.
+- Stopped runs can retry several positions in parallel within the original
+  worker count and remaining caps. Cloud Workers and Study & Scores show a
+  completed benchmark when replacements have filled every score.
+
 ## 2026-12-16 — A stream that ended early
 
 - A provider stream that ends cleanly before its final event is sent again,

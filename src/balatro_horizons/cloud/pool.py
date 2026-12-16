@@ -197,10 +197,43 @@ def cut_off(worker, game, reason, settings):
             and game.deadline < game.start_sent_at + timedelta(hours=settings.max_run_hours))
 
 
+def retryable(worker, game, reason, settings):
+    from .continuation import first_move_attempted, no_result
+
+    if reason == "heartbeat_lost":
+        return (worker.teardown_reason == reason and game.result == reason
+                and no_result(game, worker) and bool(game.actions_seen or game.model_spend.paid_calls))
+    if not game.actions_seen and not first_move_attempted(game):
+        return False
+    return failed_in_play(game, reason) or cut_off(worker, game, reason, settings)
+
+
 def played_a_game(ledger, worker):
     """Whether any game of the worker was started."""
     started = (ledger.get_game(name) for name in games.ids(worker))
     return any(game is not None and game.start_sent_at is not None for game in started)
+
+
+def replacement_fits(pool, workers, settings, now):
+    from .gate import exposure_usd
+
+    spent = sum(Decimal(str(exposure_usd(w, settings, now))) for w in workers if w)
+    cap = Decimal(str(pool.infrastructure_cap_usd or settings.infrastructure_budget_usd))
+    return spent + settings.worker_reservation(1) <= cap
+
+
+def short_on_time(pool, worker, now):
+    """Estimate room for a repeat from this agent's observed start-to-copy times.
+
+    Reserving the full game limit here would disable reuse whenever the worker
+    lifetime equals that limit. Leave a first claim and mixed-agent pools alone.
+    """
+    if not worker.games or len(pool.variants) != 1:
+        return False
+    left = worker.deadline - now
+    starts = {e.game: e.at for e in pool.history if e.action == "start"}
+    return any(e.at - starts[e.game] >= left for e in pool.history
+               if e.action == "end" and e.reason == "import_pending" and e.game in starts)
 
 
 def replacements_owed(ledger, pool, workers):
@@ -281,6 +314,13 @@ class Queue:
         waiting = pool.unclaimed()
         if not waiting:
             return None
+        if self.budget and short_on_time(pool, worker, now):
+            workers = [ctl.ledger.get(name) for name in pool.workers]
+            # Count even the retiring worker's full reservation. If there is no
+            # spare capacity, leave this worker available to finish the queue.
+            if replacement_fits(pool, workers, ctl.settings, now):
+                pool.record(ctl.ledger, now, "retire", worker.run_id, reason="short_lease")
+                return None
         name = waiting[0]
         if ctl.ledger.get_game(name) is not None:
             raise LedgerDamaged("POOL_DAMAGED")
@@ -314,9 +354,8 @@ class Queue:
             if not charged(self.budget, game):
                 pool.stop(ctl.ledger, ctl.clock(), "GAME_FAILED")
                 return False
-            if (self.budget and game.model_run and game.actions_seen and game.ended
-                    and (failed_in_play(game, reason)
-                         or cut_off(worker, game, reason, ctl.settings))):
+            if self.budget and game.model_run and game.ended and retryable(
+                    worker, game, reason, ctl.settings):
                 # Retire this worker. The other workers can finish untouched games, and a
                 # redo of this one, which never goes back to it.
                 from .retry import requeue
@@ -335,7 +374,7 @@ class Queue:
         a game is not replaced, so a failing boot can't loop. A replacement that can't start
         is tried again on a later pass while another worker of the run is live, and stops
         the run once none is, which then ends with its positions as they stood."""
-        from .gate import exposure_usd, launch_refusals
+        from .gate import launch_refusals
 
         ctl = self.controller
         ledger, settings = ctl.ledger, ctl.settings
@@ -346,10 +385,8 @@ class Queue:
                     or replacements_owed(ledger, pool, workers) <= 0):
                 return None
             now = ctl.clock()
-            spent = sum(Decimal(str(exposure_usd(w, settings, now))) for w in workers if w)
-            cap = Decimal(str(pool.infrastructure_cap_usd or settings.infrastructure_budget_usd))
             name = worker_ids(pool.key, len(pool.workers) + 1)[-1]
-            if (spent + settings.worker_reservation(1) > cap or ledger.get(name) is not None
+            if (not replacement_fits(pool, workers, settings, now) or ledger.get(name) is not None
                     or launch_refusals(ledger.read(), settings, now)):
                 if not any(w is not None and w.live for w in workers):
                     pool.stop(ledger, now, "REPLACEMENT_WORKER_REFUSED")

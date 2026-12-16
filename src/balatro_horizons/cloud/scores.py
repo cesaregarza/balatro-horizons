@@ -236,6 +236,14 @@ def summarize(ledger, variants, columns, open_launch):
     return {"paired": len(paired), "rows": rows, "positions": positions(columns, valid, open_launch)}
 
 
+def benchmark_state(pool, scored_count):
+    """Report the logical benchmark without changing the underlying pool's stop record."""
+    if (pool.state == "stopped" and scored_count == len(pool.order)
+            and any(e.action == "retry" for e in pool.history)):
+        return "complete"
+    return pool.state
+
+
 def compare(ledger, pool, games, workers):
     # Order is seed-major. Pair on position within this launch, never on completion
     # order, queue name, worker or any identifier derived from the seed.
@@ -253,14 +261,16 @@ def compare(ledger, pool, games, workers):
         if worker:
             if worker.settled_usd is not None:
                 costs.append(worker.settled_usd)
+    summary = summarize(ledger, pool.variants, columns, pool.state in ("binding", "running"))
     return {
-        "created_at": pool.history[0].at.isoformat(), "queue": pool.queue, "state": pool.state,
+        "created_at": pool.history[0].at.isoformat(), "queue": pool.queue,
+        "state": benchmark_state(pool, sum(r["valid"] for r in summary["rows"])),
         "finished": sum(g.ended and played(g) for g in assigned),
         "playing": sum(g.state == "playing" for g in assigned),
         "awaiting_import": sum(g.ended and g.import_pending for g in assigned),
         "stake": pool.stake,
         "infrastructure_usd": round(sum(costs), 6) if len(costs) == len(pool.workers) else None,
-        **summarize(ledger, pool.variants, columns, pool.state in ("binding", "running")),
+        **summary,
     }
 
 

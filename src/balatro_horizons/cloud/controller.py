@@ -656,6 +656,12 @@ class Controller:
         if (record.pool_id and self.queue is not None and record.pool_id == self.queue.key
                 and not record.cancel_requested):
             self.close_link(record)
+            if reason == "heartbeat_lost":
+                # A silent machine may still be playing. Close its proxy and prove
+                # deletion before offering the position to any other worker.
+                ended = self.resolver.tear_down(record, reason)
+                self.queue.advance(ended, self.ledger.get_game(game.game_id), reason)
+                return ended
             if self.queue.advance(record, self.ledger.get_game(game.game_id), reason):
                 return record
         return self.resolver.tear_down(record, reason)

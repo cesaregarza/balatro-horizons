@@ -88,8 +88,14 @@ def guard_game(service, seed, boundary):
     from balatro_horizons.harness.seeded import SeededGame
 
     create_game = service.create_game
-    service.create_game = lambda *arguments, **options: SeededGame(
-        create_game(*arguments, **options), seed, boundary)
+
+    def seeded(*arguments, **options):
+        def start():
+            return create_game(*arguments, **options)
+
+        return SeededGame(start(), seed, boundary, start=start)
+
+    service.create_game = seeded
 
 
 def guard_soul(service, policy, run_id=None):

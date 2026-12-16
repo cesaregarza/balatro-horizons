@@ -17,7 +17,13 @@ def columns(variants):
     return [v.model_dump(exclude={"per_game_cap_usd"}) for v in variants]
 
 
-def recorded(game):
+def first_move_attempted(game):
+    """A paid decision reached the worker's first-action boundary before a commit."""
+    return bool(game.worker_status and game.worker_status.boundary == "crossed"
+                and game.model_spend and game.model_spend.paid_calls)
+
+
+def recorded(game, *, for_retry=False):
     """A played episode can consume its position without earning a score."""
     if game.store_import != "imported" or game.results_copy != "copied":
         return False
@@ -26,7 +32,8 @@ def recorded(game):
     summary = game.seeded_summary
     return (game.result in ("worker_failed:episode", "episode_incomplete")
             and game.classification == "seeded" and summary is not None
-            and summary.evidence == "native" and bool(summary.actions)
+            and summary.evidence == "native"
+            and (bool(summary.actions) or (for_retry and first_move_attempted(game)))
             and summary.outcome in VALID_GAME_OUTCOMES | {"INFRASTRUCTURE_FAILURE"})
 
 
@@ -133,7 +140,8 @@ def same_bindings(settings, ledger, prior, panel, games, harness, certificate, b
 
 def failed_attempt(game):
     return (game and game.ended and game.start_sent_at and game.result != "succeeded"
-            and recorded(game) and game.seeded_summary.outcome == "INFRASTRUCTURE_FAILURE"
+            and recorded(game, for_retry=True)
+            and game.seeded_summary.outcome == "INFRASTRUCTURE_FAILURE"
             and game.model_run and closed_charge(game.model_spend) is not None)
 
 
