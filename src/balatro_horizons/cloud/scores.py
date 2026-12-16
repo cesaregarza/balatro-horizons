@@ -264,6 +264,17 @@ def compare(ledger, pool, games, workers):
     }
 
 
+def revision_line(commit, games):
+    """One declared commit of a revised column: its scored games and the model spend measured
+    on them, with held charges apart. If any of them has no spend record, the commit's spend
+    is unknown, never zero and never the run's whole bill. A commit with no scored games
+    measured nothing."""
+    spend = [game.model_spend for game in games if game.model_run]
+    return {"revision": commit[:9], "games": len(games),
+            "model_usd": round(sum(s.measured_usd for s in spend), 6) if all(spend) else None,
+            "held_usd": round(sum(s.exposure_usd for s in spend if s), 6)}
+
+
 def combined(ledger, selection):
     sources, variants, columns, revisions = selection
     anchor = max(sources, key=lambda view: view.history[0].at)
@@ -275,13 +286,15 @@ def combined(ledger, selection):
         revision = revisions.get(sources[i - offset].key) if i >= offset else None
         require(row["valid"] == (sum(g is not None for g in entries) if revision else len(entries)))
         if revision:
-            counts = {revision.before: 0, revision.after: 0}
+            scored_on = {commit: [] for commit in revision.commits}
             for game, position in zip(entries, scores["positions"], strict=True):
                 if game:
                     commit = game.harness.commit
-                    counts[commit] += 1
+                    if commit not in scored_on:
+                        raise ValueError("SCORE_COMPARISON_UNDECLARED_COMMIT")
+                    scored_on[commit].append(game)
                     position["games"][i]["harness_revision"] = commit[:9]
-            row["harness_revisions"] = [{"revision": c[:9], "games": n} for c, n in counts.items()]
+            row["harness_revisions"] = [revision_line(c, g) for c, g in scored_on.items()]
     finished = sum(row["valid"] for row in scores["rows"])
     for row in scores["rows"]:
         row["agent"] = anchor.variants[0].agent
