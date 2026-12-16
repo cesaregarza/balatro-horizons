@@ -212,6 +212,8 @@ def core_in_place(layout, status, core):
     assert sorted(packed(layout)) == core
     assert status["evidence_archive"]["sha256"] == hashlib.sha256(archive.read_bytes()).hexdigest()
     assert not [path.name for path in layout.game_dir.iterdir() if path.name.endswith(".part")]
+    # A candidate the worker did not put in place is never left behind.
+    assert not (layout.game_dir / "store" / capture.STAGING / capture.CANDIDATE).exists()
 
 
 def test_the_mirrored_limits_are_the_controllers():
@@ -405,3 +407,19 @@ def test_a_seeded_capture_leaves_no_ledger_copy(machine, layout, monkeypatch, en
             and SENTINEL in path.read_text(errors="replace")]
     assert (code, status["state"], left) == (0, "finished", [])
     assert (PRIVATE + capture.LEDGER_COPY in packed(layout)) == (ending == "kept")
+
+
+def test_an_abandoned_child_is_stopped_before_the_worker_moves_on():
+    """The worker waits for a killed child only a short fixed time, and in that time sees it
+    gone, before the cleanup and the final status follow."""
+    child = os.fork()
+    if child == 0:
+        try:
+            threading.Event().wait()
+        finally:
+            os._exit(1)
+    began = time.monotonic()
+    assert capture.waited(child, 0.2) is None
+    assert time.monotonic() - began < 0.2 + capture.REAP_SECONDS + 0.5
+    with pytest.raises(ChildProcessError):
+        os.waitpid(child, os.WNOHANG)
