@@ -244,8 +244,12 @@ def test_everything_the_seed_reached_is_deleted_once_the_archive_is_packed(
     with tarfile.open(layout.game_dir / "evidence.tar.gz") as opened:
         names = sorted(opened.getnames())
     assert names == sorted(
-        name for name in episode_files() if name.startswith(("public_runs/", "private_runs/"))
-        and not name.endswith(".lock")) + [f"review/{EPISODE_ID}-exposure.jsonl"]
+        [*(name for name in episode_files() if name.startswith(("public_runs/", "private_runs/"))
+           and not name.endswith(".lock")),
+         # The ledger and the log the seed reached go only into the private folder.
+         *(f"private_runs/{EPISODE_ID}/{name}" for name in (
+             "game-capture.json", "game-log-tail.txt", "game-request-ledger.txt"))]
+    ) + [f"review/{EPISODE_ID}-exposure.jsonl"]
 
 
 def test_a_seeded_job_with_nothing_else_left_reports_the_rest_absent(seeded, machine, layout):

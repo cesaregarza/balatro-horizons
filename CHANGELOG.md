@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-12-16 — How a cloud game's process ran
+
+- Every cloud play game keeps, privately with its episode, the tail of its
+  request ledger and game log, how the worker stood as the episode began, and
+  how systemd saw the game's unit end, including whether a stop began before
+  the process exited.
+- On a Linux worker, the harness samples the game unit's and the host's memory
+  at each decision, off the decision path, from a sampler started with play. A
+  sample that would wait is dropped.
+- A child process packs these diagnostics into a candidate archive. The worker
+  waits for it only for a fixed budget, and only when the deadline leaves room
+  for the controller's poll and copy; only the worker puts a finished candidate
+  within the import's limits and the free disk in place of the episode's own
+  archive. Otherwise that archive stands, and the worker logs why.
+- None of it reaches the status, the public journal, the agent or the review.
+  The worker files take effect once the controller is deployed.
+
 ## 2026-12-16 — Partial pooled spend
 
 - When a named revision's games have no spend record, a pooled card's scored

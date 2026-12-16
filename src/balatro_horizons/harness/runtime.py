@@ -16,6 +16,7 @@ from balatro_horizons.game.contract import (
     NativeFailure,
     NativeRejected,
 )
+from balatro_horizons.harness import game_memory
 from balatro_horizons.harness.context.freeze import freeze_protocol, restore_protocol
 from balatro_horizons.harness.context.memory import (
     RunNotebook,
@@ -83,6 +84,7 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
         self.recent = []
         self.issuer = HandleIssuer()
         self.eid = None
+        self.memory_sampler = None
         # Set once a fresh checked game's policy record is durable; only then can it attest.
         self._study_recorded = False
         self.observation = None
@@ -195,6 +197,7 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
     def play(self):
         """Run the observe/checkpoint/decide/commit cycle until terminal."""
         self._log_episode_start()
+        self._start_memory()
         self._record_study()
         decision = self.start
         while True:
@@ -267,6 +270,7 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
         self.game.wait_ready()
         raw = self.game.observe_private()
         self.store.private_json(self.eid, f"raw-{decision}.json", raw)
+        self._keep_memory(decision)
         if self.resume and decision == self.start:
             self.observation = Observation.model_validate(self.resume["observation"])
             self.observation.episode_id = self.eid
@@ -289,6 +293,32 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
         return raw, self.log(
             "observation", self.observation.model_dump(mode="json"), observation_id=decision
         )
+
+    def _start_memory(self):
+        """Start the background memory sampler as play begins, on a Linux worker's game;
+        one that cannot start leaves a gap, never a stopped game."""
+        try:
+            if game_memory.linux(self.game):
+                self.memory_sampler = game_memory.Sampler(self.store.root, self.eid, self.game)
+        except Exception:
+            self.memory_sampler = None
+
+    def _keep_memory(self, decision):
+        """Hand this decision to the sampler; nothing here waits on a sample."""
+        try:
+            if self.memory_sampler is not None:
+                self.memory_sampler.offer(decision)
+        except Exception:
+            pass
+
+    def _close_memory(self):
+        """Tell the sampler to stop, waiting only its short bound; a sampler that cannot
+        finish leaves a gap, never a different ending."""
+        try:
+            if self.memory_sampler is not None:
+                self.memory_sampler.close()
+        except Exception:
+            pass
 
     def _write_checkpoint(self, decision, raw, obs_event):
         try:
@@ -388,6 +418,7 @@ class Runner(RuntimeDiagnosticsMixin, DecisionRuntimeMixin):
 
     def finish(self, outcome, reason, cost_context=None):
         """Write the terminal journal record and always close the game session."""
+        self._close_memory()
         coverage = self._attest(outcome)
         self.store.finish(
             self.eid,

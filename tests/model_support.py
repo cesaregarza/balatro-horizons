@@ -10,7 +10,9 @@ import socketserver
 import threading
 import time
 import uuid
+from datetime import timedelta
 from http.server import BaseHTTPRequestHandler
+from types import SimpleNamespace
 
 import httpx
 from cloud_support import game_arguments
@@ -343,9 +345,15 @@ class Droplet:
             seed_file = game / episode.SEED_NAME
             seed_file.write_bytes(call[2])
             seed_file.chmod(0o600)
-        self.runner = worker.Worker(self, self.layout)
+        # The worker keeps the controller's time, which its job's deadline is set by, and
+        # it runs on from there as the episode plays.
+        began = time.monotonic()
+        self.runner = worker.Worker(self, self.layout, lambda: play.clock() + timedelta(
+            seconds=time.monotonic() - began))
         self.runner.job = worker.parse_job(game_arguments(start[1][-1]))
         self.runner.pins = PINS
+        # This in-process worker has no systemd, so its journal reads as unreadable.
+        self.runner.diagnostics = SimpleNamespace(unit_read=lambda command: None)
         self.stages = episode.KindStages(self.runner, worker,
                                          harness_setup.HarnessSetup(self.runner, worker))
         # The catalog the unpacked harness holds, which a job's pair is checked in.

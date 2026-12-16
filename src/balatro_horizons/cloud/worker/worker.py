@@ -138,6 +138,11 @@ class Layout:
         self.mounts = Path("/proc/self/mountinfo")
         self.sysvipc = Path("/proc/sysvipc")
         self.key_users = Path("/proc/key-users")
+        # What a play game's capture reads of the host as its episode begins.
+        self.meminfo = Path("/proc/meminfo")
+        self.proc_root = Path("/proc")
+        self.shared_memory = Path("/dev/shm")
+        self.temporary = Path("/tmp")
         self.games = worker / "games"
         # Setup's status and log; a game's own replace them once it is bound.
         self.setup_status = self.status = worker / "setup.json"

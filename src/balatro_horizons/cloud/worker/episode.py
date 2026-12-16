@@ -79,6 +79,12 @@ class KindStages:
         self.seed = game / SEED_NAME
         self.boundary = game / base.BOUNDARY_NAME
         self.token = None
+        # How the game process ran, kept privately in the episode; a capture that cannot
+        # load costs the game nothing.
+        try:
+            self.capture = base.load_beside("capture").Capture(worker, base)
+        except base.StageFailed:
+            self.capture = None
 
     def stages(self):
         link = (("model_link", self.model_link),) if self.model_run else ()
@@ -136,6 +142,8 @@ class KindStages:
         exactly the job's pair before `bh run` starts."""
         self.check_catalog()
         self.store.mkdir(mode=0o700)
+        if self.capture is not None:
+            self.capture.start()
         self.dispatch(*self.arguments())
 
     def check_catalog(self):
@@ -233,14 +241,20 @@ class KindStages:
 
     def pack(self):
         """Pack the store's one episode; None once packed, else the check or the error's
-        code that stopped it."""
+        code that stopped it. The episode's own files are packed first and are the result;
+        only then may the capture add its diagnostics, before the cleanup deletes what they
+        copy, and nothing it does can change that result."""
         try:
             members = self.members()
         except PackRefused as refused:
             return str(refused)
         except OSError as error:
             return self.base.error_code(error)
-        return self.setup.pack(members)
+        problem = self.setup.pack(members)
+        if problem is None and self.capture is not None and self.capture.began_us is not None:
+            self.base.guarded("capture", self.capture.augment, self.store, members,
+                              self.setup.evidence)
+        return problem
 
     def members(self):
         """Each file of the episode's folders but its lock, and its exposure log when it

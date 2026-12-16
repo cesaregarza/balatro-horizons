@@ -247,6 +247,8 @@ def test_a_game_still_running_at_a_failure_reports_its_memory(machine, layout):
     reads = [(command, timeout) for command, timeout, (_, stage)
              in zip(machine.commands, machine.timeouts, machine.stages, strict=True)
              if command[0] in ("journalctl", "systemctl") and stage == "episode"]
+    # The failure's diagnostics alone: the capture reads how the unit ended in its own
+    # child process, off the worker's path.
     assert [command[:2] for command, _ in reads] == [
         ["journalctl", "--unit=bh-game-*.service"], ["systemctl", "show"],
         ["journalctl", f"_SYSTEMD_UNIT={GAME}.service"]]
@@ -693,8 +695,8 @@ def test_bad_arguments_are_reported_in_the_status_file_not_by_a_bare_exit(machin
     assert machine.commands == [["dpkg-query", "-W", "-f", "${binary:Package}=${Version}\\n"]]
 
 
-@pytest.mark.parametrize("name", ["worker.py", "diagnostics.py", "harness_setup.py",
-                                  "certify.py", "episode.py"])
+@pytest.mark.parametrize("name", ["worker.py", "diagnostics.py", "capture.py",
+                                  "harness_setup.py", "certify.py", "episode.py"])
 def test_the_worker_and_its_stages_import_only_the_standard_library(name):
     path = Path(worker.__file__).with_name(name)
     assert path.is_file()
@@ -708,8 +710,9 @@ def test_the_worker_and_its_stages_import_only_the_standard_library(name):
     assert imported and imported <= sys.stdlib_module_names
 
 
-# The files the worker loads beside itself: its failure diagnostics, its reset and the stages.
-STAGE_FILES = ("diagnostics", "harness_setup", "reset", "episode", "certify")
+# The files the worker loads beside itself: its failure diagnostics, a play game's capture,
+# its reset and the stages.
+STAGE_FILES = ("diagnostics", "capture", "harness_setup", "reset", "episode", "certify")
 
 
 def without(tmp_path, monkeypatch, missing):
@@ -778,8 +781,8 @@ def test_the_shipped_pins_are_the_public_pilot_downloads():
 def test_the_controller_starts_the_worker_where_the_worker_expects_to_be():
     layout = worker.Layout()
     assert (install.WORKER_DIR, install.WORKER_FILES) == (
-        str(layout.worker), ("worker.py", "reset.py", "diagnostics.py", "harness_setup.py",
-                             "pins.toml"))
+        str(layout.worker), ("worker.py", "reset.py", "diagnostics.py", "capture.py",
+                             "harness_setup.py", "pins.toml"))
     assert install.KIND_FILES == {kind: f"{name}.py" for kind, name in worker.KIND_FILES.items()}
     reads = install.status_command(GAME_ID)
     layout.bind(GAME_ID)
