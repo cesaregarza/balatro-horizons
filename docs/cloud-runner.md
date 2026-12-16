@@ -1632,6 +1632,14 @@ config's 32,768-token output cap the ceiling is 0.287076 USD; at 128,000 it woul
 0.3585. A request that sends reasoning back holds that much while it is in flight,
 so an episode cap needs room for a few such requests above the expected spend.
 
+The benchmark agent's config caps input at 1,017,232 tokens, its window less its output cap.
+Within one decision, each tool follow-up carries back the earlier answers, reasoning
+included. One full answer's reasoning, 32,768 tokens, therefore always fits the next
+request. A lower cap ended games as `INPUT_TOKEN_LIMIT` when a long answer was
+followed by a helper call. The harness holds 0.278884 USD per call at that cap, the
+long-context tier's worst case, against the game's own cap. So the last 0.278884 USD
+of a game's cap can't start a call.
+
 ### Settlement
 
 Each attempt goes upstream once, with one connection attempt and no retry. The

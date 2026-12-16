@@ -8,6 +8,10 @@ environment:
 budgets:
   max_episode_cost_usd: 1
   max_batch_cost_usd: 5
+  # The model's 1,050,000-token window less the 32,768-token output allowance, so a helper
+  # follow-up can carry back a full answer's reasoning. Above 272,000 input tokens a call is
+  # priced at the long-context tier, and the per-call hold is reserved at that tier.
+  max_input_tokens_per_call: 1017232
 models:
   luna6:
     provider: openai

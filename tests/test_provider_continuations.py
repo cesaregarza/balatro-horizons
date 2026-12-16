@@ -3,7 +3,8 @@ from copy import deepcopy
 
 import httpx
 import pytest
-from provider_transport import counted_provider, output_text
+from model_support import luna_config
+from provider_transport import counted_provider, output_text, stream_response
 from runner_support import episode_spending
 from test_boundary import project
 from test_harness_tools import config_for
@@ -395,3 +396,94 @@ def test_public_export_omits_opaque_provider_continuation(store):
     assert "REDACTED-DATA" not in serialized
     assert "public summary" in serialized and "public thinking" in serialized
     assert serialized.count("opaque_continuation_omitted") == 3
+
+
+BASE_INPUT_TOKENS = 12_000
+
+
+def benchmark_agent(tmp_path):
+    """The benchmark agent's own config and model, with paid calls switched on for the
+    scripted provider."""
+    config = luna_config(tmp_path)
+    config.budgets.paid_calls_enabled = True
+    return config, config.models["luna6"]
+
+
+def bursting_provider(config, model, store, follow_with, monkeypatch):
+    """A scripted provider whose first answer reasons for a full output burst and then
+    calls `follow_with(runner)`, and whose next answer ends the run. Its token count is the
+    base prompt plus one burst for each burst the request carries back."""
+    burst = config.budgets.max_output_tokens_per_call
+    requests, counted, runner = [], [], None
+
+    def receive(request):
+        body = json.loads(request.content)
+        if request.url.path.endswith("/input_tokens"):
+            tokens = BASE_INPUT_TOKENS + burst * json.dumps(body).count("long-burst")
+            counted.append(tokens)
+            return httpx.Response(200, json={"input_tokens": tokens})
+        requests.append(body)
+        first = len(requests) == 1
+        name, arguments = (follow_with(runner) if first
+                           else ("abort_run", {"reason": "boundary checked"}))
+        response = {
+            "status": "completed",
+            "output": [
+                {"type": "reasoning", "summary": [],
+                 "encrypted_content": "long-burst" if first else "short"},
+                {"type": "function_call", "call_id": f"call_{len(requests)}",
+                 "status": "completed", "name": name, "arguments": json.dumps(arguments)},
+            ],
+            "usage": {
+                "input_tokens": counted[-1],
+                "output_tokens": burst if first else 20,
+                "output_tokens_details": {"reasoning_tokens": burst - 20 if first else 0},
+                "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+            },
+        }
+        if body.get("stream"):
+            return stream_response(response, model.provider)
+        return httpx.Response(200, json=response)
+
+    policy = DirectProvider(model, config.budgets,
+                            client=httpx.Client(transport=httpx.MockTransport(receive)))
+    monkeypatch.setenv(policy.key_name, "mock-only")
+    runner = Runner(store, config, FakeGame(), policy, episode_spending(store, config))
+    return runner, requests, counted
+
+
+def helper(runner):
+    return "inspect_state", {"section": "hand", "offset": 0}
+
+
+def game_action(runner):
+    blind = runner.observation.state.revealed_blinds[0]
+    return "select_blind", {
+        "observation_id": runner.observation.observation_id,
+        "blind_id": runner.model_references.objects[blind.id],
+        "decision_note": None, "note_update": None,
+    }
+
+
+def test_a_helper_after_a_full_reasoning_burst_is_answered_with_that_burst_carried(
+        tmp_path, store, monkeypatch):
+    config, agent = benchmark_agent(tmp_path)
+    runner, requests, counted = bursting_provider(config, agent, store, helper, monkeypatch)
+    result = runner.run()
+    # The follow-up carries the decision's burst back and is sent: the run ends as the
+    # model chose, not at the input cap.
+    assert result["reason"] == "AGENT_ABORT", result
+    assert len(requests) == 2 and "long-burst" in json.dumps(requests[1])
+    assert counted[-1] == BASE_INPUT_TOKENS + config.budgets.max_output_tokens_per_call
+
+
+def test_a_game_action_after_a_full_reasoning_burst_starts_a_fresh_decision(
+        tmp_path, store, monkeypatch):
+    config, agent = benchmark_agent(tmp_path)
+    runner, requests, counted = bursting_provider(config, agent, store, game_action, monkeypatch)
+    result = runner.run()
+    # The action ends the decision, so the next request drops the burst and counts as the
+    # base prompt alone.
+    assert result["reason"] == "AGENT_ABORT", result
+    assert len(requests) == 2 and "long-burst" not in json.dumps(requests[1])
+    assert counted[-1] == BASE_INPUT_TOKENS
