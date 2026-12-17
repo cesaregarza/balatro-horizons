@@ -437,6 +437,54 @@ def test_a_term_a_column_never_recorded_publishes_and_reads_not_recorded(tmp_pat
     assert dashboard_card(case, monkeypatch)["protocol"] == SAME | {"harness": "not_recorded"}
 
 
+def test_history_keeps_recorded_differences_and_strict_publication_stays_strict(
+        tmp_path, monkeypatch):
+    from balatro_horizons.cloud import scores
+
+    case = two_launches(tmp_path)
+    CHANGES["configuration"](case)
+    CHANGES["harness"](case)
+    selection = tmp_path / "history.json"
+    selection.write_text(case.selection.model_dump_json())
+    selection.chmod(0o600)
+    monkeypatch.setattr(scores, "snapshot", lambda _: (case.archive, case.games, {}, case.history))
+    with pytest.raises(ValueError, match="PROTOCOL_DIFFERS"):
+        scores.publish_comparison(case.ledger, case.settings, selection)
+    scores.publish_comparison(case.ledger, case.settings, selection, historical=True)
+    saved = receipt_bytes(case)
+    card = dashboard_card(case, monkeypatch)
+    assert card["paired"] == 1 and card["finished"] == 2
+    assert card["protocol"] == SAME | {"harness": "differs", "configuration": "differs"}
+    case.history[1][0].state = "running"
+    with pytest.raises(ValueError, match="MISMATCH"):
+        scores.publish_comparison(case.ledger, case.settings, selection, historical=True)
+    assert receipt_bytes(case) == saved
+    assert dashboard_card(case, monkeypatch) is None
+
+
+@pytest.mark.parametrize("term", ["provider", "tool_history", "scoring_policy"])
+def test_history_rejects_other_protocol_changes(tmp_path, term):
+    case = two_launches(tmp_path)
+    CHANGES[term](case)
+    with pytest.raises(ValueError, match=f"PROTOCOL_DIFFERS.*{term}"):
+        comparison.Published.attest(matched(case), case.games, None, historical=True)
+
+
+@pytest.mark.parametrize("missing", ["fingerprint", "harness", "game"])
+def test_history_requires_complete_native_match(tmp_path, missing):
+    case = two_launches(tmp_path)
+    match = matched(case)
+    if missing == "game":
+        match.columns[1][0] = None
+    elif missing == "harness":
+        case.games["game-2"].harness = None
+    else:
+        case.games["game-2"].harness = case.games["game-2"].harness.model_copy(
+            update={"native_fingerprint": "f" * 64})
+    with pytest.raises(ValueError, match="SCORE_HISTORY_REQUIRES_COMPLETE_NATIVE_MATCH"):
+        comparison.Published.attest(match, case.games, None, historical=True)
+
+
 def test_a_selection_swapped_while_the_ledger_is_read_is_never_used(tmp_path, monkeypatch):
     from balatro_horizons.cloud import scores
     from balatro_horizons.cloud.ledger import Ledger

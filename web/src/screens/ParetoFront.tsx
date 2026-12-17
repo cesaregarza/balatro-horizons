@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import type { AgentRun } from "../api/client";
-import { agentColor, modelFamily } from "./benchmarkColor";
+import { agentColor, markerStyle, modelFamily } from "./benchmarkColor";
 import { cents } from "./cloudFormat";
 import "./pareto.css";
 
@@ -11,11 +11,11 @@ export type PlotRow = Pick<AgentRun, "model" | "agent" | "preset" | "effort"> & 
   cost: number | null; low?: number | null; rate: number | null; front: boolean | null; name?: string; number?: number;
 };
 // The vertical axis: its label, its top value, a tick label and a point's description.
-export type Measure = { label: string; max: number; tick: (value: number) => string; describe: (value: number) => string };
+export type Measure = { label: string; ceiling: (highest: number) => number; tick: (value: number) => string; describe: (value: number) => string };
 type Point = { cost: number; rate: number; front: boolean | null; rows: PlotRow[] };
 const rate = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
 const ticks = [0, 1, 2, 3, 4];
-export const winRate: Measure = { label: "Win rate", max: 1, tick: (value) => rate.format(value),
+export const winRate: Measure = { label: "Win rate", ceiling: () => 1, tick: (value) => rate.format(value),
   describe: (value) => rate.format(value) + " wins" };
 function label(row: PlotRow, compact = false) {
   if (row.name) return row.name;
@@ -68,11 +68,40 @@ function Ranges({ point, describe }: { point: Point; describe: Measure["describe
     : <>{lines.map((line) => <span key={line}>{line}</span>)}<span>{wins}</span></>;
 }
 
-function markerPaint(rows: PlotRow[]) {
-  const colors = [...new Set(rows.map(agentColor))];
-  if (colors.length === 1) return colors[0];
+function markerPaint(rows: PlotRow[]): CSSProperties {
+  if (rows.length === 1) return markerStyle(rows[0]);
+  // Ties have a shared pin. The key shows each member's own effort marker.
+  const colors = rows.map(agentColor);
   const slice = 100 / colors.length;
-  return "conic-gradient(" + colors.map((color, i) => color + " " + i * slice + "% " + (i + 1) * slice + "%").join(", ") + ")";
+  return { backgroundImage: "conic-gradient(" + colors.map((color, i) =>
+    color + " " + i * slice + "% " + (i + 1) * slice + "%").join(", ") + ")" };
+}
+
+// Keep the actual cost and result at the end of a short leader when the
+// numbered circles would cover each other, especially on phone screens.
+function offsets(points: { x: number; y: number }[], width: number, height: number) {
+  const anchors = points.map((p) => ({ x: p.x * width / 100, y: p.y * height / 100 }));
+  const placed: { x: number; y: number }[] = [];
+  return anchors.map((point) => {
+    const { x, y } = point;
+    const near = anchors.filter((q) => q !== point && Math.hypot(x - q.x, y - q.y) < 30);
+    // Fan out above and below a cluster. Keep leaders' endpoints visible,
+    // even when the underlying observations are only a pixel apart.
+    const direction = Math.sign(near.reduce((sum, q) => sum + Math.sign(y - q.y), 0));
+    for (let i = Math.abs(direction); i <= anchors.length; i++) {
+      const step = i * 30 * (direction || -1);
+      for (const dy of [step, -step]) {
+        if (y + dy < 0 || y + dy > height) continue;
+        if (anchors.some((q) => q !== point && Math.hypot(x - q.x, y + dy - q.y) < 17)) continue;
+        if (placed.every((q) => Math.hypot(x - q.x, y + dy - q.y) >= 30)) {
+          placed.push({ x, y: y + dy });
+          return dy;
+        }
+      }
+    }
+    placed.push({ x, y });
+    return 0;
+  });
 }
 
 export function tickSize(maximum: number) {
@@ -94,16 +123,26 @@ type PlotProps = { rows: PlotRow[]; axis: string; note: string; empty: string; t
 export function ParetoFront({ rows, axis, note, empty, title = "Pareto front", measure = winRate }: PlotProps) {
   const [selected, setSelected] = useState<string | null>(null);
   const [hover, setHover] = useState<string | null>(null);
+  const frame = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(([entry]) => setSize(entry.contentRect));
+    observer.observe(frame.current!);
+    return () => observer.disconnect();
+  }, []);
   const groups = points(rows);
   const priced = groups.reduce((sum, p) => sum + p.rows.length, 0);
   const ranked = priced >= 2 && groups.every((p) => p.front !== null);
   const step = tickSize(groups.at(-1)?.cost ?? 0);
   const tick = step && step < 0.000001 ? price : stepMoney(step);
+  const ceiling = measure.ceiling(Math.max(0, ...groups.map((p) => p.rate)));
   const plot = groups.map((point, i) => ({
-    ...point, x: step ? 25 * point.cost / step : 50, y: 100 * (1 - point.rate / measure.max),
+    ...point, x: step ? 25 * point.cost / step : 50, y: 100 * (1 - point.rate / ceiling),
     number: point.rows.every((row) => row.number) ? point.rows.map((row) => row.number).join(",") : String(i + 1), id: point.rows.map((row) => label(row)).join(", "), paint: markerPaint(point.rows),
   }));
   const front = plot.filter((p) => p.front);
+  const drawFront = ranked && step > 0 && front.length > 1;
+  const shift = offsets(plot, size.width, size.height);
   // The best observed result changes only at a measured price. Don't interpolate.
   const path = front.map((p, i) => i ? "H " + p.x + " V " + p.y : "M " + p.x + " " + p.y).join(" ") + " H 100";
   const active = plot.find((p) => p.id === (hover ?? selected));
@@ -121,29 +160,38 @@ export function ParetoFront({ rows, axis, note, empty, title = "Pareto front", m
       <h3>{title}</h3>
       {ranked && <div className="pareto-key"><span>On the front</span><span>Dominated</span></div>}
     </figcaption>
-    {priced > 0 && <p>{note}
-      {ranked && " Within each model family, lighter shades mean higher effort."}</p>}
+    {priced > 0 && <p>{note}{drawFront && " Steps show the best observed result at each budget."}</p>}
+    {priced > 1 && <div className="effort-scale">
+      <span>Model color</span><span>None</span>
+      {["none", "low", "medium", "high", "xhigh", "max"].map((effort) =>
+        <i key={effort} aria-hidden="true" style={markerStyle({ model: null, effort })} />)}
+      <span>Max effort</span>
+    </div>}
     <div className="pareto-body">
       <div className="pareto-chart">
         <div>{measure.label}</div>
-        <div className="pareto-plot">
-          {ticks.map((t) => <div key={t} className="pareto-y" style={{ bottom: t * 25 + "%" }}><span>{measure.tick(t * measure.max / 4)}</span></div>)}
+        <div className="pareto-plot" data-crowded={groups.length > 3} ref={frame}>
+          {ticks.map((t) => <div key={t} className="pareto-y" style={{ bottom: t * 25 + "%" }}><span>{measure.tick(t * ceiling / 4)}</span></div>)}
           {priced > 0 && (step ? ticks : [0]).map((t) => <div key={t} className="pareto-x" data-minor={t % 2 === 1} style={{ left: (step ? t * 25 : 50) + "%" }}><span>{tick(t * step)}</span></div>)}
-          {ranked && step > 0 && front.length > 0 && <svg aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none">
+          {drawFront && <svg aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none">
             <path d={path + " V 100 H " + front[0].x + " Z"} fill="#abc7e3" opacity=".08" />
             <path d={path} fill="none" stroke="#abc7e3" strokeWidth="2" vectorEffect="non-scaling-stroke" />
           </svg>}
           {active && <div className="pareto-guide" style={{ left: active.x + "%", top: active.y + "%" }} />}
-          {plot.map((p) => <button type="button" key={p.id} className="pareto-pin" {...controls(p)}
-            style={{ left: p.x + "%", top: p.y + "%", background: p.paint }}>{p.number}</button>)}
+          {plot.map((p, i) => shift[i] !== 0 && <span key={p.id} className="pareto-leader" aria-hidden="true"
+            style={{ left: p.x + "%", top: p.y + "%", height: Math.abs(shift[i]), transform: shift[i] < 0 ? "rotate(180deg)" : undefined }} />)}
+          {plot.map((p, i) => <button type="button" key={p.id} className="pareto-pin" {...controls(p)}
+            style={{ left: p.x + "%", top: p.y + "%", marginTop: shift[i], ...p.paint }}>{p.number}</button>)}
         </div>
         <div className="pareto-axis">{axis}</div>
       </div>
       <div className="pareto-agents">
         {priced === 0 && <p className="pareto-empty">{empty}</p>}
         {plot.map((p) => <button type="button" key={p.id} {...controls(p)}>
-          <span className="pareto-number" style={{ background: p.paint }}>{p.number}</span>
-          <span>{p.rows.map((row) => <strong key={label(row)} style={{ color: agentColor(row) }}>{label(row, true)}</strong>)}
+          <span className="pareto-number" style={p.paint}>{p.number}</span>
+          <span>{p.rows.map((row) => <strong key={label(row)} style={{ color: agentColor(row) }}>
+            {p.rows.length > 1 && <i className="effort-small" aria-hidden="true" style={markerStyle(row)} />}
+            {label(row, true)}</strong>)}
             <Ranges point={p} describe={measure.describe} />
             {p.rows.some((row) => low(row) < row.cost!) && <small>High end includes held charges</small>}
           </span>

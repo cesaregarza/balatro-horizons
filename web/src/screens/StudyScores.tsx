@@ -33,7 +33,7 @@ function chart(study: Study) {
   const note = priced.length < 2
     ? "One result so far. Compare two configurations on the same games to see the front."
     : cohorts.size > 1 ? "These conditions cover different games, so they are shown without a ranking."
-    : "The line shows the best win rate at each budget on the same covered games.";
+    : "Win rates on the same covered games.";
   return { rows, note };
 }
 

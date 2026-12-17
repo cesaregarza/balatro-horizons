@@ -176,7 +176,9 @@ for (const shared of [true, false]) {
     await page.goto("/#study");
     const graph = page.getByRole("figure", { name: "Pareto front" });
     await expect(graph.locator(".pareto-pin")).toHaveCount(2);
-    await expect(graph.locator("svg")).toHaveCount(shared ? 1 : 0);
+    // A lone efficient option gets a ring. There's no second frontier point to connect.
+    await expect(graph.locator(".pareto-pin[data-front=true]")).toHaveCount(shared ? 1 : 0);
+    await expect(graph.locator("svg")).toHaveCount(0);
     await expect(graph.locator(".pareto-pin[data-front=false]")).toHaveCount(shared ? 1 : 0);
     if (!shared) await expect(graph).toContainText("different games");
   });
@@ -213,7 +215,11 @@ for (const width of [390, 1280]) {
     await agent.click();
     await expect(graph.locator(".pareto-pin").first()).toHaveAttribute("aria-pressed", "true");
     const pins = await graph.locator(".pareto-pin").evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).backgroundColor));
-    expect(pins[0]).not.toBe(pins[1]);
+    expect(pins[0]).toBe(pins[1]);
+    const fills = await graph.locator(".pareto-pin").evaluateAll((nodes) => nodes.map((n) => getComputedStyle(n).backgroundImage));
+    expect(fills[0]).toContain("20%");
+    expect(fills[1]).toContain("60%");
+    await expect(agent.locator(".pareto-number")).toHaveCSS("background-image", fills[0]);
     await expect(agent.locator(".pareto-number")).toHaveCSS("background-color", pins[0]);
     await expect(low.locator(".score-rate strong")).toHaveCSS("color", pins[0]);
     await expect(low.locator(".score-track span")).toHaveCSS("background-color", pins[0]);
@@ -469,18 +475,57 @@ test("combined results show one card per effort and no fictitious worker bill", 
   await page.route("**/api/cloud/scores", route => route.fulfill({ json: [combined] }));
   await page.goto("/#study");
   const scores = page.getByRole("region", { name: "Benchmark scores" });
-  await expect(scores).toContainText("Combined benchmark");
+  await expect(scores).toContainText("Historical comparison");
   await expect(scores).toContainText("6 games scored across 2 reasoning levels");
   await expect(scores.locator(".score-card").last()).toContainText("2222abcde · 2 games");
-  await expect(scores.getByRole("table").locator("tbody tr").first()).toContainText("Harness 1234abcde");
+  const positions = scores.getByRole("table", { name: "Games by position" });
+  await expect(positions.locator("tbody tr").first()).toContainText("Harness 1234abcde");
   const terms = scores.getByRole("list", { name: "Protocol across reasoning levels" });
   await expect(terms.getByRole("listitem")).toHaveText([
     "Configuration: same", "Provider: same", "Tool-history mode: not recorded",
     "Harness: differs", "Scoring policy: same"]);
   await expect(scores).not.toContainText("Worker cost pending");
   await expect(scores.locator(".score-card")).toHaveCount(2);
-  await expect(scores.getByRole("table").locator("tbody tr")).toHaveCount(3);
+  await expect(positions.locator("tbody tr")).toHaveCount(3);
   await expect(page.locator(".breakdown-dot")).toHaveCount(6);
+});
+
+test("a six-effort history keeps positions aligned and circles readable on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockStudy(page, () => ({ body: study }), () => []);
+  const { first, game } = breakdownLaunches();
+  const efforts = ["medium", "none", "low", "high", "xhigh", "max"];
+  const costs = [0.05, 0.004, 0.003, 0.08, 0.11, 0.28];
+  const rows = efforts.map((effort, i) => ({ ...first.rows[0], effort, model: "gpt-6-luna", wins: 0, win_rate: 0,
+    paired_wins: 0, paired_win_rate: 0, paired_model_usd_per_game_range: { low: costs[i], high: costs[i] },
+    on_frontier: effort === "low" }));
+  const card = { ...first, combined: true, paired: 3, finished: 18, rows,
+    protocol: { configuration: "differs", provider: "same", tool_history: "not_recorded", harness: "differs", scoring_policy: "same" },
+    positions: [1, 2, 3].map((position) => ({ position, games: costs.map((cost, i) =>
+      game("game_loss", [3, 1, 1, 3, 4, 4][i], cost)) })) };
+  await page.route("**/api/cloud/scores", (route) => route.fulfill({ json: [card] }));
+  await page.goto("/#study");
+  const scores = page.getByRole("region", { name: "Benchmark scores" });
+  const summary = scores.getByRole("table", { name: "Results by reasoning effort" });
+  const markers = summary.locator(".breakdown-key");
+  await expect(markers).toHaveCount(6);
+  const styles = await markers.evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).backgroundImage));
+  for (const [i, fill] of styles.entries()) expect(fill).toContain(i * 20 + "%");
+  const positions = scores.getByRole("table", { name: "Games by position" });
+  await expect(positions.getByRole("columnheader").nth(3)).toContainText("medium");
+  await expect(positions.locator("tbody tr").first().locator("td").nth(2)).toContainText("Ante 3");
+  const graph = scores.getByRole("figure", { name: "Pareto front" });
+  await expect(graph).toContainText("Mean ante");
+  await expect(graph.locator("svg")).toHaveCount(1);
+  await expect(graph.locator(".pareto-pin")).toHaveText(["2", "1", "3", "4", "5", "6"]);
+  await expect.poll(() => graph.locator(".pareto-pin").evaluateAll((pins) => {
+    const boxes = pins.map((pin) => pin.getBoundingClientRect());
+    return boxes.every((a, i) => boxes.slice(i + 1).every((b) => Math.hypot(a.x - b.x, a.y - b.y) >= 24));
+  })).toBe(true);
+  await scores.getByRole("button", { name: "Win rate", exact: true }).click();
+  await expect(graph.locator("svg")).toHaveCount(0);
+  await expect(graph.locator(".pareto-pin[data-front=true]")).toHaveText("2");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
 test("a named harness revision qualifies the harness term as a note", async ({ page }) => {
@@ -559,7 +604,7 @@ for (const width of [390, 1280]) {
     const breakdown = page.getByRole("region", { name: "Model breakdown" });
     const picker = breakdown.getByLabel("Stake and games");
     await expect(picker.locator("option")).toHaveCount(2);
-    await expect(picker.locator("option:checked")).toHaveText("Gold Stake · 3 games · from 01 Jan 2030");
+    await expect(picker.locator("option:checked")).toHaveText("Gold Stake · 3 games · from 01 Jan 2030 · example");
     const series = breakdown.getByRole("group", { name: "Series" }).getByRole("checkbox");
     await expect(series).toHaveCount(3);
     await expect(series.nth(0)).toBeChecked();
@@ -626,7 +671,7 @@ for (const width of [390, 1280]) {
     await expect(front.locator(".pareto-pin")).toHaveCount(1);
     await expect(front).toContainText("3 shared games");
 
-    await picker.selectOption({ label: "White Stake · 3 games · from 03 Jan 2030 (not verified)" });
+    await picker.selectOption({ label: "White Stake · 3 games · from 03 Jan 2030 (not verified) · example" });
     await expect(breakdown).toContainText("couldn’t be checked");
     await expect(series).toHaveCount(1);
     // The per-launch view above is unchanged.
@@ -670,7 +715,7 @@ test("model breakdown leaves a scored game of unknown depth out of every depth c
   await expect(low).toContainText("50% wins");
   await breakdown.getByRole("radio", { name: "Mean ante" }).check();
   await expect(front).toContainText("3 shared games, scored with a known ante by every shown series.");
-  await expect(low).toContainText("mean ante 6.7");
+  await expect(low).toContainText("mean ante 6.667");
   // A mean that doesn't land on a cent shows in whole cents.
   await expect(low).toContainText("$0.20–$0.21 per game");
   // The frontier keeps each series' own number, though its cards are ordered by cost.
@@ -771,7 +816,7 @@ test("agents at one plotted point share a marker and keep their own cost ranges"
   await expect(graph.locator(".pareto-pin")).toHaveAttribute("aria-label", /\$0\.50–\$0\.75.*\$0\.25–\$0\.75/);
 });
 
-test("model hues persist across releases and lighten with reasoning effort", async ({ page }) => {
+test("model colors persist across releases and reasoning efforts", async ({ page }) => {
   const published = { ...study, models: [{ ...study.models[0], model: "claude-sonnet-5-5" }] };
   await mockStudy(page, () => ({ body: published }));
   const row = {
@@ -795,8 +840,7 @@ test("model hues persist across releases and lighten with reasoning effort", asy
   expect(colors[0]).toBe(colors[8]);
   expect(colors[4]).toBe(colors[9]);
   const tones = colors.map((color) => color.match(/[\d.]+/g)!.map(Number));
-  expect(tones[10][0]).toBeGreaterThan(tones[6][0]);
-  expect(tones[10][2]).toBe(tones[6][2]);
+  expect(colors[10]).toBe(colors[6]);
   expect(new Set(tones.map((tone) => tone[2])).size).toBe(models.length);
   const report = page.getByRole("region", { name: "Model claude-sonnet-5-5 · high reasoning" });
   await expect(report.locator("h2")).toHaveCSS("color", colors[10]);

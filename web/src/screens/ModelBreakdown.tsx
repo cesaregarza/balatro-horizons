@@ -1,7 +1,7 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
 import type { BenchmarkScore, PositionGame } from "../api/client";
 import { Bars } from "./Bars";
-import { agentColor } from "./benchmarkColor";
+import { agentColor, markerStyle } from "./benchmarkColor";
 import { ParetoFront, stepMoney, tickSize, winRate, type Measure, type PlotRow } from "./ParetoFront";
 import { gameChoiceLabel } from "./run-library/RunConfiguration";
 
@@ -15,10 +15,11 @@ const UTC = { year: "numeric", month: "short", day: "2-digit", timeZone: "UTC" }
 const day = new Intl.DateTimeFormat("en-GB", UTC);
 const minute = new Intl.DateTimeFormat("en-GB", { ...UTC, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const share = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 0 });
-const one = new Intl.NumberFormat("en", { maximumFractionDigits: 1 });
+const depth = new Intl.NumberFormat("en", { maximumFractionDigits: 3 });
 // A second channel beside color, one per series, so lines tell apart without the legend.
 const DASHES = ["", "7 4", "2 3", "9 3 2 3", "4 4", "12 4"];
-const meanAnte: Measure = { label: "Mean ante", max: 8, tick: String, describe: (value) => "mean ante " + one.format(value) };
+export const meanAnte: Measure = { label: "Mean ante", ceiling: (highest) => highest && highest <= 4 ? 4 : 8,
+  tick: String, describe: (value) => "mean ante " + depth.format(value) };
 const ENDS = [["win", "Win", "#7fc29b"], ["game_loss", "Game loss", "#d98c8c"], ["agent_stop", "Agent stop", "#c9b46b"],
   ["budget_stop", "Budget stop", "#c792d9"], ["failure", "Failure", "#e0a45f"], ["not_scored", "Not scored", "#8b97a8"]] as const;
 // Antes 1 to 8, then the win, evenly spaced along an axis.
@@ -62,15 +63,15 @@ function groupsOf(runs: BenchmarkScore[]) {
 const groupName = (g: Group) => [g.stake && gameChoiceLabel(g.stake) + " Stake", g.games + " games",
   "from " + day.format(new Date(g.label))].filter(Boolean).join(" · ") + (g.verified ? "" : " (not verified)");
 
-export function ModelBreakdown({ runs }: { runs: BenchmarkScore[] }) {
+export function ModelBreakdown({ runs, initial }: { runs: BenchmarkScore[]; initial?: string }) {
   const groups = groupsOf(runs);
-  const [picked, setPicked] = useState("");
+  const [picked, setPicked] = useState(initial ?? "");
   const group = groups.find((g) => g.label === picked) ?? groups[0];
   if (!group) return null;
   return <section className="panel breakdown" aria-label="Model breakdown">
     <h2>Model breakdown</h2>
     <label>Stake and games<select value={group.label} onChange={(event) => setPicked(event.target.value)}>
-      {groups.map((g) => <option key={g.label} value={g.label}>{groupName(g)}</option>)}
+      {groups.map((g) => <option key={g.label} value={g.label}>{groupName(g)} · {[...new Set(g.series.map((s) => s.row.model ?? s.row.agent))].join(", ")}</option>)}
     </select></label>
     {!group.verified && <p className="muted">This launch’s games couldn’t be checked against other launches, so it’s shown on its own.</p>}
     <Breakdown key={group.label} series={group.series} />
@@ -111,7 +112,16 @@ function Breakdown({ series }: { series: Series[] }) {
 }
 
 function Key({ series }: { series: Series }) {
-  return <span className="breakdown-key" style={{ background: series.color }}>{series.number}</span>;
+  return <span className="breakdown-key" style={markerStyle(series.row)}>{series.number}</span>;
+}
+
+// The summary and breakdown use the same positions for both depth and cost.
+export function panelDepth(run: BenchmarkScore) {
+  const series = groupsOf([run])[0]?.series;
+  if (!series?.length) return null;
+  const shared = run.positions.map((_, j) => j)
+    .filter((j) => series.every((s) => scored(s.games[j]) && known(s.games[j])));
+  return shared.length ? { points: frontier(series, shared, true), count: shared.length } : null;
 }
 
 // Cheapest first, best at a price first, on the high end of each cost range, as the server
@@ -177,7 +187,7 @@ function Reach({ series }: { series: Series[] }) {
         const stacked = ends.get(last) ?? 0;
         ends.set(last, stacked + 1);
         return <span key={s.id} className="breakdown-key breakdown-end" aria-hidden="true"
-          style={{ background: s.color, bottom: last * 100 + "%", left: `calc(100% - ${9 + stacked * 20}px)` }}>{s.number}</span>;
+          style={{ ...markerStyle(s.row), bottom: last * 100 + "%", left: `calc(100% - ${9 + stacked * 20}px)` }}>{s.number}</span>;
       })}
     </Frame>
     <ul className="breakdown-legend">{lines.map(({ s, played, unknown }) => <li key={s.id}><Key series={s} />
@@ -221,7 +231,7 @@ function CostDots({ series }: { series: Series[] }) {
         aria-label={cost(highCost(g)) + " model cost, ante " + anteOf(g) + (g.result === "win" ? ", won" : "")
           + (held(g) > 0 ? ", includes held charges" : "") + ", " + s.name}
         style={{ left: (step ? (25 * highCost(g)) / step : 50) + "%", bottom: along(Math.max(1, reached(g))) + "%",
-          background: s.color } as CSSProperties}>{s.number}</span>)}
+          ...markerStyle(s.row) } as CSSProperties}>{s.number}</span>)}
     </Frame>
   </figure>;
 }

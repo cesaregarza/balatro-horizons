@@ -404,22 +404,23 @@ def snapshot(ledger):
     return archive, games, workers, history
 
 
-def prepare_comparison(ledger, settings, selection_path):
+def prepare_comparison(ledger, settings, selection_path, *, historical=False):
     """Check the entire comparison, including native scoring, before publishing anything."""
     data = read_private(selection_path, "SCORE_SELECTION_NOT_PRIVATE")
     archive, games, workers, history = snapshot(ledger)
     selection = Selection.model_validate_json(data)
     match = selected(ledger, settings, history, games, workers, archive, selection)
     combined(ledger, match)
-    return Published.attest(match, games, selection.study)
+    return Published.attest(match, games, selection.study, historical=historical)
 
 
-def publish_comparison(ledger, settings, selection_path, wait_seconds=RECONCILE_LOCK_WAIT_SECONDS):
+def publish_comparison(ledger, settings, selection_path, wait_seconds=RECONCILE_LOCK_WAIT_SECONDS,
+                       *, historical=False):
     """Publish under the ledger lock, from the snapshot through the receipt write, so no redo
     can be admitted in between. Nothing is written until every check passes, and the write
     replaces the receipt whole, so a refusal leaves the published one as it was."""
     with ledger.lock(wait_seconds):
-        proof = prepare_comparison(ledger, settings, selection_path)
+        proof = prepare_comparison(ledger, settings, selection_path, historical=historical)
         durable_json(ledger.root / "score-comparison.json", proof.model_dump(), private=True)
     return proof
 

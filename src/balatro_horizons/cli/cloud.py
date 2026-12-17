@@ -73,6 +73,9 @@ def configure_parser(parser):
     operations.add_parser("status", help="Ledger, launch gate and alerts; no provider call")
     publish = operations.add_parser("publish-comparison", help="Verify selected results for Scores")
     publish.add_argument("--selection", type=Path, required=True)
+    publish.add_argument("--historical", action="store_true",
+                         help="Allow different configurations and harness commits on a complete "
+                              "panel with one native implementation")
     retry = operations.add_parser("retry-dnf", help="Redo imported infrastructure failures in their "
                                   "own positions, within what the run has left")
     retry.add_argument("--ledger-id", required=True)
@@ -142,7 +145,8 @@ def run(args):
             from balatro_horizons.cloud.scores import publish_comparison
 
             try:
-                proof = publish_comparison(ledger, settings, args.selection)
+                proof = publish_comparison(ledger, settings, args.selection,
+                                           historical=args.historical)
             except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
                 return emit({"error": "SCORE_COMPARISON_UNVERIFIED"}, 1)
             return emit({"columns": len(proof.columns), "positions": len(proof.columns[0])})

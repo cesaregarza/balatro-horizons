@@ -1421,9 +1421,9 @@ actual effort there. The study's agent alias stays in the original records.
 The combined display uses the matching launches' name. Missing, duplicate
 or unverified games block publication.
 
-Every selected game must also share one protocol, so the comparison differs
-in effort alone: the configuration, the provider, the tool-history mode, the
-harness and the scoring policy. A gap filled on a named revision counts as
+By default the controller checks that the selected games share one protocol
+across reasoning levels. It compares the configuration, provider, tool-history
+mode, harness and scoring policy. A gap filled on a named revision counts as
 its launch's harness. A term that differs refuses publication with
 `SCORE_COMPARISON_PROTOCOL_DIFFERS` and the term's name. Only a launch records
 its tool-history mode, and older records may lack a harness, so a study
@@ -1432,6 +1432,15 @@ publication, but it is never read as a match: the combined card lists each
 term as same, differs or not recorded, never its value. A receipt published
 before this check is read as before, and its card names any term that
 differs.
+
+For an explicitly historical comparison, add `--historical` to
+`bh cloud publish-comparison`. This allows different configuration files and
+harness commits across completed columns. Every position must have a verified
+score and every selected game must record the same native fingerprint.
+The private position, model, stake, retry and other protocol checks still
+apply. The dashboard derives its **Historical comparison** label from the
+recorded differences. These scores describe the runs as played. They cannot
+isolate the effect of reasoning effort.
 
 Publication writes only an owner-readable `score-comparison.json` receipt
 in the ledger. It contains the ordered game IDs, source references, the
