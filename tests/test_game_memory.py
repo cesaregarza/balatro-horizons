@@ -37,19 +37,120 @@ def host(tmp_path, unit_files):
     return cgroup, meminfo
 
 
+# The unit's memory by kind, as the kernel writes `memory.stat`; `file` counts `shmem`.
+STAT = ("anon 3000000000\nfile 900000000\nkernel 50000000\nshmem 400000000\n"
+        "file_mapped 200000000\nfile_dirty 0\n")
+# Each process's status, as the kernel writes it, the sizes in kB.
+STATUS = ("Name:\t{name}\nUmask:\t0022\nState:\tS (sleeping)\nPid:\t{pid}\n"
+          "VmPeak:\t 9000000 kB\nVmRSS:\t {rss} kB\nRssAnon:\t {anon} kB\n"
+          "RssFile:\t {file} kB\nRssShmem:\t {shmem} kB\nThreads:\t4\n")
+
+
+def processes(tmp_path, table):
+    """A process tree: each pid's status, and a command line no sample may read."""
+    root = tmp_path / "proc"
+    for pid, (name, rss, anon, file, shmem) in table.items():
+        folder = root / str(pid)
+        folder.mkdir(parents=True)
+        (folder / "status").write_text(STATUS.format(name=name, pid=pid, rss=rss, anon=anon,
+                                                     file=file, shmem=shmem))
+        (folder / "cmdline").write_text(f"{name}\0--seed\0{MARK}\0")
+    return root
+
+
 def test_a_linux_game_unit_and_the_host_are_read_in_bytes(tmp_path):
     cgroup, meminfo = host(tmp_path, {
-        "memory.current": f"{MARK}\n", "memory.peak": "6000000000\n",
+        "memory.current": f"{MARK}\n", "memory.peak": "6000000000\n", "memory.stat": STAT,
         "memory.events": "low 0\nmax 3\noom 1\noom_kill 1\n", "cgroup.procs": "10\n11\n12\n"})
-    assert game_memory.sample(linux_game(), cgroup, meminfo) == {
+    proc = processes(tmp_path, {10: ("game.exe", 3000, 2500, 400, 100),
+                                11: ("wineserver", 200, 150, 50, 0),
+                                12: ("wineserver", 100, 60, 30, 10)})
+    assert game_memory.sample(linux_game(), cgroup, meminfo, proc) == {
         "unit_memory_current": MARK, "unit_memory_peak": "6000000000", "unit_oom_kill": "1",
         "unit_processes": "3", "host_memory_available": str(2000 * 1024),
-        "host_swap_used": str(750 * 1024)}
+        "host_swap_used": str(750 * 1024),
+        "unit_memory_anon": "3000000000", "unit_memory_file": "900000000",
+        "unit_memory_shmem": "400000000", "unit_memory_file_mapped": "200000000",
+        # Each name's processes summed, in bytes; the largest resident first.
+        "unit_process_memory": {
+            "game.exe": {"count": "1", "vm_rss": str(3000 * 1024),
+                            "rss_anon": str(2500 * 1024), "rss_file": str(400 * 1024),
+                            "rss_shmem": str(100 * 1024)},
+            "wineserver": {"count": "2", "vm_rss": str(300 * 1024),
+                           "rss_anon": str(210 * 1024), "rss_file": str(80 * 1024),
+                           "rss_shmem": str(10 * 1024)}},
+        "unit_processes_vanished": "0"}
+
+
+def test_a_process_sample_reads_names_and_never_a_command_line(tmp_path, monkeypatch):
+    """A command line can carry paths and seed arguments, so only each status is read, and a
+    name keeps only the characters a kernel process name is expected to hold."""
+    cgroup, meminfo = host(tmp_path, {"cgroup.procs": "10\n"})
+    proc = processes(tmp_path, {10: (f"odd/name {MARK}", 10, 10, 0, 0)})
+    opened, open_path = [], type(proc).open
+
+    def recording(path, *arguments, **keywords):
+        opened.append(path.name)
+        return open_path(path, *arguments, **keywords)
+
+    monkeypatch.setattr(type(proc), "open", recording)
+    found = game_memory.sample(linux_game(), cgroup, meminfo, proc)
+    assert "cmdline" not in opened and "status" in opened
+    assert list(found["unit_process_memory"]) == [f"odd_name_{MARK}"]
+
+
+def test_a_process_gone_between_the_listing_and_its_read_is_counted_and_skipped(
+        tmp_path, monkeypatch):
+    """One process is gone before its status opens; another goes while it is read, as the
+    kernel answers a read of an exited process's status. Neither is an error."""
+    cgroup, meminfo = host(tmp_path, {"cgroup.procs": "10\n11\n12\n"})
+    proc = processes(tmp_path, {10: ("game.exe", 3000, 2500, 400, 100),
+                                12: ("wineserver", 200, 150, 50, 0)})
+    open_path = type(proc).open
+
+    class Exited:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *details):
+            return False
+
+        def read(self, size=-1):
+            raise ProcessLookupError(3, "No such process")
+
+    def exiting(path, *arguments, **keywords):
+        if path == proc / "12" / "status":
+            return Exited()
+        return open_path(path, *arguments, **keywords)
+
+    monkeypatch.setattr(type(proc), "open", exiting)
+    found = game_memory.sample(linux_game(), cgroup, meminfo, proc)
+    assert found["unit_processes"] == "3" and found["unit_processes_vanished"] == "2"
+    assert list(found["unit_process_memory"]) == ["game.exe"]
+
+
+def test_kernel_files_are_read_whatever_size_they_report(tmp_path, monkeypatch):
+    """procfs and cgroupfs report a size of 0 for files that hold text, so nothing is
+    judged by a file's size."""
+    cgroup, meminfo = host(tmp_path, {"memory.stat": STAT, "cgroup.procs": "10\n"})
+    proc = processes(tmp_path, {10: ("game.exe", 3000, 2500, 400, 100)})
+    stat_path = type(proc).stat
+
+    def empty(path, *arguments, **keywords):
+        real = stat_path(path, *arguments, **keywords)
+        return SimpleNamespace(**{name: getattr(real, name) for name in dir(real)
+                                  if name.startswith("st_")} | {"st_size": 0})
+
+    monkeypatch.setattr(type(proc), "stat", empty)
+    monkeypatch.setattr(game_memory.os.path, "getsize", lambda path: 0)
+    found = game_memory.sample(linux_game(), cgroup, meminfo, proc)
+    assert found["unit_memory_anon"] == "3000000000"
+    assert found["unit_process_memory"]["game.exe"]["vm_rss"] == str(3000 * 1024)
 
 
 def test_a_value_that_cannot_be_read_is_unavailable(tmp_path):
     cgroup, _ = host(tmp_path, {"memory.current": "not a number\n"})
-    found = game_memory.sample(linux_game(), cgroup, tmp_path / "missing")
+    found = game_memory.sample(linux_game(), cgroup, tmp_path / "missing", tmp_path / "none")
     assert set(found.values()) == {game_memory.UNAVAILABLE}
 
 
