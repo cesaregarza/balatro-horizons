@@ -94,7 +94,7 @@ function AgentResults({ run }: { run: BenchmarkRun }) {
         <small key={game.number}>Seed #{game.seed_number} · Restart queued</small>)}
       {games.filter((game) => game.outcome === "INFRASTRUCTURE_FAILURE" && !game.scored).map((game) =>
         <small key={"dnf-" + game.number}>Seed #{game.seed_number} · Infrastructure failure · Unscored</small>)}
-      {waiting > 0 && <small>{waiting} {waiting === 1 ? "result" : "results"} received · Scores update when workers close.</small>}
+      {waiting > 0 && <small>Verifying {waiting} {waiting === 1 ? "result" : "results"}…</small>}
       {live.map((game) => <small key={game.number}>Worker {game.worker} · Seed #{game.seed_number}
         {" · " + game.state}
         {game.actions != null && game.actions > 0 && ` · ${game.actions} ${game.actions === 1 ? "action" : "actions"}`}
@@ -147,7 +147,7 @@ export function BenchmarkHistory({ runs, launches }: { runs: BenchmarkRun[]; lau
             <tbody>{run.games.map((g) => <tr key={g.number}><td>{g.number}</td><td>{g.seed_number}</td>
               <td>{g.variant === null ? "—" : <span className="bench-agent" style={agentStyle(run.variants[g.variant])}>{label(run.variants[g.variant])}</span>}</td><td>{g.worker ?? "—"}</td>
               <td>{g.started_at ? when(g.started_at) : "—"}</td>
-              <td>{g.state.replace(/_/g, " ")}</td><td>{g.outcome ?? g.result ?? "—"}{g.outcome && !g.scored && (g.evidence === "synthetic" ? " (synthetic)" : " (unscored)")}</td>
+              <td>{g.state.replace(/_/g, " ")}</td><td>{g.result === "import_pending" ? "Pending verification" : g.outcome ?? g.result ?? "—"}{g.outcome && !g.scored && (g.evidence === "synthetic" ? " (synthetic)" : " (unscored)")}</td>
               <td>{g.actions ?? "—"}</td><td>{g.paid_calls ?? "—"}</td><td>{g.model_usd === null ? "—" : money(g.model_usd)}{g.model_pending && " pending"}</td><td>{g.import ?? "—"}</td></tr>)}</tbody>
           </table></div>
         </details>

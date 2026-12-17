@@ -1,5 +1,4 @@
-"""What a run brings home: its archive or receipt before its teardown, and a play run's
-store import after it.
+"""What a game brings home: its archive or receipt, then a verified store for play.
 
 Where an archive and a store go is read from the run's classification first. An ordinary
 run's go under the ledger root. A seeded run's go only under the private root: its partial
@@ -11,6 +10,8 @@ private root or record can't be read, copies and imports nothing, and nothing fa
 the ledger root.
 """
 
+import logging
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 
 from balatro_horizons.harness.opening_check import OUTCOMES
@@ -24,10 +25,10 @@ from .ledger import LedgerBusy, SeededSummary
 from .results import copy_evidence, copy_receipt, evidence_path
 from .run_facts import record_facts
 from .seed_checks import MISSING, store_receipt
-from .seeded import bound_seed, private_root, save_run, seeded_run
+from .seeded import bound_seed, edit_finished, private_root, save_run, seeded_run
 from .stores import import_store, stores_path, terminal_code
 
-# A finished play run's reason from its teardown until its import ends.
+# A finished play game's reason until its import ends.
 IMPORT_PENDING = "import_pending"
 # The reconciler holds the ledger lock while it verifies cleanup, up to the cleanup
 # bound for each run it tears down, so the controller waits rather than failing.
@@ -60,6 +61,49 @@ def finished_reason(record):
 
 class Unclassified(Exception):
     """The run's artifacts have nowhere they may go."""
+
+
+class LiveImports:
+    """One local verifier for the active pool. The ledger remains the durable queue."""
+
+    def __init__(self, home, pool_id):
+        self.home = home
+        self.pool_id = pool_id
+        self.submitted = set()
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="score")
+
+    def offer(self, workers, steps):
+        for worker in workers:
+            if worker.pool_id != self.pool_id or not worker.games or worker.run_id in steps:
+                continue
+            # An assignment handed off to its successor has closed its proxy and
+            # finished its retry decision. The last one waits for verified teardown.
+            ready = worker.games if worker.state == "torn_down" else worker.games[:-1]
+            for name in ready:
+                if name not in self.submitted:
+                    self.submitted.add(name)
+                    try:
+                        self.executor.submit(self.verify, worker.run_id, name)
+                    except RuntimeError:
+                        # Thread exhaustion must not stop the active games.
+                        logging.getLogger(__name__).warning("Live score verifier unavailable")
+
+    def verify(self, worker_id, name):
+        ledger = self.home.ledger
+        try:
+            with ledger.import_lock():
+                game = ledger.get_game(name)
+                if (game and game.worker_id == worker_id and game.batch_id == self.pool_id
+                        and game.ended and game.classification == "seeded" and game.import_pending):
+                    self.home.import_run(game)
+        except LedgerBusy:
+            pass  # The idle pass picks up any store another importer did not finish.
+        except Exception:
+            # Never expose archive contents in a traceback or interrupt paid work.
+            logging.getLogger(__name__).warning("Live score verification deferred until idle")
+
+    def close(self):
+        self.executor.shutdown(wait=True)
 
 
 def evidence(store, episode, game, seed):
@@ -151,8 +195,8 @@ class Homecoming:
         """Before its end, a game brings its archive home from its worker once the worker
         packed it: a certify game's evidence, once its battery began, or a play game's
         episode, once it began. A passed battery's certificate is then stored. A copied
-        episode is imported after the worker's teardown, whether the game finished or
-        failed, once it matches the size and SHA256 the copy checked, which an ordinary
+        episode is imported, whether the game finished or failed, once it matches
+        the size and SHA256 the copy checked, which an ordinary
         game's record keeps in the worker's status and a seeded game's private record keeps.
         A check game has no archive: it brings home its receipt alone, whose outcome the
         game keeps."""
@@ -187,11 +231,8 @@ class Homecoming:
         game.receipt = MISSING if data is None else store_receipt(self.ledger.root, game, data)
 
     def import_stores(self):
-        """Import each pending store outside the ledger lock, so local work never holds up a
-        teardown or a run. An import starts only once its run is torn down, verified gone
-        and settled, and no run is live: a run still cleaning up may still bill, so it holds
-        every import back. One pass at a time imports a ledger's stores; a pass that finds
-        another holding the import lock changes nothing."""
+        """Idle catch-up for all runs. Only the supervising pool may import earlier.
+        One pass at a time imports a ledger's stores, outside the ledger lock."""
         with ExitStack() as held:
             try:
                 held.enter_context(self.ledger.import_lock())
@@ -252,8 +293,12 @@ class Homecoming:
         if episode is None:
             return {"store_import": store_import}
         try:
-            run.episode = episode
-            save_run(root, run)
+            with edit_finished(root, name) as current:
+                if (current is None or current.run_id != name or current.seed_ref != run.seed_ref
+                        or current.archive != run.archive):
+                    raise Unclassified
+                current.episode = episode
+                save_run(root, current)
             try:
                 secrets = (bound_seed(root, run.seed_ref), run.seed_ref)
             except ValueError:

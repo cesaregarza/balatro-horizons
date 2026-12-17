@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-17 — Score benchmark games as they finish
+
+- Cloud Workers and Study & scores show each verified result while the pool
+  keeps playing. One background importer checks completed games. The idle
+  pass still picks up pending work after interruptions.
+
 ## 2026-12-17 — Keep the image's daily upgrade away from running games
 
 - Worker setup masks apt's daily download and upgrade, their timers and

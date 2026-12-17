@@ -1,4 +1,4 @@
-"""Importing a play run's episode into a store of its own, once the run is torn down.
+"""Importing a copied episode into a store of its own.
 
 The archive is the worker's pack of one episode: the files of `public_runs/<eid>/` and
 `private_runs/<eid>/`, and `review/<eid>-exposure.jsonl` when the episode has one. The

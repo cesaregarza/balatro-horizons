@@ -101,8 +101,8 @@ function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolea
     {run.combined && run.state === "stopped" && <p>Partial benchmark. Missing games are excluded from scores and paired comparisons.</p>}
     {run.protocol && <ProtocolLabel run={run} />}
     {(run.state === "running" || run.state === "draining") && run.finished != null && <p>
-      {run.finished} / {run.rows.reduce((n, r) => n + r.planned, 0)} finished · {run.playing} playing
-      {run.awaiting_import > 0 && <> · {run.awaiting_import} awaiting import when workers close</>}
+      {run.rows.reduce((n, r) => n + r.valid, 0)} / {run.rows.reduce((n, r) => n + r.planned, 0)} scored · {run.playing} playing
+      {run.awaiting_import > 0 && <> · {run.awaiting_import} verifying</>}
       {" · "}<a href="#cloud">Live moves</a>
     </p>}
     <ParetoFront rows={points} axis="Mean model cost per game (USD)"
@@ -143,14 +143,14 @@ function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolea
         {row.synthetic > 0 && <small>Synthetic games excluded · {row.synthetic}</small>}
       </article>)}
     </div>
-    <p className="muted">Scores update after import. Only verified native games count. Agent failures and budget stops count as non-wins.
+    <p className="muted">Scores update as each native game is verified. Agent failures and budget stops count as non-wins.
       {run.rows.some((row) => row.timed_games > 0) && " Play time includes model calls during scored games and excludes setup, discarded attempts and imports."}
       {paired && " Shared seeds include only positions scored by every agent."} Each position counts once. <a href="#cloud">Cloud Workers</a> shows the full bill.</p>
     <GamesByPosition run={run} />
   </>;
 }
 
-const STATES = { queued: "Queued", playing: "Playing", awaiting_import: "Awaiting import", ended: "Ended", not_run: "Not started" };
+const STATES = { queued: "Queued", playing: "Playing", awaiting_import: "Verifying…", ended: "Ended", not_run: "Not started" };
 const RESULTS = { win: "Win", game_loss: "Game loss", other: "Ended", not_scored: "Not scored" };
 const agentName = (row: BenchmarkScore["rows"][number]) => [row.model ?? row.agent, row.effort].filter(Boolean).join(" · ");
 const spent = (cost: { model_usd: number | null; held_usd: number | null }) => cost.model_usd === null ? null

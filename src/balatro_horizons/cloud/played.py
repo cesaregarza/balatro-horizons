@@ -17,9 +17,9 @@ cleanup report when every item in it is deleted or absent, else the verified des
 that settle follows. Billing is settled by the teardown alone, whatever the report says.
 """
 
-from .ledger import CheckCleanup
+from .ledger import CheckCleanup, LedgerBusy
 from .model_spend import read_spend, spend_path
-from .seeded import private_root, save_run, seeded_run
+from .seeded import edit_finished, private_root, save_run, seeded_run
 
 
 def judgment(game, run, spend):
@@ -83,8 +83,11 @@ def judge_attempt(ledger_root, settings, game, sealed=False):
         verdict = judgment(game, run, final_spend_of(ledger_root, game))
         if verdict[1] == "spend_not_final" and not sealed:
             return
-        run.attempt, run.attempt_evidence = verdict
-        run.files_gone = files_gone(game)
-        save_run(root, run)
-    except (OSError, ValueError):
+        with edit_finished(root, game.game_id) as current:
+            if current is None or current.attempt is not None or current.seed_ref != run.seed_ref:
+                return
+            current.attempt, current.attempt_evidence = verdict
+            current.files_gone = files_gone(game)
+            save_run(root, current)
+    except (LedgerBusy, OSError, ValueError):
         return
