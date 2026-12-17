@@ -110,8 +110,6 @@ UPGRADE_RUNS = ("apt-daily.service", "apt-daily-upgrade.service")
 UPGRADE_POLL_SECONDS = 5
 # A seeded game job's mark that a job for its game began, written once, beside the worker.
 START_MARK = "started"
-# The reason a seeded game job refuses a game a job already began.
-ALREADY_STARTED = "game_already_started"
 # The invocations, and the stage each reports a failure in before any stage began.
 FIRST_STAGES = {"setup": "packages", "game": "reset"}
 # A game's own units, each named with its game ID, and the Linux bridge's game units.
@@ -284,6 +282,8 @@ class Worker:
         self.token = secrets.token_hex(32)
         self.job = self.pins = self.setup = self.kind_stages = self.diagnostics = None
         self.reset = None
+        # The installed packages' digests a game's report names beside the one at its end.
+        self.setup_packages = self.start_packages = UNAVAILABLE
         self.status = {"stage": "packages", "state": "running", "reason": None,
                        "started_at": {}, "observed": {}}
 
@@ -299,8 +299,7 @@ class Worker:
 
     def reset_game(self):
         # The packages the game starts with, beside setup's and those it ends with.
-        self.status["observed"]["start_packages_sha256"] = guarded(
-            "start_packages", self.package_digest)
+        self.start_packages = guarded("start_packages", self.package_digest)
         expected = getattr(self.job, "reset_sha256", None)
         if expected is None:
             return self.reset.run()
@@ -319,15 +318,17 @@ class Worker:
         diagnostics, the shared stages, the reset and the job's own load first, so a missing
         one costs no install."""
         self.job, self.pins = job, pins
+        if job.mode == "game" and job.seeded and self.already_started():
+            # The game's report stays its first job's: a game still playing goes on, and one
+            # whose job died is found by the controller's heartbeat as any lost game is.
+            log("refused: game already started")
+            return 1
         self.status |= identity(job)
         if job.mode == "game":
             # Setup alone waited for cloud-init and installed the packages; each game reports
             # what it recorded.
-            observed = self.status["observed"]
-            observed["cloud_init"] = self.from_setup("cloud_init")
-            observed["setup_packages_sha256"] = self.from_setup("packages_sha256")
-            if self.seeded and self.already_started():
-                return self.abort(FIRST_STAGES[job.mode], ALREADY_STARTED)
+            self.status["observed"]["cloud_init"] = self.from_setup("cloud_init")
+            self.setup_packages = self.from_setup("packages_sha256")
         base = sys.modules[__name__]
         try:
             self.diagnostics = load_beside("diagnostics").FailureDiagnostics(self, base)
@@ -355,8 +356,9 @@ class Worker:
     def already_started(self):
         """Whether a job for this game began before: its boundary is there, or the start
         mark this job writes once, and only if new, was already there. A restarted unit runs
-        the same command again over a game that may still be playing, so this is read before
-        any reset or cleanup. A mark that can't be written reads as started."""
+        the same command again over a game that may still be playing or already finished, so
+        this is read before the job writes anything. A mark that can't be written reads as
+        started."""
         if os.path.lexists(self.layout.game_dir / BOUNDARY_NAME):
             return True
         try:
@@ -597,12 +599,20 @@ class Worker:
     def observe(self):
         """What this run actually got: steamrt4 and the apt packages are not pinned."""
         observed = {"kernel": os.uname().release}
-        for name, read in (("packages_sha256", self.package_digest), ("steamrt4", self.steamrt4)):
+        for name, read in (("packages_sha256", self.packages), ("steamrt4", self.steamrt4)):
             try:
                 observed[name] = read()
             except (OSError, StageFailed):
                 observed[name] = "unavailable"
         return observed
+
+    def packages(self):
+        """The installed packages' digest. A game's names setup's and its start's beside its
+        end's, in the one field every reader of a status already takes."""
+        end = self.package_digest()
+        if self.job is None or self.job.mode != "game":
+            return end
+        return f"setup {self.setup_packages} start {self.start_packages} end {end}"
 
     def package_digest(self):
         """A digest of every installed package and version, sorted."""

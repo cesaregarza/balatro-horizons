@@ -379,8 +379,9 @@ the log tails, and it reaches the runtime only through its token file, never a
 command line. On the way out the worker records what it observed, because the apt
 packages and steamrt4 are not pinned: the kernel, a digest of the installed package
 list, the steamrt4 build, cloud-init's final status and the renderer. Each is capped
-in size. A game's status also carries the package digest setup recorded and the one
-read as its reset began, so a package change during a game shows in its record.
+in size. A game's package digest names setup's and the one read as its reset began
+beside the one at its end, as `setup <digest> start <digest> end <digest>`, so a package
+change during a game shows in its record, in the field every reader already takes.
 
 ### The reset
 
@@ -917,7 +918,6 @@ the table says otherwise. The run deadline below is the game's limit.
 | The worker's status file does not parse, during boot or once the run runs | `worker_status_malformed` |
 | The worker's status, or its archive, names another game, assignment or worker, or none | `worker_status_mismatch` |
 | The game's reset failed, or proved less than a clean machine. The worker is retired | `worker_reset_failed` |
-| A seeded game job found that a job for its game already began, as when its unit is restarted mid-game, and refused before any reset or cleanup, leaving every file in place | `game_already_started` |
 | The create call is rejected with a 4xx, or an ambiguous create resolves | `create_failed` |
 | A batch's later create is known to have made nothing: the check right before its send refused it, or it ran out of its 30 seconds before any attempt the API may have acted on | `create_not_sent` |
 | The game's limit passes, as the controller sees it. Until the game's start, its limit is its worker's deadline | `deadline` |
@@ -2387,8 +2387,10 @@ request.
 **One job per game.** A restarted unit runs the game's command again, with the same
 arguments, over a game that may still be playing. So a seeded job's first act is to write
 a start mark beside its game, and only if none is there. A job that finds the mark or the
-boundary file already there refuses with `game_already_started` before any reset, drain
-or cleanup, and leaves every file as it was.
+boundary file already there exits at once and writes nothing, the game's status included:
+no reset, drain or cleanup runs, and the report the controller reads stays the first job's.
+A game still playing goes on, a finished one is imported as usual, and one whose first job
+died stops beating and ends as `heartbeat_lost`, as any lost game does.
 
 **The Soul stop.** A seed is an input, not a study's opt-in: a seeded cloud run plays on
 past a Soul offer as any game does unless its launch names the policy, `bh cloud launch

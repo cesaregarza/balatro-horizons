@@ -257,8 +257,7 @@ class WorkerStatus(LaterFields):
     outcome: Literal["game_over", "won", "action_cap"] | None = None
     started_at: dict[Stage, AwareDatetime] = {}
     finished_at: AwareDatetime | None = None
-    observed: dict[Literal["kernel", "packages_sha256", "setup_packages_sha256",
-                           "start_packages_sha256", "steamrt4", "game_version",
+    observed: dict[Literal["kernel", "packages_sha256", "steamrt4", "game_version",
                            "renderer", "cloud_init", "seed", "game_unit", "game_units",
                            "request_ledger_bytes", "game_log", "check_cleanup"],
                    Bounded | CheckCleanup] = {}
@@ -290,8 +289,6 @@ class CheckObserved(BaseModel):
 
     kernel: Bounded | None = None
     packages_sha256: Bounded | None = None
-    setup_packages_sha256: Bounded | None = None
-    start_packages_sha256: Bounded | None = None
     steamrt4: Bounded | None = None
     cloud_init: Bounded | None = None
     renderer: Bounded | None = None

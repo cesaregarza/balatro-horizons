@@ -7,10 +7,10 @@
   unit masked and stopped before its own apt. A worker that can't prove it
   fails setup and takes no game.
 - A seeded game job that finds its game already begun, as when its unit is
-  restarted mid-game, refuses as `game_already_started` and leaves every
-  file in place, instead of resetting and deleting the running game.
-- Each game's status records the package digest from setup and from its start,
-  beside the one from its end.
+  restarted mid-game, exits without writing anything, instead of resetting
+  and deleting the running game. The game's own report stays as it was.
+- Each game's package digest names the ones from setup and from its start,
+  beside the one from its end, in the field earlier readers already accept.
 
 ## 2026-12-16 — Continue after a worker disappears
 
