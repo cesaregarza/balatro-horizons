@@ -326,8 +326,14 @@ Setup runs the first two stages. Each game runs the rest, then its job's own:
 [Certification job](#certification-job)).
 
 1. `packages`: wait for cloud-init and record its final status, which shows
-   whether the user data's command failed; each game's status repeats it. Then add
-   the i386 architecture and install the apt package list in `pins.toml`.
+   whether the user data's command failed; each game's status repeats it. Then turn
+   off the image's own package changes: mask apt's daily download and upgrade, their
+   timers and unattended-upgrades, let an upgrade already running end, stop them all
+   and read each back as masked and stopped. An upgrade during a game changes its
+   packages and restarts its units, so a unit that can't be proved off fails setup
+   with `package upgrades not held`, or `package upgrades still running` when an
+   upgrade outlasts apt's time limit, and the worker takes no game. Then add the i386
+   architecture and install the apt package list in `pins.toml`.
 2. `dependencies`: download GE-Proton, the two UMU packages and uv, which is also
    pinned by version, and check each one's size and SHA256. Only then install the
    packages and unpack uv. Only these and the downloads outlast a game.
@@ -373,7 +379,8 @@ the log tails, and it reaches the runtime only through its token file, never a
 command line. On the way out the worker records what it observed, because the apt
 packages and steamrt4 are not pinned: the kernel, a digest of the installed package
 list, the steamrt4 build, cloud-init's final status and the renderer. Each is capped
-in size.
+in size. A game's status also carries the package digest setup recorded and the one
+read as its reset began, so a package change during a game shows in its record.
 
 ### The reset
 
@@ -910,6 +917,7 @@ the table says otherwise. The run deadline below is the game's limit.
 | The worker's status file does not parse, during boot or once the run runs | `worker_status_malformed` |
 | The worker's status, or its archive, names another game, assignment or worker, or none | `worker_status_mismatch` |
 | The game's reset failed, or proved less than a clean machine. The worker is retired | `worker_reset_failed` |
+| A seeded game job found that a job for its game already began, as when its unit is restarted mid-game, and refused before any reset or cleanup, leaving every file in place | `game_already_started` |
 | The create call is rejected with a 4xx, or an ambiguous create resolves | `create_failed` |
 | A batch's later create is known to have made nothing: the check right before its send refused it, or it ran out of its 30 seconds before any attempt the API may have acted on | `create_not_sent` |
 | The game's limit passes, as the controller sees it. Until the game's start, its limit is its worker's deadline | `deadline` |
@@ -2375,6 +2383,12 @@ nothing is played or forwarded: `bh run` exits 81, or the proxy closes admission
 and the run ends as `boundary_unwritable`, ahead of the provider error its worker then
 reports. Inside a game nothing changes: the episode may still re-send a rate-limited
 request.
+
+**One job per game.** A restarted unit runs the game's command again, with the same
+arguments, over a game that may still be playing. So a seeded job's first act is to write
+a start mark beside its game, and only if none is there. A job that finds the mark or the
+boundary file already there refuses with `game_already_started` before any reset, drain
+or cleanup, and leaves every file as it was.
 
 **The Soul stop.** A seed is an input, not a study's opt-in: a seeded cloud run plays on
 past a Soul offer as any game does unless its launch names the policy, `bh cloud launch

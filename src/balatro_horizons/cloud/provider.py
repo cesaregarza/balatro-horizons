@@ -171,8 +171,9 @@ class WorkerChannel(Protocol):
         """One read, which may take no more than `timeout` seconds."""
 
 
-# The two failures a seeded worker names itself, which end the run under their own names.
-SEEDED_FAILURES = ("seed_not_applied", "boundary_unwritable")
+# The failures a seeded worker names itself, which end the run under their own names: a
+# refused game a job already began among them, which is no failed reset.
+SEEDED_FAILURES = ("seed_not_applied", "boundary_unwritable", "game_already_started")
 # A play worker's stop on a pair that isn't the launch's, before anything was played.
 PLAY_FAILURES = ("configuration_not_applied",)
 RESET_FAILED = "worker_reset_failed"
@@ -182,10 +183,10 @@ def worker_failure(record, status):
     """How a failed worker's run ends: a seeded worker's own failure, or any play worker's
     stop on its pair, by its name; any other by the stage that failed. A reset that failed
     or proved less than a clean machine retires its worker under its own name."""
-    if status.stage == "reset":
-        return RESET_FAILED
     if record.classification == "seeded" and status.reason in SEEDED_FAILURES:
         return status.reason
+    if status.stage == "reset":
+        return RESET_FAILED
     if record.kind == "play" and status.reason in PLAY_FAILURES:
         return status.reason
     return f"worker_failed:{status.stage}"

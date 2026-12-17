@@ -153,7 +153,9 @@ def test_the_reset_ends_every_unit_and_rebuilds_the_user_and_harness(machine, la
     reset_commands = [c for c, (_, stage) in zip(machine.commands, machine.stages, strict=True)
                       if stage == "reset"]
     uid, gid = str(layout.run_uid), str(layout.run_gid)
-    assert reset_commands[:5] == [
+    # The packages the game starts with are read first; they change nothing.
+    assert reset_commands[:6] == [
+        ["dpkg-query", "-W", "-f", "${binary:Package}=${Version}\\n"],
         ["getent", "passwd", "player"], ["getent", "passwd", uid],
         ["getent", "group", "player"], ["getent", "group", gid],
         ["systemctl", "stop", *reset.UNITS]]

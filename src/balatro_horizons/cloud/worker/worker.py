@@ -100,6 +100,18 @@ BOUNDARY_NAME = "boundary"
 STOPPED_EXITS = (3, 4)
 # A diagnostic that cannot be read.
 UNAVAILABLE = "unavailable"
+# The image's units that change packages on their own schedule: apt's daily download and
+# upgrade, their timers, and unattended-upgrades. A change mid-game restarts the game's
+# units, so setup masks them all before its own apt and proves each masked and stopped.
+UPGRADE_UNITS = ("apt-daily.timer", "apt-daily-upgrade.timer", "apt-daily.service",
+                 "apt-daily-upgrade.service", "unattended-upgrades.service")
+# The services that run an upgrade, which setup lets end before its own apt.
+UPGRADE_RUNS = ("apt-daily.service", "apt-daily-upgrade.service")
+UPGRADE_POLL_SECONDS = 5
+# A seeded game job's mark that a job for its game began, written once, beside the worker.
+START_MARK = "started"
+# The reason a seeded game job refuses a game a job already began.
+ALREADY_STARTED = "game_already_started"
 # The invocations, and the stage each reports a failure in before any stage began.
 FIRST_STAGES = {"setup": "packages", "game": "reset"}
 # A game's own units, each named with its game ID, and the Linux bridge's game units.
@@ -286,6 +298,9 @@ class Worker:
                 *self.kind_stages.stages())
 
     def reset_game(self):
+        # The packages the game starts with, beside setup's and those it ends with.
+        self.status["observed"]["start_packages_sha256"] = guarded(
+            "start_packages", self.package_digest)
         expected = getattr(self.job, "reset_sha256", None)
         if expected is None:
             return self.reset.run()
@@ -306,10 +321,13 @@ class Worker:
         self.job, self.pins = job, pins
         self.status |= identity(job)
         if job.mode == "game":
-            # Setup alone waited for cloud-init; each game reports what it recorded.
-            self.status["observed"]["cloud_init"] = guarded(
-                "cloud_init", lambda: json.loads(
-                    self.layout.setup_status.read_text())["observed"]["cloud_init"])
+            # Setup alone waited for cloud-init and installed the packages; each game reports
+            # what it recorded.
+            observed = self.status["observed"]
+            observed["cloud_init"] = self.from_setup("cloud_init")
+            observed["setup_packages_sha256"] = self.from_setup("packages_sha256")
+            if self.seeded and self.already_started():
+                return self.abort(FIRST_STAGES[job.mode], ALREADY_STARTED)
         base = sys.modules[__name__]
         try:
             self.diagnostics = load_beside("diagnostics").FailureDiagnostics(self, base)
@@ -329,6 +347,24 @@ class Worker:
             except Exception as error:
                 return self.finish("failed", f"unexpected {type(error).__name__}")
         return self.finish("finished")
+
+    def from_setup(self, name):
+        return guarded(name, lambda: json.loads(
+            self.layout.setup_status.read_text())["observed"][name])
+
+    def already_started(self):
+        """Whether a job for this game began before: its boundary is there, or the start
+        mark this job writes once, and only if new, was already there. A restarted unit runs
+        the same command again over a game that may still be playing, so this is read before
+        any reset or cleanup. A mark that can't be written reads as started."""
+        if os.path.lexists(self.layout.game_dir / BOUNDARY_NAME):
+            return True
+        try:
+            os.close(os.open(self.layout.game_dir / START_MARK,
+                             os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except OSError:
+            return True
+        return False
 
     def abort(self, stage, reason):
         self.begin(stage)
@@ -417,9 +453,27 @@ class Worker:
         # Its final status is the only record of whether the user data's command failed.
         self.status["observed"]["cloud_init"] = self.capture(
             ["cloud-init", "status", "--long"], CLOUD_INIT_SECONDS)
+        self.hold_upgrades()
         self.machine.run(["dpkg", "--add-architecture", "i386"])
         self.apt("update")
         self.apt("install", "-y", *self.pins["apt_packages"])
+
+    def hold_upgrades(self):
+        """Mask every unit that changes packages on its own, so none starts again; let an
+        upgrade already running end; then stop them all and read each back as masked and
+        stopped. One that can't be proved so fails setup, and the worker takes no game."""
+        self.machine.run(["systemctl", "mask", *UPGRADE_UNITS])
+        give_up = self.clock() + timedelta(seconds=APT_SECONDS)
+        while any(self.machine.unit_active(unit) for unit in UPGRADE_RUNS):
+            if self.clock() >= give_up:
+                raise StageFailed("package upgrades still running")
+            self.machine.sleep(UPGRADE_POLL_SECONDS)
+        self.machine.run(["systemctl", "stop", *UPGRADE_UNITS])
+        for unit in UPGRADE_UNITS:
+            # systemd prints a masked unit's state and exits 1 for it.
+            state = self.machine.run(["systemctl", "is-enabled", unit], check=False).stdout
+            if state.strip() != b"masked" or self.machine.unit_active(unit):
+                raise StageFailed("package upgrades not held")
 
     def apt(self, *arguments):
         self.machine.run(["apt-get", "-o", "DPkg::Lock::Timeout=600", *arguments],
