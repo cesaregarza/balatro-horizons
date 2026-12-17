@@ -9,8 +9,6 @@
 - A seeded game job that finds its game already begun, as when its unit is
   restarted mid-game, exits without writing anything, instead of resetting
   and deleting the running game. The game's own report stays as it was.
-- Each game's package digest names the ones from setup and from its start,
-  beside the one from its end, in the field earlier readers already accept.
 
 ## 2026-12-16 — Continue after a worker disappears
 

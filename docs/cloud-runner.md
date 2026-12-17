@@ -379,9 +379,7 @@ the log tails, and it reaches the runtime only through its token file, never a
 command line. On the way out the worker records what it observed, because the apt
 packages and steamrt4 are not pinned: the kernel, a digest of the installed package
 list, the steamrt4 build, cloud-init's final status and the renderer. Each is capped
-in size. A game's package digest names setup's and the one read as its reset began
-beside the one at its end, as `setup <digest> start <digest> end <digest>`, so a package
-change during a game shows in its record, in the field every reader already takes.
+in size.
 
 ### The reset
 
@@ -2385,7 +2383,8 @@ reports. Inside a game nothing changes: the episode may still re-send a rate-lim
 request.
 
 **One job per game.** A restarted unit runs the game's command again, with the same
-arguments, over a game that may still be playing. So a seeded job's first act is to write
+arguments, over a game that may still be playing. So a seeded job's first act, once its
+arguments parse and before it reads its pins or anything else that can fail, is to write
 a start mark beside its game, and only if none is there. A job that finds the mark or the
 boundary file already there exits at once and writes nothing, the game's status included:
 no reset, drain or cleanup runs, and the report the controller reads stays the first job's.

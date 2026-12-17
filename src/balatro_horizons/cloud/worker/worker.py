@@ -282,8 +282,8 @@ class Worker:
         self.token = secrets.token_hex(32)
         self.job = self.pins = self.setup = self.kind_stages = self.diagnostics = None
         self.reset = None
-        # The installed packages' digests a game's report names beside the one at its end.
-        self.setup_packages = self.start_packages = UNAVAILABLE
+        # Whether this job holds its seeded game, decided once by its first claim.
+        self.claimed = None
         self.status = {"stage": "packages", "state": "running", "reason": None,
                        "started_at": {}, "observed": {}}
 
@@ -298,8 +298,6 @@ class Worker:
                 *self.kind_stages.stages())
 
     def reset_game(self):
-        # The packages the game starts with, beside setup's and those it ends with.
-        self.start_packages = guarded("start_packages", self.package_digest)
         expected = getattr(self.job, "reset_sha256", None)
         if expected is None:
             return self.reset.run()
@@ -318,17 +316,14 @@ class Worker:
         diagnostics, the shared stages, the reset and the job's own load first, so a missing
         one costs no install."""
         self.job, self.pins = job, pins
-        if job.mode == "game" and job.seeded and self.already_started():
-            # The game's report stays its first job's: a game still playing goes on, and one
-            # whose job died is found by the controller's heartbeat as any lost game is.
-            log("refused: game already started")
+        if self.duplicate(job):
             return 1
         self.status |= identity(job)
         if job.mode == "game":
-            # Setup alone waited for cloud-init and installed the packages; each game reports
-            # what it recorded.
-            self.status["observed"]["cloud_init"] = self.from_setup("cloud_init")
-            self.setup_packages = self.from_setup("packages_sha256")
+            # Setup alone waited for cloud-init; each game reports what it recorded.
+            self.status["observed"]["cloud_init"] = guarded(
+                "cloud_init", lambda: json.loads(
+                    self.layout.setup_status.read_text())["observed"]["cloud_init"])
         base = sys.modules[__name__]
         try:
             self.diagnostics = load_beside("diagnostics").FailureDiagnostics(self, base)
@@ -349,24 +344,31 @@ class Worker:
                 return self.finish("failed", f"unexpected {type(error).__name__}")
         return self.finish("finished")
 
-    def from_setup(self, name):
-        return guarded(name, lambda: json.loads(
-            self.layout.setup_status.read_text())["observed"][name])
+    def duplicate(self, job):
+        """Whether this is a seeded game job for a game another job already began, as when
+        a restarted unit runs the same command again over a game still playing or already
+        finished. Such a job writes nothing and exits, so the game's report stays its first
+        job's, and one whose first job died is found by the controller's heartbeat as any
+        lost game is. The claim is made once, before anything that can fail."""
+        if job.mode != "game" or not job.seeded:
+            return False
+        if self.claimed is None:
+            self.claimed = self.claim_game()
+            if not self.claimed:
+                log("refused: game already started")
+        return not self.claimed
 
-    def already_started(self):
-        """Whether a job for this game began before: its boundary is there, or the start
-        mark this job writes once, and only if new, was already there. A restarted unit runs
-        the same command again over a game that may still be playing or already finished, so
-        this is read before the job writes anything. A mark that can't be written reads as
-        started."""
+    def claim_game(self):
+        """The start mark written once, and only if new, with no boundary there yet. A mark
+        that can't be written means another job holds the game."""
         if os.path.lexists(self.layout.game_dir / BOUNDARY_NAME):
-            return True
+            return False
         try:
             os.close(os.open(self.layout.game_dir / START_MARK,
                              os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
         except OSError:
-            return True
-        return False
+            return False
+        return True
 
     def abort(self, stage, reason):
         self.begin(stage)
@@ -599,20 +601,12 @@ class Worker:
     def observe(self):
         """What this run actually got: steamrt4 and the apt packages are not pinned."""
         observed = {"kernel": os.uname().release}
-        for name, read in (("packages_sha256", self.packages), ("steamrt4", self.steamrt4)):
+        for name, read in (("packages_sha256", self.package_digest), ("steamrt4", self.steamrt4)):
             try:
                 observed[name] = read()
             except (OSError, StageFailed):
                 observed[name] = "unavailable"
         return observed
-
-    def packages(self):
-        """The installed packages' digest. A game's names setup's and its start's beside its
-        end's, in the one field every reader of a status already takes."""
-        end = self.package_digest()
-        if self.job is None or self.job.mode != "game":
-            return end
-        return f"setup {self.setup_packages} start {self.start_packages} end {end}"
 
     def package_digest(self):
         """A digest of every installed package and version, sorted."""
@@ -916,6 +910,9 @@ def main(argv=None, *, machine=None, layout=None):
         if mode == "game":
             layout.bind(job.game_id)
             layout.game_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            # Claimed before anything that can fail writes this game's status.
+            if worker.duplicate(job):
+                return 1
         pins = tomllib.loads(Path(__file__).with_name("pins.toml").read_text())
     except (StageFailed, OSError, ValueError) as error:
         reason = str(error) if isinstance(error, StageFailed) else "pins unreadable"
