@@ -96,7 +96,8 @@ def test_a_process_sample_reads_names_and_never_a_command_line(tmp_path, monkeyp
     monkeypatch.setattr(type(proc), "open", recording)
     found = game_memory.sample(linux_game(), cgroup, meminfo, proc)
     assert "cmdline" not in opened and "status" in opened
-    assert list(found["unit_process_memory"]) == [f"odd_name_{MARK}"]
+    # A kernel name holds at most 15 characters.
+    assert list(found["unit_process_memory"]) == [f"odd_name_{MARK}"[:15]]
 
 
 def test_a_process_gone_between_the_listing_and_its_read_is_counted_and_skipped(

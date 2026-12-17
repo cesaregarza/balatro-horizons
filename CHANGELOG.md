@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-17 — Memory samples by kind and by process
+
+- Each game memory sample now splits the unit's memory into anonymous, file,
+  shared and mapped-file memory, and gives each process name's resident
+  memory and its anonymous, file and shared parts. Processes are named by
+  their kernel name only, and one that exits mid-sample is counted and
+  skipped.
+
 ## 2026-12-17 — Keep the image's daily upgrade away from running games
 
 - Worker setup masks apt's daily download and upgrade, their timers and
