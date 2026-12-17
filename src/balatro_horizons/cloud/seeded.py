@@ -17,6 +17,7 @@ import json
 import os
 import secrets
 import stat
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
 
@@ -25,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from balatro_horizons.storage.private import ROOT_MARKER
 
 from .durable import durable_json, ensure_directory
-from .ledger import Archive, EpisodeSummary, LaunchPair
+from .ledger import Archive, EpisodeSummary, LaunchPair, exclusive
 from .seed_checks import require_private
 
 SEEDED_ROOT_UNSAFE = "SEEDED_ROOT_UNSAFE"
@@ -180,6 +181,14 @@ def bind(root, run_id, slot, seed, configuration=None):
 def save_run(root, run):
     durable_json(private_dir(root, "runs") / f"{run.run_id}.json",
                  run.model_dump(mode="json"), private=True)
+
+
+@contextmanager
+def edit_finished(root, name):
+    """Import and teardown can finish in either order. Serialize only their private
+    read-modify-writes, never verification, network calls or the next game's step."""
+    with exclusive(private_dir(root, "locks") / f"{name}.lock", 30, "RESULT_BUSY"):
+        yield seeded_run(root, name)
 
 
 def mark_start_sent(settings, ledger_root, run_id):

@@ -1,10 +1,10 @@
-"""The run lifecycle: persist, create, supervise, always tear down, then import.
+"""The run lifecycle: persist, create, supervise, always tear down and finish imports.
 
 Every operation reads the ledger from disk under a lock before it writes: a run's step
 under that run's lock, any other operation under the ledger lock. The ledger is the only
 state, so a reconciler can interleave with the steps without racing. Each run's step runs
-on a thread of its own, so one run's slow step holds up no other run. A play run's import
-is local work, so it runs once the run is torn down, outside both locks.
+on a thread of its own, so one run's slow step holds up no other run. A pool's completed
+games can be verified locally alongside play, outside both locks.
 """
 
 import re
@@ -26,7 +26,7 @@ from .creation import CreateResolver, definite_rejection, never_acted
 from .digitalocean import REQUEST_SECONDS
 from .gate import launch_refusals
 from .harness import Checkout, HarnessRefused, harness_path
-from .homecoming import IMPORT_PENDING, LOCK_WAIT_SECONDS, Homecoming, finished_reason
+from .homecoming import IMPORT_PENDING, LOCK_WAIT_SECONDS, Homecoming, LiveImports, finished_reason
 from .hostkey import (
     KEYGEN_SECONDS,
     HostKeyError,
@@ -174,6 +174,7 @@ class Controller:
         # Each run's step in flight, one a run at most, and the error each failed run's
         # step was contained with: that run gets no further steps.
         self.queue = None
+        self.live_imports = None
         self.steps = {}
         self.failures = {}
 
@@ -542,6 +543,8 @@ class Controller:
         wait(started, timeout=self.settings.poll_seconds)
         self.collect()
         runs = self.seal_idle()
+        if self.live_imports is not None:
+            self.live_imports.offer(runs, self.steps)
         if self.queue is not None and self.queue.replenish() is not None:
             return True
         # A held run, failed but not torn down, needs no more supervision from this loop.
@@ -690,8 +693,7 @@ class Controller:
             self.home.copy(record, game, report.status)
             return self.named_failure(game, report.failure)
         if report.finished:
-            # The end follows the copy and a certify game's store. A copied play game's
-            # import follows the teardown, and its result then replaces this reason.
+            # A copied play game's verified result will replace the pending reason.
             self.home.copy(record, game, report.status)
             # A copy that succeeds only once the deadline has passed keeps what it brought
             # home, and the deadline names the game. One the deadline cut off is named in
@@ -837,22 +839,26 @@ class Controller:
         return self.resolver.tear_down(record, "restart_while_provisioning")
 
     def supervise(self):
-        """Tick until no run needs supervision and no step is in flight, then import what
-        is pending, then raise the first error a run's step was contained with. Any other
-        error tears every supervised run down first. Before the imports, or on the way out
-        after an error, every model run's link this process still holds stops."""
+        """Drain the workers before waiting on any local verification. The idle pass
+        catches missed or interrupted imports, including after a controller restart."""
         self.failures = {}
         try:
+            if self.queue is not None:
+                self.live_imports = LiveImports(self.home, self.queue.key)
             while self.tick():
                 self.sleep(self.settings.poll_seconds)
         except BaseException:
             self.abandon()
             raise
         finally:
-            if self.models is not None:
-                self.models.close_all()
-            if self.queue is not None:
-                self.queue.close_progress()
+            with ExitStack() as closing:
+                if self.live_imports is not None:
+                    closing.callback(self.live_imports.close)
+                    self.live_imports = None
+                if self.models is not None:
+                    self.models.close_all()
+                if self.queue is not None:
+                    self.queue.close_progress()
         self.home.import_stores()
         with self.ledger.lock(LOCK_WAIT_SECONDS):
             pool.settle(self.ledger, self.clock())

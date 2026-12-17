@@ -1,18 +1,106 @@
 """Synthetic ledger fixtures for score arithmetic and the read-only boundary."""
 
 import json
+from threading import Event, current_thread
 
+from cloud_support import EPISODE_ID, packed, store_members
 from fastapi.testclient import TestClient
 from seeded_support import SEEDS
 from test_cloud_pool import setup as launch_pool
 
 from balatro_horizons.api import create_app
-from balatro_horizons.cloud import pool
+from balatro_horizons.cloud import homecoming, pool
 from balatro_horizons.cloud.homecoming import evidence
 from balatro_horizons.cloud.ledger import ModelRun, ModelSpend, SeededSummary
 from balatro_horizons.cloud.scores import benchmark_scores, mark_frontier, paired_cost
 from balatro_horizons.cloud.seeded import seeded_run
+from balatro_horizons.cloud.status import status_report
 from balatro_horizons.storage.journal import Store
+
+
+def test_live_score_on_a_reused_worker_before_teardown(tmp_path, monkeypatch):
+    cloud, ctl, names = launch_pool(tmp_path, 1, 2)
+    # Synthetic archive with the shape of eligible evidence for only the first seed.
+    store = Store(tmp_path / "fixture", private=True)
+    store.create({"agent": "heuristic", "evidence_kind": "NATIVE", "evaluation_eligible": True},
+                 {"seed": SEEDS[0]}, eid=EPISODE_ID)
+    store.append(EPISODE_ID, "observation", {"observation_id": 1})
+    store.finish(EPISODE_ID, {"episode_id": EPISODE_ID, "outcome": "WIN",
+                              "reason": "VERIFIED_ENGINE_TERMINAL"})
+    cloud.transport.evidence = packed(store_members(tmp_path / "fixture"))
+    imported = Event()
+    verify, sleep = ctl.home.import_run, ctl.sleep
+    live = []
+
+    def notify(game):
+        verify(game)
+        if game.game_id == names[0]:
+            imported.set()
+
+    def observe(seconds):
+        game = cloud.ledger.get_game(names[1])
+        if game and game.state == "playing" and not live:
+            assert imported.wait(5)
+            scores, = benchmark_scores(cloud.ledger.root.parent)
+            status, = status_report(cloud.ledger, cloud.settings, ctl.clock())["benchmarks"]
+            assert scores["playing"] == status["live"] == 1
+            assert scores["state"] == "running" and scores["infrastructure_usd"] is None
+            assert scores["rows"][0]["wins"] == 1 and status["games"][0]["scored"]
+            assert not any(seed in json.dumps([scores, status]) for seed in SEEDS[:2])
+            live.append(scores["positions"][0])
+        sleep(seconds)
+
+    monkeypatch.setattr(ctl.home, "import_run", notify)
+    monkeypatch.setattr(ctl, "sleep", observe)
+    ctl.supervise()
+    final, = benchmark_scores(cloud.ledger.root.parent)
+    assert live == final["positions"][:1]
+    assert final["rows"][0]["valid"] == 1  # The same archive on another seed is excluded.
+
+
+def test_slow_verification_never_holds_a_worker_or_erases_cleanup(tmp_path, monkeypatch):
+    cloud, ctl, names = launch_pool(tmp_path, 1, 2)
+    importing, settled = Event(), Event()
+    original, teardown = homecoming.import_store, ctl.resolver.tear_down
+    seen = []
+
+    def blocked(path, root, name, *args, **kwargs):
+        if name == names[0]:
+            importing.set()
+            seen.append(settled.wait(5))
+        return original(path, root, name, *args, **kwargs)
+
+    def finish(worker, reason):
+        assert importing.wait(5)
+        ended = teardown(worker, reason)
+        settled.set()
+        return ended
+
+    monkeypatch.setattr(homecoming, "import_store", blocked)
+    monkeypatch.setattr(ctl.resolver, "tear_down", finish)
+    ctl.supervise()
+    assert seen == [True]
+    run = seeded_run(cloud.settings.seeded_root, names[0])
+    assert run.attempt and run.files_gone and run.episode
+
+
+def test_failed_live_import_is_recovered_at_idle(tmp_path, monkeypatch):
+    cloud, ctl, names = launch_pool(tmp_path, 1, 2)
+    original = ctl.home.import_run
+    supervisor = current_thread()
+    live = []
+
+    def defer_once(game):
+        if game.game_id == names[0]:
+            live.append(current_thread() is not supervisor)
+            if len(live) == 1:
+                raise OSError("temporary")
+        original(game)
+
+    monkeypatch.setattr(ctl.home, "import_run", defer_once)
+    ctl.supervise()
+    assert live == [True, False]
+    assert all(cloud.ledger.get_game(name).store_import == "imported" for name in names)
 
 
 def test_scores_pair_only_shared_valid_positions_and_show_coverage(tmp_path):

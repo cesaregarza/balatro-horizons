@@ -225,8 +225,8 @@ only on a quiescent ledger, and roll back only while no record has `games`.
    See [The archive copy](#the-archive-copy).
 9. **Tear down and settle.** Verified teardown settles the elapsed time against
    the infrastructure budget. The run record keeps the worker's latest report.
-10. **Import.** Once the run is torn down and no run is live, the controller imports
-    a play run's copied episode. See [The store import](#the-store-import).
+10. **Import.** The controller verifies benchmark games during play and finishes
+    pending imports at idle. See [The store import](#the-store-import).
 
 The preflight reports every check that fails, in this order:
 
@@ -766,9 +766,9 @@ Records kept from the scripted driver may also hold `results_missing`,
 `results_too_large`, `results_malformed` or `results_unwritable`, from the copy of
 its results file.
 
-A copied play archive is imported after the teardown, whether the worker finished or
-failed; see [The store import](#the-store-import). A copied certify archive is stored
-before it, once its battery finished; see
+A copied play archive goes through [the store import](#the-store-import) even
+when the worker failed. A copied certify archive is stored before teardown,
+once its battery finished. See
 [The certificate store](#the-certificate-store). Teardown follows in the same step
 whatever the copy's outcome, and a failed copy never delays it. A copy that
 succeeds only once the run deadline has passed keeps what it brought home, and the
@@ -779,25 +779,27 @@ the evidence tails as before.
 
 ### The store import
 
-A play run's copied archive is imported after the run is torn down: the copy, then
-the teardown, then the import, so local work never holds a Droplet or delays a
-teardown. The controller imports the episode into a store of the run's own,
-`cloud/stores/<run_id>/`, never into a shared store. On the controller host,
-`bh review --view-only --data-dir <data-dir>/cloud/stores/<run_id>` serves it.
+Each copied episode goes into a store of its own. Ordinary stores are under
+`cloud/stores/<run_id>/`. Seeded runs keep both archive and store in the private root.
 
-**When it runs.** Pending imports run at the end of `supervise`, once no run needs
-supervision, and at the end of a restart's recovery. Each starts only when its run is
-`torn_down`, its Droplet's deletion verified and its cost settled, and no run is in
-any live state: `provisioning`, `create_unresolved`, `running`, `tearing_down` or
-`cleanup_unverified`. A run that may still bill holds every import back; the archives
-wait on disk. The controller checks both under the ledger lock before each import,
-then imports outside it, so the reconciler is never kept out, and saves the result
-under the lock again, over the record as it reads then. One pass at a time imports a
-ledger's stores: a pass holds `cloud/import.lock` throughout, taken without waiting,
-and a pass that finds it held skips its imports and changes nothing.
+**Benchmark pools.** The controller verifies one completed game at a time in
+the background. A game is ready after its worker closes the model link and
+claims the next position, or after verified teardown of the worker. Verification
+never gates the next assignment. The dashboard counts a result only after the
+same archive, journal, private seed and agent checks used at idle. Infrastructure
+failures and their replacements keep the existing one-score-per-position rules.
+Cleanup and infrastructure charges still wait for verified deletion.
+
+**Idle catch-up.** At the end of supervision and on recovery, the controller
+imports pending stores for torn-down workers once no worker is live. This covers
+ordinary runs and anything the background pass missed or left pending. Both
+paths take `cloud/import.lock` without waiting. Archive verification runs
+outside the worker and ledger locks. The import and teardown each merge their
+own fields into the latest private record under a per-game lock. The public
+result is saved under the ledger lock over the latest game record.
 
 An import is pending for a play run whose `results_copy` is `copied`, whose record
-keeps the archive's descriptor in the worker's status, and whose `store_import` is
+keeps the archive descriptor in its status or private record, and whose `store_import` is
 unset or `directory_sync_failed`. Every other `store_import` is final. Certify runs,
 and records kept from the scripted driver, never import.
 
@@ -900,17 +902,17 @@ the table says otherwise. The run deadline below is the game's limit.
 
 | Trigger | Teardown reason |
 | --- | --- |
-| A read before the run deadline finds a play run's worker finished, with its archive copied. The import follows the teardown, and its result then replaces this reason, in a history entry of its own | `import_pending` |
-| A play run's import, after the teardown, finds its episode ended `WIN` or `GAME_LOSS`, a game terminal; or a read before the run deadline finds a certify run's battery finished with its certificate stored, the copy and the store running first | `succeeded` |
-| A read before the run deadline finds a play run's worker finished, but its archive is not copied: the status has none, or the copy failed. Or its import, after the teardown, refused. `results_copy` and `store_import` name the cause | `store_not_imported` |
-| A play run's import, after the teardown, finds its episode did not end at a game terminal. `episode_summary` names the outcome, such as `BUDGET_EXHAUSTED` once 1500 actions have committed or none when the journal has no terminal event | `episode_incomplete` |
+| A read before the run deadline finds a play run's worker finished, with its archive copied. The import replaces this reason in a history entry of its own | `import_pending` |
+| A play run's import finds its episode ended `WIN` or `GAME_LOSS`, a game terminal; or a read before the run deadline finds a certify run's battery finished with its certificate stored, the copy and the store running first | `succeeded` |
+| A read before the run deadline finds a play run's worker finished, but its archive is not copied: the status has none, or the copy failed. Or the import was refused. `results_copy` and `store_import` name the cause | `store_not_imported` |
+| A play run's import finds its episode did not end at a game terminal. `episode_summary` names the outcome, such as `BUDGET_EXHAUSTED` once 1500 actions have committed or none when the journal has no terminal event | `episode_incomplete` |
 | A read before the run deadline finds the battery finished, but its certificate is not stored: the status has no archive, the copy failed, or the store refused or failed. `results_copy` and `certificate` name the cause | `certificate_not_stored` |
 | A read before the run deadline finds the battery finished, and its store replaced the pointer, but the sync after the replace failed: `certificate` is `selection_uncertain`, and a power loss may undo the selection | `certificate_selection_uncertain` |
 | The episode or the battery not started within `boot_timeout_seconds`, or the Droplet gone during boot | `boot_failed` |
 | The episode or the battery not started within `boot_timeout_seconds`, and the last SSH attempt met a host key other than the pinned one | `host_key_mismatch` |
 | The active Droplet has no public IPv4 address | `no_public_ipv4` |
 | A play worker stops before play on a pair that isn't the launch's: its `bh run` arguments didn't carry the job's pair, or `bh run` found its config lost it. See [Deck and stake](#deck-and-stake) | `configuration_not_applied` |
-| The worker reports a failed stage, `certificate`, `model_link`, `episode` or `battery` included. Once the episode has begun, a play run's archive is still copied first and imported after the teardown | `worker_failed:<stage>` |
+| The worker reports a failed stage, `certificate`, `model_link`, `episode` or `battery` included. Once the episode has begun, a play run's archive is still copied and imported | `worker_failed:<stage>` |
 | A model run's proxy or tunnel cannot start just before the worker's start, a controller process other than the launch's reaches that start, or an error on the shared loop fenced every link before it | `model_link_unavailable` |
 | During boot, an SSH call fails, or it times out with time still left before the boot and run deadlines. The step is `probe`, `push_worker`, `push_bundle`, `push_harness`, `push_certificate`, `push_token`, `start` or `status`. A call that times out with no time left is named by the deadline instead: `deadline`, `boot_failed` or `host_key_mismatch`. The bundle and harness pushes may take all the time left, so neither gets `ssh_timed_out` | `ssh_failed:<step>` or `ssh_timed_out:<step>` |
 | The worker's status file does not parse, during boot or once the run runs | `worker_status_malformed` |
@@ -928,8 +930,8 @@ the table says otherwise. The run deadline below is the game's limit.
 | A run still provisioning when a controller starts | `restart_while_provisioning` |
 | An owner-tagged Droplet with no live ledger run | `orphan` |
 
-Only a game's `import_pending` result changes after the teardown: the import replaces
-it on the game, and its worker's teardown reason stays `import_pending`. Any other
+An import replaces only a game's `import_pending` result. The worker's own
+teardown reason stays as recorded. Any other
 result is final, such as a worker failure or an adopted `orphan`; an import that
 follows it records only `store_import` and `episode_summary`.
 
@@ -1212,7 +1214,7 @@ remain visible in the game history and contribute costs, but earn no score.
 
 On a single-agent run, the controller also requeues the game that failed. It
 appends a redo of that position to the back of the same queue at once, without
-waiting for the import, which runs only once no worker is live. The redo replays
+waiting for the import. The redo replays
 the failed game's inputs: the run's harness, certificate, agent, model and
 effort, and the queue's seed, deck, stake and soul check for that position, each
 checked before it is queued. Its launch terms must also match the live pool's
@@ -1570,8 +1572,8 @@ is tracked from the moment its thread starts, so if a later step's thread can't 
 started, the shared stop below still waits on it. A tick waits up to `poll_seconds`
 for the steps it started; a step still going then runs on beside the loop, and no
 later tick waits for it. So a step that turns long can hold other runs' next steps
-back by one poll, once. A play run's import waits until no run is live, so a batch's
-stores are imported once its last run is torn down.
+back by one poll, once. [Store imports](#the-store-import) run independently of
+worker supervision for benchmark pools.
 
 An error in one run's step tears that run down alone, as `controller_error`, and
 stops its model link at once, whatever the teardown left. That run gets no further
@@ -1870,8 +1872,8 @@ its proxy writes it, durably, before the step that changed it goes on. A proxy t
 starts over an existing file loads it, and any attempt still open becomes exposure.
 An attempt ID it recorded is refused there too, never sent again.
 
-Teardown is a spending fence. It runs first on every teardown path in the launch's
-process, before anything is deleted and so before the store's import. The proxy
+The launch process closes the proxy before reusing a worker or tearing it
+down. This fences spending before the game's store is imported. The proxy
 closes admission and releases every attempt not yet sent, in one step under the spend
 file's lock. A request that reaches its handoff after that, the step that records it
 as sent, is refused as `MODEL_RUN_CLOSED` and never sent; that holds for a count call
@@ -1921,11 +1923,11 @@ teardown or its exit code.
 
 `MODEL_RUN_CAP` means the run's cap is spent, so the episode ends as the harness's
 own cap ends it: `BUDGET_EXHAUSTED`, with reason `MODEL_RUN_CAP`, and `bh run` exits
-0. The run is torn down `import_pending`, its store is imported after the teardown,
-and the run then ends `episode_incomplete`. Any other refusal, a lost link and a
+0. The import replaces the pending result with `episode_incomplete`.
+Any other refusal, a lost link and a
 restarted controller end the episode `INFRASTRUCTURE_FAILURE`, so `bh run` exits 1
-and the run ends `worker_failed:episode`; its store is still imported after the
-teardown. The harness's own spending ledger follows its usual failure path; the
+and the run ends `worker_failed:episode`. Its store is still imported.
+The harness's own spending ledger follows its usual failure path. The
 spend file is the record of what was dispatched.
 
 ### The status

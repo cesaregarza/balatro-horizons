@@ -340,6 +340,7 @@ test("Pareto front groups tied points and distinguishes pending and dominated ag
 
 for (const width of [390, 1280]) {
   test(`benchmark scores list each position's games under the cards at ${width}px`, async ({ page }) => {
+    await page.clock.install();
     await page.setViewportSize({ width, height: 844 });
     await mockStudy(page, () => ({ body: study }), () => []);
     const row = {
@@ -366,10 +367,19 @@ for (const width of [390, 1280]) {
     const one = { ...two, created_at: "2030-01-01T11:00:00Z", state: "complete", paired: 2,
       rows: [row], positions: [{ position: 1, games: [win] }, { position: 2, games: [loss] },
         { position: 3, games: [{ ...blank, state: "not_run", result: "not_scored" }] }] };
-    await page.route("**/api/cloud/scores", (route) => route.fulfill({ json: [two, one] }));
+    const pending = { ...two, awaiting_import: 1, rows: [{ ...row, valid: 1, wins: 0, win_rate: 0 }, two.rows[1]],
+      positions: [{ position: 1, games: [{ ...blank, state: "awaiting_import" }, loss] }, ...two.positions.slice(1)] };
+    let verified = false;
+    await page.route("**/api/cloud/scores", (route) => route.fulfill({ json: [verified ? two : pending, one] }));
     await page.goto("/#study");
     const scores = page.getByRole("region", { name: "Benchmark scores" });
     const table = scores.getByRole("table", { name: "Games by position" });
+    await expect(scores).toContainText("3 / 6 scored · 1 playing · 1 verifying");
+    await expect(table).toContainText("Verifying…");
+    verified = true;
+    await page.clock.fastForward(10100);
+    await expect(scores).toContainText("4 / 6 scored · 1 playing");
+    await expect(table).not.toContainText("Verifying…");
     await expect(table.getByRole("columnheader")).toHaveText(["#", "example · low", "example · high"]);
     // The position column's header is named for screen readers and never wraps, even at 390px.
     const position = table.getByRole("columnheader", { name: "Position" });
