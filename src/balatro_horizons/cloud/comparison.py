@@ -353,10 +353,17 @@ class Published(BaseModel):
         return h.hexdigest()
 
     @classmethod
-    def attest(cls, comparison, games, study):
+    def attest(cls, comparison, games, study, *, historical=False):
         differs = [term for term, label in protocol(comparison).items() if label == "differs"]
-        if differs:
+        if differs and not (historical and set(differs) <= {"configuration", "harness"}):
             raise ValueError("SCORE_COMPARISON_PROTOCOL_DIFFERS: " + ", ".join(differs))
+        if historical:
+            # The receipt still binds every selected record. Readers derive the
+            # differences from those records, including for older mixed panels.
+            native = {g.harness.native_fingerprint if g and g.harness else None
+                      for column in comparison.columns for g in column}
+            if None in native or len(native) != 1:
+                raise ValueError("SCORE_HISTORY_REQUIRES_COMPLETE_NATIVE_MATCH")
         record = cls(sources=[v.key for v in comparison.sources], study=study,
                      study_effort=comparison.variants[0].effort if study else None,
                      revisions=comparison.revisions,

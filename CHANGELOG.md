@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-17 — Compare completed model runs across reasoning levels
+
+- Added an opt-in historical comparison for complete panels across
+  configurations and harness revisions with a matching native fingerprint.
+  Strict publication remains the default.
+- Study & scores lists each effort in one table. Model colors stay fixed,
+  circle fill shows effort, and the outer ring marks the Pareto front.
+  Combined panels offer both mean ante and win rate.
+
 ## 2026-12-17 — Memory samples by kind and by process
 
 - Each game memory sample now splits the unit's memory into anonymous, file,

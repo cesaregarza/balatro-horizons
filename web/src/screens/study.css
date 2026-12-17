@@ -41,8 +41,23 @@
   .score-panel .pareto-body { margin-top: 8px; }
   .score-panel .pareto > p { order: 1; margin: 12px 0 0; }
   .score-panel .pareto-plot { min-height: 136px; }
+  .score-panel .pareto-plot[data-crowded=true] { min-height: 218px; }
 }
 .score-panel select { display: block; width: 100%; max-width: 28rem; margin-top: 6px; }
+.comparison-title { margin: 18px 0 6px; }
+.efforts { max-width: 48rem; margin: 6px 0; }
+.efforts :is(th, td) { text-align: right; font-size: 13px; letter-spacing: 0; text-transform: none; padding: 9px 6px; }
+.efforts th:first-child { text-align: left; }
+.efforts tbody th { text-transform: capitalize; color: #dce7f5; border-color: #243246; white-space: nowrap; }
+.efforts .breakdown-key { margin-right: 7px; vertical-align: middle; }
+.chart-measure { display: flex; gap: 6px; margin-top: 18px; }
+.chart-measure button { color: #b4c3d7; background: #162333; font-size: 13px; padding: 8px 14px; }
+.chart-measure button[aria-pressed=true] { background: #c5dafa; color: #0b1726; }
+@media (max-width: 520px) {
+  .efforts :is(th, td) { font-size: 11px; padding: 9px 3px; }
+  .efforts td { white-space: nowrap; }
+  .efforts .breakdown-key { margin-right: 3px; }
+}
 .protocol-terms { margin: 0 0 14px; font-size: 13px; color: #b4c3d7; }
 .protocol-terms > span { display: block; margin-bottom: 4px; font-size: 12px; color: #899bb2; text-transform: uppercase; letter-spacing: .06em; }
 .protocol-terms ul { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; padding: 0; list-style: none; }
@@ -68,7 +83,7 @@
 .breakdown fieldset { display: flex; flex-wrap: wrap; gap: 6px 14px; border: 0; padding: 0; margin: 10px 0; }
 .breakdown legend { font-weight: 600; margin-bottom: 4px; }
 .breakdown fieldset label { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
-.breakdown-key, .breakdown-dot { flex: none; display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: #10151c; font-size: 11px; font-weight: 700; }
+.breakdown-key, .breakdown-dot { flex: none; display: inline-grid; place-items: center; width: 18px; height: 18px; border: 1.5px solid; border-radius: 50%; font-size: 11px; font-weight: 700; }
 .breakdown-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 16px; }
 .breakdown-chart { margin: 0; min-width: 0; }
 .breakdown-chart h3 { margin: 0 0 4px; }

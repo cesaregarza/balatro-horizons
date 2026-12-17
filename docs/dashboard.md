@@ -147,19 +147,22 @@ stay out of scores until the checks pass. A worker's last game waits for that
 worker's verified shutdown. A final pass catches pending imports at idle.
 
 The **Pareto front** compares agents within the selected launch on those same
-shared seeds. Each point shows mean model cost per game and win rate. The
-steps show the best observed win rate within a given budget. An agent is
-dominated if another costs no more and wins at least as often, with a strict
+shared seeds. Each point shows mean model cost per game and win rate. Combined
+panels also offer mean ante on positions where every series has known depth.
+Mean ante is selected first when every win count is zero. The chart draws
+steps only when the best observed result improves at another price. An agent
+is dominated if another costs no more and performs at least as well, with a strict
 improvement in at least one measure. Exact ties share a marker. Select a
 marker or an agent in the key to highlight the match.
 
 The launcher, worker history, chart, score cards and study reports use a
 consistent hue for each family. Claude Fable is coral, Opus violet, Sonnet
 cyan and Haiku lime. GPT Luna is blue, Sol amber, Terra green and Astra pink.
-Lighter shades indicate higher reasoning effort within a family. Heuristics
-use gray. For ranked comparisons, filled circles lie on the Pareto front
-and outlined squares mark dominated agents. Tied agents share a marker split
-between their colors.
+Circle fill rises with effort from empty at None to full at Max. Stripes
+indicate an unrecorded effort. Heuristics use gray. An outer ring marks
+the Pareto front. Tied agents share a marker split between their colors
+and each has an effort indicator in the key. If a nearby marker would
+cover a point, a dotted line leads back to its measured coordinates.
 
 One measured result appears as a single point. A queue comparison needs
 two agents with settled costs on all shared games. It omits agents with
@@ -169,8 +172,10 @@ Queue charts keep worker charges separate.
 The score cards price scored games. The full bill, including failed
 attempts, stays in Cloud Workers. The controller can also
 [publish a comparison](cloud-runner.md#comparing-completed-runs) across
-matched launches and a previous study. This presents one column per effort
-even when the dashboard cannot access the private root. Worker costs stay
+matched launches and a previous study. The summary table compares wins,
+depth, play time and measured model spend in effort order. A **Historical
+comparison** identifies differences in the recorded protocols. Each column
+retains its own game results and revision labels. Worker costs stay
 with their launches. `GET /api/cloud/scores` returns aggregate and per-position
 results without game, worker or seed identifiers.
 

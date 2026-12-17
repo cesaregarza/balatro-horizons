@@ -16,10 +16,29 @@
   width: 8px;
   height: 8px;
   border: 2px solid #dae6f6;
-  border-radius: 3px;
+  border-radius: 50%;
 }
-.pareto-key span:first-child::before { background: #dae6f6; border-radius: 50%; }
-.pareto p { margin: 6px 0 16px; font-size: 13px; }
+.pareto-key span:first-child::before { outline: 1px solid #dae6f6; outline-offset: 2px; }
+.pareto p { margin: 6px 0; font-size: 13px; }
+.effort-scale {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 10px 0 14px;
+  color: #bccde2;
+  font-size: 12px;
+}
+.effort-scale span:first-child { padding-right: 8px; margin-right: 4px; border-right: 1px solid #455873; }
+.effort-scale span:last-child { margin-left: 4px; }
+.effort-scale i, .effort-small {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  border: 1.5px solid;
+  border-radius: 50%;
+}
+.effort-small { vertical-align: middle; margin-right: 6px; }
 .pareto-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(265px, 32%); gap: 16px; align-items: center; }
 .pareto-chart {
   display: grid;
@@ -38,38 +57,45 @@
 .pareto-x span { top: calc(100% + 16px); transform: translateX(-50%); }
 .pareto-axis { text-align: center; }
 .pareto-guide { bottom: 0; border-left: 1px dashed #c6d3e7; }
+.pareto-leader { position: absolute; width: 0; border-left: 1px dotted #eaf5ff; transform-origin: top; }
+.pareto-leader::before {
+  content: "";
+  display: block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #dceaff;
+  transform: translate(-57%, -50%);
+}
 .pareto .pareto-pin, .pareto-number {
   display: grid;
   place-items: center;
-  min-width: 23px;
-  height: 23px;
+  min-width: 24px;
+  height: 24px;
   border-radius: 50%;
-  border: 0;
-  color: #07111e;
+  border: 2px solid #afc0d6;
   isolation: isolate;
-  padding: 0;
+  padding: 0 2px;
   font-size: 12px;
   font-weight: 700;
 }
+.pareto .pareto-pin, .pareto-number, .breakdown-key, .breakdown-dot {
+  color: white;
+  paint-order: stroke fill;
+  -webkit-text-stroke: 2.5px #0b1726;
+  background-origin: padding-box;
+}
 .pareto .pareto-pin { position: absolute; transform: translate(-50%, -50%); }
 .pareto-number { position: relative; }
-.pareto .pareto-pin[data-front=false], [data-front=false] .pareto-number {
-  border-radius: 6px;
-  color: #eef5ff;
-}
-.pareto-pin[data-front=false]::before, [data-front=false] .pareto-number::before {
-  content: "";
-  position: absolute;
-  inset: 3px;
-  border-radius: 3px;
-  background: #0f1926;
-  z-index: -1;
+.pareto .pareto-pin[data-front=true], [data-front=true] .pareto-number {
+  outline: 1px solid #e6effa;
+  outline-offset: 2px;
 }
 .pareto .pareto-pin:is(:hover, :focus-visible, [data-active=true]) {
   z-index: 1;
-  box-shadow: 0 0 0 2px #0f1926, 0 0 0 4px #dae6f6;
+  box-shadow: 0 0 0 4px #0f1926, 0 0 0 6px #f2bd7b;
 }
-.pareto-agents { display: grid; gap: 6px; max-height: 420px; overflow-y: auto; }
+.pareto-agents { display: grid; gap: 6px; max-height: 540px; overflow-y: auto; }
 .pareto-agents button {
   display: grid;
   align-items: center;

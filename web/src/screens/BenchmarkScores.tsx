@@ -1,9 +1,9 @@
 import { useId, useState } from "react";
 import { benchmarkScores, type BenchmarkScore, type PositionGame, type ProtocolTerm, type Study } from "../api/client";
 import { usePolling } from "../usePolling";
-import { money, when } from "./cloudFormat";
-import { agentStyle } from "./benchmarkColor";
-import { ModelBreakdown } from "./ModelBreakdown";
+import { cents, money, when } from "./cloudFormat";
+import { agentStyle, effortFill, markerStyle } from "./benchmarkColor";
+import { meanAnte, ModelBreakdown, panelDepth } from "./ModelBreakdown";
 import { ParetoFront } from "./ParetoFront";
 import { StudyScores } from "./StudyScores";
 import { gameChoiceLabel } from "./run-library/RunConfiguration";
@@ -23,8 +23,33 @@ function playTime(seconds: number | null) {
 const unrecorded = (row: BenchmarkScore["rows"][number]) =>
   !!row.harness_revisions?.some(({ games, model_usd }) => games > 0 && model_usd === null);
 const percent = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
-const name = (run: BenchmarkScore) => [run.combined ? "Combined benchmark" : run.queue ?? "CLI", run.stake && gameChoiceLabel(run.stake) + " Stake",
+const historical = (run: BenchmarkScore) => run.combined && Object.values(run.protocol ?? {}).includes("differs");
+const name = (run: BenchmarkScore) => [run.combined ? (historical(run) ? "Historical comparison" : "Combined benchmark") : run.queue ?? "CLI",
+  run.rows.length === 1 || run.combined ? run.rows[0]?.model : null, run.rows.length === 1 && run.rows[0].effort, run.stake && gameChoiceLabel(run.stake) + " Stake",
   when(run.created_at)].filter(Boolean).join(" · ");
+
+// The archived study is first on disk. Keep its games with their column when
+// presenting a combined panel from least to most reasoning.
+function effortOrder(run: BenchmarkScore) {
+  if (!run.combined) return run;
+  const index = run.rows.map((_, i) => i).sort((a, b) =>
+    (effortFill(run.rows[a]) ?? 101) - (effortFill(run.rows[b]) ?? 101));
+  return { ...run, rows: index.map((i) => run.rows[i]),
+    positions: run.positions?.map((p) => ({ ...p, games: index.map((i) => p.games[i]) })) };
+}
+
+const precise = new Intl.NumberFormat("en", { maximumFractionDigits: 3 });
+function EffortSummary({ run }: { run: BenchmarkScore }) {
+  return <div className="table-wrap"><table className="efforts" aria-label="Results by reasoning effort">
+    <thead><tr><th>Effort</th><th>Wins</th><th>Mean ante</th><th>Median time</th><th>Spend</th></tr></thead>
+    <tbody>{run.rows.map((row, i) => <tr key={row.effort}>
+      <th scope="row"><span className="breakdown-key" style={markerStyle(row)}>{i + 1}</span>{row.effort ?? "Unknown"}</th>
+      <td>{row.wins}/{row.valid}</td><td>{row.mean_ante == null ? "—" : precise.format(row.mean_ante)}</td>
+      <td>{playTime(row.median_play_seconds)}</td>
+      <td>{row.model_usd == null || unrecorded(row) ? "—" : cents(row.model_usd)}</td>
+    </tr>)}</tbody>
+  </table><small className="muted">Measured model spend on scored games. Held charges are listed separately.</small></div>;
+}
 
 const TERMS: [ProtocolTerm, string][] = [["configuration", "Configuration"], ["provider", "Provider"],
   ["tool_history", "Tool-history mode"], ["harness", "Harness"], ["scoring_policy", "Scoring policy"]];
@@ -54,7 +79,7 @@ export function BenchmarkScores({ study, loadingStudy }: { study?: Study | null;
   const [selected, setSelected] = useState("");
   const [failed, setFailed] = useState(false);
   usePolling(true, 10000, benchmarkScores, (next) => {
-    setRuns(Array.isArray(next) ? next : []);
+    setRuns(Array.isArray(next) ? next.map(effortOrder) : []);
     setFailed(!Array.isArray(next));
   }, () => { setRuns([]); setFailed(true); });
   const report = study?.conditions.length ? study : null;
@@ -79,33 +104,45 @@ export function BenchmarkScores({ study, loadingStudy }: { study?: Study | null;
         : <ParetoFront rows={[]} axis="Mean model cost per game (USD)" note=""
             empty="No scored games yet. Start a benchmark in Cloud Workers with two agents or reasoning levels on the same queue." />)}
   </section>
-  {runs && <ModelBreakdown runs={runs} />}</>;
+  {runs && <ModelBreakdown key={run?.created_at} initial={run?.combined ? run.group?.label : undefined} runs={runs} />}</>;
 }
 
 function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolean }) {
   const paired = run.rows.length > 1;
   const closed = run.state === "complete" || run.state === "stopped";
+  const depth = run.combined ? panelDepth(run) : null;
+  const [byAnte, setByAnte] = useState(!run.rows.some((r) => r.wins));
+  const ante = byAnte && depth;
   // Plot and rank each agent at the high end of its cost range.
-  const points = run.rows.map((row) => ({ ...row, cost: row.paired_model_usd_per_game_range?.high ?? null,
+  const points = ante ? ante.points : run.rows.map((row, i) => ({ ...row, number: run.combined ? i + 1 : undefined,
+    cost: row.paired_model_usd_per_game_range?.high ?? null,
     low: row.paired_model_usd_per_game_range?.low ?? null, rate: row.paired_win_rate, front: row.on_frontier }));
   const priced = points.filter((p) => p.cost != null && p.rate != null);
   const budget = priced.every((p) => p.cost === 0) ? "All plotted agents have zero model cost"
-    : "The line shows the best win rate within each model budget";
+    : ante ? "Mean ante on games with known depth" : "Win rate";
+  const count = ante ? ante.count : run.paired;
   const note = priced.length < 2 ? "Two priced agents on the same seeds are needed for a comparison."
-    : budget + " across " + run.paired + (run.paired === 1 ? " shared seed." : " shared seeds.");
+    : budget + " across " + count + (count === 1 ? " shared seed." : " shared seeds.");
   return <>
-    {showName && <strong>{name(run)}</strong>}
+    {run.combined ? <h3 className="comparison-title">{run.rows[0].model} · {historical(run) ? "Historical comparison" : "Combined benchmark"}</h3>
+      : showName && <strong>{name(run)}</strong>}
     <p className="muted">{run.combined ? `${run.finished} games scored across ${run.rows.length} reasoning levels` :
       <>{run.state === "draining" ? "New assignments stopped" : run.state} · Worker cost {run.infrastructure_usd === null ? "pending" : money(run.infrastructure_usd)}</>}
       {paired && " · Shared seeds scored by every agent · " + run.paired}</p>
     {run.combined && run.state === "stopped" && <p>Partial benchmark. Missing games are excluded from scores and paired comparisons.</p>}
+    {historical(run) && <p>These runs used different settings. Differences in results may reflect more than reasoning effort.</p>}
     {run.protocol && <ProtocolLabel run={run} />}
+    {run.combined && <EffortSummary run={run} />}
     {(run.state === "running" || run.state === "draining") && run.finished != null && <p>
       {run.rows.reduce((n, r) => n + r.valid, 0)} / {run.rows.reduce((n, r) => n + r.planned, 0)} scored · {run.playing} playing
       {run.awaiting_import > 0 && <> · {run.awaiting_import} verifying</>}
       {" · "}<a href="#cloud">Live moves</a>
     </p>}
-    <ParetoFront rows={points} axis="Mean model cost per game (USD)"
+    {depth && <div className="chart-measure" role="group" aria-label="Score chart measure">
+      <button type="button" aria-pressed={byAnte} onClick={() => setByAnte(true)}>Mean ante</button>
+      <button type="button" aria-pressed={!byAnte} onClick={() => setByAnte(false)}>Win rate</button>
+    </div>}
+    <ParetoFront rows={points} axis="Mean model cost per game (USD)" measure={ante ? meanAnte : undefined}
       note={note + (priced.length < points.length ? " Agents with unsettled costs are omitted." : "")}
       empty={paired ? "Waiting for scored games on shared seeds and settled model costs."
         : "The first point appears after a scored game has a settled cost. Include two agents to see the front."} />
