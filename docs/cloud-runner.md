@@ -640,8 +640,15 @@ private episode.
 
 - `game-memory.jsonl`: on a Linux worker, one line per sampled decision with the game
   unit's current and peak memory, its memory-kill count and process count, from its
-  cgroup, and the host's available memory and swap in use, from `/proc/meminfo`. A
-  value that cannot be read is `unavailable`. The harness starts its sampler as play
+  cgroup, and the host's available memory and swap in use, from `/proc/meminfo`. Each
+  line also splits the unit's memory by kind, `anon`, `file`, `shmem` and `file_mapped`
+  from its `memory.stat`, where the kernel counts `shmem` inside `file`, so the two are
+  not added. It also splits it by process: for at most 32 process names, the largest
+  first, how many ran and their summed `VmRSS`, `RssAnon`, `RssFile` and `RssShmem`,
+  each from one read of the process's `status`. A process is named by its kernel name
+  alone, never by its command line. A listed process that exits before its status is
+  read is counted in `unit_processes_vanished` and skipped. A value that cannot be read
+  is `unavailable`. The harness starts its sampler as play
   begins, before the first decision, on a background thread with a small queue: a
   decision whose sample would wait is dropped, writes are batched without a sync, at
   most 4,096 samples are kept, and a sampler that fails leaves a gap. At the episode's

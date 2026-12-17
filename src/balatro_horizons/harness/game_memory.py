@@ -8,6 +8,12 @@ counts directly, with no command and no call to the game. The cgroup's own `memo
 sits beside systemd's figure for the same unit, and its process count shows whether the
 game's processes are in that cgroup at all. Every value is a whole number or unavailable.
 
+Each sample also splits the unit's memory by kind, from its `memory.stat`, and by process,
+from each listed process's `status`, so a unit that grows shows whether a process's heap,
+its mapped files or shared memory grew. The kernel counts shared memory inside `file`, so
+the two are not to be added. A process is named by its kernel name alone, never by its
+command line, which can carry paths and arguments.
+
 None of it is on a decision's path. The sampler starts with play, before the first
 decision, and a decision hands it its number without waiting; a full queue drops the
 sample. It writes in batches, with no sync per decision. At the episode's end it is told
@@ -25,6 +31,18 @@ from pathlib import Path
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 SLICE = "system.slice"
 MEMINFO = Path("/proc/meminfo")
+PROC_ROOT = Path("/proc")
+# The unit's memory by kind; `file` includes `shmem`.
+STAT_KINDS = ("anon", "file", "shmem", "file_mapped")
+# Each process's resident memory, from its status: the total and its three parts.
+STATUS_SIZES = {"vm_rss": "VmRSS", "rss_anon": "RssAnon", "rss_file": "RssFile",
+                "rss_shmem": "RssShmem"}
+# The most processes read per sample, and the most names kept, the largest first.
+PROCESSES_READ = 256
+PROCESS_NAMES_KEPT = 32
+PID = re.compile(r"[1-9][0-9]{0,9}")
+# A kernel process name, cut to its 15 characters; any other character reads as `_`.
+NAME_CHARACTER = re.compile(r"[^A-Za-z0-9._:+-]")
 READ_BYTES = 64 * 1024
 NUMBER = re.compile(r"[0-9]{1,20}")
 UNAVAILABLE = "unavailable"
@@ -35,7 +53,7 @@ DIAGNOSTICS = "diagnostics"
 SAMPLES = "game-memory.jsonl"
 # Decisions waiting for a sample; one more is dropped rather than waited for.
 WAITING = 4
-# Samples written together, and the most one episode keeps (about 1 MiB).
+# Samples written together, and the most one episode keeps (about 8 MiB with its processes).
 BATCH = 16
 SAMPLES_KEPT = 4096
 POLL_SECONDS = 0.1
@@ -55,9 +73,10 @@ def unit_instance(game):
     return instance if linux(game) and isinstance(instance, str) else None
 
 
-def sample(game, cgroup_root=CGROUP_ROOT, meminfo=MEMINFO):
-    """The game unit's memory, its out-of-memory kills and its process count, and the
-    host's available memory and swap in use, in bytes; None for a game with no unit."""
+def sample(game, cgroup_root=CGROUP_ROOT, meminfo=MEMINFO, proc_root=PROC_ROOT):
+    """The game unit's memory, by kind and by process, its out-of-memory kills and its
+    process count, and the host's available memory and swap in use, in bytes; None for a
+    game with no unit."""
     instance = unit_instance(game)
     if instance is None:
         return None
@@ -68,6 +87,7 @@ def sample(game, cgroup_root=CGROUP_ROOT, meminfo=MEMINFO):
     events = fields(read(group / "memory.events"), " ")
     procs = read(group / "cgroup.procs")
     host = fields(read(meminfo), ":")
+    stat = fields(read(group / "memory.stat"), " ")
     return {
         "unit_memory_current": number(read(group / "memory.current")),
         "unit_memory_peak": number(read(group / "memory.peak")),
@@ -75,7 +95,40 @@ def sample(game, cgroup_root=CGROUP_ROOT, meminfo=MEMINFO):
         "unit_processes": UNAVAILABLE if procs is None else str(len(procs.split())),
         "host_memory_available": kibibytes(host.get("MemAvailable")),
         "host_swap_used": swap_used(host),
+        **{f"unit_memory_{kind}": number(stat.get(kind)) for kind in STAT_KINDS},
+        **unit_processes(procs, proc_root),
     }
+
+
+def unit_processes(procs, proc_root):
+    """Each process name's count and resident memory, summed over its processes, and how
+    many listed processes were gone before their status could be read. A process can exit
+    at any point after the listing, so a status that can't be read is counted, not an
+    error."""
+    if procs is None:
+        return {"unit_process_memory": UNAVAILABLE, "unit_processes_vanished": UNAVAILABLE}
+    totals, vanished = {}, 0
+    for pid in [pid for pid in procs.split() if PID.fullmatch(pid)][:PROCESSES_READ]:
+        status = fields(read(proc_root / pid / "status"), ":")
+        if "Name" not in status:
+            vanished += 1
+            continue
+        name = NAME_CHARACTER.sub("_", status["Name"])[:15]
+        found = totals.setdefault(name, {"count": 0} | dict.fromkeys(STATUS_SIZES, 0))
+        found["count"] += 1
+        for key, field in STATUS_SIZES.items():
+            size = kibibytes(status.get(field))
+            # One unreadable size leaves that name's total unavailable.
+            found[key] = UNAVAILABLE if UNAVAILABLE in (size, found[key]) else (
+                found[key] + int(size))
+    largest = sorted(totals.items(), key=lambda item: -resident(item[1]))[:PROCESS_NAMES_KEPT]
+    return {"unit_process_memory": {name: {key: str(value) for key, value in found.items()}
+                                    for name, found in largest},
+            "unit_processes_vanished": str(vanished)}
+
+
+def resident(found):
+    return found["vm_rss"] if isinstance(found["vm_rss"], int) else -1
 
 
 class Sampler:
