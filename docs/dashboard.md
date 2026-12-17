@@ -140,7 +140,11 @@ import matching its private seed and agent settings, plus the required coverage
 marker for a study policy. Agent aborts, protocol failures and exhausted budgets
 count as non-wins. Pending games, missing or unverified evidence, assisted runs
 and synthetic tests do not enter the denominator. Each mean uses only scored
-games with that measurement. Imports wait for workers to shut down.
+games with that measurement. A benchmark worker can start its next game
+while the controller checks the last one. **Cloud Workers** refreshes every
+five seconds and **Study & scores** every ten. Games marked **Verifying**
+stay out of scores until the checks pass. A worker's last game waits for that
+worker's verified shutdown. A final pass catches pending imports at idle.
 
 The **Pareto front** compares agents within the selected launch on those same
 shared seeds. Each point shows mean model cost per game and win rate. The
@@ -229,8 +233,8 @@ Limits:
 - Slot states and counts lag by up to the timer's cadence. The page shows when
   they were computed and, separately, when live fields were read, and marks the
   view stale past twice the cadence.
-- Outcome, ante and rounds appear only after a game's import, and imports wait
-  until no run is live. There is no live ante: the worker's status carries none.
+- Outcome, ante and rounds appear only after a game's import. The worker's
+  status carries no live ante.
 
 ## Start games
 

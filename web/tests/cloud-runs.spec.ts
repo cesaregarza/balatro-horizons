@@ -108,6 +108,7 @@ test("draining after a failed reset distinguishes untouched games", async ({ pag
 });
 
 test("paused assignments keep active games and pending results visible", async ({ page }) => {
+  await page.clock.install();
   await page.setViewportSize({ width: 390, height: 844 });
   const run = {
     state: "draining", queue: "full", stake: "GOLD", created_at: report.read_at, workers: 2, live: 1,
@@ -119,12 +120,17 @@ test("paused assignments keep active games and pending results visible", async (
       { number: 3, variant: 0, seed_number: 3, state: "not_run" },
     ],
   };
-  await mockCloud(page, () => ({ body: { ...quiet, benchmarks: [run,
+  let current = run;
+  await mockCloud(page, () => ({ body: { ...quiet, benchmarks: [current,
     { ...run, archived: true, created_at: "2025-01-01T00:00:00Z", reason: "RESET_UNVERIFIED" }] } }));
   await page.goto("/#cloud");
   const history = page.getByRole("region", { name: "Benchmark history" });
   await expect(history).toContainText("Finishing 1 active game");
-  await expect(history).toContainText("1 result received");
+  await expect(history).toContainText("Verifying 1 result");
+  current = { ...run, games: [{ ...run.games[0], result: "succeeded", outcome: "WIN", scored: true, model_usd: 0.2 }, ...run.games.slice(1)] };
+  await page.clock.fastForward(5100);
+  await expect(history).toContainText("1 won · 0 lost · 1 active");
+  await expect(history.getByRole("article").first()).not.toContainText("Verifying");
   await expect(history).toContainText("103 actions");
   await expect(history).not.toContainText("RESET_UNVERIFIED");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
