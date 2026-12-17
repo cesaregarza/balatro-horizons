@@ -326,8 +326,14 @@ Setup runs the first two stages. Each game runs the rest, then its job's own:
 [Certification job](#certification-job)).
 
 1. `packages`: wait for cloud-init and record its final status, which shows
-   whether the user data's command failed; each game's status repeats it. Then add
-   the i386 architecture and install the apt package list in `pins.toml`.
+   whether the user data's command failed; each game's status repeats it. Then turn
+   off the image's own package changes: mask apt's daily download and upgrade, their
+   timers and unattended-upgrades, let an upgrade already running end, stop them all
+   and read each back as masked and stopped. An upgrade during a game changes its
+   packages and restarts its units, so a unit that can't be proved off fails setup
+   with `package upgrades not held`, or `package upgrades still running` when an
+   upgrade outlasts apt's time limit, and the worker takes no game. Then add the i386
+   architecture and install the apt package list in `pins.toml`.
 2. `dependencies`: download GE-Proton, the two UMU packages and uv, which is also
    pinned by version, and check each one's size and SHA256. Only then install the
    packages and unpack uv. Only these and the downloads outlast a game.
@@ -2375,6 +2381,15 @@ nothing is played or forwarded: `bh run` exits 81, or the proxy closes admission
 and the run ends as `boundary_unwritable`, ahead of the provider error its worker then
 reports. Inside a game nothing changes: the episode may still re-send a rate-limited
 request.
+
+**One job per game.** A restarted unit runs the game's command again, with the same
+arguments, over a game that may still be playing. So a seeded job's first act, once its
+arguments parse and before it reads its pins or anything else that can fail, is to write
+a start mark beside its game, and only if none is there. A job that finds the mark or the
+boundary file already there exits at once and writes nothing, the game's status included:
+no reset, drain or cleanup runs, and the report the controller reads stays the first job's.
+A game still playing goes on, a finished one is imported as usual, and one whose first job
+died stops beating and ends as `heartbeat_lost`, as any lost game does.
 
 **The Soul stop.** A seed is an input, not a study's opt-in: a seeded cloud run plays on
 past a Soul offer as any game does unless its launch names the policy, `bh cloud launch

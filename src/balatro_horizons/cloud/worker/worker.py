@@ -100,6 +100,16 @@ BOUNDARY_NAME = "boundary"
 STOPPED_EXITS = (3, 4)
 # A diagnostic that cannot be read.
 UNAVAILABLE = "unavailable"
+# The image's units that change packages on their own schedule: apt's daily download and
+# upgrade, their timers, and unattended-upgrades. A change mid-game restarts the game's
+# units, so setup masks them all before its own apt and proves each masked and stopped.
+UPGRADE_UNITS = ("apt-daily.timer", "apt-daily-upgrade.timer", "apt-daily.service",
+                 "apt-daily-upgrade.service", "unattended-upgrades.service")
+# The services that run an upgrade, which setup lets end before its own apt.
+UPGRADE_RUNS = ("apt-daily.service", "apt-daily-upgrade.service")
+UPGRADE_POLL_SECONDS = 5
+# A seeded game job's mark that a job for its game began, written once, beside the worker.
+START_MARK = "started"
 # The invocations, and the stage each reports a failure in before any stage began.
 FIRST_STAGES = {"setup": "packages", "game": "reset"}
 # A game's own units, each named with its game ID, and the Linux bridge's game units.
@@ -272,6 +282,8 @@ class Worker:
         self.token = secrets.token_hex(32)
         self.job = self.pins = self.setup = self.kind_stages = self.diagnostics = None
         self.reset = None
+        # Whether this job holds its seeded game, decided once by its first claim.
+        self.claimed = None
         self.status = {"stage": "packages", "state": "running", "reason": None,
                        "started_at": {}, "observed": {}}
 
@@ -304,6 +316,8 @@ class Worker:
         diagnostics, the shared stages, the reset and the job's own load first, so a missing
         one costs no install."""
         self.job, self.pins = job, pins
+        if self.duplicate(job):
+            return 1
         self.status |= identity(job)
         if job.mode == "game":
             # Setup alone waited for cloud-init; each game reports what it recorded.
@@ -329,6 +343,32 @@ class Worker:
             except Exception as error:
                 return self.finish("failed", f"unexpected {type(error).__name__}")
         return self.finish("finished")
+
+    def duplicate(self, job):
+        """Whether this is a seeded game job for a game another job already began, as when
+        a restarted unit runs the same command again over a game still playing or already
+        finished. Such a job writes nothing and exits, so the game's report stays its first
+        job's, and one whose first job died is found by the controller's heartbeat as any
+        lost game is. The claim is made once, before anything that can fail."""
+        if job.mode != "game" or not job.seeded:
+            return False
+        if self.claimed is None:
+            self.claimed = self.claim_game()
+            if not self.claimed:
+                log("refused: game already started")
+        return not self.claimed
+
+    def claim_game(self):
+        """The start mark written once, and only if new, with no boundary there yet. A mark
+        that can't be written means another job holds the game."""
+        if os.path.lexists(self.layout.game_dir / BOUNDARY_NAME):
+            return False
+        try:
+            os.close(os.open(self.layout.game_dir / START_MARK,
+                             os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except OSError:
+            return False
+        return True
 
     def abort(self, stage, reason):
         self.begin(stage)
@@ -417,9 +457,27 @@ class Worker:
         # Its final status is the only record of whether the user data's command failed.
         self.status["observed"]["cloud_init"] = self.capture(
             ["cloud-init", "status", "--long"], CLOUD_INIT_SECONDS)
+        self.hold_upgrades()
         self.machine.run(["dpkg", "--add-architecture", "i386"])
         self.apt("update")
         self.apt("install", "-y", *self.pins["apt_packages"])
+
+    def hold_upgrades(self):
+        """Mask every unit that changes packages on its own, so none starts again; let an
+        upgrade already running end; then stop them all and read each back as masked and
+        stopped. One that can't be proved so fails setup, and the worker takes no game."""
+        self.machine.run(["systemctl", "mask", *UPGRADE_UNITS])
+        give_up = self.clock() + timedelta(seconds=APT_SECONDS)
+        while any(self.machine.unit_active(unit) for unit in UPGRADE_RUNS):
+            if self.clock() >= give_up:
+                raise StageFailed("package upgrades still running")
+            self.machine.sleep(UPGRADE_POLL_SECONDS)
+        self.machine.run(["systemctl", "stop", *UPGRADE_UNITS])
+        for unit in UPGRADE_UNITS:
+            # systemd prints a masked unit's state and exits 1 for it.
+            state = self.machine.run(["systemctl", "is-enabled", unit], check=False).stdout
+            if state.strip() != b"masked" or self.machine.unit_active(unit):
+                raise StageFailed("package upgrades not held")
 
     def apt(self, *arguments):
         self.machine.run(["apt-get", "-o", "DPkg::Lock::Timeout=600", *arguments],
@@ -852,6 +910,9 @@ def main(argv=None, *, machine=None, layout=None):
         if mode == "game":
             layout.bind(job.game_id)
             layout.game_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            # Claimed before anything that can fail writes this game's status.
+            if worker.duplicate(job):
+                return 1
         pins = tomllib.loads(Path(__file__).with_name("pins.toml").read_text())
     except (StageFailed, OSError, ValueError) as error:
         reason = str(error) if isinstance(error, StageFailed) else "pins unreadable"

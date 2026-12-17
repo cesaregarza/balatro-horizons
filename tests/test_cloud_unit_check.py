@@ -47,7 +47,9 @@ def machine(layout, monkeypatch):
     def process(argv, **options):
         # Only the unit check reaches the process call. Every other command is the fake's.
         assert argv[:3] == ["systemctl", "is-active", "--quiet"]
-        return subprocess.CompletedProcess(argv, machine.exit_of(argv[3]), b"", b"")
+        # The image's package upgrades are not active, as setup leaves them.
+        code = 3 if argv[3] in worker.UPGRADE_UNITS else machine.exit_of(argv[3])
+        return subprocess.CompletedProcess(argv, code, b"", b"")
 
     monkeypatch.setattr(subprocess, "run", process)
     return machine

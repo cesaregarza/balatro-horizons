@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-17 — Keep the image's daily upgrade away from running games
+
+- Worker setup masks apt's daily download and upgrade, their timers and
+  unattended-upgrades, lets an upgrade already running end, and proves each
+  unit masked and stopped before its own apt. A worker that can't prove it
+  fails setup and takes no game.
+- A seeded game job that finds its game already begun, as when its unit is
+  restarted mid-game, exits without writing anything, instead of resetting
+  and deleting the running game. The game's own report stays as it was.
+
 ## 2026-12-16 — Continue after a worker disappears
 
 - A running single-agent benchmark with a shared budget saves each chosen

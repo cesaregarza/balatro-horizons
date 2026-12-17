@@ -26,6 +26,7 @@ from worker_support import (
     run,
 )
 
+from balatro_horizons.cloud.ledger import WorkerStatus
 from balatro_horizons.cloud.worker import check, worker
 
 SEEDED = ("--seeded",)
@@ -221,6 +222,107 @@ def test_a_mark_that_cannot_be_checked_reads_as_crossed(machine, layout, monkeyp
     code, status, _ = seeded_run(machine, layout)
     assert code == 0 and not (layout.game_dir / "boundary").exists()
     assert status["boundary"] == "crossed"
+
+
+def files_under(root):
+    """Every file and link under `root` with its content, the game's status among them."""
+    found = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            found[path] = ("link", os.readlink(path))
+        elif path.is_file():
+            found[path] = path.read_bytes()
+        else:
+            found[path] = "directory"
+    return found
+
+
+def run_again(machine, layout):
+    """The game's exact command, run again as a restarted unit runs it; its exit status."""
+    return worker.main(["game", *job_arguments(episode=SEEDED)], machine=machine, layout=layout)
+
+
+def test_the_same_command_run_again_mid_game_refuses_and_changes_nothing(
+        tmp_path, machine, layout):
+    """A restart of the game's unit runs its exact command again while the game plays. The
+    second job refuses before any reset or cleanup and writes nothing: the status the
+    controller polls during the overlap is still the playing job's, and every file, the
+    seed among them, is as it was."""
+    push_seed(layout)
+    fake_play(machine, layout, leave_traces=True)
+    playing = machine.watch
+    again = {}
+
+    def restarted_mid_game(argv, **arguments):
+        def overlap():
+            before, issued = files_under(tmp_path), len(machine.commands)
+            again["code"] = run_again(machine, layout)
+            again["commands"] = machine.commands[issued:]
+            again["files"] = before, files_under(tmp_path)
+            # The controller's poll during the overlap.
+            again["polled"] = WorkerStatus.model_validate_json(layout.status.read_text())
+
+        return playing(argv, beat=lambda: (arguments["beat"](), overlap()),
+                       **{k: v for k, v in arguments.items() if k != "beat"})
+
+    machine.watch = restarted_mid_game
+    code, status, _ = seeded_run(machine, layout)
+    before, after = again["files"]
+    assert again["code"] == 1 and after == before and again["commands"] == []
+    assert (again["polled"].state, again["polled"].stage) == ("running", "episode")
+    # The playing job is untouched and finishes as it would have.
+    assert (code, status["state"]) == (0, "finished")
+
+
+def test_the_same_command_run_after_the_game_finished_leaves_its_report_for_import(
+        tmp_path, machine, layout):
+    """A duplicate that arrives once the game finished, before the controller imports it,
+    leaves the finished report and its archive exactly as they were."""
+    push_seed(layout)
+    fake_play(machine, layout)
+    code, status, _ = seeded_run(machine, layout)
+    assert (code, status["state"]) == (0, "finished")
+    before, issued = files_under(tmp_path), len(machine.commands)
+    assert run_again(machine, layout) == 1
+    assert files_under(tmp_path) == before and machine.commands[issued:] == []
+
+
+def unreadable_pins(monkeypatch):
+    def refusing(text):
+        raise ValueError("pins unreadable")
+
+    monkeypatch.setattr(worker.tomllib, "loads", refusing)
+
+
+def test_a_duplicate_that_cannot_read_its_pins_leaves_the_game_s_report_alone(
+        tmp_path, machine, layout, monkeypatch):
+    """The duplicate's claim on its game comes before anything it can fail on, so a failure
+    it meets afterwards is never written over the first job's report."""
+    push_seed(layout)
+    fake_play(machine, layout)
+    code, status, _ = seeded_run(machine, layout)
+    assert (code, status["state"]) == (0, "finished")
+    unreadable_pins(monkeypatch)
+    before, issued = files_under(tmp_path), len(machine.commands)
+    assert run_again(machine, layout) == 1
+    assert files_under(tmp_path) == before and machine.commands[issued:] == []
+
+
+def test_a_first_job_that_cannot_read_its_pins_reports_it_in_its_game_s_status(
+        machine, layout, monkeypatch):
+    unreadable_pins(monkeypatch)
+    assert run_again(machine, layout) == 1
+    status = json.loads(layout.status.read_text())
+    assert (status["state"], status["stage"], status["reason"]) == (
+        "failed", "reset", "pins unreadable")
+
+
+def test_a_seeded_job_refuses_a_game_that_already_crossed_its_boundary(machine, layout):
+    push_seed(layout)
+    (layout.game_dir / "boundary").write_text("crossed")
+    assert run_again(machine, layout) == 1
+    assert not layout.status.exists() and not machine.commands
+    assert (layout.game_dir / "seed.json").exists()
 
 
 def test_an_unseeded_job_never_carries_the_mark(machine, layout):
