@@ -215,16 +215,6 @@ def test_only_a_play_worker_naming_it_ends_the_run_under_that_name(kind, stage, 
     assert worker_failure(record, status) == named
 
 
-def test_a_seeded_worker_refusing_a_started_game_ends_it_under_that_name_not_as_a_reset():
-    from balatro_horizons.cloud.ledger import RunRecord, WorkerStatus
-    from balatro_horizons.cloud.provider import worker_failure
-
-    record = RunRecord.model_construct(kind="play", classification="seeded")
-    status = WorkerStatus.model_validate(
-        worker_status("failed", "reset", "game_already_started"))
-    assert worker_failure(record, status) == "game_already_started"
-
-
 POLICY = "no-soul-v1"
 
 

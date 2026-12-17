@@ -18,6 +18,7 @@ import pytest
 from test_cloud_worker_check import SENTINEL, TARGETS, left_behind, push_seed, traces
 from worker_support import (
     EPISODE_ID,
+    PINS,
     Clock,
     FakeMachine,
     episode_files,
@@ -26,6 +27,7 @@ from worker_support import (
     run,
 )
 
+from balatro_horizons.cloud.ledger import WorkerStatus
 from balatro_horizons.cloud.worker import check, worker
 
 SEEDED = ("--seeded",)
@@ -224,12 +226,9 @@ def test_a_mark_that_cannot_be_checked_reads_as_crossed(machine, layout, monkeyp
 
 
 def files_under(root):
-    """Every file and link under `root` with its content, but the status the refusal
-    rewrites."""
+    """Every file and link under `root` with its content, the game's status among them."""
     found = {}
     for path in sorted(root.rglob("*")):
-        if path.name in ("status.json", "status.json.part"):
-            continue
         if path.is_symlink():
             found[path] = ("link", os.readlink(path))
         elif path.is_file():
@@ -239,43 +238,63 @@ def files_under(root):
     return found
 
 
-def test_the_same_command_run_again_mid_game_refuses_and_leaves_every_file(
+def run_again(machine, layout):
+    """The game's exact command, run again as a restarted unit runs it; its exit status."""
+    return worker.main(["game", *job_arguments(episode=SEEDED)], machine=machine, layout=layout)
+
+
+def test_the_same_command_run_again_mid_game_refuses_and_changes_nothing(
         tmp_path, machine, layout):
-    """A restart of the game's unit runs its exact command again while the game plays: the
-    second job refuses under its own name before any reset or cleanup, and the game's
-    files, its seed among them, are all still there."""
+    """A restart of the game's unit runs its exact command again while the game plays. The
+    second job refuses before any reset or cleanup and writes nothing: the status the
+    controller polls during the overlap is still the playing job's, and every file, the
+    seed among them, is as it was."""
     push_seed(layout)
     fake_play(machine, layout, leave_traces=True)
     playing = machine.watch
     again = {}
 
     def restarted_mid_game(argv, **arguments):
-        before, issued = files_under(tmp_path), len(machine.commands)
-        again["code"] = worker.main(["game", *job_arguments(episode=SEEDED)],
-                                    machine=machine, layout=layout)
-        again["status"] = json.loads(layout.status.read_text())
-        again["commands"] = machine.commands[issued:]
-        again["files"] = before, files_under(tmp_path)
-        return playing(argv, **arguments)
+        def overlap():
+            before, issued = files_under(tmp_path), len(machine.commands)
+            again["code"] = run_again(machine, layout)
+            again["commands"] = machine.commands[issued:]
+            again["files"] = before, files_under(tmp_path)
+            # The controller's poll during the overlap.
+            again["polled"] = WorkerStatus.model_validate_json(layout.status.read_text())
+
+        return playing(argv, beat=lambda: (arguments["beat"](), overlap()),
+                       **{k: v for k, v in arguments.items() if k != "beat"})
 
     machine.watch = restarted_mid_game
-    seeded_run(machine, layout)
+    code, status, _ = seeded_run(machine, layout)
     before, after = again["files"]
-    assert after == before
-    status = again["status"]
-    assert again["code"] == 1
-    assert (status["state"], status["reason"]) == ("failed", "game_already_started")
-    # Nothing was stopped, killed or deleted: the refusal reads the package list alone.
-    assert {c[0] for c in again["commands"]} <= {"dpkg-query"}
-    assert "check_cleanup" not in status["observed"]
+    assert again["code"] == 1 and after == before and again["commands"] == []
+    assert (again["polled"].state, again["polled"].stage) == ("running", "episode")
+    # The playing job is untouched and finishes as it would have.
+    assert (code, status["state"]) == (0, "finished")
+
+
+def test_the_same_command_run_after_the_game_finished_leaves_its_report_for_import(
+        tmp_path, machine, layout):
+    """A duplicate that arrives once the game finished, before the controller imports it,
+    leaves the finished report and its archive exactly as they were."""
+    push_seed(layout)
+    fake_play(machine, layout)
+    code, status, _ = seeded_run(machine, layout)
+    assert (code, status["state"]) == (0, "finished")
+    before, issued = files_under(tmp_path), len(machine.commands)
+    assert run_again(machine, layout) == 1
+    assert files_under(tmp_path) == before and machine.commands[issued:] == []
 
 
 def test_a_seeded_job_refuses_a_game_that_already_crossed_its_boundary(machine, layout):
     push_seed(layout)
     (layout.game_dir / "boundary").write_text("crossed")
-    code, status, _ = seeded_run(machine, layout)
-    assert (code, status["state"], status["reason"]) == (1, "failed", "game_already_started")
-    assert (layout.game_dir / "seed.json").exists() and not machine.watched
+    runner = worker.Worker(machine, layout, machine.clock)
+    assert runner.run(worker.parse_job(job_arguments(episode=SEEDED)), PINS) == 1
+    assert not layout.status.exists() and not machine.commands
+    assert (layout.game_dir / "seed.json").exists()
 
 
 def test_an_unseeded_job_never_carries_the_mark(machine, layout):

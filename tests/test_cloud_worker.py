@@ -145,6 +145,13 @@ def digest(listing):
     return hashlib.sha256("\n".join(sorted(filter(None, listing.split("\n")))).encode()).hexdigest()
 
 
+# The keys of a status's observed record that the previous release's reader accepts, as it
+# declares them. A record a game keeps must still read under it after a rollback.
+EARLIER_OBSERVED = {"kernel", "packages_sha256", "steamrt4", "game_version", "renderer",
+                    "cloud_init", "seed", "game_unit", "game_units", "request_ledger_bytes",
+                    "game_log", "check_cleanup"}
+
+
 def test_a_game_reports_the_package_hash_at_setup_and_at_its_start_beside_its_finish(
         machine, layout):
     setup = "python3=3.12.3\nxvfb=2:21.1.12\n"
@@ -156,12 +163,12 @@ def test_a_game_reports_the_package_hash_at_setup_and_at_its_start_beside_its_fi
     finished = started.replace("8.6", "8.7")
     during_episode(machine, lambda: setattr(machine, "packages", finished.encode()))
     _, status, _ = run(machine, layout)
-    observed = status["observed"]
-    assert (observed["setup_packages_sha256"], observed["start_packages_sha256"],
-            observed["packages_sha256"]) == (digest(setup), digest(started), digest(finished))
-    # The controller keeps all three.
-    assert WorkerStatus.model_validate(status).observed["start_packages_sha256"] == digest(
-        started)
+    assert status["observed"]["packages_sha256"] == (
+        f"setup {digest(setup)} start {digest(started)} end {digest(finished)}")
+    # In the one field every reader already takes: the earlier reader's keys alone.
+    assert set(status["observed"]) <= EARLIER_OBSERVED
+    assert set(WorkerStatus.model_fields["observed"].annotation.__args__[0].__args__) == (
+        EARLIER_OBSERVED)
 
 
 def test_the_final_report_observes_what_the_run_got(machine, layout):
@@ -171,8 +178,8 @@ def test_the_final_report_observes_what_the_run_got(machine, layout):
     assert observed["steamrt4"] == f"steamrt4: {BUILD}"
     assert observed["cloud_init"] == "exit 0: status: done\nerrors: []\n"
     assert observed["renderer"].startswith("exit 0: OpenGL renderer string: llvmpipe")
-    listing = "python3=3.12.3\nxvfb=2:21.1.12"
-    assert observed["packages_sha256"] == hashlib.sha256(listing.encode()).hexdigest()
+    listing = hashlib.sha256(b"python3=3.12.3\nxvfb=2:21.1.12").hexdigest()
+    assert observed["packages_sha256"] == f"setup {listing} start {listing} end {listing}"
     assert observed["kernel"]
 
 
