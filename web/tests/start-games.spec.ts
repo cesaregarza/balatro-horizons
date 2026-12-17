@@ -603,8 +603,12 @@ for (const width of [390, 1280]) {
     await picker.getByRole("button", { name: "Whole run" }).click();
     await expect(amount).toHaveValue("12.50");
     const colors = await picker.locator(".bench-row").evaluateAll((items) => items.map((item) => getComputedStyle(item).borderLeftColor));
-    expect(new Set(colors).size).toBe(3);
-    await expect(page.locator(".bench-results > div").first()).toHaveCSS("border-left-color", colors[0]);
+    expect(colors).toHaveLength(3);
+    expect(colors[0]).toBe(colors[1]); // Sonnet Low and Max share a color.
+    expect(colors[2]).not.toBe(colors[0]); // Luna has its own.
+    for (const [i, color] of colors.entries()) {
+      await expect(page.locator(".bench-results > div").nth(i)).toHaveCSS("border-left-color", color);
+    }
     await expect(page.locator(".bench-agent").first()).toHaveCSS("color", colors[0]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await start.click();
