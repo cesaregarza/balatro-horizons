@@ -18,7 +18,6 @@ import pytest
 from test_cloud_worker_check import SENTINEL, TARGETS, left_behind, push_seed, traces
 from worker_support import (
     EPISODE_ID,
-    PINS,
     Clock,
     FakeMachine,
     episode_files,
@@ -288,11 +287,40 @@ def test_the_same_command_run_after_the_game_finished_leaves_its_report_for_impo
     assert files_under(tmp_path) == before and machine.commands[issued:] == []
 
 
+def unreadable_pins(monkeypatch):
+    def refusing(text):
+        raise ValueError("pins unreadable")
+
+    monkeypatch.setattr(worker.tomllib, "loads", refusing)
+
+
+def test_a_duplicate_that_cannot_read_its_pins_leaves_the_game_s_report_alone(
+        tmp_path, machine, layout, monkeypatch):
+    """The duplicate's claim on its game comes before anything it can fail on, so a failure
+    it meets afterwards is never written over the first job's report."""
+    push_seed(layout)
+    fake_play(machine, layout)
+    code, status, _ = seeded_run(machine, layout)
+    assert (code, status["state"]) == (0, "finished")
+    unreadable_pins(monkeypatch)
+    before, issued = files_under(tmp_path), len(machine.commands)
+    assert run_again(machine, layout) == 1
+    assert files_under(tmp_path) == before and machine.commands[issued:] == []
+
+
+def test_a_first_job_that_cannot_read_its_pins_reports_it_in_its_game_s_status(
+        machine, layout, monkeypatch):
+    unreadable_pins(monkeypatch)
+    assert run_again(machine, layout) == 1
+    status = json.loads(layout.status.read_text())
+    assert (status["state"], status["stage"], status["reason"]) == (
+        "failed", "reset", "pins unreadable")
+
+
 def test_a_seeded_job_refuses_a_game_that_already_crossed_its_boundary(machine, layout):
     push_seed(layout)
     (layout.game_dir / "boundary").write_text("crossed")
-    runner = worker.Worker(machine, layout, machine.clock)
-    assert runner.run(worker.parse_job(job_arguments(episode=SEEDED)), PINS) == 1
+    assert run_again(machine, layout) == 1
     assert not layout.status.exists() and not machine.commands
     assert (layout.game_dir / "seed.json").exists()
 

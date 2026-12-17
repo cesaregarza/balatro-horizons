@@ -152,8 +152,9 @@ EARLIER_OBSERVED = {"kernel", "packages_sha256", "steamrt4", "game_version", "re
                     "game_log", "check_cleanup"}
 
 
-def test_a_game_reports_the_package_hash_at_setup_and_at_its_start_beside_its_finish(
-        machine, layout):
+def test_a_game_s_package_hash_stays_the_digest_at_its_end(machine, layout):
+    """Earlier records compare this field across runs as one final digest, so packages that
+    change before or during a game show only in the digest at its end."""
     setup = "python3=3.12.3\nxvfb=2:21.1.12\n"
     machine.packages = setup.encode()
     assert set_up(machine, layout) == 0
@@ -163,9 +164,8 @@ def test_a_game_reports_the_package_hash_at_setup_and_at_its_start_beside_its_fi
     finished = started.replace("8.6", "8.7")
     during_episode(machine, lambda: setattr(machine, "packages", finished.encode()))
     _, status, _ = run(machine, layout)
-    assert status["observed"]["packages_sha256"] == (
-        f"setup {digest(setup)} start {digest(started)} end {digest(finished)}")
-    # In the one field every reader already takes: the earlier reader's keys alone.
+    assert status["observed"]["packages_sha256"] == digest(finished)
+    # No key beyond the earlier reader's.
     assert set(status["observed"]) <= EARLIER_OBSERVED
     assert set(WorkerStatus.model_fields["observed"].annotation.__args__[0].__args__) == (
         EARLIER_OBSERVED)
@@ -179,7 +179,7 @@ def test_the_final_report_observes_what_the_run_got(machine, layout):
     assert observed["cloud_init"] == "exit 0: status: done\nerrors: []\n"
     assert observed["renderer"].startswith("exit 0: OpenGL renderer string: llvmpipe")
     listing = hashlib.sha256(b"python3=3.12.3\nxvfb=2:21.1.12").hexdigest()
-    assert observed["packages_sha256"] == f"setup {listing} start {listing} end {listing}"
+    assert observed["packages_sha256"] == listing
     assert observed["kernel"]
 
 

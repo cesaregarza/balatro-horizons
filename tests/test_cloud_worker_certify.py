@@ -94,7 +94,7 @@ def test_the_certify_stages_run_in_order_each_written_before_its_commands(machin
         first.setdefault(stage, command)
     # Each stage's first command, in the order the stages ran.
     assert list(first.items()) == [
-        ("packages", "cloud-init"), ("dependencies", "apt-get"), ("reset", "dpkg-query"),
+        ("packages", "cloud-init"), ("dependencies", "apt-get"), ("reset", "getent"),
         ("bundle", "tar"), ("harness", "tar"), ("user", "groupadd"), ("display", "systemd-run"),
         ("lock", "chown"), ("battery", "bh")]
     # The game's status names its own stages; setup's are in setup's.
