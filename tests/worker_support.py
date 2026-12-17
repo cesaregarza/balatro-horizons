@@ -141,6 +141,11 @@ class FakeMachine:
         self.counts_at_beat = []
         # What the episode leaves in its store, by name under the store.
         self.store_files = episode_files()
+        # The installed packages `dpkg-query` lists, as its output.
+        self.packages = b"xvfb=2:21.1.12\npython3=3.12.3\n"
+        # The units `systemctl mask` masked, and those a mask leaves as they were.
+        self.masked = set()
+        self.unmaskable = set()
 
     def run(self, argv, *, timeout=worker.COMMAND_SECONDS, check=True, env=None):
         self.commands.append(list(argv))
@@ -170,6 +175,13 @@ class FakeMachine:
             code = self.exits.get(name, 0 if self.processes else 1)
         elif argv[0] == "pkill":
             self.processes = self.processes and self.stubborn
+        elif argv[:2] == ["systemctl", "mask"] and not code:
+            self.masked |= set(argv[2:]) - self.unmaskable
+        elif argv[:2] == ["systemctl", "is-enabled"]:
+            # systemd prints a masked unit's state and exits 1 for it.
+            masked = argv[-1] in self.masked
+            return subprocess.CompletedProcess(argv, 1 if masked else 0,
+                                               b"masked\n" if masked else b"enabled\n", b"")
         elif argv[:2] == ["systemctl", "reset-failed"]:
             self.failed_units = {unit for unit in self.failed_units
                                  if not any(fnmatch.fnmatchcase(unit, p) for p in argv[2:])}
@@ -238,7 +250,7 @@ class FakeMachine:
             return (self.listed_units + "".join(f"{unit} loaded failed failed\n"
                                                 for unit in sorted(self.failed_units))).encode()
         if argv[0] == "dpkg-query":
-            return b"xvfb=2:21.1.12\npython3=3.12.3\n"
+            return self.packages
         if argv[0] == "journalctl":
             named = [a.removeprefix("--unit=") for a in argv if a.startswith("--unit=")]
             records = [r for pattern in (named or ["*"]) for unit, found in self.journals.items()

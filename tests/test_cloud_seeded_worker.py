@@ -223,6 +223,61 @@ def test_a_mark_that_cannot_be_checked_reads_as_crossed(machine, layout, monkeyp
     assert status["boundary"] == "crossed"
 
 
+def files_under(root):
+    """Every file and link under `root` with its content, but the status the refusal
+    rewrites."""
+    found = {}
+    for path in sorted(root.rglob("*")):
+        if path.name in ("status.json", "status.json.part"):
+            continue
+        if path.is_symlink():
+            found[path] = ("link", os.readlink(path))
+        elif path.is_file():
+            found[path] = path.read_bytes()
+        else:
+            found[path] = "directory"
+    return found
+
+
+def test_the_same_command_run_again_mid_game_refuses_and_leaves_every_file(
+        tmp_path, machine, layout):
+    """A restart of the game's unit runs its exact command again while the game plays: the
+    second job refuses under its own name before any reset or cleanup, and the game's
+    files, its seed among them, are all still there."""
+    push_seed(layout)
+    fake_play(machine, layout, leave_traces=True)
+    playing = machine.watch
+    again = {}
+
+    def restarted_mid_game(argv, **arguments):
+        before, issued = files_under(tmp_path), len(machine.commands)
+        again["code"] = worker.main(["game", *job_arguments(episode=SEEDED)],
+                                    machine=machine, layout=layout)
+        again["status"] = json.loads(layout.status.read_text())
+        again["commands"] = machine.commands[issued:]
+        again["files"] = before, files_under(tmp_path)
+        return playing(argv, **arguments)
+
+    machine.watch = restarted_mid_game
+    seeded_run(machine, layout)
+    before, after = again["files"]
+    assert after == before
+    status = again["status"]
+    assert again["code"] == 1
+    assert (status["state"], status["reason"]) == ("failed", "game_already_started")
+    # Nothing was stopped, killed or deleted: the refusal reads the package list alone.
+    assert {c[0] for c in again["commands"]} <= {"dpkg-query"}
+    assert "check_cleanup" not in status["observed"]
+
+
+def test_a_seeded_job_refuses_a_game_that_already_crossed_its_boundary(machine, layout):
+    push_seed(layout)
+    (layout.game_dir / "boundary").write_text("crossed")
+    code, status, _ = seeded_run(machine, layout)
+    assert (code, status["state"], status["reason"]) == (1, "failed", "game_already_started")
+    assert (layout.game_dir / "seed.json").exists() and not machine.watched
+
+
 def test_an_unseeded_job_never_carries_the_mark(machine, layout):
     (layout.game_dir / "boundary").write_text("crossed")
     _, status, _ = run(machine, layout)

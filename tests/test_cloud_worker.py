@@ -51,6 +51,9 @@ PROCESS_EXITED = "98e322203f7a4ed290d09fe03c09fe15"
 RAW = "raw text that never reaches a status"
 # A game unit the Linux bridge starts for the episode, named for its instance.
 GAME = "bh-game-" + "1a" * 16
+# The image's units that change packages on their own schedule.
+UPGRADES = ("apt-daily.timer", "apt-daily-upgrade.timer", "apt-daily.service",
+            "apt-daily-upgrade.service", "unattended-upgrades.service")
 
 
 @pytest.fixture
@@ -75,6 +78,90 @@ def test_packages_follow_the_pilot_order(machine, layout):
         ["dpkg", "--add-architecture", "i386"],
         ["apt-get", "-o", "DPkg::Lock::Timeout=600", "update"],
         ["apt-get", "-o", "DPkg::Lock::Timeout=600", "install", "-y", "xvfb", "python3"]]
+
+
+def setup_status(layout):
+    return json.loads(layout.setup_status.read_text())
+
+
+def package_commands(machine):
+    return [c for c in machine.commands if c[0] in ("dpkg", "apt-get")]
+
+
+def test_setup_masks_the_image_s_package_upgrades_and_proves_them_off_before_its_own_apt(
+        machine, layout):
+    assert set_up(machine, layout) == 0
+    first = machine.commands.index(package_commands(machine)[0])
+    before = machine.commands[:first]
+    assert ["systemctl", "mask", *UPGRADES] in before
+    assert machine.masked == set(UPGRADES)
+    # Each unit is read back as masked before any package command runs.
+    assert sorted(c[-1] for c in before if c[:2] == ["systemctl", "is-enabled"]) == sorted(
+        UPGRADES)
+
+
+@pytest.mark.parametrize("unit", UPGRADES)
+def test_setup_fails_closed_when_an_upgrade_unit_is_not_proved_masked(machine, layout, unit):
+    machine.unmaskable = {unit}
+    assert set_up(machine, layout) == 1
+    status = setup_status(layout)
+    assert (status["state"], status["stage"], status["reason"]) == (
+        "failed", "packages", "package upgrades not held")
+    assert not package_commands(machine)
+
+
+def test_setup_fails_closed_when_the_upgrade_units_cannot_be_read(machine, layout):
+    machine.unreadable = {"systemctl"}
+    assert set_up(machine, layout) == 1
+    assert setup_status(layout)["state"] == "failed"
+    assert not package_commands(machine)
+
+
+def test_setup_waits_for_an_upgrade_already_running_to_end_before_its_own_apt(machine, layout):
+    machine.units["apt-daily-upgrade.service"] = True
+    sleep = machine.sleep
+    waited = []
+
+    def upgrade_ends(seconds):
+        sleep(seconds)
+        waited.append(package_commands(machine))
+        machine.units["apt-daily-upgrade.service"] = False
+
+    machine.sleep = upgrade_ends
+    assert set_up(machine, layout) == 0
+    assert waited and waited[0] == []
+
+
+def test_setup_fails_closed_when_an_upgrade_is_still_running_at_its_limit(machine, layout):
+    machine.units["apt-daily-upgrade.service"] = True
+    assert set_up(machine, layout) == 1
+    status = setup_status(layout)
+    assert (status["state"], status["stage"], status["reason"]) == (
+        "failed", "packages", "package upgrades still running")
+    assert not package_commands(machine)
+
+
+def digest(listing):
+    return hashlib.sha256("\n".join(sorted(filter(None, listing.split("\n")))).encode()).hexdigest()
+
+
+def test_a_game_reports_the_package_hash_at_setup_and_at_its_start_beside_its_finish(
+        machine, layout):
+    setup = "python3=3.12.3\nxvfb=2:21.1.12\n"
+    machine.packages = setup.encode()
+    assert set_up(machine, layout) == 0
+    machine.set_up = True
+    started = setup + "libc6=2.39-0ubuntu8.6\n"
+    machine.packages = started.encode()
+    finished = started.replace("8.6", "8.7")
+    during_episode(machine, lambda: setattr(machine, "packages", finished.encode()))
+    _, status, _ = run(machine, layout)
+    observed = status["observed"]
+    assert (observed["setup_packages_sha256"], observed["start_packages_sha256"],
+            observed["packages_sha256"]) == (digest(setup), digest(started), digest(finished))
+    # The controller keeps all three.
+    assert WorkerStatus.model_validate(status).observed["start_packages_sha256"] == digest(
+        started)
 
 
 def test_the_final_report_observes_what_the_run_got(machine, layout):
