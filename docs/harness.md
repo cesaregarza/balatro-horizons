@@ -144,6 +144,18 @@ when carried by HTTP 429; bounded transient retries honor Retry-After. Free toke
 counting retries do not consume generation allowance. Missing final usage, stream
 errors and interrupted responses retain uncertain spending. No SDK retry or hidden
 continuation request is permitted.
+An error event inside a response stream is retried when its provider code is transient:
+an overload, a rate limit or a server error. A billing, quota, permission,
+invalid-request or unknown code ends the episode at once with `PROVIDER_STREAM_ERROR`.
+An overload, whether a whole 503 or 529 answer or an in-stream overload code, waits on
+its own longer schedule: by default 5 attempts, about 5, 10, 20 and 40 seconds apart,
+each wait within 20% either way so that games which failed together don't all return
+together. The optional limits `overload_attempts`, `overload_backoff_seconds` and
+`overload_backoff_cap_seconds` change that schedule; while unset they are left out of
+the config's dump, public view and hash. Other retryable failures keep
+`max_transport_attempts`, 1 and 2 seconds apart. A provider's Retry-After wins over
+either schedule, capped at 60 seconds. Every retry takes its own reservation under the
+episode's cap, and a retry the cap can't cover ends the episode as a budget stop.
 A stream that ends cleanly before its final event, including a body that ends inside
 a line, an event or a character, is `PROVIDER_STREAM_INCOMPLETE` and is retryable: its reservation
 stays retained, and the request is sent again with a new reservation under the same

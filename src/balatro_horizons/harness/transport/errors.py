@@ -27,15 +27,35 @@ CLAUDE_CODES = CLAUDE_BILLING_CODES | {
     "not_found_error", "request_too_large", "rate_limit_error", "api_error",
     "overloaded_error",
 }
+# The error codes inside a response stream that report a passing condition, retried as
+# the whole HTTP answers they stand for are: an overload or server error, as a 5xx or 529,
+# and a rate limit, as a 429. The overloads, like a whole 503 or 529, wait on their own
+# longer schedule. Every other code, billing and quota ones included, ends the game.
+OVERLOAD_CODES = frozenset({"server_is_overloaded", "service_unavailable_error",
+                            "overloaded_error"})
+TRANSIENT_CODES = OVERLOAD_CODES | {"server_error", "api_error", "rate_limit_exceeded",
+                                    "slow_down", "rate_limit_error"}
+OVERLOAD_STATUSES = frozenset({503, 529})
 
 
 class ProviderFailure(RuntimeError):
-    def __init__(self, code, retryable=False, provider_code=None, retry_after=None):
+    def __init__(self, code, retryable=False, provider_code=None, retry_after=None,
+                 overload=False):
         self.code, self.retryable = code, retryable
         self.provider_code, self.retry_after = provider_code, retry_after
+        # An overloaded provider, which the runner retries on its own longer schedule.
+        self.overload = overload
         # Set by the transport when the failure came while reading a response stream.
         self.received_bytes = self.elapsed_seconds = None
         super().__init__(code)
+
+
+def stream_error(event, provider):
+    """An error event inside a response stream, retried only when its provider code is a
+    transient one, and on the overload schedule when that code is an overload."""
+    code = native_code(event, provider)
+    return ProviderFailure("PROVIDER_STREAM_ERROR", code in TRANSIENT_CODES, code,
+                           overload=code in OVERLOAD_CODES)
 
 
 def ended_early():
@@ -113,5 +133,6 @@ def check_status(response, provider):
         }
     retryable = response.status_code in statuses and code not in permanent
     raise ProviderFailure(
-        f"PROVIDER_HTTP_{response.status_code}", retryable, code, retry_after(response.headers)
+        f"PROVIDER_HTTP_{response.status_code}", retryable, code, retry_after(response.headers),
+        overload=retryable and response.status_code in OVERLOAD_STATUSES,
     )

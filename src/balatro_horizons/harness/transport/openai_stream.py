@@ -5,7 +5,7 @@ Wire contract: https://developers.openai.com/api/reference/resources/responses/s
 
 from copy import deepcopy
 
-from balatro_horizons.harness.transport.errors import ProviderFailure, ended_early, native_code
+from balatro_horizons.harness.transport.errors import ProviderFailure, ended_early, stream_error
 
 
 def assemble(stream):
@@ -13,7 +13,7 @@ def assemble(stream):
     for event in stream:
         kind = event["type"]
         if kind == "error":
-            raise ProviderFailure("PROVIDER_STREAM_ERROR", provider_code=native_code(event, "openai"))
+            raise stream_error(event, "openai")
         if kind == "response.created":
             initial = event.get("response")
             if (response_id is not None or not isinstance(initial, dict)

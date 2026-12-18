@@ -65,7 +65,21 @@ class Options(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
 
+# An overloaded provider's default retry schedule: the attempts in all, and the wait before
+# the second, doubled before each later one up to the cap, each wait then moved by up to
+# the jitter's share either way.
+OVERLOAD_ATTEMPTS = 5
+OVERLOAD_BACKOFF_SECONDS = 5.0
+OVERLOAD_BACKOFF_CAP_SECONDS = 40.0
+OVERLOAD_JITTER = 0.2
+
+
 class Limits(Options):
+    # Each of these is left out of the dump while unset, so limits without them keep their
+    # dump and every hash taken of it; unset, the default schedule above applies.
+    LATER: ClassVar = ("overload_attempts", "overload_backoff_seconds",
+                       "overload_backoff_cap_seconds")
+
     max_game_actions: int = Field(default=1500, ge=1)
     max_provider_calls: int = Field(default=2000, ge=1)
     max_helper_calls_per_decision: int = Field(default=8, ge=0)
@@ -80,6 +94,38 @@ class Limits(Options):
     paid_calls_enabled: bool = False
     max_episode_cost_usd: DollarCap | None = None
     max_batch_cost_usd: DollarCap | None = None
+    # An overloaded provider's retry schedule, apart from every other retryable failure's.
+    overload_attempts: int | None = Field(default=None, ge=1, le=10)
+    overload_backoff_seconds: float | None = Field(default=None, gt=0)
+    overload_backoff_cap_seconds: float | None = Field(default=None, gt=0)
+
+    @model_serializer(mode="wrap")
+    def without_unset_later_fields(self, handler):
+        data = handler(self)
+        for name in self.LATER:
+            if getattr(self, name) is None:
+                data.pop(name, None)
+        return data
+
+    @model_validator(mode="after")
+    def backoff_cap_covers_its_base(self):
+        if self.overload_backoff_cap < self.overload_backoff:
+            raise ValueError("overload_backoff_cap_seconds is below overload_backoff_seconds")
+        return self
+
+    @property
+    def overload_attempt_limit(self):
+        return OVERLOAD_ATTEMPTS if self.overload_attempts is None else self.overload_attempts
+
+    @property
+    def overload_backoff(self):
+        return (OVERLOAD_BACKOFF_SECONDS if self.overload_backoff_seconds is None
+                else self.overload_backoff_seconds)
+
+    @property
+    def overload_backoff_cap(self):
+        return (OVERLOAD_BACKOFF_CAP_SECONDS if self.overload_backoff_cap_seconds is None
+                else self.overload_backoff_cap_seconds)
 
 
 class LongContext(Options):

@@ -5,7 +5,7 @@ Wire contract: https://platform.claude.com/docs/en/build-with-claude/streaming
 
 from copy import deepcopy
 
-from balatro_horizons.harness.transport.errors import ProviderFailure, ended_early, native_code
+from balatro_horizons.harness.transport.errors import ProviderFailure, ended_early, stream_error
 from balatro_horizons.harness.transport.sse import strict_json
 
 TOOL_INPUT_ERROR = "_harness_tool_input_error"
@@ -31,7 +31,7 @@ class MessageStream:
     def accept(self, event):
         kind = event["type"]
         if kind == "error":
-            raise ProviderFailure("PROVIDER_STREAM_ERROR", provider_code=native_code(event, "anthropic"))
+            raise stream_error(event, "anthropic")
         if kind == "ping":
             return
         if kind == "message_start":
