@@ -1,7 +1,10 @@
 """Provider transport mechanics for the episode harness."""
 
+import itertools
+import random
 import uuid
 
+from balatro_horizons.config import OVERLOAD_JITTER
 from balatro_horizons.harness.contract import ProviderPolicy
 from balatro_horizons.harness.money import BudgetExhausted, reservation_usd
 from balatro_horizons.harness.transport import ProviderFailure
@@ -24,7 +27,8 @@ class ProviderRuntimeMixin:
             return self.progress.answer(self, body)
         self._log_provider_input(policy, body)
         reserve = reservation_usd(policy.model, self.limits)
-        for attempt in range(self.limits.max_transport_attempts):
+        # The attempt limit depends on how each attempt fails; the last failure ends the loop.
+        for attempt in itertools.count():
             request_id = self._reserve_provider_attempt(body, reserve, attempt)
             try:
                 if self.progress is not None:
@@ -104,7 +108,7 @@ class ProviderRuntimeMixin:
             record |= {"received_bytes": error.received_bytes,
                        "elapsed_seconds": error.elapsed_seconds}
         self.log("provider_error", record, request_id=request_id)
-        if not error.retryable or attempt + 1 == self.limits.max_transport_attempts:
+        if not error.retryable or attempt + 1 >= self._attempt_limit(error):
             if error.code == "PROVIDER_CANCELLED":
                 raise OperatorAbort from None
             if error.code == "MODEL_RUN_CAP":
@@ -114,9 +118,23 @@ class ProviderRuntimeMixin:
         self._wait_provider_retry(error, attempt)
         return True
 
+    def _attempt_limit(self, error):
+        """An overload's attempts in all, from its own schedule, or every other retryable
+        failure's."""
+        if error.overload:
+            return self.limits.overload_attempt_limit
+        return self.limits.max_transport_attempts
+
     def _wait_provider_retry(self, error, attempt):
+        """The provider's own retry-after when it sends one; else an overload's doubling
+        wait, capped and moved by up to the jitter either way, so games that failed together
+        come back apart; else 1 s, then 2 s. Never longer than the retry cap."""
         delay = error.retry_after
-        if delay is None:
+        if delay is None and isinstance(error, ProviderFailure) and error.overload:
+            limits = self.limits
+            delay = min(limits.overload_backoff * 2**attempt, limits.overload_backoff_cap)
+            delay *= random.uniform(1 - OVERLOAD_JITTER, 1 + OVERLOAD_JITTER)
+        elif delay is None:
             delay = min(2**attempt, 4)
         if self.stop.wait(min(MAX_RETRY_DELAY_SECONDS, max(0, delay))):
             raise OperatorAbort from None

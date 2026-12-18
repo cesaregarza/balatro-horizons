@@ -138,8 +138,8 @@ def test_a_retry_the_runs_cap_cannot_cover_is_never_dispatched(tmp_path, store, 
 
 AT_ONCE = {
     "invalid bytes": (b"data: \xff\xfe\n\n", "PROVIDER_STREAM_INVALID"),
-    "error event": (b'data: {"type": "error", "code": "server_error"}\n\n',
-                    "PROVIDER_STREAM_ERROR"),
+    "permanent error event": (b'data: {"type": "error", "code": "invalid_request_error"}\n\n',
+                              "PROVIDER_STREAM_ERROR"),
 }
 
 
@@ -153,6 +153,78 @@ def test_a_stream_that_broke_its_rules_ends_the_game_at_once(name, tmp_path, sto
     summary, _ = run(luna, store, monkeypatch)
     assert (summary["reason"], summary["provider_calls"]) == (code, 1)
     assert len(luna.provider.paid()) == 1
+
+
+def test_a_transient_error_event_passes_through_and_is_sent_again(tmp_path, store,
+                                                                   monkeypatch):
+    luna = world(tmp_path)
+    error = b'data: {"type": "error", "code": "server_error"}\n\n'
+    luna.provider.replies = [streamed(cut(), error, events_of(completed()).encode())]
+    luna.provider.reply = model_reply()
+    summary, _ = run(luna, store, monkeypatch)
+    assert summary["provider_calls"] > 1 and len(luna.provider.paid()) > 1
+
+
+def waited(luna, store, monkeypatch):
+    """As `run`, with each retry's wait recorded instead of slept."""
+    config, policy = through_the_proxy(luna, monkeypatch)
+    runner = Runner(store, config, FakeGame(), policy, episode_spending(store, config))
+    waits = []
+    monkeypatch.setattr(runner.stop, "wait", lambda delay: waits.append(delay) or False)
+    return runner.run(), waits
+
+
+def roomy(tmp_path):
+    """A world whose caps cover every attempt's reservation, so each schedule runs out."""
+    config = luna_config(tmp_path)
+    return World(tmp_path, config.models["luna6"], paid(config.budgets, episode=20, batch=50),
+                 50_000_000)
+
+
+UNREACHABLE = httpx.ConnectError("refused")
+OVERLOADED = httpx.Response(503, json={"error": {"code": "server_is_overloaded"}})
+
+
+@pytest.mark.parametrize(("failing", "code"), [
+    ("replies", "MODEL_UPSTREAM_UNREACHABLE"), ("counts", "MODEL_COUNT_UNAVAILABLE")],
+    ids=["upstream unreachable", "count unavailable"])
+def test_the_proxys_own_refusals_keep_the_short_schedule(failing, code, tmp_path, store,
+                                                         monkeypatch):
+    luna = roomy(tmp_path)
+    if failing == "replies":
+        luna.provider.replies = [UNREACHABLE] * 3
+    else:
+        # The worker's own count passes; each attempt's reservation count fails.
+        luna.provider.counts = [100] + [UNREACHABLE] * 3
+    summary, waits = waited(luna, store, monkeypatch)
+    assert (summary["reason"], summary["provider_calls"], waits) == (code, 3, [1, 2])
+    # A failed reservation count sends no paid request upstream at all.
+    assert failing == "replies" or luna.provider.paid() == []
+
+
+def test_a_relayed_upstream_overload_follows_the_overload_schedule(tmp_path, store,
+                                                                   monkeypatch):
+    luna = roomy(tmp_path)
+    luna.provider.replies = [OVERLOADED] * 5
+    summary, waits = waited(luna, store, monkeypatch)
+    assert (summary["reason"], summary["provider_calls"]) == ("PROVIDER_HTTP_503", 5)
+    assert len(waits) == 4 and all(
+        base * 0.8 <= wait <= base * 1.2 for wait, base in zip(waits, [5, 10, 20, 40],
+                                                               strict=True))
+    assert len(luna.provider.paid()) == 5
+
+
+@pytest.mark.parametrize("code", [
+    "api_key_spend_limit_exceeded", "project_spend_limit_exceeded",
+    "organization_spend_limit_exceeded", "rate_limit_exceeded"])
+def test_a_relayed_spend_limit_429_ends_the_game_and_a_rate_limit_429_retries(
+        code, tmp_path, store, monkeypatch):
+    luna = roomy(tmp_path)
+    luna.provider.replies = [httpx.Response(429, json={"error": {"code": code}})] * 3
+    summary, waits = waited(luna, store, monkeypatch)
+    calls = 3 if code == "rate_limit_exceeded" else 1
+    assert (summary["reason"], summary["provider_calls"]) == ("PROVIDER_HTTP_429", calls)
+    assert len(luna.provider.paid()) == calls and waits == [1, 2][:calls - 1]
 
 
 def test_the_proxy_closes_a_connection_after_one_answer(tmp_path):

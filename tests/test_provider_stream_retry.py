@@ -2,8 +2,9 @@
 transient transport failure: a new reservation for each attempt under the episode's cost
 cap, the broken attempt's reservation kept as exposure, every attempt counted against the
 call limit, and the same attempt bound and backoff. Each broken stream's error record
-names the bytes received and the seconds it ran. A stream that carried an error, broke
-its own rules or hit the harness's own cap still ends the game at once."""
+names the bytes received and the seconds it ran. A stream that carried an error with a
+code that is never retried, broke its own rules or hit the harness's own cap still ends
+the game at once."""
 
 import json
 
@@ -47,10 +48,12 @@ def raw(text):
     return httpx.Response(200, headers=SSE, content=data)
 
 
-def episode(store, monkeypatch, provider, replies, cap=5):
+def episode(store, monkeypatch, provider, replies, cap=5, stopped=False, **settings):
     """A run whose generation calls are answered by `replies` in turn, its last repeated,
-    with the backoff's waits recorded instead of slept."""
-    limits = Limits(paid_calls_enabled=True, max_episode_cost_usd=cap, max_batch_cost_usd=10)
+    with the backoff's waits recorded instead of slept, or, `stopped`, with the run's stop
+    arriving during the first; `settings` go on its limits."""
+    limits = Limits(paid_calls_enabled=True, max_episode_cost_usd=cap, max_batch_cost_usd=10,
+                    **settings)
     sent = []
 
     def receive(request):
@@ -63,7 +66,7 @@ def episode(store, monkeypatch, provider, replies, cap=5):
     spending = Spending.episode_only(store.root / "private_runs" / "spending.json", cap)
     runner = Runner(store, Config(budgets=limits), FakeGame(), policy, spending)
     waits = []
-    monkeypatch.setattr(runner.stop, "wait", lambda delay: waits.append(delay) or False)
+    monkeypatch.setattr(runner.stop, "wait", lambda delay: waits.append(delay) or stopped)
     result = runner.run()
     events = store.events(result["episode_id"])
     return result, events, json.loads(spending.path.read_text()), waits, policy
@@ -127,7 +130,7 @@ def ended_at_once(provider):
         created = {"type": "response.created",
                    "response": {"id": "mock-response", "status": "in_progress", "output": []}}
         return {
-            "error event": (frame({"type": "error", "code": "server_error"}),
+            "error event": (frame({"type": "error", "code": "invalid_request_error"}),
                             "PROVIDER_STREAM_ERROR"),
             "malformed completion": (frame(created) + frame({
                 "type": "response.completed",
@@ -143,7 +146,8 @@ def ended_at_once(provider):
                 "content_block": {"type": "thinking", "thinking": "", "signature": ""}}
     stop = {"type": "message_stop"}
     return {
-        "error event": (frame({"type": "error", "error": {"type": "overloaded_error"}}),
+        "error event": (frame({"type": "error",
+                                "error": {"type": "invalid_request_error"}}),
                         "PROVIDER_STREAM_ERROR"),
         "final event with a block open": (frame(start) + frame(text) + frame(stop),
                                           "PROVIDER_STREAM_INCOMPLETE"),

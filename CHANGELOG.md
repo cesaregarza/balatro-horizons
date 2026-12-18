@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-18 — Overloaded providers are retried with backoff
+
+- An overload or rate-limit error inside a response stream is now retried
+  instead of ending the game. Overloads from the provider, in a stream or as
+  a whole 503 or 529 answer, get 5 attempts about 5, 10, 20 and 40 seconds
+  apart, with jitter. The cloud proxy's own 503s keep the short schedule.
+- A stream error retries only when every code it holds, at either level, is
+  a known passing one. A billing, quota or unknown code anywhere ends the game
+  at once, and so does a 429 for a key, project or organization spend limit.
+- Optional limits tune the overload schedule, which may wait at most 300
+  seconds in one exchange. Left unset, they change no existing config's
+  public view or hash.
+
 ## 2026-12-18 — Memory samples show where the game process's memory sits
 
 - Each game memory sample now reads the game process's own memory maps: its
