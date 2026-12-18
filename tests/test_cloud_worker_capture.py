@@ -146,14 +146,32 @@ def test_the_host_as_the_episode_began_is_kept_in_numbers(machine, layout):
     page = capture.mmap.PAGESIZE
     assert host["order_on_worker"] == 2
     assert (host["memory_available"], host["swap_used"]) == (6_000_000 * 1024, 600 * 1024)
-    # The host's total and the cap the game ran with, which the test host's total clamps to
-    # the floor.
-    assert (host["memory_total"], host["game_memory_max"]) == (8_000_000 * 1024, 6656 << 20)
+    # The host's total and the cap the worker asked the bridge for, which the test host's
+    # total clamps to the floor. The cap the kernel applied is the harness's to sample.
+    assert (host["memory_total"], host["game_memory_max_requested"]) == (
+        8_000_000 * 1024, 6656 << 20)
+    assert "game_memory_max" not in host
     assert host["process_count"] == 3
     assert list(host["processes"]) == ["Xvfb", "python3"]
     assert host["processes"]["python3"] == {"count": 2, "resident": 80 * page}
     assert all(isinstance(host[name], int) for name in (
         "shared_memory_used", "temporary_filesystem_used"))
+
+
+def test_new_scripts_with_a_legacy_harness_record_a_requested_cap_and_no_applied_one(
+        machine, layout):
+    # A harness pinned before the cap followed the host samples no applied cap, and its
+    # bridge ignores the requested one. The capture names only the cap requested, and the
+    # samples are kept as that harness wrote them, so a reader finds the applied cap unknown.
+    legacy = ('{"decision": 0, "unit_memory_current": "4000000000", '
+              '"unit_memory_peak": "5000000000"}\n')
+    machine.store_files[f"{capture.SAMPLES_FOLDER}/{EPISODE_ID}/{capture.SAMPLES}"] = legacy
+    _, members = game_ends_mid_action(machine, layout)
+    host = record_of(members)["host_start"]
+    assert host["game_memory_max_requested"] == 6656 << 20
+    assert not [key for key in host if key.startswith("game_memory_max")
+                and key != "game_memory_max_requested"]
+    assert members[PRIVATE + capture.SAMPLES] == legacy.encode()
 
 
 def test_every_capture_is_bounded(machine, layout):

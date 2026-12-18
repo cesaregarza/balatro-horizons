@@ -4,8 +4,10 @@ import json
 import threading
 import time
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from runner_support import episode_spending
 from test_harness_memory import WorkingScript, select
 
@@ -61,12 +63,15 @@ def processes(tmp_path, table):
 def test_a_linux_game_unit_and_the_host_are_read_in_bytes(tmp_path):
     cgroup, meminfo = host(tmp_path, {
         "memory.current": f"{MARK}\n", "memory.peak": "6000000000\n", "memory.stat": STAT,
+        "memory.max": "6979321856\n",
         "memory.events": "low 0\nmax 3\noom 1\noom_kill 1\n", "cgroup.procs": "10\n11\n12\n"})
     proc = processes(tmp_path, {10: ("game.exe", 3000, 2500, 400, 100),
                                 11: ("wineserver", 200, 150, 50, 0),
                                 12: ("wineserver", 100, 60, 30, 10)})
     assert game_memory.sample(linux_game(), cgroup, meminfo, proc) == {
         "unit_memory_current": MARK, "unit_memory_peak": "6000000000", "unit_oom_kill": "1",
+        # The cap the kernel applies to the unit, which can differ from the one requested.
+        "unit_memory_max": "6979321856",
         "unit_processes": "3", "host_memory_available": str(2000 * 1024),
         "host_swap_used": str(750 * 1024),
         "unit_memory_anon": "3000000000", "unit_memory_file": "900000000",
@@ -147,6 +152,26 @@ def test_kernel_files_are_read_whatever_size_they_report(tmp_path, monkeypatch):
     found = game_memory.sample(linux_game(), cgroup, meminfo, proc)
     assert found["unit_memory_anon"] == "3000000000"
     assert found["unit_process_memory"]["game.exe"]["vm_rss"] == str(3000 * 1024)
+
+
+@pytest.mark.parametrize(("text", "found"), [
+    ("max\n", "max"), ("6979321856\n", "6979321856"), ("lots\n", "unavailable")])
+def test_the_units_applied_cap_is_read_as_the_kernel_gives_it(tmp_path, text, found):
+    # A unit with no cap reads `max`, which is kept as it is.
+    cgroup, meminfo = host(tmp_path, {"memory.max": text})
+    sample = game_memory.sample(linux_game(), cgroup, meminfo, tmp_path / "none")
+    assert sample["unit_memory_max"] == found
+
+
+def test_the_sampler_is_outside_the_native_fingerprint():
+    from balatro_horizons.config import ROOT
+    from balatro_horizons.evidence.provenance import native_component_manifest
+    from balatro_horizons.game import linux_bridge
+
+    manifest = native_component_manifest()
+    named = {module: str(Path(module.__file__).relative_to(ROOT))
+             for module in (linux_bridge, game_memory)}
+    assert named[linux_bridge] in manifest and named[game_memory] not in manifest
 
 
 def test_a_value_that_cannot_be_read_is_unavailable(tmp_path):

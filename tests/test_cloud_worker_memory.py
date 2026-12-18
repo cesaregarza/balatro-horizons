@@ -4,7 +4,13 @@ little above it. The harness gets the cap in its machine variables, and the capt
 the host's total and the cap beside each other."""
 
 import pytest
-from worker_support import Clock, FakeMachine, layout_in, run
+from worker_support import (
+    Clock,
+    FakeMachine,
+    job_arguments,
+    layout_in,
+    run,
+)
 
 from balatro_horizons.cloud.settings import CloudSettings
 from balatro_horizons.cloud.worker import worker
@@ -82,16 +88,26 @@ def test_a_host_too_small_fails_the_game_before_the_harness_runs(machine, layout
 
 
 @pytest.mark.parametrize("arguments", [
-    (), ("--game-memory-reserve-mib", "2048"), ("--host-memory-floor-mib", "256"),
+    ("--game-memory-reserve-mib", "2048"), ("--host-memory-floor-mib", "256"),
     ("--game-memory-reserve-mib", "0", "--host-memory-floor-mib", "256"),
     ("--game-memory-reserve-mib", "2048", "--host-memory-floor-mib", "-1"),
 ])
-def test_a_job_without_both_memory_settings_is_refused(arguments):
-    from worker_support import MEMORY_ARGUMENTS, job_arguments
-
-    argv = [part for part in job_arguments() if part not in MEMORY_ARGUMENTS]
+def test_a_job_with_one_memory_setting_or_a_bad_one_is_refused(arguments):
+    argv = job_arguments(memory=False)
     with pytest.raises(worker.StageFailed, match="^bad arguments$"):
         worker.parse_job([*argv, *arguments])
+
+
+def test_an_earlier_controllers_job_runs_at_the_floor_on_any_host(machine, layout):
+    # A controller from before the cap followed the host sends neither setting. The worker
+    # still gives the bridge a cap, the floor, however large the host.
+    layout.meminfo.write_text(meminfo(16_777_216))
+    parsed = worker.parse_job(job_arguments(memory=False))
+    assert (parsed.game_memory_reserve_mib, parsed.host_memory_floor_mib) == (None, None)
+    code, _, _ = run(machine, layout, memory=False)
+    assert code == 0
+    assert {variables[worker.GAME_MEMORY_VARIABLE] for _, variables, _ in machine.watched} == {
+        str(FLOOR)}
 
 
 def test_the_job_carries_the_controllers_settings():

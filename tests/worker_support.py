@@ -459,15 +459,16 @@ MEMORY_ARGUMENTS = ("--game-memory-reserve-mib", "2048", "--host-memory-floor-mi
 
 
 def job_arguments(deadline=START + timedelta(hours=2), kind="play", episode=(),
-                  game_id=GAME_ID, assignment=1, worker_id=None):
+                  game_id=GAME_ID, assignment=1, worker_id=None, memory=True):
     """The arguments the controller passes: the game's identity, its worker named for the
     game unless given, the harness archive's descriptor for either job, and a play job's
-    certificate's, then `episode`, a play job's config, agent and caps."""
+    certificate's, then `episode`, a play job's config, agent and caps, and unless
+    `memory` is false, the game memory settings, which an earlier controller omits."""
     return ["--game-id", game_id, "--assignment", str(assignment),
             "--worker-id", worker_id or game_id,
             "--kind", kind, *described("harness", HARNESS),
             *(described("certificate", CERTIFICATE) if kind in ("play", "check") else []),
-            *episode, *MEMORY_ARGUMENTS,
+            *episode, *(MEMORY_ARGUMENTS if memory else ()),
             "--bundle-name", "bundle.tar", *described("bundle", BUNDLE),
             "--deadline", deadline.isoformat()]
 

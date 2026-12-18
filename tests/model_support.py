@@ -353,7 +353,7 @@ class Droplet:
         self.runner.job = worker.parse_job(game_arguments(start[1][-1]))
         self.runner.pins = PINS
         # The cap the lock stage, which this worker skips, sets on an 8 GB host.
-        self.runner.game_memory = {"total": 8_000_000 * 1024, "cap": worker.GAME_MEMORY_FLOOR}
+        self.runner.game_memory_max = worker.GAME_MEMORY_FLOOR
         # This in-process worker has no systemd, so its journal reads as unreadable.
         self.runner.diagnostics = SimpleNamespace(unit_read=lambda command: None)
         self.stages = episode.KindStages(self.runner, worker,
