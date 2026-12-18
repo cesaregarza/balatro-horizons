@@ -58,12 +58,12 @@ def within_jitter(waits, schedule):
         for wait, base in zip(waits, schedule, strict=True))
 
 
-def http_episode(store, monkeypatch, provider, replies):
+def http_episode(store, monkeypatch, provider, replies, **options):
     """As `episode`, with each reply a whole HTTP answer or a stream's text."""
     stream = streams.raw
     monkeypatch.setattr(streams, "raw", lambda reply: reply if isinstance(
         reply, httpx.Response) else stream(reply))
-    return episode(store, monkeypatch, provider, replies)
+    return episode(store, monkeypatch, provider, replies, **options)
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
@@ -200,7 +200,21 @@ MIXED = {
     "unknown code beside transient type": (
         lambda provider: nested_error(TRANSIENT[provider], code="mystery_code"), 1),
     "type-only transient": (lambda provider: nested_error(TRANSIENT[provider]), 3),
+    # A code beside the event's envelope counts as much as the nested error's.
+    "permanent outer, transient nested": (
+        lambda provider: outer_error(PERMANENT[provider], TRANSIENT[provider]), 1),
+    "unknown outer, transient nested": (
+        lambda provider: outer_error("mystery_code", TRANSIENT[provider]), 1),
+    "transient outer, permanent nested": (
+        lambda provider: outer_error(TRANSIENT[provider], PERMANENT[provider]), 1),
 }
+
+
+def outer_error(outer, nested):
+    """An error event with `outer` as a code of its own, beside its envelope's `error`
+    type, and a nested error whose type is `nested`."""
+    return frame({"type": "error", "code": outer,
+                  "error": {"type": nested, "message": "secret detail"}})
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
@@ -226,6 +240,45 @@ def test_a_permanent_code_in_a_whole_overload_answer_ends_the_game(provider, sto
     result, _, _, waits, _ = http_episode(store, monkeypatch, provider,
                                           [httpx.Response(status, json=body)])
     assert result["provider_calls"] == 1 and waits == []
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_a_permanent_outer_code_in_a_whole_overload_answer_ends_the_game(provider, store,
+                                                                        monkeypatch):
+    status = 503 if provider == "openai" else 529
+    body = {"code": PERMANENT[provider], "error": {"type": OVERLOAD[provider]}}
+    result, _, _, waits, _ = http_episode(store, monkeypatch, provider,
+                                          [httpx.Response(status, json=body)])
+    assert result["provider_calls"] == 1 and waits == []
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_only_unrecognized_codes_in_a_whole_overload_answer_keep_the_overload_schedule(
+        provider, store, monkeypatch):
+    status = 503 if provider == "openai" else 529
+    body = {"code": "renamed_outer", "error": {"type": "renamed_overload",
+                                               "code": "renamed_overload"}}
+    result, _, _, waits, _ = http_episode(store, monkeypatch, provider,
+                                          [httpx.Response(status, json=body)])
+    assert result["provider_calls"] == 5 and within_jitter(waits, OVERLOAD_WAITS)
+
+
+# A spend limit set on the key, the project or the organization. Each is final, though it
+# comes as a 429, so nothing is reserved again; a plain rate limit still waits and retries.
+SPEND_LIMITS = ["api_key_spend_limit_exceeded", "project_spend_limit_exceeded",
+                "organization_spend_limit_exceeded"]
+
+
+@pytest.mark.parametrize("code", [*SPEND_LIMITS, "rate_limit_exceeded"])
+def test_a_spend_limit_429_ends_the_game_and_a_rate_limit_429_retries(code, store,
+                                                                     monkeypatch):
+    answer = httpx.Response(429, json={"error": {"type": "requests", "code": code}})
+    result, events, _, waits, _ = http_episode(store, monkeypatch, "openai", [answer],
+                                               cap=50)
+    calls = 3 if code == "rate_limit_exceeded" else 1
+    assert (result["reason"], result["provider_calls"]) == ("PROVIDER_HTTP_429", calls)
+    assert len(of_type(events, "provider_reservation")) == calls
+    assert waits == [1, 2][:calls - 1]
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)

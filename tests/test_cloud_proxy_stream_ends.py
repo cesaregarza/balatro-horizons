@@ -214,6 +214,19 @@ def test_a_relayed_upstream_overload_follows_the_overload_schedule(tmp_path, sto
     assert len(luna.provider.paid()) == 5
 
 
+@pytest.mark.parametrize("code", [
+    "api_key_spend_limit_exceeded", "project_spend_limit_exceeded",
+    "organization_spend_limit_exceeded", "rate_limit_exceeded"])
+def test_a_relayed_spend_limit_429_ends_the_game_and_a_rate_limit_429_retries(
+        code, tmp_path, store, monkeypatch):
+    luna = roomy(tmp_path)
+    luna.provider.replies = [httpx.Response(429, json={"error": {"code": code}})] * 3
+    summary, waits = waited(luna, store, monkeypatch)
+    calls = 3 if code == "rate_limit_exceeded" else 1
+    assert (summary["reason"], summary["provider_calls"]) == ("PROVIDER_HTTP_429", calls)
+    assert len(luna.provider.paid()) == calls and waits == [1, 2][:calls - 1]
+
+
 def test_the_proxy_closes_a_connection_after_one_answer(tmp_path):
     luna = world(tmp_path)
     payload = json.dumps(luna.proxy.runtime.count_payload(
