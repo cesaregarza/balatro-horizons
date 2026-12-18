@@ -31,7 +31,10 @@ the last sample, so the maps lag by one sample. While a collection runs, a sampl
 are unavailable, with the reason `in_flight`, or `timeout` once it has run past its
 timeout; no other collection starts until it ends, and the episode's end never waits for
 it, so a stuck read costs the maps and nothing else. Each result records when its
-collection started and how long it took.
+collection started and how long it took. A recovery can restart the game in a new unit
+while the collector carries on, so each collection remembers, in memory only, the unit
+instance and process it reads. A result is taken only by a sample of that same game; one
+for an earlier game is thrown away, and that sample's maps read `target_changed`.
 
 None of it is on a decision's path. The sampler starts with play, before the first
 decision, and a decision hands it its number without waiting; a full queue drops the
@@ -71,6 +74,8 @@ MAPS_BYTES = 32 << 20
 # A collection still running is reported `in_flight` until it is this old, then `timeout`.
 MAPS_SECONDS = 2.0
 IN_FLIGHT, TIMEOUT = "in_flight", "timeout"
+# A finished collection made for a game other than the one sampled now, as after a restart.
+TARGET_CHANGED = "target_changed"
 # A mapping's first line starts with its address range.
 MAPPING = re.compile(r"([0-9a-f]+)-([0-9a-f]+) ")
 # The most processes read per sample, and the most names kept, the largest first.
@@ -135,7 +140,7 @@ def sample(game, cgroup_root=CGROUP_ROOT, meminfo=MEMINFO, proc_root=PROC_ROOT, 
         "host_swap_used": swap_used(host),
         **{f"unit_memory_{kind}": number(stat.get(kind)) for kind in STAT_KINDS},
         **unit_processes(statuses),
-        "game_process_maps": game_process_maps(statuses, proc_root,
+        "game_process_maps": game_process_maps(statuses, proc_root, instance,
                                                MapCollector() if maps is None else maps),
     }
 
@@ -182,31 +187,39 @@ def process_name(status):
     return NAME_CHARACTER.sub("_", status["Name"])[:15]
 
 
-def game_process_maps(statuses, proc_root, maps):
-    """The game process's maps, as `maps` collects them, or unavailable when the unit lists
-    no process of the game's name. The first such process is read."""
+def game_process_maps(statuses, proc_root, instance, maps):
+    """The game process's maps, as `maps` collects them for this unit instance and process,
+    or unavailable when the unit lists no process of the game's name. The first such
+    process is read."""
     from balatro_horizons.game.environment import GAME_EXECUTABLE
 
     game = GAME_EXECUTABLE[:15]
     pid = next((pid for pid, status in statuses or ()
                 if "Name" in status and process_name(status) == game), None)
-    return UNAVAILABLE if pid is None else maps.take(proc_root / pid)
+    return UNAVAILABLE if pid is None else maps.take(instance, proc_root / pid)
 
 
 class Collection:
-    """One collection of a process's maps: when it started, by the wall clock for the
+    """One collection of a process's maps: the unit instance and process it reads, kept in
+    memory only and never in a sample, and when it started, by the wall clock for the
     record and by the monotonic clock for its age."""
 
-    def __init__(self, started_ms, began):
-        self.started_ms, self.began = started_ms, began
+    def __init__(self, target, started_ms, began):
+        self.target, self.started_ms, self.began = target, started_ms, began
+
+    def timing(self, milliseconds=UNAVAILABLE):
+        return {"started_at_ms": str(self.started_ms), "milliseconds": milliseconds}
 
     def pending(self, now):
         """The maps of a sample taken while this collection runs: all unavailable, for
         `in_flight` while it is young and `timeout` once it is older than the timeout."""
-        return {**dict.fromkeys(ROLLUP_SIZES, UNAVAILABLE), "anonymous_mappings": UNAVAILABLE,
-                "reason": TIMEOUT if now - self.began >= MAPS_SECONDS else IN_FLIGHT,
-                "collection": {"started_at_ms": str(self.started_ms),
-                               "milliseconds": UNAVAILABLE}}
+        return unread(TIMEOUT if now - self.began >= MAPS_SECONDS else IN_FLIGHT,
+                      self.timing())
+
+
+def unread(reason, timing):
+    return {**dict.fromkeys(ROLLUP_SIZES, UNAVAILABLE), "anonymous_mappings": UNAVAILABLE,
+            "reason": reason, "collection": timing}
 
 
 class MapCollector:
@@ -214,21 +227,32 @@ class MapCollector:
     flight. No sample waits for it: each takes the result a collection finished since the
     last one, or, with none ready, the running collection's `pending` maps, and starts a
     collection when none is running. A result so lags its sample by one; its start time
-    places it."""
+    places it. A result is taken only by a sample of the unit instance and process it was
+    collected for: after a restart, a result for the earlier game is thrown away as
+    `target_changed`, and a collection still running for it holds the new game's samples
+    to `in_flight` until it ends."""
 
     def __init__(self, wall=time.time, clock=time.monotonic):
         self.wall, self.clock = wall, clock
         self.lock = threading.Lock()
         self.in_flight = self.ready = None
 
-    def take(self, process):
+    def take(self, instance, process):
+        target = (instance, process)
         with self.lock:
-            found, self.ready = self.ready, None
-            if self.in_flight is None:
-                self.in_flight = Collection(int(self.wall() * 1000), self.clock())
-                threading.Thread(target=self._collect, args=(self.in_flight, process),
+            ready, self.ready = self.ready, None
+            running = self.in_flight
+            if running is None:
+                running = self.in_flight = Collection(target, int(self.wall() * 1000),
+                                                      self.clock())
+                threading.Thread(target=self._collect, args=(running, process),
                                  name="game-memory-maps", daemon=True).start()
-            return found if found is not None else self.in_flight.pending(self.clock())
+        if ready is None:
+            return running.pending(self.clock())
+        collection, found = ready
+        if collection.target != target:
+            return unread(TARGET_CHANGED, collection.timing(found["collection"]["milliseconds"]))
+        return found
 
     def _collect(self, collection, process):
         try:
@@ -238,8 +262,7 @@ class MapCollector:
                      "anonymous_mappings": UNAVAILABLE}
         took = round((self.clock() - collection.began) * 1000)
         with self.lock:
-            self.ready = found | {"collection": {
-                "started_at_ms": str(collection.started_ms), "milliseconds": str(max(took, 0))}}
+            self.ready = collection, found | {"collection": collection.timing(str(max(took, 0)))}
             self.in_flight = None
 
 

@@ -14,6 +14,8 @@
   one sample. While one runs, the maps read `unavailable` with `in_flight`, or
   `timeout` past two seconds, and no new collection starts until it ends. Each
   result records when its collection started and how long it took.
+- After a recovery restarts the game, maps read from the earlier game are
+  thrown away and read `target_changed`, never shown as the new game's.
 
 ## 2026-12-18 — Compare models across benchmark launches
 

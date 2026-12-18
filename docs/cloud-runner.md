@@ -662,7 +662,12 @@ private episode.
   `reason: in_flight`, or `reason: timeout` once it has run two seconds, and no other
   collection starts until it ends. The episode's end never waits for a collection: one
   still running is dropped, and the buffered samples are written as before. Each
-  result's `collection` gives when it started and how many milliseconds it took. A collection
+  result's `collection` gives when it started and how many milliseconds it took. A
+  result is used only for the game it was read from: after a recovery restarts the game,
+  a result for the earlier game is thrown away and that sample's maps read
+  `reason: target_changed`, and a collection still running for the earlier game keeps the
+  new game's maps `in_flight` until it ends. Which unit and process a collection read is
+  kept in memory only, never in a sample. A collection
   stops at 32 MiB of `smaps`, and a read past that, or one that fails or races the
   process's exit, leaves the mappings `unavailable`. A value
   that cannot be read is `unavailable`. The harness starts its sampler as play
