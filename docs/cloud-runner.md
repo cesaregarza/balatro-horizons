@@ -647,8 +647,30 @@ private episode.
   first, how many ran and their summed `VmRSS`, `RssAnon`, `RssFile` and `RssShmem`,
   each from one read of the process's `status`. A process is named by its kernel name
   alone, never by its command line. A listed process that exits before its status is
-  read is counted in `unit_processes_vanished` and skipped. A value that cannot be read
-  is `unavailable`. The harness starts its sampler as play
+  read is counted in `unit_processes_vanished` and skipped. For the game process
+  alone, `game_process_maps` adds its `Rss`, `Anonymous`, `Private_Dirty`,
+  `AnonHugePages` and `Swap` from `smaps_rollup`, and from `smaps` its mappings that
+  hold anonymous pages: their count and total, and the five largest with their sizes.
+  The game's LuaJIT keeps every Lua object below 2 GiB, so each mapping is placed
+  `below`, `crossing` or `above` that line as a whole, and the anonymous total is given
+  for each placement. These are classifications of whole mappings, not byte locations:
+  `smaps` gives a mapping's anonymous bytes, not where they sit in it. No path, address
+  or mapping name is kept. A kernel read can't be interrupted, so the maps are collected
+  in a thread of their own, one collection at a time, and no sample waits for one. A
+  sample takes the result of a collection that finished since the last sample, so the
+  maps lag by one sample. While one runs, a sample's maps read `unavailable` with
+  `reason: in_flight`, or `reason: timeout` once it has run two seconds, and no other
+  collection starts until it ends. The episode's end never waits for a collection: one
+  still running is dropped, and the buffered samples are written as before. Each
+  result's `collection` gives when it started and how many milliseconds it took. A
+  result is used only for the game it was read from: after a recovery restarts the game,
+  a result for the earlier game is thrown away and that sample's maps read
+  `reason: target_changed`, and a collection still running for the earlier game keeps the
+  new game's maps `in_flight` until it ends. Which unit and process a collection read is
+  kept in memory only, never in a sample. A collection
+  stops at 32 MiB of `smaps`, and a read past that, or one that fails or races the
+  process's exit, leaves the mappings `unavailable`. A value
+  that cannot be read is `unavailable`. The harness starts its sampler as play
   begins, before the first decision, on a background thread with a small queue: a
   decision whose sample would wait is dropped, writes are batched without a sync, at
   most 4,096 samples are kept, and a sampler that fails leaves a gap. At the episode's
