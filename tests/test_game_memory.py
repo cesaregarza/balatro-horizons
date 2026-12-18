@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from runner_support import episode_spending
 from test_harness_memory import WorkingScript, select
 
+from balatro_horizons.game.environment import GAME_EXECUTABLE
 from balatro_horizons.game.fake import FakeGame
 from balatro_horizons.harness import game_memory
 from balatro_horizons.harness.loop import Runner
@@ -79,7 +80,9 @@ def test_a_linux_game_unit_and_the_host_are_read_in_bytes(tmp_path):
             "wineserver": {"count": "2", "vm_rss": str(300 * 1024),
                            "rss_anon": str(210 * 1024), "rss_file": str(80 * 1024),
                            "rss_shmem": str(10 * 1024)}},
-        "unit_processes_vanished": "0"}
+        "unit_processes_vanished": "0",
+        # No process in this unit is the game's.
+        "game_process_maps": game_memory.UNAVAILABLE}
 
 
 def test_a_process_sample_reads_names_and_never_a_command_line(tmp_path, monkeypatch):
@@ -355,3 +358,132 @@ def test_a_stuck_writer_never_holds_the_end_past_its_bound(tmp_path, monkeypatch
     assert time.monotonic() - began < game_memory.CLOSE_SECONDS + 0.5
     assert game_memory.CLOSE_SECONDS <= 0.25
     stuck.set()
+
+
+# The game process's memory maps, as the kernel writes `smaps_rollup` and `smaps`, sizes in
+# kB. Each mapping names its address range and, for a file, a path holding the mark; no
+# sample may keep either.
+LOW = 1 << 31
+ROLLUP = ("00010000-7fff0000 ---p 00000000 00:00 0 [rollup]\nRss:  6000000 kB\n"
+          "Pss:  5900000 kB\nAnonymous:  5800000 kB\nPrivate_Dirty:  5700000 kB\n"
+          "AnonHugePages:  2048 kB\nSwap:  0 kB\n")
+
+
+def mapping(start, end, anonymous, path=""):
+    size = (end - start) // 1024
+    return (f"{start:08x}-{end:08x} rw-p 00000000 00:00 0 {path}\nSize: {size:>12} kB\n"
+            f"Rss: {anonymous:>12} kB\nAnonymous: {anonymous:>12} kB\nSwap: 0 kB\n"
+            f"VmFlags: rd wr mr mw me ac\n")
+
+
+# Three mappings below 2 GiB, three above, one a file's with no anonymous pages, and the
+# rest smaller: the five largest by anonymous size are kept.
+MAPPINGS = [
+    (0x10000000, 0x30000000, 400000), (0x40000000, 0x50000000, 200000),
+    (0x60000000, 0x70000000, 100, f"/srv/{MARK}/lua51.dll"),
+    (LOW + 0x10000000, LOW + 0x90000000, 2000000), (0x7f0000000000, 0x7f0040000000, 1000000),
+    (0x7f1000000000, 0x7f1004000000, 65536), (0x7f2000000000, 0x7f2000100000, 0, "[stack]"),
+    (0x7f3000000000, 0x7f3000010000, 8), (0x7f4000000000, 0x7f4000010000, 4),
+]
+
+
+def game_process(tmp_path, rollup=ROLLUP, mappings=MAPPINGS):
+    """A unit of the game and one helper; the game process's rollup and maps beside its
+    status."""
+    cgroup, meminfo = host(tmp_path, {"cgroup.procs": "10\n11\n"})
+    proc = processes(tmp_path, {10: (GAME_EXECUTABLE, 6000000, 5800000, 100000, 1000),
+                                11: ("wineserver", 200, 150, 50, 0)})
+    if rollup is not None:
+        (proc / "10" / "smaps_rollup").write_text(rollup)
+    if mappings is not None:
+        (proc / "10" / "smaps").write_text("".join(mapping(*found) for found in mappings))
+    return cgroup, meminfo, proc
+
+
+def kib(value):
+    return str(value * 1024)
+
+
+def test_the_game_process_maps_are_split_at_2_gib_and_the_five_largest_kept(tmp_path):
+    cgroup, meminfo, proc = game_process(tmp_path)
+    found = game_memory.sample(linux_game(), cgroup, meminfo, proc)
+    assert found["game_process_maps"] == {
+        "rss": kib(6000000), "anonymous": kib(5800000), "private_dirty": kib(5700000),
+        "anon_huge_pages": kib(2048), "swap": "0",
+        "anonymous_mappings": {
+            # The file's mapping counts by its anonymous pages; the stack has none.
+            "count": "8", "total": kib(3665648),
+            "below_2gib": kib(600100), "above_2gib": kib(3065548),
+            "largest": [
+                {"size": kib(0x80000000 // 1024), "anonymous": kib(2000000), "below_2gib": False},
+                {"size": kib(0x40000000 // 1024), "anonymous": kib(1000000), "below_2gib": False},
+                {"size": kib(0x20000000 // 1024), "anonymous": kib(400000), "below_2gib": True},
+                {"size": kib(0x10000000 // 1024), "anonymous": kib(200000), "below_2gib": True},
+                {"size": kib(0x4000000 // 1024), "anonymous": kib(65536), "below_2gib": False},
+            ]}}
+
+
+def test_no_path_address_or_mapping_name_reaches_a_sample(tmp_path):
+    cgroup, meminfo, proc = game_process(tmp_path)
+    text = json.dumps(game_memory.sample(linux_game(), cgroup, meminfo, proc))
+    assert MARK not in text and "/" not in text and "[" not in text.replace("[{", "")
+    for start, end, *_ in MAPPINGS:
+        assert f"{start:08x}" not in text and f"{end:08x}" not in text
+
+
+def test_a_game_process_gone_before_its_maps_are_read_leaves_them_unavailable(tmp_path):
+    """The process exits between its status and its maps: the files are gone, or read empty
+    as the kernel answers for an exited process. The rest of the sample stands."""
+    cgroup, meminfo, proc = game_process(tmp_path, rollup=None, mappings=None)
+    found = game_memory.sample(linux_game(), cgroup, meminfo, proc)
+    assert found["game_process_maps"] == {
+        key: game_memory.UNAVAILABLE for key in (
+            "rss", "anonymous", "private_dirty", "anon_huge_pages", "swap",
+            "anonymous_mappings")}
+    assert found["unit_process_memory"][GAME_EXECUTABLE]["vm_rss"] == kib(6000000)
+    cgroup, meminfo, proc = game_process(tmp_path / "empty", rollup="", mappings=[])
+    found = game_memory.sample(linux_game(), cgroup, meminfo, proc)
+    assert found["game_process_maps"]["anonymous_mappings"] == game_memory.UNAVAILABLE
+
+
+def test_a_maps_read_the_process_exits_during_is_unavailable(tmp_path, monkeypatch):
+    cgroup, meminfo, proc = game_process(tmp_path)
+    open_path = type(proc).open
+
+    def exiting(path, *arguments, **keywords):
+        if path.name == "smaps":
+            raise ProcessLookupError(3, "No such process")
+        return open_path(path, *arguments, **keywords)
+
+    monkeypatch.setattr(type(proc), "open", exiting)
+    found = game_memory.sample(linux_game(), cgroup, meminfo, proc)
+    assert found["game_process_maps"]["anonymous_mappings"] == game_memory.UNAVAILABLE
+    assert found["game_process_maps"]["rss"] == kib(6000000)
+
+
+def test_a_maps_read_past_its_time_or_size_is_unavailable(tmp_path, monkeypatch):
+    """Under Wine the game holds thousands of mappings, so one read is bounded in time and in
+    bytes, and a read past either bound keeps nothing."""
+    cgroup, meminfo, proc = game_process(tmp_path)
+    ticks = iter(range(10**6))
+    found = game_memory.sample(linux_game(), cgroup, meminfo, proc,
+                               clock=lambda: next(ticks) * game_memory.MAPS_SECONDS / 4)
+    assert found["game_process_maps"]["anonymous_mappings"] == game_memory.UNAVAILABLE
+    monkeypatch.setattr(game_memory, "MAPS_BYTES", 200)
+    found = game_memory.sample(linux_game(), cgroup, meminfo, proc)
+    assert found["game_process_maps"]["anonymous_mappings"] == game_memory.UNAVAILABLE
+
+
+def test_only_the_game_process_maps_are_read(tmp_path, monkeypatch):
+    cgroup, meminfo, proc = game_process(tmp_path)
+    (proc / "11" / "smaps").write_text(mapping(0x10000000, 0x20000000, 1))
+    opened, open_path = [], type(proc).open
+
+    def recording(path, *arguments, **keywords):
+        opened.append((path.parent.name, path.name))
+        return open_path(path, *arguments, **keywords)
+
+    monkeypatch.setattr(type(proc), "open", recording)
+    game_memory.sample(linux_game(), cgroup, meminfo, proc)
+    assert [found for found in opened if found[1].startswith("smaps")] == [
+        ("10", "smaps_rollup"), ("10", "smaps")]
