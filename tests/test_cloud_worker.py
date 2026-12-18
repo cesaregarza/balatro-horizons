@@ -892,7 +892,7 @@ def test_the_controller_starts_the_worker_where_the_worker_expects_to_be():
     command = install.start_command(bundle, deadline, "play", harness, certificate,
                                     game=GameRecord(game_id=GAME_ID, worker_id=GAME_ID,
                                                     state="assigned"),
-                                    seconds=7200)
+                                    seconds=7200, memory=(3072, 512))
     _, setup, game = worker_invocations(command)
     assert setup[0] == "setup" and worker.parse_setup(setup[1:]).worker_id == GAME_ID
     assert game[0] == "game"
@@ -903,6 +903,8 @@ def test_the_controller_starts_the_worker_where_the_worker_expects_to_be():
     assert (parsed.harness_bytes, parsed.harness_sha256) == (len(HARNESS), sha256(HARNESS))
     assert (parsed.certificate_bytes, parsed.certificate_sha256) == (
         len(CERTIFICATE), sha256(CERTIFICATE))
+    # The cloud settings' game memory reserve and host floor, in MiB.
+    assert (parsed.game_memory_reserve_mib, parsed.host_memory_floor_mib) == (3072, 512)
 
 
 def test_the_machine_names_a_command_that_times_out_or_cannot_start(tmp_path):

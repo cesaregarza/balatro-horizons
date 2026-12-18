@@ -331,7 +331,8 @@ def start_arguments():
 def test_the_start_command_names_the_policy_and_run_id_when_the_record_carries_them():
     arguments = start_arguments()
     command = game_arguments(start_command(*arguments, seeded=True, soul_check=POLICY,
-                                           game=assigned_game(), seconds=7200))
+                                           game=assigned_game(), seconds=7200,
+                                           memory=(2048, 256)))
     index = command.index("--soul-check")
     assert command[index:index + 4] == ["--soul-check", POLICY, "--run-id", "r1"]
 
@@ -340,7 +341,7 @@ def test_the_start_command_names_the_policy_and_run_id_when_the_record_carries_t
 def test_the_start_command_without_a_policy_is_byte_identical_to_the_earlier_one(seeded):
     arguments = start_arguments()
     earlier = install.start_command(*arguments, seeded=seeded, game=assigned_game(),
-                                    seconds=7200)
+                                    seconds=7200, memory=(2048, 256))
     assert start_command(*arguments, seeded=seeded, soul_check=None,
-                         game=assigned_game(), seconds=7200) == earlier
+                         game=assigned_game(), seconds=7200, memory=(2048, 256)) == earlier
     assert "--soul-check" not in earlier and "--run-id" not in earlier

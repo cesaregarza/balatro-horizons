@@ -453,6 +453,11 @@ def described(name, data):
     return [f"--{name}-bytes", str(len(data)), f"--{name}-sha256", hashlib.sha256(data).hexdigest()]
 
 
+# The game memory settings the controller passes by default: a 2 GiB reserve for the
+# host, and at least 256 MiB left to it above the game's cap.
+MEMORY_ARGUMENTS = ("--game-memory-reserve-mib", "2048", "--host-memory-floor-mib", "256")
+
+
 def job_arguments(deadline=START + timedelta(hours=2), kind="play", episode=(),
                   game_id=GAME_ID, assignment=1, worker_id=None):
     """The arguments the controller passes: the game's identity, its worker named for the
@@ -462,7 +467,8 @@ def job_arguments(deadline=START + timedelta(hours=2), kind="play", episode=(),
             "--worker-id", worker_id or game_id,
             "--kind", kind, *described("harness", HARNESS),
             *(described("certificate", CERTIFICATE) if kind in ("play", "check") else []),
-            *episode, "--bundle-name", "bundle.tar", *described("bundle", BUNDLE),
+            *episode, *MEMORY_ARGUMENTS,
+            "--bundle-name", "bundle.tar", *described("bundle", BUNDLE),
             "--deadline", deadline.isoformat()]
 
 

@@ -498,7 +498,7 @@ def test_the_start_names_the_worker_for_its_unit_and_the_game_for_its_game():
                       native_fingerprint="0" * 64)
     game = GameRecord(game_id="g7", worker_id="w1", state="assigned")
     command = install.start_command(bundle, START + GAME_HOURS, "certify", harness, game=game,
-                                    seconds=2 * HOURS)
+                                    seconds=2 * HOURS, memory=(2048, 256))
     outer, setup, played = worker_invocations(command)
     assert any("bh-worker-w1" in word for word in outer)
     assert worker.parse_setup(setup[1:]).worker_id == "w1"

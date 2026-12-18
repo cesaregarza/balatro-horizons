@@ -398,7 +398,8 @@ def test_the_controller_starts_a_certify_worker_where_the_worker_expects_its_fil
                       sha256=hashlib.sha256(HARNESS).hexdigest(), native_fingerprint="0" * 64)
     command = install.start_command(
         bundle, deadline, "certify", harness,
-        game=GameRecord(game_id="r1", worker_id="r1", state="assigned"), seconds=7200)
+        game=GameRecord(game_id="r1", worker_id="r1", state="assigned"), seconds=7200,
+        memory=(2048, 256))
     assert f"{layout.worker}/worker.py" in command
     parsed = worker.parse_job(game_arguments(command))
     assert (parsed.kind, parsed.harness_bytes, parsed.harness_sha256, parsed.deadline) == (

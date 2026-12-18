@@ -146,6 +146,9 @@ def test_the_host_as_the_episode_began_is_kept_in_numbers(machine, layout):
     page = capture.mmap.PAGESIZE
     assert host["order_on_worker"] == 2
     assert (host["memory_available"], host["swap_used"]) == (6_000_000 * 1024, 600 * 1024)
+    # The host's total and the cap the game ran with, which the test host's total clamps to
+    # the floor.
+    assert (host["memory_total"], host["game_memory_max"]) == (8_000_000 * 1024, 6656 << 20)
     assert host["process_count"] == 3
     assert list(host["processes"]) == ["Xvfb", "python3"]
     assert host["processes"]["python3"] == {"count": 2, "resident": 80 * page}
