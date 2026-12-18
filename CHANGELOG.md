@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-18 — The game's memory cap follows the worker's memory
+
+- A Linux worker sets the game unit's memory cap from the host's total memory
+  less a reserve from the cloud settings, 2 GiB by default, and never below
+  today's 6656 MiB. The 8 GB size keeps 6656 MiB; a 16 GB worker gives the
+  game its total less 2 GiB. A host too small to leave 256 MiB, also a
+  setting, above the cap takes no game.
+- The bridge takes the cap from the worker and refuses one below 6656 MiB.
+  A restore runs with the same cap. Each game's capture records the host's
+  total memory and the cap the worker requested, and each memory sample
+  records the cap the kernel applied to the unit.
+- A worker is reused only by the release whose scripts set it up. A
+  controller deployed during a run retires an older release's worker with
+  `release_changed`, and a fresh worker takes its next game. A job from an
+  earlier controller, without the memory settings, runs at 6656 MiB.
+- This changes the native fingerprint, so the Linux certificate must be
+  renewed before games run on it.
+
 ## 2026-12-18 — Compare models across benchmark launches
 
 - Study & scores opens with all visible benchmark results. Select a model

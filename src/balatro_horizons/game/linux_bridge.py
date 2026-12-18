@@ -40,10 +40,16 @@ from balatro_horizons.game.environment import (
 )
 from balatro_horizons.game.transport import raise_rpc_error
 
-# The run user is the one the cloud worker creates; the unit's limits and the loopback
+# The run user is the one the cloud worker creates; the unit's CPU limit and the loopback
 # address are the bridge's own, since only the bridge launches the game.
 RUN_USER = "player"
-GAME_LIMITS = ("CPUQuota=200%", "MemoryMax=6656M")
+GAME_LIMITS = ("CPUQuota=200%",)
+# The unit's memory cap, in bytes, which the cloud worker sets from the host's total memory
+# and gives in this variable. A cap below the floor, the one the game is certified with, is
+# refused, so a larger host only ever gives the game more room.
+GAME_MEMORY_VARIABLE = "BH_LINUX_GAME_MEMORY_MAX"
+GAME_MEMORY_FLOOR = 6656 << 20
+MEMORY_BYTES = re.compile(r"[1-9][0-9]{0,19}")
 # The exits of `systemctl is-active` that report a unit stopped: 3 for one that is not
 # active, and 4 for one it does not know, as a stopped transient unit is unloaded.
 STOPPED_EXITS = (3, 4)
@@ -191,6 +197,7 @@ class LinuxBridge:
         if self.effective_user() != 0:
             raise NativeFailure("LINUX_BRIDGE_REQUIRES_ROOT")
         machine = self._machine()
+        memory_max = self._memory_max()
         self.lock = self.verify_files()
         token = self._token()
         self.instance_id = uuid.uuid4().hex
@@ -201,7 +208,8 @@ class LinuxBridge:
             "BH_TOKEN": token,
             "LOVELY_MOD_DIR": wine_path(self.root / MOD_DIRECTORY),
         }
-        if self._command(self._unit_command(self._write_environment(settings))).returncode:
+        command = self._unit_command(self._write_environment(settings), memory_max)
+        if self._command(command).returncode:
             raise NativeFailure("LINUX_GAME_START_FAILED")
         # Each readiness call gets only the startup budget left, so a stalled reply cannot
         # hold the launch past its deadline, and the pause between calls stops there too.
@@ -225,6 +233,16 @@ class LinuxBridge:
         if not all(values.values()):
             raise NativeFailure("LINUX_MACHINE_VARIABLE_MISSING")
         return values
+
+    def _memory_max(self) -> int:
+        """The game's memory cap the worker set. A restore launches through a bridge of its
+        own in the same harness, so it reads the same cap."""
+        value = self.variables.get(GAME_MEMORY_VARIABLE, "")
+        if not MEMORY_BYTES.fullmatch(value):
+            raise NativeFailure("LINUX_GAME_MEMORY_MAX_INVALID")
+        if int(value) < GAME_MEMORY_FLOOR:
+            raise NativeFailure("LINUX_GAME_MEMORY_BELOW_FLOOR")
+        return int(value)
 
     def _token(self) -> str:
         """The runtime's token, read as the Windows bridge script reads it."""
@@ -265,7 +283,7 @@ class LinuxBridge:
             raise NativeFailure("LINUX_ENVIRONMENT_FILE_UNSAFE")
         return self.private
 
-    def _unit_command(self, environment_file: Path) -> list[str]:
+    def _unit_command(self, environment_file: Path, memory_max: int) -> list[str]:
         """The cloud worker's unit for the game, without its output files and deadline."""
         return [
             "systemd-run",
@@ -275,6 +293,7 @@ class LinuxBridge:
             f"--property=WorkingDirectory={self.root}",
             "--property=UMask=0077",
             *(f"--property={limit}" for limit in GAME_LIMITS),
+            f"--property=MemoryMax={memory_max}",
             f"--property=EnvironmentFile={environment_file}",
             "umu-run",
             str(self.root / GAME_EXECUTABLE),

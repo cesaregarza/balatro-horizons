@@ -68,7 +68,8 @@ def ran(machine, layout, monkeypatch, episode=MODEL_EPISODE, kind="play"):
 def machine_variables(layout):
     return {"BH_LINUX_DISPLAY": ":99", "BH_LINUX_RUN_HOME": str(layout.home),
             "BH_LINUX_PROTON_RUNNER": str(layout.runners / "GE-Proton11-14-x86_64"),
-            "BH_LINUX_WINE_PREFIX": str(layout.prefix)}
+            "BH_LINUX_WINE_PREFIX": str(layout.prefix),
+            "BH_LINUX_GAME_MEMORY_MAX": str(6656 << 20)}
 
 
 def test_a_model_runs_stages_check_its_link_between_the_certificate_and_the_episode(

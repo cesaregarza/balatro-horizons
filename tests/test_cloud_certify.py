@@ -116,7 +116,8 @@ def test_the_install_pushes_the_certify_stages_and_the_harness_and_passes_the_ki
     assert command[:command.index("--bundle-name")] == [
         "--game-id", "r1", "--assignment", "1", "--worker-id", "r1", "--kind", "certify",
         "--harness-bytes", str(len(HEAD_ARCHIVE)),
-        "--harness-sha256", hashlib.sha256(HEAD_ARCHIVE).hexdigest()]
+        "--harness-sha256", hashlib.sha256(HEAD_ARCHIVE).hexdigest(),
+        "--game-memory-reserve-mib", "2048", "--host-memory-floor-mib", "256"]
     job = worker.parse_job(command)
     assert (job.kind, job.harness_bytes, job.harness_sha256) == (
         "certify", len(HEAD_ARCHIVE), hashlib.sha256(HEAD_ARCHIVE).hexdigest())

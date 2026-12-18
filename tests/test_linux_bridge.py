@@ -28,6 +28,10 @@ MACHINE = {
     "BH_LINUX_RUN_HOME": "/srv/game/home",
     "BH_LINUX_WINE_PREFIX": "/srv/game/prefix",
 }
+MEBIBYTE = 1 << 20
+# The game's memory cap the worker sets for a host larger than the floor needs.
+LARGER_CAP = 14_000 * MEBIBYTE
+MEMORY_VARIABLE = "BH_LINUX_GAME_MEMORY_MAX"
 RUN_ACCOUNT = SimpleNamespace(pw_uid=1001, pw_gid=1002)
 
 
@@ -194,7 +198,7 @@ def bridge(tmp_path, server):
     bridge.chown = lambda descriptor, uid, gid: bridge.chowned.append(
         (os.fstat(descriptor).st_ino, uid, gid)
     )
-    bridge.variables = dict(MACHINE)
+    bridge.variables = MACHINE | {MEMORY_VARIABLE: str(6656 * MEBIBYTE)}
     bridge.clock = Clock()
     bridge.sleep = bridge.clock.sleep
     bridge.cgroup_root = tmp_path / "cgroup"
@@ -306,7 +310,7 @@ def test_launch_starts_the_workers_unit_with_the_token_only_in_a_private_file(br
     assert bridge.run.commands == [[
         "systemd-run", f"--unit=bh-game-{instance}", "--collect", "--property=User=player",
         f"--property=WorkingDirectory={bridge.root}", "--property=UMask=0077",
-        "--property=CPUQuota=200%", "--property=MemoryMax=6656M",
+        "--property=CPUQuota=200%", f"--property=MemoryMax={6656 * MEBIBYTE}",
         f"--property=EnvironmentFile={environment_file}",
         "umu-run", f"{bridge.root}/{GAME_EXECUTABLE}",
     ]]
@@ -343,6 +347,50 @@ def test_launch_refuses_a_missing_machine_variable(bridge, variable, value):
     else:
         bridge.variables[variable] = value
     with pytest.raises(NativeFailure, match="^LINUX_MACHINE_VARIABLE_MISSING$"):
+        bridge.launch()
+    assert bridge.run.commands == [] and bridge.instance_id is None
+
+
+def memory_max(command):
+    prefix = "--property=MemoryMax="
+    return next(part.removeprefix(prefix) for part in command if part.startswith(prefix))
+
+
+def test_the_games_memory_cap_is_the_one_the_worker_set(bridge):
+    bridge.variables[MEMORY_VARIABLE] = str(LARGER_CAP)
+    bridge.launch()
+    assert memory_max(bridge.run.commands[0]) == str(LARGER_CAP)
+    assert MEMORY_VARIABLE not in read_environment_file(
+        bridge.private / f"{bridge.instance_id}.env")
+
+
+def test_a_restored_game_runs_with_the_same_cap(bridge):
+    bridge.variables[MEMORY_VARIABLE] = str(LARGER_CAP)
+    bridge.launch()
+    # A restore starts the game again through a bridge of its own in the same harness.
+    restored = linux_bridge.LinuxBridge(bridge.env)
+    for name in ("private", "run", "connect", "effective_user", "account", "chown",
+                 "variables", "clock", "sleep", "cgroup_root", "proc_root", "wall_clock"):
+        setattr(restored, name, getattr(bridge, name))
+    restored.launch()
+    first, second = (command for command in bridge.run.commands if command[0] == "systemd-run")
+    assert memory_max(first) == memory_max(second) == str(LARGER_CAP)
+
+
+@pytest.mark.parametrize(("value", "code"), [
+    (None, "LINUX_GAME_MEMORY_MAX_INVALID"),
+    ("", "LINUX_GAME_MEMORY_MAX_INVALID"),
+    ("6656M", "LINUX_GAME_MEMORY_MAX_INVALID"),
+    ("-1", "LINUX_GAME_MEMORY_MAX_INVALID"),
+    ("1" + "0" * 30, "LINUX_GAME_MEMORY_MAX_INVALID"),
+    (str(6656 * MEBIBYTE - 1), "LINUX_GAME_MEMORY_BELOW_FLOOR"),
+])
+def test_launch_refuses_a_cap_it_cannot_read_or_one_below_the_floor(bridge, value, code):
+    if value is None:
+        del bridge.variables[MEMORY_VARIABLE]
+    else:
+        bridge.variables[MEMORY_VARIABLE] = value
+    with pytest.raises(NativeFailure, match=f"^{code}$"):
         bridge.launch()
     assert bridge.run.commands == [] and bridge.instance_id is None
 

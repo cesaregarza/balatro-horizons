@@ -5,8 +5,9 @@ Only a Linux worker's game has a unit of its own: the Linux bridge starts each l
 `systemd-run` as `bh-game-<instance>.service`, which systemd places under `system.slice`.
 The harness runs as root there, so it reads that unit's cgroup files and the host's memory
 counts directly, with no command and no call to the game. The cgroup's own `memory.peak`
-sits beside systemd's figure for the same unit, and its process count shows whether the
-game's processes are in that cgroup at all. Every value is a whole number or unavailable.
+sits beside systemd's figure for the same unit, its `memory.max` is the cap the kernel
+applies, whatever the worker asked for, and its process count shows whether the game's
+processes are in that cgroup at all. Every value is a whole number or unavailable.
 
 Each sample also splits the unit's memory by kind, from its `memory.stat`, and by process,
 from each listed process's `status`, so a unit that grows shows whether a process's heap,
@@ -91,6 +92,7 @@ def sample(game, cgroup_root=CGROUP_ROOT, meminfo=MEMINFO, proc_root=PROC_ROOT):
     return {
         "unit_memory_current": number(read(group / "memory.current")),
         "unit_memory_peak": number(read(group / "memory.peak")),
+        "unit_memory_max": applied_cap(read(group / "memory.max")),
         "unit_oom_kill": number(events.get("oom_kill")),
         "unit_processes": UNAVAILABLE if procs is None else str(len(procs.split())),
         "host_memory_available": kibibytes(host.get("MemAvailable")),
@@ -98,6 +100,14 @@ def sample(game, cgroup_root=CGROUP_ROOT, meminfo=MEMINFO, proc_root=PROC_ROOT):
         **{f"unit_memory_{kind}": number(stat.get(kind)) for kind in STAT_KINDS},
         **unit_processes(procs, proc_root),
     }
+
+
+def applied_cap(text):
+    """The unit's memory cap as the kernel applies it: bytes, or `max` for none. It can
+    differ from the cap the worker asked for, as a bridge from before the request ignores
+    it."""
+    value = (text or "").strip()
+    return value if value == "max" else number(value)
 
 
 def unit_processes(procs, proc_root):

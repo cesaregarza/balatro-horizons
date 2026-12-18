@@ -583,6 +583,10 @@ def test_the_worker_starts_with_the_bundle_descriptor_and_the_run_deadline(cloud
                     f"--property=RuntimeMaxSec={int((deadline - cloud.clock()).total_seconds())}"]
     assert setup == ["setup", "--worker-id", "r1"]
     assert game[:7] == ["game", "--game-id", "r1", "--assignment", "1", "--worker-id", "r1"]
+    # The game memory settings, from the cloud settings' defaults.
+    reserve = game.index("--game-memory-reserve-mib")
+    assert game[reserve:reserve + 4] == ["--game-memory-reserve-mib", "2048",
+                                         "--host-memory-floor-mib", "256"]
     assert game[game.index("--bundle-name"):] == [
         "--bundle-name", BUNDLE_NAME, "--bundle-bytes", str(len(BUNDLE_BYTES)),
         "--bundle-sha256", BUNDLE_SHA256, "--deadline", deadline.isoformat()]

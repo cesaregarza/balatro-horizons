@@ -104,19 +104,35 @@ that runs under Proton on a throwaway Linux machine. `make_bridge` in
 
 - **Who runs what.** The harness runs as root and refuses to launch otherwise. The
   game runs as the unprivileged run user in a transient system unit,
-  `bh-game-<instance>`, with the cloud worker's CPU and memory limits, so the
-  game's mod code cannot read the files the harness keeps private.
+  `bh-game-<instance>`, with a CPU limit and a memory cap, so the game's mod code
+  cannot read the files the harness keeps private.
 - **Launch.** The game's variables go in an environment file with mode 0600, in
   `private/linux-game/`, a directory only root can enter, so the token never
   appears in a command's arguments. The unit runs `umu-run` on the runtime's
   executable. The bridge then polls `bh_inspect` until the instance, the loaded
   lock and the runtime policy verify, within `launch_timeout_seconds`.
-- **Settings.** The settings that change how the game behaves are constants in
-  the bridge, copied from the cloud worker, so the native fingerprint pins them.
-  The machine's display and paths come from the harness's environment:
-  `BH_LINUX_DISPLAY`, `BH_LINUX_PROTON_RUNNER`, `BH_LINUX_WINE_PREFIX` and
-  `BH_LINUX_RUN_HOME`. The game listens on the port those settings give it, so
-  the configured `port` applies on Windows only.
+- **Settings.** The settings that change how the game behaves, and the unit's CPU
+  limit, are constants in the bridge, copied from the cloud worker, so the native
+  fingerprint pins them. Five machine variables come from the harness's
+  environment, and each is required:
+  - the display and paths: `BH_LINUX_DISPLAY`, `BH_LINUX_PROTON_RUNNER`,
+    `BH_LINUX_WINE_PREFIX` and `BH_LINUX_RUN_HOME`;
+  - `BH_LINUX_GAME_MEMORY_MAX`, the unit's memory cap in bytes, which the bridge
+    passes as `MemoryMax`.
+
+  The game listens on the port those settings give it, so the configured `port`
+  applies on Windows only.
+- **The memory cap.** The fingerprint pins the bridge's contract, not the cap's
+  value:
+  - pinned: that the cap comes from `BH_LINUX_GAME_MEMORY_MAX` and is never below
+    the floor of 6656 MiB, the cap the game is certified with;
+  - not pinned: the value itself, which the cloud worker chooses at run time from
+    the host's total memory and the cloud settings; see
+    [the cloud runner](cloud-runner.md#the-workers-stages).
+
+  A larger host can give the game more room without a new certificate, and no host
+  can give it less than the certified floor. The variable is not passed into the
+  game's own environment.
 - **Requests.** Each request is JSON-RPC over HTTP to the loopback port, with the
   runtime's `token.txt` added as `_bh_token`, as the Windows bridge script adds
   it. The method allow-list, the response ID check and the error classification
@@ -146,7 +162,9 @@ The Linux refusals:
 | Code | Meaning |
 | --- | --- |
 | `LINUX_BRIDGE_REQUIRES_ROOT` | The harness is not running as root. |
-| `LINUX_MACHINE_VARIABLE_MISSING` | A machine variable is unset or empty. |
+| `LINUX_MACHINE_VARIABLE_MISSING` | One of the display and path variables is unset or empty. |
+| `LINUX_GAME_MEMORY_MAX_INVALID` | `BH_LINUX_GAME_MEMORY_MAX` is unset, empty or not a whole number of bytes. |
+| `LINUX_GAME_MEMORY_BELOW_FLOOR` | `BH_LINUX_GAME_MEMORY_MAX` is below 6656 MiB. |
 | `LINUX_RUNTIME_TOKEN_UNAVAILABLE` | `token.txt` is missing, empty, too long or not a regular file. |
 | `LINUX_ENVIRONMENT_FILE_UNSAFE` | Others can enter the file's directory, a value cannot be quoted, or the file exists. |
 | `LINUX_GAME_START_FAILED` | `systemd-run` did not start the unit. |

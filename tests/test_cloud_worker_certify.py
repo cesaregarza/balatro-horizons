@@ -39,7 +39,7 @@ from balatro_horizons.cloud.access import Bundle
 from balatro_horizons.cloud.ledger import GameRecord, Harness, WorkerStatus
 from balatro_horizons.cloud.worker import harness_setup, worker
 from balatro_horizons.config import load_config
-from balatro_horizons.game.linux_bridge import MACHINE_VARIABLES
+from balatro_horizons.game.linux_bridge import GAME_MEMORY_VARIABLE, MACHINE_VARIABLES
 
 # The message IDs systemd gives its records about a unit.
 OOM_KILLED = "fe6faa94e7774663a0da52717891d8ef"
@@ -196,10 +196,11 @@ def test_the_battery_runs_in_order_with_exactly_the_machine_variables(machine, l
         ([bh, "evidence", name], harness) for name in ("collect", "certify", "publish")]
     variables = {"BH_LINUX_DISPLAY": ":99", "BH_LINUX_RUN_HOME": str(layout.home),
                  "BH_LINUX_PROTON_RUNNER": str(layout.runners / "GE-Proton11-14-x86_64"),
-                 "BH_LINUX_WINE_PREFIX": str(layout.prefix)}
+                 "BH_LINUX_WINE_PREFIX": str(layout.prefix),
+                 "BH_LINUX_GAME_MEMORY_MAX": str(6656 << 20)}
     assert [env for _, env, _ in machine.watched] == [variables] * 3
     # They are the names the bridge reads its machine's values from.
-    assert set(variables) == set(MACHINE_VARIABLES.values())
+    assert set(variables) == {*MACHINE_VARIABLES.values(), GAME_MEMORY_VARIABLE}
     assert all(runner.token not in json.dumps(command) for command in machine.commands)
 
 
@@ -398,7 +399,8 @@ def test_the_controller_starts_a_certify_worker_where_the_worker_expects_its_fil
                       sha256=hashlib.sha256(HARNESS).hexdigest(), native_fingerprint="0" * 64)
     command = install.start_command(
         bundle, deadline, "certify", harness,
-        game=GameRecord(game_id="r1", worker_id="r1", state="assigned"), seconds=7200)
+        game=GameRecord(game_id="r1", worker_id="r1", state="assigned"), seconds=7200,
+        memory=(2048, 256))
     assert f"{layout.worker}/worker.py" in command
     parsed = worker.parse_job(game_arguments(command))
     assert (parsed.kind, parsed.harness_bytes, parsed.harness_sha256, parsed.deadline) == (

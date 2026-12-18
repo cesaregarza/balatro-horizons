@@ -167,7 +167,8 @@ def test_the_command_names_the_pushed_files_and_no_seed(seeded, machine, layout)
     harness = layout.worker / "harness"
     variables = {"BH_LINUX_DISPLAY": ":99", "BH_LINUX_RUN_HOME": str(layout.home),
                  "BH_LINUX_PROTON_RUNNER": str(layout.runners / "GE-Proton11-14-x86_64"),
-                 "BH_LINUX_WINE_PREFIX": str(layout.prefix)}
+                 "BH_LINUX_WINE_PREFIX": str(layout.prefix),
+                 "BH_LINUX_GAME_MEMORY_MAX": str(6656 << 20)}
     assert machine.watched == [([
         str(harness / ".venv/bin/bh"), "--data-dir", str(layout.game_dir / "check-scratch"),
         "check-opening", "--config", str(harness / CONFIG),

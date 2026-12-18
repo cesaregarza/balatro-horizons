@@ -222,6 +222,15 @@ def played_a_game(ledger, worker):
     return any(game is not None and game.start_sent_at is not None for game in started)
 
 
+def set_up_by(pool, worker_id):
+    """The release whose scripts set the worker up, from its setup event; None when no event
+    names one, as for a worker a release before these events set up."""
+    from .install import SETUP_EVENT
+
+    return next((e.reason for e in reversed(pool.history)
+                 if e.action == SETUP_EVENT and e.worker == worker_id), None)
+
+
 def replacement_fits(pool, workers, settings, now):
     from .gate import exposure_usd
 
@@ -358,6 +367,13 @@ class Queue:
         if (self.budget and short_on_time(pool, worker, now)
                 and can_retire(ctl.ledger, ctl.settings, pool, worker, now)):
             pool.record(ctl.ledger, now, "retire", worker.run_id, reason="short_lease")
+            return None
+        from .install import scripts_release
+
+        if worker.games and set_up_by(pool, worker.run_id) != scripts_release():
+            # Its scripts are another release's, which may not read this one's job. A
+            # fresh worker takes the game, with this release's scripts.
+            pool.record(ctl.ledger, now, "retire", worker.run_id, reason="release_changed")
             return None
         name = waiting[0]
         if ctl.ledger.get_game(name) is not None:

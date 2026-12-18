@@ -1,8 +1,8 @@
 """The stages both jobs share once the game is installed: unpack the harness and install its
-locked dependencies, then write the machine file and lock the runtime. The harness's long
-commands, the battery's and the episode's, get exactly the Linux bridge's machine
-variables and a heartbeat while they run, and each job packs what the controller copies
-the same way.
+locked dependencies, then set the game's memory cap, write the machine file and lock the
+runtime. The harness's long commands, the battery's and the episode's, get exactly the
+Linux bridge's machine variables, the game's memory cap among them, and a heartbeat while
+they run, and each job packs what the controller copies the same way.
 
 The worker loads this file by its path, as it loads its job's own stages, and hands it the
 worker and the worker's module: these stages run commands through the worker's machine,
@@ -57,9 +57,12 @@ class HarnessSetup:
                                        "UV_PYTHON_INSTALL_DIR": str(root / "uv-python")})
 
     def lock(self):
-        """The machine file, the runtime's token and checkpoint folder, as the Windows
-        bootstrap gives a runtime, then the runtime's lock, written from its files."""
+        """The game's memory cap, from the host's total memory; then the machine file, the
+        runtime's token and checkpoint folder, as the Windows bootstrap gives a runtime, then
+        the runtime's lock, written from its files. A host too small for the cap fails here,
+        before anything is written."""
         worker, base = self.worker, self.base
+        worker.game_memory_max = self.memory_cap()
         private = self.harness / "private"
         private.mkdir(mode=0o700, exist_ok=True)
         base.write_private(private / "machine.yaml", self.machine_file())
@@ -71,6 +74,21 @@ class HarnessSetup:
                             str(checkpoints)])
         worker.machine.run([str(self.bh), "native", "lock", "--bundle-sha256",
                             worker.job.bundle_sha256])
+
+    def memory_cap(self):
+        """The game's cap from the host's total and the job's settings. A job without them,
+        from a controller before the cap followed the host, runs at the certified floor, as
+        every game did then."""
+        job, base = self.worker.job, self.base
+        if job.game_memory_reserve_mib is None:
+            return base.GAME_MEMORY_FLOOR
+        try:
+            meminfo = self.worker.layout.meminfo.read_text()
+        except OSError:
+            raise base.StageFailed("host memory unreadable") from None
+        _, cap = base.game_memory(meminfo, job.game_memory_reserve_mib,
+                                  job.host_memory_floor_mib)
+        return cap
 
     def machine_file(self):
         """This machine's values for every config: the layout's game directory, and the
@@ -90,7 +108,8 @@ class HarnessSetup:
         layout, base = self.worker.layout, self.base
         return {"BH_LINUX_DISPLAY": base.DISPLAY, "BH_LINUX_RUN_HOME": str(layout.home),
                 "BH_LINUX_PROTON_RUNNER": str(layout.runners / base.runner_name(self.worker.pins)),
-                "BH_LINUX_WINE_PREFIX": str(layout.prefix)}
+                "BH_LINUX_WINE_PREFIX": str(layout.prefix),
+                base.GAME_MEMORY_VARIABLE: str(self.worker.game_memory_max)}
 
     def beat(self):
         status = self.worker.status

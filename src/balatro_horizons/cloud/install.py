@@ -10,6 +10,7 @@ time is left before the earlier of the boot and run deadlines, read from the clo
 starts, and may take no more than that time.
 """
 
+import hashlib
 import json
 import math
 import re
@@ -47,6 +48,9 @@ WORKER_SOURCE = Path(__file__).parent / "worker"
 WORKER_FILES = ("worker.py", "reset.py", "diagnostics.py", "capture.py", "harness_setup.py",
                 "pins.toml")
 KIND_FILES = {"play": "episode.py", "certify": "certify.py", "check": "check.py"}
+# The pool event that records which release's scripts set a worker up. A reused worker keeps
+# them, so only that release reuses it.
+SETUP_EVENT = "setup"
 # A check job installs its certificate with the play job's own stage, loaded beside it.
 KIND_NEEDS = {"check": ("play",)}
 # Where the harness archive lands beside the worker, and a play run's certificate in the
@@ -312,6 +316,9 @@ class Install:
                 current = pool.read(self.ledger, worker.pool_id)
                 if current.state != "running":
                     return Progress(failure="pool_stopped")
+                if not reused:
+                    current.record(self.ledger, self.clock(), SETUP_EVENT, worker.run_id,
+                                   game.game_id, scripts_release())
                 games.start(self.ledger, self.settings, worker, game, self.clock())
                 current.record(self.ledger, game.start_sent_at, "start", worker.run_id,
                                game.game_id)
@@ -469,7 +476,9 @@ class Install:
         return start_command(self.link.access.bundle, game.deadline, game.kind, game.harness,
                              game.certificate_used, game.config, game.model_run, seeded,
                              configuration, game.soul_check, game=game, seconds=seconds,
-                             reset_sha256=proof)
+                             reset_sha256=proof,
+                             memory=(self.settings.game_memory_reserve_mib,
+                                     self.settings.host_memory_floor_mib))
 
     def check_worker(self, worker, game):
         stop, left = self.time_left(worker, game)
@@ -539,6 +548,14 @@ def reset_failure(reply, lines):
     return "RESET_UNVERIFIED"
 
 
+def scripts_release(source=WORKER_SOURCE):
+    """This release's worker scripts, as one digest over every file the install pushes."""
+    names = sorted({*WORKER_FILES, *KIND_FILES.values()})
+    listing = "".join(f"{name} {hashlib.sha256((source / name).read_bytes()).hexdigest()}\n"
+                      for name in names)
+    return hashlib.sha256(listing.encode()).hexdigest()
+
+
 def push_command(name, directory=WORKER_DIR):
     """Write stdin to a root-only file, renamed into place so a retried push replaces it whole."""
     target = shlex.quote(f"{directory}/{name}")
@@ -549,15 +566,16 @@ def push_command(name, directory=WORKER_DIR):
 
 def start_command(bundle, deadline, kind, harness, certificate=None, config=None,
                   model_run=None, seeded=False, configuration=None, soul_check=None, *,
-                  game, seconds, reset_sha256=None):
+                  game, seconds, memory, reset_sha256=None):
     """One detached unit, named for the worker and ending `seconds` from now, at its
     worker's deadline: setup, then only once setup exits 0, the game, which ends by its own
     `deadline`. The game names its game ID, assignment and worker ID, the job's kind, the
     harness archive's descriptor and, for a play job, the certificate's, then a config other
     than the smoke config, a model game's agent and caps, whether a play job is seeded, its
     chosen deck and stake, and a seeded game's study policy with the game's ID, which its
-    attestation names. The seed itself is never here. Each invocation appends to its own
-    log."""
+    attestation names, and the game's memory reserve and host floor in MiB, which the worker
+    sets the game's cap from. The seed itself is never here. Each invocation appends to its
+    own log."""
     identity = game_identity(game)
     directory = game_directory(game.game_id)
     described = ["--game-id", identity["game_id"], "--assignment", str(identity["assignment"]),
@@ -584,6 +602,9 @@ def start_command(bundle, deadline, kind, harness, certificate=None, config=None
         described += ["--deck", configuration.deck, "--stake", configuration.stake]
     if soul_check is not None:
         described += ["--soul-check", soul_check, "--run-id", game.game_id]
+    reserve_mib, host_floor_mib = memory
+    described += ["--game-memory-reserve-mib", str(reserve_mib),
+                  "--host-memory-floor-mib", str(host_floor_mib)]
     worker = ["/usr/bin/python3", "-I", f"{WORKER_DIR}/worker.py"]
     setup = [*worker, "setup", "--worker-id", identity["worker_id"]]
     play = [*worker, "game", *described,
