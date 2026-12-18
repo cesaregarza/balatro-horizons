@@ -158,15 +158,20 @@ def test_cancel_between_chunks_never_exposes_a_tool(provider, monkeypatch):
     assert consumed == [0, 7, 14, 21]
 
 
-@pytest.mark.parametrize("provider,code", [("openai", "server_error"), ("anthropic", "overloaded_error")])
-def test_stream_error_preserves_sanitized_diagnostic_without_blind_retry(provider, code, monkeypatch):
+# A stream error is retryable only for a transient code, and on the overload schedule
+# only for an overload; a permanent code is never retried blind.
+@pytest.mark.parametrize("provider,code,retryable,overload", [
+    ("openai", "server_error", True, False), ("anthropic", "overloaded_error", True, True),
+    ("openai", "invalid_request_error", False, False), ("anthropic", "billing_error", False, False)])
+def test_stream_error_keeps_a_sanitized_diagnostic_and_its_retry_class(
+        provider, code, retryable, overload, monkeypatch):
     events = stream_events(provider)[:-1] + [{"type": "error", "error": {
         "type": code, "message": "PRIVATE-UPSTREAM-PROMPT"}}]
     policy, body = connected(provider, monkeypatch, events)
     with pytest.raises(ProviderFailure, match="PROVIDER_STREAM_ERROR") as failure:
         policy.send(body)
     assert failure.value.provider_code == code
-    assert not failure.value.retryable
+    assert (failure.value.retryable, failure.value.overload) == (retryable, overload)
     assert "PRIVATE" not in str(failure.value)
 
 

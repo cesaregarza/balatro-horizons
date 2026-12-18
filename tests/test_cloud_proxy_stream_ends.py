@@ -138,8 +138,8 @@ def test_a_retry_the_runs_cap_cannot_cover_is_never_dispatched(tmp_path, store, 
 
 AT_ONCE = {
     "invalid bytes": (b"data: \xff\xfe\n\n", "PROVIDER_STREAM_INVALID"),
-    "error event": (b'data: {"type": "error", "code": "server_error"}\n\n',
-                    "PROVIDER_STREAM_ERROR"),
+    "permanent error event": (b'data: {"type": "error", "code": "invalid_request_error"}\n\n',
+                              "PROVIDER_STREAM_ERROR"),
 }
 
 
@@ -153,6 +153,16 @@ def test_a_stream_that_broke_its_rules_ends_the_game_at_once(name, tmp_path, sto
     summary, _ = run(luna, store, monkeypatch)
     assert (summary["reason"], summary["provider_calls"]) == (code, 1)
     assert len(luna.provider.paid()) == 1
+
+
+def test_a_transient_error_event_passes_through_and_is_sent_again(tmp_path, store,
+                                                                   monkeypatch):
+    luna = world(tmp_path)
+    error = b'data: {"type": "error", "code": "server_error"}\n\n'
+    luna.provider.replies = [streamed(cut(), error, events_of(completed()).encode())]
+    luna.provider.reply = model_reply()
+    summary, _ = run(luna, store, monkeypatch)
+    assert summary["provider_calls"] > 1 and len(luna.provider.paid()) > 1
 
 
 def test_the_proxy_closes_a_connection_after_one_answer(tmp_path):
