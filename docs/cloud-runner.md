@@ -647,8 +647,15 @@ private episode.
   first, how many ran and their summed `VmRSS`, `RssAnon`, `RssFile` and `RssShmem`,
   each from one read of the process's `status`. A process is named by its kernel name
   alone, never by its command line. A listed process that exits before its status is
-  read is counted in `unit_processes_vanished` and skipped. A value that cannot be read
-  is `unavailable`. The harness starts its sampler as play
+  read is counted in `unit_processes_vanished` and skipped. For the game process
+  alone, `game_process_maps` adds its `Rss`, `Anonymous`, `Private_Dirty`,
+  `AnonHugePages` and `Swap` from `smaps_rollup`, and from `smaps` its mappings that
+  hold anonymous pages: their count and total, the totals below and above 2 GiB, where
+  the game's LuaJIT keeps every Lua object below the line, and the five largest, each
+  with its size and side of 2 GiB. No path, address or mapping name is kept. One read
+  of `smaps` stops at two seconds or 32 MiB, and a read past either bound, or one
+  that fails or races the process's exit, leaves the mappings `unavailable`. A value
+  that cannot be read is `unavailable`. The harness starts its sampler as play
   begins, before the first decision, on a background thread with a small queue: a
   decision whose sample would wait is dropped, writes are batched without a sync, at
   most 4,096 samples are kept, and a sampler that fails leaves a gap. At the episode's

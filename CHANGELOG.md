@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-18 — Memory samples show where the game process's memory sits
+
+- Each game memory sample now reads the game process's own memory maps: its
+  resident, anonymous, private dirty, huge-page and swapped totals, and its
+  mappings that hold anonymous pages, with their count and total, the totals
+  below and above 2 GiB, and the five largest with their size and side of
+  2 GiB. The game's Lua heap can only sit below 2 GiB, so the split shows how
+  much of a swing can be Lua's.
+- No path, address or mapping name is kept. A read that fails, races the
+  process's exit or passes its two-second or 32 MiB bound leaves the maps
+  unavailable, and the rest of the sample stands.
+
 ## 2026-12-18 — Compare models across benchmark launches
 
 - Study & scores opens with all visible benchmark results. Select a model

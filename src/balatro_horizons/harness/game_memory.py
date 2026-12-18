@@ -6,13 +6,23 @@ Only a Linux worker's game has a unit of its own: the Linux bridge starts each l
 The harness runs as root there, so it reads that unit's cgroup files and the host's memory
 counts directly, with no command and no call to the game. The cgroup's own `memory.peak`
 sits beside systemd's figure for the same unit, and its process count shows whether the
-game's processes are in that cgroup at all. Every value is a whole number or unavailable.
+game's processes are in that cgroup at all. Every value is a whole number or unavailable,
+except a mapping's side of 2 GiB, which is true or false.
 
 Each sample also splits the unit's memory by kind, from its `memory.stat`, and by process,
 from each listed process's `status`, so a unit that grows shows whether a process's heap,
 its mapped files or shared memory grew. The kernel counts shared memory inside `file`, so
 the two are not to be added. A process is named by its kernel name alone, never by its
 command line, which can carry paths and arguments.
+
+For the game process alone, each sample also reads its memory maps, to tell where its own
+memory sits. From `smaps_rollup` come its resident, anonymous, private dirty, huge-page
+and swapped totals. From `smaps` come its mappings that hold anonymous pages: their count
+and total, the totals below and above 2 GiB, and the five largest, each with its size and
+its side of 2 GiB. The game's LuaJIT keeps every Lua object below 2 GiB, so the split
+shows how much of the process's memory can be Lua's at all. No path, address or mapping
+name is kept. Under Wine the process holds thousands of mappings, so one read of `smaps`
+is bounded in time and in bytes, and a read past either bound keeps nothing.
 
 None of it is on a decision's path. The sampler starts with play, before the first
 decision, and a decision hands it its number without waiting; a full queue drops the
@@ -37,6 +47,18 @@ STAT_KINDS = ("anon", "file", "shmem", "file_mapped")
 # Each process's resident memory, from its status: the total and its three parts.
 STATUS_SIZES = {"vm_rss": "VmRSS", "rss_anon": "RssAnon", "rss_file": "RssFile",
                 "rss_shmem": "RssShmem"}
+# The game process's totals, from its `smaps_rollup`.
+ROLLUP_SIZES = {"rss": "Rss", "anonymous": "Anonymous", "private_dirty": "Private_Dirty",
+                "anon_huge_pages": "AnonHugePages", "swap": "Swap"}
+# The address below which the game's LuaJIT 2.0 places every Lua object.
+LUA_HEAP_END = 1 << 31
+# The largest anonymous mappings kept per sample.
+MAPPINGS_KEPT = 5
+# One read of the game process's `smaps`: past either bound, its mappings are unavailable.
+MAPS_BYTES = 32 << 20
+MAPS_SECONDS = 2.0
+# A mapping's first line starts with its address range.
+MAPPING = re.compile(r"([0-9a-f]+)-([0-9a-f]+) ")
 # The most processes read per sample, and the most names kept, the largest first.
 PROCESSES_READ = 256
 PROCESS_NAMES_KEPT = 32
@@ -53,7 +75,8 @@ DIAGNOSTICS = "diagnostics"
 SAMPLES = "game-memory.jsonl"
 # Decisions waiting for a sample; one more is dropped rather than waited for.
 WAITING = 4
-# Samples written together, and the most one episode keeps (about 8 MiB with its processes).
+# Samples written together, and the most one episode keeps (about 11 MiB with its
+# processes and the game process's maps).
 BATCH = 16
 SAMPLES_KEPT = 4096
 POLL_SECONDS = 0.1
@@ -73,10 +96,11 @@ def unit_instance(game):
     return instance if linux(game) and isinstance(instance, str) else None
 
 
-def sample(game, cgroup_root=CGROUP_ROOT, meminfo=MEMINFO, proc_root=PROC_ROOT):
+def sample(game, cgroup_root=CGROUP_ROOT, meminfo=MEMINFO, proc_root=PROC_ROOT,
+           clock=time.monotonic):
     """The game unit's memory, by kind and by process, its out-of-memory kills and its
-    process count, and the host's available memory and swap in use, in bytes; None for a
-    game with no unit."""
+    process count, the game process's maps, and the host's available memory and swap in
+    use, in bytes; None for a game with no unit."""
     instance = unit_instance(game)
     if instance is None:
         return None
@@ -88,6 +112,7 @@ def sample(game, cgroup_root=CGROUP_ROOT, meminfo=MEMINFO, proc_root=PROC_ROOT):
     procs = read(group / "cgroup.procs")
     host = fields(read(meminfo), ":")
     stat = fields(read(group / "memory.stat"), " ")
+    statuses = None if procs is None else listed_statuses(procs, proc_root)
     return {
         "unit_memory_current": number(read(group / "memory.current")),
         "unit_memory_peak": number(read(group / "memory.peak")),
@@ -96,24 +121,31 @@ def sample(game, cgroup_root=CGROUP_ROOT, meminfo=MEMINFO, proc_root=PROC_ROOT):
         "host_memory_available": kibibytes(host.get("MemAvailable")),
         "host_swap_used": swap_used(host),
         **{f"unit_memory_{kind}": number(stat.get(kind)) for kind in STAT_KINDS},
-        **unit_processes(procs, proc_root),
+        **unit_processes(statuses),
+        "game_process_maps": game_process_maps(statuses, proc_root, clock),
     }
 
 
-def unit_processes(procs, proc_root):
+def listed_statuses(procs, proc_root):
+    """Each listed process's id and status fields, read once; a process gone before its
+    status could be read has no fields."""
+    return [(pid, fields(read(proc_root / pid / "status"), ":"))
+            for pid in [pid for pid in procs.split() if PID.fullmatch(pid)][:PROCESSES_READ]]
+
+
+def unit_processes(statuses):
     """Each process name's count and resident memory, summed over its processes, and how
     many listed processes were gone before their status could be read. A process can exit
     at any point after the listing, so a status that can't be read is counted, not an
     error."""
-    if procs is None:
+    if statuses is None:
         return {"unit_process_memory": UNAVAILABLE, "unit_processes_vanished": UNAVAILABLE}
     totals, vanished = {}, 0
-    for pid in [pid for pid in procs.split() if PID.fullmatch(pid)][:PROCESSES_READ]:
-        status = fields(read(proc_root / pid / "status"), ":")
+    for _, status in statuses:
         if "Name" not in status:
             vanished += 1
             continue
-        name = NAME_CHARACTER.sub("_", status["Name"])[:15]
+        name = process_name(status)
         found = totals.setdefault(name, {"count": 0} | dict.fromkeys(STATUS_SIZES, 0))
         found["count"] += 1
         for key, field in STATUS_SIZES.items():
@@ -129,6 +161,70 @@ def unit_processes(procs, proc_root):
 
 def resident(found):
     return found["vm_rss"] if isinstance(found["vm_rss"], int) else -1
+
+
+def process_name(status):
+    """A process's kernel name, cut to its 15 characters, any other character read as `_`."""
+    return NAME_CHARACTER.sub("_", status["Name"])[:15]
+
+
+def game_process_maps(statuses, proc_root, clock):
+    """The game process's totals and anonymous mappings, or unavailable when the unit
+    lists no process of the game's name. The first such process is read."""
+    from balatro_horizons.game.environment import GAME_EXECUTABLE
+
+    game = GAME_EXECUTABLE[:15]
+    pid = next((pid for pid, status in statuses or ()
+                if "Name" in status and process_name(status) == game), None)
+    if pid is None:
+        return UNAVAILABLE
+    rollup = fields(read(proc_root / pid / "smaps_rollup"), ":")
+    return {**{key: kibibytes(rollup.get(field)) for key, field in ROLLUP_SIZES.items()},
+            "anonymous_mappings": anonymous_mappings(proc_root / pid / "smaps", clock)}
+
+
+def anonymous_mappings(path, clock):
+    """The mappings in `smaps` that hold anonymous pages, in bytes: their count and total,
+    the totals below and above the Lua heap's end, and the largest few, each with its size
+    and its side of that end. Unavailable for a read that fails, reads empty, as an exited
+    process's does, or passes its time or size bound."""
+    deadline, taken, mappings = clock() + MAPS_SECONDS, 0, []
+    try:
+        with path.open("rb") as stream:
+            for line in stream:
+                taken += len(line)
+                if taken > MAPS_BYTES or clock() > deadline:
+                    return UNAVAILABLE
+                mappings = read_mapping_line(line.decode(), mappings)
+    except (OSError, ValueError):
+        return UNAVAILABLE
+    if not mappings:
+        return UNAVAILABLE
+    anonymous = [found for found in mappings if found["anonymous"]]
+    below = sum(found["anonymous"] for found in anonymous if found["low"])
+    total = sum(found["anonymous"] for found in anonymous)
+    largest = sorted(anonymous, key=lambda found: -found["anonymous"])[:MAPPINGS_KEPT]
+    return {"count": str(len(anonymous)), "total": str(total),
+            "below_2gib": str(below), "above_2gib": str(total - below),
+            "largest": [{"size": str(found["size"]), "anonymous": str(found["anonymous"]),
+                         "below_2gib": found["low"]} for found in largest]}
+
+
+def read_mapping_line(line, mappings):
+    """One line of `smaps`: a range starts a mapping, kept only as whether it ends below the
+    Lua heap's end, and its `Size` and `Anonymous` lines give its sizes. A size the kernel
+    did not write as a number makes the whole read unavailable."""
+    head = MAPPING.match(line)
+    if head:
+        mappings.append({"low": int(head[2], 16) <= LUA_HEAP_END, "size": 0, "anonymous": 0})
+        return mappings
+    name, separator, value = line.partition(":")
+    if separator and mappings and name in ("Size", "Anonymous"):
+        size = kibibytes(value.strip())
+        if size == UNAVAILABLE:
+            raise ValueError(name)
+        mappings[-1][name.lower()] = int(size)
+    return mappings
 
 
 class Sampler:
