@@ -303,7 +303,18 @@ It runs as two invocations, which the controller's one detached unit,
 `bh-worker-<run_id>`, starts in turn: `worker.py setup --worker-id <id>` once, then,
 only once setup exits 0, `worker.py game` with the game's ID, its assignment and the
 worker's ID, then the job's arguments. On reuse the controller runs the reset first
-and starts the next game directly after it verifies the reset. Setup writes
+and starts the next game directly after it verifies the reset.
+
+A reused worker keeps the scripts it was set up with, so only the release whose scripts
+set it up reuses it. When a controller starts a pool worker's first game, it records a
+`setup` event in the pool's history, naming the worker and its release: one SHA256 over
+every script the install pushes, each listed by name and digest. Before it gives a worker
+a later game, it compares that event with its own release. A worker set up by another
+release, or by a release before these events, is retired with `release_changed`, and
+its next game goes to a fresh worker, set up with this release's scripts and the batch's
+pinned harness. That is how a controller deployed during a run takes over. The other way
+round, a controller from before the memory settings sends a job without them, and the
+worker runs that game at the 6656 MiB floor, still giving the bridge its cap. Setup writes
 `setup.json` and `setup.log` in the worker's directory. Each game writes its own status
 and log in a root-only directory of its own, `/var/lib/bh-worker/games/<game_id>/`,
 beside everything else the game alone reads or reports: its certificate, a seeded or
@@ -363,7 +374,8 @@ Setup runs the first two stages. Each game runs the rest, then its job's own:
    and prevented the worker from accepting the next game.
 8. `lock`: set the game's memory cap from the host's `MemTotal`: the total less
    `game_memory_reserve_mib`, never below 6656 MiB, the cap the game is certified
-   with. A host left less than `host_memory_floor_mib` above the cap fails here, as
+   with. A job without the memory settings, from a controller before them, gets
+   6656 MiB, as every game did then. A host left less than `host_memory_floor_mib` above the cap fails here, as
    `host memory too small for the game`, before anything is written. Both settings
    come from the cloud settings, 2048 and 256 MiB by default, and the start passes
    them to the worker. With the default reserve, the 8 GB size stays at 6656 MiB
@@ -634,8 +646,9 @@ private episode.
 - `game-log-tail.txt`: the last 256 KiB of the newest Lovely log, the tail the
   failure summary reads.
 - `game-capture.json`: `host_start`, how the worker stood as the episode began: its
-  order among the games the worker has run, its total memory and the game's memory
-  cap, available memory, swap, shared memory and
+  order among the games the worker has run, its total memory and
+  `game_memory_max_requested`, the cap the worker asked the bridge for, available
+  memory, swap, shared memory and
   temporary space in use, in bytes, the process count and, for at most 32 process
   names, how many ran and their resident memory; `unit_end`, how the game's unit
   ended, from systemd's records of the newest bridge unit that started after the
@@ -647,8 +660,9 @@ private episode.
   `prior_unit_ends` holds the earlier exits in launch order.
 
 - `game-memory.jsonl`: on a Linux worker, one line per sampled decision with the game
-  unit's current and peak memory, its memory-kill count and process count, from its
-  cgroup, and the host's available memory and swap in use, from `/proc/meminfo`. Each
+  unit's current and peak memory, `unit_memory_max`, the cap the kernel applies to it
+  (bytes, or `max` for none), its memory-kill count and process count, from its cgroup,
+  and the host's available memory and swap in use, from `/proc/meminfo`. Each
   line also splits the unit's memory by kind, `anon`, `file`, `shmem` and `file_mapped`
   from its `memory.stat`, where the kernel counts `shmem` inside `file`, so the two are
   not added. It also splits it by process: for at most 32 process names, the largest
@@ -662,6 +676,10 @@ private episode.
   most 4,096 samples are kept, and a sampler that fails leaves a gap. At the episode's
   end it is told to stop and waited for at most a quarter of a second. The samples sit in the store's `diagnostics/<episode>/` folder, outside
   the episode, and at most their last 2 MiB is copied, starting at a whole line.
+  The cap the worker requested and the cap the kernel applied can differ. A batch's
+  pinned harness from before the bridge took the requested cap applies 6656 MiB
+  whatever the worker asked, and its samples carry no `unit_memory_max`. A reader then
+  takes the applied cap as unknown, never as the one requested.
 
 The worker skips the capture, logging `capture dropped: no_time`, unless the time left
 before the deadline covers the capture's 60-second budget, one second to reap

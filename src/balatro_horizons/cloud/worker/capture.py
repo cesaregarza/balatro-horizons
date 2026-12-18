@@ -18,9 +18,9 @@ itself is torn down, so the diagnostics are the ledger's tail and the log's tail
 bounded; the harness's memory samples, which it keeps outside the episode's folders; and
 one record:
 - how the host stood as the episode began: the game's order on this worker, its total and
-  available memory and the game's memory cap, swap in use, bytes used on the shared-memory
-  and temporary filesystems, and each process name's count and resident memory, the
-  largest first;
+  available memory and the memory cap the worker requested for the game, swap in use,
+  bytes used on the shared-memory and temporary filesystems, and each process name's
+  count and resident memory, the largest first;
 - how the game's own unit ended, from systemd's journal records about it: when a stop job
   began, when its main process exited and how, whether the out-of-memory killer struck,
   and when the stop job finished, each time in microseconds since the epoch. A stop job
@@ -119,7 +119,7 @@ class Capture:
         """How the host stands as the episode begins, before the game launches."""
         self.began_us = int(self.worker.clock().timestamp() * 1_000_000)
         self.host = self.base.guarded("capture.host", host_state, self.worker.layout,
-                                      self.worker.game_memory, fallback=UNAVAILABLE)
+                                      self.worker.game_memory_max, fallback=UNAVAILABLE)
 
     def augment(self, store, core, evidence):
         """Once the core archive `evidence` is packed from `core`, the members it holds, try
@@ -328,15 +328,16 @@ def microseconds(value):
     return int(value) if isinstance(value, str) and NUMBER.fullmatch(value) else None
 
 
-def host_state(layout, memory):
+def host_state(layout, requested):
     """The game's order on this worker and the host's memory, swap, shared memory,
-    temporary files and processes, as numbers, with the memory cap the worker set for the
-    game from the host's total, which a later reserve can be checked against."""
+    temporary files and processes, as numbers, with the memory cap the worker asked the
+    bridge for. That cap is only requested: a harness pinned before the bridge took it
+    applies its own, and the harness's samples read the cap the kernel applied."""
     host = fields(read_small(layout.meminfo))
     games = sum(1 for entry in os.scandir(layout.games) if entry.is_dir(follow_symlinks=False))
     return {"order_on_worker": games,
             "memory_total": kibibytes(host.get("MemTotal")),
-            "game_memory_max": memory["cap"] if memory else UNAVAILABLE,
+            "game_memory_max_requested": requested or UNAVAILABLE,
             "memory_available": kibibytes(host.get("MemAvailable")),
             "swap_used": swap_used(host),
             "shared_memory_used": used(layout.shared_memory),

@@ -9,7 +9,12 @@
   setting, above the cap takes no game.
 - The bridge takes the cap from the worker and refuses one below 6656 MiB.
   A restore runs with the same cap. Each game's capture records the host's
-  total memory and the cap.
+  total memory and the cap the worker requested, and each memory sample
+  records the cap the kernel applied to the unit.
+- A worker is reused only by the release whose scripts set it up. A
+  controller deployed during a run retires an older release's worker with
+  `release_changed`, and a fresh worker takes its next game. A job from an
+  earlier controller, without the memory settings, runs at 6656 MiB.
 - This changes the native fingerprint, so the Linux certificate must be
   renewed before games run on it.
 

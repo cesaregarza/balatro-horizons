@@ -287,8 +287,9 @@ class Worker:
         self.clock = clock
         self.token = secrets.token_hex(32)
         self.job = self.pins = self.setup = self.kind_stages = self.diagnostics = None
-        # The host's total memory and the game's cap, in bytes, once the lock stage set them.
-        self.game_memory = None
+        # The game's memory cap the worker asks the bridge for, in bytes, once the lock
+        # stage set it.
+        self.game_memory_max = None
         self.reset = None
         # Whether this job holds its seeded game, decided once by its first claim.
         self.claimed = None
@@ -839,8 +840,9 @@ def parse_job(argv):
     parser.add_argument("--stake")
     parser.add_argument("--soul-check")
     parser.add_argument("--run-id")
-    parser.add_argument("--game-memory-reserve-mib", type=int, required=True)
-    parser.add_argument("--host-memory-floor-mib", type=int, required=True)
+    # Both or neither: a controller from before the cap followed the host sends neither.
+    parser.add_argument("--game-memory-reserve-mib", type=int)
+    parser.add_argument("--host-memory-floor-mib", type=int)
     job = parser.parse_args(argv)
     certified = job.kind in ("play", "check")
     model = job.agent != HEURISTIC
@@ -864,7 +866,9 @@ def parse_job(argv):
             or (job.soul_check is None) != (job.run_id is None)
             or job.soul_check is not None and not (
                 job.seeded and job.soul_check in SOUL_POLICIES and RUN_ID.fullmatch(job.run_id))
-            or job.game_memory_reserve_mib < 1 or job.host_memory_floor_mib < 1
+            or (job.game_memory_reserve_mib is None) != (job.host_memory_floor_mib is None)
+            or job.game_memory_reserve_mib is not None and min(
+                job.game_memory_reserve_mib, job.host_memory_floor_mib) < 1
             or any(model != (cap is not None) for cap in caps)
             or model and not all(0 < cap < float("inf") for cap in caps)):
         raise StageFailed("bad arguments")
