@@ -4,9 +4,9 @@ import math
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 
+from balatro_horizons.config import MAX_RETRY_DELAY_SECONDS
 from balatro_horizons.harness.failures import HarnessFailure
 
-MAX_RETRY_DELAY_SECONDS = 60.0
 OPENAI_BILLING_CODES = frozenset({
     "insufficient_quota", "billing_hard_limit_reached", "billing_not_active",
     "billing_limit_reached", "organization_quota_exceeded", "project_quota_exceeded",
@@ -51,11 +51,30 @@ class ProviderFailure(RuntimeError):
 
 
 def stream_error(event, provider):
-    """An error event inside a response stream, retried only when its provider code is a
-    transient one, and on the overload schedule when that code is an overload."""
-    code = native_code(event, provider)
-    return ProviderFailure("PROVIDER_STREAM_ERROR", code in TRANSIENT_CODES, code,
-                           overload=code in OVERLOAD_CODES)
+    """An error event inside a response stream. It fails closed: it is retried only when it
+    holds a code and every code it holds is a recognized transient one, so a permanent code
+    anywhere, or one that isn't recognized, ends the game; and on the overload schedule
+    when one of them is an overload. The journal keeps only an allowlisted code."""
+    codes = error_codes(event)
+    retryable = bool(codes) and all(
+        isinstance(code, str) and code in TRANSIENT_CODES for code in codes)
+    return ProviderFailure("PROVIDER_STREAM_ERROR", retryable, native_code(event, provider),
+                           overload=retryable and any(code in OVERLOAD_CODES for code in codes))
+
+
+def error_codes(body):
+    """Every code an error body carries: its detail code, its own code and, for an error
+    nested in the body, its type. An event's own type is its envelope, not a code, and an
+    absent or null field carries none. Used to classify, never to log."""
+    if not isinstance(body, dict):
+        return []
+    error = body.get("error", body)
+    if not isinstance(error, dict):
+        return []
+    details = error.get("details")
+    found = [details.get("error_code") if isinstance(details, dict) else None,
+             error.get("code"), error.get("type") if error is not body else None]
+    return [code for code in found if code is not None]
 
 
 def ended_early():
@@ -115,9 +134,10 @@ def check_status(response, provider):
     if response.status_code < 400:
         return
     try:
-        code = native_code(response.json(), provider)
+        body = response.json()
     except ValueError:
-        code = None
+        body = None
+    code, codes = native_code(body, provider), error_codes(body)
     # An explicit HTTP 408 rejects this request; a lost read/write is ambiguous
     # and never retried. Unclassified 409 conflicts require operator diagnosis.
     statuses = {408, 429, 500, 502, 503, 504}
@@ -131,7 +151,10 @@ def check_status(response, provider):
             "billing_error", "authentication_error", "permission_error", "invalid_request_error",
             "not_found_error", "request_too_large",
         }
-    retryable = response.status_code in statuses and code not in permanent
+    # A permanent code anywhere in the body wins over the status. An unrecognized one
+    # doesn't: the status is the provider's typed signal, so a renamed code still retries.
+    retryable = response.status_code in statuses and not any(
+        isinstance(found, str) and found in permanent for found in codes)
     raise ProviderFailure(
         f"PROVIDER_HTTP_{response.status_code}", retryable, code, retry_after(response.headers),
         overload=retryable and response.status_code in OVERLOAD_STATUSES,

@@ -72,6 +72,13 @@ OVERLOAD_ATTEMPTS = 5
 OVERLOAD_BACKOFF_SECONDS = 5.0
 OVERLOAD_BACKOFF_CAP_SECONDS = 40.0
 OVERLOAD_JITTER = 0.2
+# The longest any one retry waits, a provider's own retry-after included.
+MAX_RETRY_DELAY_SECONDS = 60.0
+# The most an overload schedule may wait in all within one provider exchange. Each wait
+# counts at its longest: the backoff cap moved up by the jitter, or a retry-after at its
+# own cap, whichever is longer. The default's four waits come to 240 seconds; the limit
+# keeps a configured schedule from holding a game far past what a passing overload needs.
+MAX_OVERLOAD_WAIT_SECONDS = 300.0
 
 
 class Limits(Options):
@@ -95,7 +102,7 @@ class Limits(Options):
     max_episode_cost_usd: DollarCap | None = None
     max_batch_cost_usd: DollarCap | None = None
     # An overloaded provider's retry schedule, apart from every other retryable failure's.
-    overload_attempts: int | None = Field(default=None, ge=1, le=10)
+    overload_attempts: int | None = Field(default=None, ge=1)
     overload_backoff_seconds: float | None = Field(default=None, gt=0)
     overload_backoff_cap_seconds: float | None = Field(default=None, gt=0)
 
@@ -108,9 +115,15 @@ class Limits(Options):
         return data
 
     @model_validator(mode="after")
-    def backoff_cap_covers_its_base(self):
+    def overload_schedule_fits_its_limit(self):
+        """The cap covers its base, and the schedule's waits, each at its longest, stay
+        within the stated limit."""
         if self.overload_backoff_cap < self.overload_backoff:
             raise ValueError("overload_backoff_cap_seconds is below overload_backoff_seconds")
+        longest = max(self.overload_backoff_cap * (1 + OVERLOAD_JITTER), MAX_RETRY_DELAY_SECONDS)
+        if (self.overload_attempt_limit - 1) * longest > MAX_OVERLOAD_WAIT_SECONDS:
+            raise ValueError(f"the overload schedule may wait longer than "
+                             f"{MAX_OVERLOAD_WAIT_SECONDS:g} seconds")
         return self
 
     @property

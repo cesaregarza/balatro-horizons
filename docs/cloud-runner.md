@@ -1804,9 +1804,11 @@ ceilings still apply.
 | `MODEL_RUN_CAP`, `MODEL_RUN_CLOSED`, `MODEL_RESERVATION_EXCEEDED`, `MODEL_INPUT_OVER_LIMIT`, `MODEL_INPUT_UNBOUNDED`, `MODEL_REASONING_REPLAY_UNVERIFIED`, `MODEL_REASONING_REPLAY_UNBOUNDED` | 403 | See below. |
 
 The harness retries a 429 or a 503 as a new attempt with a new ID, within its
-transport attempt limit. A 503, the proxy's own or one passed on from upstream, waits on
-the harness's longer overload schedule. An error event inside an upstream stream is
-passed on unchanged, and the harness decides from its code whether to retry.
+transport attempt limit. The proxy's own 503s, `MODEL_UPSTREAM_UNREACHABLE` and
+`MODEL_COUNT_UNAVAILABLE`, keep that limit, 1 and 2 seconds apart. A 503 or 529 passed
+on from upstream waits on the harness's longer overload schedule. An error event inside
+an upstream stream is passed on unchanged, and the harness decides from its codes
+whether to retry.
 
 ### Reservations
 
