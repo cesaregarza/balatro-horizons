@@ -369,7 +369,8 @@ def test_a_heuristic_run_may_name_its_config_and_its_start_carries_it(play):
     (start,) = calls_for(play, "start")
     command = game_arguments(start[1][-1])
     assert command[command.index("--certificate-sha256") + 2:command.index("--bundle-name")] == [
-        "--config", "configs/other.yaml"]
+        "--config", "configs/other.yaml",
+        "--game-memory-reserve-mib", "2048", "--host-memory-floor-mib", "256"]
     job = worker.parse_job(command)
     assert (job.config, job.agent, job.max_episode_cost_usd) == (
         "configs/other.yaml", "heuristic", None)
@@ -415,7 +416,8 @@ def test_a_model_runs_install_pushes_its_token_on_stdin_then_opens_its_tunnel_an
     command = game_arguments(start[1][-1])
     assert command[command.index("--certificate-sha256") + 2:command.index("--bundle-name")] == [
         "--config", LUNA, "--agent", "luna6", "--max-episode-cost-usd", "1.0",
-        "--max-batch-cost-usd", "5.0", "--reasoning-effort", "medium"]
+        "--max-batch-cost-usd", "5.0", "--reasoning-effort", "medium",
+        "--game-memory-reserve-mib", "2048", "--host-memory-floor-mib", "256"]
     job = worker.parse_job(command)
     assert (job.config, job.agent, job.max_episode_cost_usd, job.max_batch_cost_usd) == (
         LUNA, "luna6", 1.0, 5.0)

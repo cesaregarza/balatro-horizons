@@ -174,7 +174,8 @@ def test_the_install_pushes_the_certificate_after_the_harness_and_starts_with_bo
     assert command[:command.index("--bundle-name")] == [
         "--game-id", "r1", "--assignment", "1", "--worker-id", "r1", "--kind", "play", "--harness-bytes", str(len(HEAD_ARCHIVE)),
         "--harness-sha256", hashlib.sha256(HEAD_ARCHIVE).hexdigest(),
-        "--certificate-bytes", str(len(CERTIFIED)), "--certificate-sha256", sha256]
+        "--certificate-bytes", str(len(CERTIFIED)), "--certificate-sha256", sha256,
+        "--game-memory-reserve-mib", "2048", "--host-memory-floor-mib", "256"]
     job = worker.parse_job(command)
     assert (job.kind, job.certificate_bytes, job.certificate_sha256) == (
         "play", len(CERTIFIED), sha256)
