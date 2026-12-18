@@ -6,6 +6,7 @@ import time
 from functools import partial
 from types import SimpleNamespace
 
+import pytest
 from runner_support import episode_spending
 from test_harness_memory import WorkingScript, select
 
@@ -222,7 +223,7 @@ def test_a_slow_sampler_never_holds_play_back(store, config, monkeypatch):
     """Sampling blocks until the run is over: play finishes at its own pace, the end waits
     only its bounded close, and the samples are a gap."""
     release = threading.Event()
-    monkeypatch.setattr(game_memory, "sample", lambda game: release.wait(30) and None)
+    monkeypatch.setattr(game_memory, "sample", lambda game, **_: release.wait(30) and None)
     monkeypatch.setattr(game_memory, "CLOSE_SECONDS", 0.2)
     began = time.monotonic()
     _, folder = played(store, config, monkeypatch)
@@ -262,7 +263,7 @@ def test_a_sampler_that_cannot_start_never_stops_the_game(store, config, monkeyp
 def test_a_full_queue_drops_samples_without_waiting(tmp_path, monkeypatch):
     release = threading.Event()
     monkeypatch.setattr(game_memory, "sample",
-                        lambda game: release.wait(30) and {"unit_memory_current": "1"})
+                        lambda game, **_: release.wait(30) and {"unit_memory_current": "1"})
     sampler = game_memory.Sampler(tmp_path, "e", object())
     began = time.monotonic()
     for decision in range(20):
@@ -278,7 +279,7 @@ def test_a_full_queue_drops_samples_without_waiting(tmp_path, monkeypatch):
 
 
 def test_the_samples_kept_are_bounded(tmp_path, monkeypatch):
-    monkeypatch.setattr(game_memory, "sample", lambda game: {"unit_memory_current": "1"})
+    monkeypatch.setattr(game_memory, "sample", lambda game, **_: {"unit_memory_current": "1"})
     monkeypatch.setattr(game_memory, "SAMPLES_KEPT", 3)
     sampler = game_memory.Sampler(tmp_path, "e", object())
     for decision in range(8):
@@ -289,7 +290,7 @@ def test_the_samples_kept_are_bounded(tmp_path, monkeypatch):
 
 
 def test_a_sample_file_that_cannot_be_written_is_a_gap(tmp_path, monkeypatch):
-    monkeypatch.setattr(game_memory, "sample", lambda game: {"unit_memory_current": "1"})
+    monkeypatch.setattr(game_memory, "sample", lambda game, **_: {"unit_memory_current": "1"})
     folder = tmp_path / game_memory.DIAGNOSTICS / "e"
     folder.mkdir(parents=True)
     (tmp_path / "elsewhere").write_text("")
@@ -349,7 +350,7 @@ def test_a_stuck_writer_never_holds_the_end_past_its_bound(tmp_path, monkeypatch
     """The end tells the sampler to stop and waits only its short bound; what was not
     written is a gap."""
     stuck = threading.Event()
-    monkeypatch.setattr(game_memory, "sample", lambda game: {"unit_memory_current": "1"})
+    monkeypatch.setattr(game_memory, "sample", lambda game, **_: {"unit_memory_current": "1"})
     monkeypatch.setattr(game_memory.Sampler, "_write", lambda self: stuck.wait(30))
     sampler = game_memory.Sampler(tmp_path, "e", object())
     sampler.offer(0)
@@ -376,11 +377,13 @@ def mapping(start, end, anonymous, path=""):
             f"VmFlags: rd wr mr mw me ac\n")
 
 
-# Three mappings below 2 GiB, three above, one a file's with no anonymous pages, and the
-# rest smaller: the five largest by anonymous size are kept.
+# Three mappings wholly below 2 GiB, one across it, and the rest wholly above; one a file's
+# with a few anonymous pages, one the stack with none, and the smallest left out of the
+# five largest by anonymous size.
 MAPPINGS = [
     (0x10000000, 0x30000000, 400000), (0x40000000, 0x50000000, 200000),
     (0x60000000, 0x70000000, 100, f"/srv/{MARK}/lua51.dll"),
+    (LOW - 0x8000000, LOW + 0x8000000, 300000),
     (LOW + 0x10000000, LOW + 0x90000000, 2000000), (0x7f0000000000, 0x7f0040000000, 1000000),
     (0x7f1000000000, 0x7f1004000000, 65536), (0x7f2000000000, 0x7f2000100000, 0, "[stack]"),
     (0x7f3000000000, 0x7f3000010000, 8), (0x7f4000000000, 0x7f4000010000, 4),
@@ -404,28 +407,47 @@ def kib(value):
     return str(value * 1024)
 
 
-def test_the_game_process_maps_are_split_at_2_gib_and_the_five_largest_kept(tmp_path):
+def maps_of(found):
+    """A sample's maps, its collection's timing checked and set aside."""
+    maps = dict(found["game_process_maps"])
+    collection = maps.pop("collection")
+    assert collection["started_at_ms"].isdigit()
+    assert collection["milliseconds"].isdigit() or (
+        maps.get("reason") == game_memory.TIMEOUT
+        and collection["milliseconds"] == game_memory.UNAVAILABLE)
+    return maps
+
+
+def test_the_game_process_maps_are_placed_against_2_gib_and_the_five_largest_kept(tmp_path):
     cgroup, meminfo, proc = game_process(tmp_path)
     found = game_memory.sample(linux_game(), cgroup, meminfo, proc)
-    assert found["game_process_maps"] == {
+    assert maps_of(found) == {
         "rss": kib(6000000), "anonymous": kib(5800000), "private_dirty": kib(5700000),
         "anon_huge_pages": kib(2048), "swap": "0",
         "anonymous_mappings": {
             # The file's mapping counts by its anonymous pages; the stack has none.
-            "count": "8", "total": kib(3665648),
-            "below_2gib": kib(600100), "above_2gib": kib(3065548),
+            "count": "9", "total": kib(3965648),
+            # Each mapping is placed whole: the one across the line is neither side.
+            "below_2gib": kib(600100), "crossing_2gib": kib(300000),
+            "above_2gib": kib(3065548),
             "largest": [
-                {"size": kib(0x80000000 // 1024), "anonymous": kib(2000000), "below_2gib": False},
-                {"size": kib(0x40000000 // 1024), "anonymous": kib(1000000), "below_2gib": False},
-                {"size": kib(0x20000000 // 1024), "anonymous": kib(400000), "below_2gib": True},
-                {"size": kib(0x10000000 // 1024), "anonymous": kib(200000), "below_2gib": True},
-                {"size": kib(0x4000000 // 1024), "anonymous": kib(65536), "below_2gib": False},
+                {"size": kib(0x80000000 // 1024), "anonymous": kib(2000000),
+                 "placement": "above"},
+                {"size": kib(0x40000000 // 1024), "anonymous": kib(1000000),
+                 "placement": "above"},
+                {"size": kib(0x20000000 // 1024), "anonymous": kib(400000),
+                 "placement": "below"},
+                {"size": kib(0x10000000 // 1024), "anonymous": kib(300000),
+                 "placement": "crossing"},
+                {"size": kib(0x10000000 // 1024), "anonymous": kib(200000),
+                 "placement": "below"},
             ]}}
 
 
 def test_no_path_address_or_mapping_name_reaches_a_sample(tmp_path):
     cgroup, meminfo, proc = game_process(tmp_path)
-    text = json.dumps(game_memory.sample(linux_game(), cgroup, meminfo, proc))
+    found = game_memory.sample(linux_game(), cgroup, meminfo, proc)
+    text = json.dumps(found | {"game_process_maps": maps_of(found)})
     assert MARK not in text and "/" not in text and "[" not in text.replace("[{", "")
     for start, end, *_ in MAPPINGS:
         assert f"{start:08x}" not in text and f"{end:08x}" not in text
@@ -436,14 +458,14 @@ def test_a_game_process_gone_before_its_maps_are_read_leaves_them_unavailable(tm
     as the kernel answers for an exited process. The rest of the sample stands."""
     cgroup, meminfo, proc = game_process(tmp_path, rollup=None, mappings=None)
     found = game_memory.sample(linux_game(), cgroup, meminfo, proc)
-    assert found["game_process_maps"] == {
+    assert maps_of(found) == {
         key: game_memory.UNAVAILABLE for key in (
             "rss", "anonymous", "private_dirty", "anon_huge_pages", "swap",
             "anonymous_mappings")}
     assert found["unit_process_memory"][GAME_EXECUTABLE]["vm_rss"] == kib(6000000)
     cgroup, meminfo, proc = game_process(tmp_path / "empty", rollup="", mappings=[])
     found = game_memory.sample(linux_game(), cgroup, meminfo, proc)
-    assert found["game_process_maps"]["anonymous_mappings"] == game_memory.UNAVAILABLE
+    assert maps_of(found)["anonymous_mappings"] == game_memory.UNAVAILABLE
 
 
 def test_a_maps_read_the_process_exits_during_is_unavailable(tmp_path, monkeypatch):
@@ -456,22 +478,16 @@ def test_a_maps_read_the_process_exits_during_is_unavailable(tmp_path, monkeypat
         return open_path(path, *arguments, **keywords)
 
     monkeypatch.setattr(type(proc), "open", exiting)
-    found = game_memory.sample(linux_game(), cgroup, meminfo, proc)
-    assert found["game_process_maps"]["anonymous_mappings"] == game_memory.UNAVAILABLE
-    assert found["game_process_maps"]["rss"] == kib(6000000)
+    maps = maps_of(game_memory.sample(linux_game(), cgroup, meminfo, proc))
+    assert maps["anonymous_mappings"] == game_memory.UNAVAILABLE
+    assert maps["rss"] == kib(6000000)
 
 
-def test_a_maps_read_past_its_time_or_size_is_unavailable(tmp_path, monkeypatch):
-    """Under Wine the game holds thousands of mappings, so one read is bounded in time and in
-    bytes, and a read past either bound keeps nothing."""
+def test_a_maps_read_past_its_size_is_unavailable(tmp_path, monkeypatch):
     cgroup, meminfo, proc = game_process(tmp_path)
-    ticks = iter(range(10**6))
-    found = game_memory.sample(linux_game(), cgroup, meminfo, proc,
-                               clock=lambda: next(ticks) * game_memory.MAPS_SECONDS / 4)
-    assert found["game_process_maps"]["anonymous_mappings"] == game_memory.UNAVAILABLE
     monkeypatch.setattr(game_memory, "MAPS_BYTES", 200)
     found = game_memory.sample(linux_game(), cgroup, meminfo, proc)
-    assert found["game_process_maps"]["anonymous_mappings"] == game_memory.UNAVAILABLE
+    assert maps_of(found)["anonymous_mappings"] == game_memory.UNAVAILABLE
 
 
 def test_only_the_game_process_maps_are_read(tmp_path, monkeypatch):
@@ -487,3 +503,73 @@ def test_only_the_game_process_maps_are_read(tmp_path, monkeypatch):
     game_memory.sample(linux_game(), cgroup, meminfo, proc)
     assert [found for found in opened if found[1].startswith("smaps")] == [
         ("10", "smaps_rollup"), ("10", "smaps")]
+
+
+class Stalling:
+    """A kernel file whose read does not return until `gate` opens: in its one whole read,
+    after its first line, or on the final read that would give end of file."""
+
+    def __init__(self, data, gate, where):
+        self.data, self.gate, self.where = data, gate, where
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *details):
+        return False
+
+    def read(self, size=-1):
+        self.gate.wait(30)
+        return self.data
+
+    def __iter__(self):
+        lines = self.data.splitlines(keepends=True)
+        if self.where == "line":
+            yield lines[0]
+            self.gate.wait(30)
+            yield from lines[1:]
+            return
+        yield from lines
+        self.gate.wait(30)
+
+
+STALLS = {"rollup read": ("smaps_rollup", "read"), "smaps read": ("smaps", "line"),
+          "end-of-file read": ("smaps", "end")}
+
+
+@pytest.mark.parametrize("stall", STALLS)
+def test_a_stuck_maps_read_never_holds_the_sample_or_starts_a_second(stall, tmp_path,
+                                                                    monkeypatch):
+    """A kernel read can't be interrupted, so the maps are collected in their own thread:
+    the sample goes on at its deadline with the maps unavailable for `timeout`, and while
+    the stuck collection runs, later samples start none of their own."""
+    cgroup, meminfo, proc = game_process(tmp_path)
+    name, where = STALLS[stall]
+    gate, started, open_path = threading.Event(), [], type(proc).open
+
+    def stalling(path, *arguments, **keywords):
+        if path.name == "smaps_rollup":
+            started.append(path)
+        if path.name == name and not gate.is_set():
+            return Stalling(open_path(path, "rb").read(), gate, where)
+        return open_path(path, *arguments, **keywords)
+
+    monkeypatch.setattr(type(proc), "open", stalling)
+    monkeypatch.setattr(game_memory, "MAPS_SECONDS", 0.05)
+    maps = game_memory.MapCollector()
+    for _ in range(2):
+        began = time.monotonic()
+        found = game_memory.sample(linux_game(), cgroup, meminfo, proc, maps=maps)
+        assert time.monotonic() - began < 1
+        assert found["unit_process_memory"][GAME_EXECUTABLE]["vm_rss"] == kib(6000000)
+        stuck = maps_of(found)
+        assert stuck["reason"] == game_memory.TIMEOUT
+        assert stuck["rss"] == stuck["anonymous_mappings"] == game_memory.UNAVAILABLE
+        assert len(started) == 1
+    gate.set()
+    deadline = time.monotonic() + 5
+    while maps.in_flight is not None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    monkeypatch.setattr(game_memory, "MAPS_SECONDS", 5)
+    after = maps_of(game_memory.sample(linux_game(), cgroup, meminfo, proc, maps=maps))
+    assert "reason" not in after and after["rss"] == kib(6000000) and len(started) == 2
