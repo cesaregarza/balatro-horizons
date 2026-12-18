@@ -415,6 +415,8 @@ def maps_of(found):
     assert collection["milliseconds"].isdigit() or (
         maps.get("reason") in (game_memory.IN_FLIGHT, game_memory.TIMEOUT)
         and collection["milliseconds"] == game_memory.UNAVAILABLE)
+    if maps.get("reason") == game_memory.TARGET_CHANGED:
+        assert set(maps.values()) == {game_memory.UNAVAILABLE, game_memory.TARGET_CHANGED}
     return maps
 
 
@@ -621,3 +623,81 @@ def test_a_stuck_maps_read_never_holds_the_end_or_its_buffered_rows(tmp_path, mo
         assert maps_of(row)["anonymous_mappings"] == game_memory.UNAVAILABLE
     assert len(started) == 1
     gate.set()
+
+
+# A recovery restarts the game in a unit of its own while the episode's collector carries on.
+RESTARTED = "2b" * 16
+
+
+def restarted_game(tmp_path, cgroup, proc):
+    """The game after a restart: a new unit instance, holding a new game process whose
+    resident total tells its maps apart from the first game's."""
+    group = cgroup / game_memory.SLICE / f"bh-game-{RESTARTED}.service"
+    group.mkdir(parents=True)
+    (group / "cgroup.procs").write_text("20\n")
+    folder = proc / "20"
+    folder.mkdir()
+    (folder / "status").write_text(STATUS.format(name=GAME_EXECUTABLE, pid=20, rss=7000000,
+                                                 anon=6900000, file=100000, shmem=1000))
+    (folder / "smaps_rollup").write_text(ROLLUP.replace("Rss:  6000000", "Rss:  7000000"))
+    (folder / "smaps").write_text("".join(mapping(*found) for found in MAPPINGS))
+    game = linux_game()
+    game.bridge.instance_id = RESTARTED
+    return game
+
+
+def test_a_result_for_an_earlier_game_is_thrown_away_and_the_new_games_used_once(
+        tmp_path, monkeypatch):
+    """The first game's collection finishes after the restart: the new game's first
+    sample throws it away as `target_changed` and starts the new game's collection, whose
+    result the next sample takes, and only that one."""
+    cgroup, meminfo, proc = game_process(tmp_path)
+    restarted = restarted_game(tmp_path, cgroup, proc)
+    gate, started = stalled(proc, monkeypatch)
+    gate.set()
+    maps = game_memory.MapCollector()
+    first = maps_of(game_memory.sample(linux_game(), cgroup, meminfo, proc, maps=maps))
+    assert first["reason"] == game_memory.IN_FLIGHT
+    settle(maps)
+    stale = maps_of(game_memory.sample(restarted, cgroup, meminfo, proc, maps=maps))
+    assert stale["reason"] == game_memory.TARGET_CHANGED and stale["rss"] == game_memory.UNAVAILABLE
+    assert [path.parent.name for path in started] == ["10", "20"]
+    settle(maps)
+    # The collection the next sample starts is held, so the one after it can only read
+    # that collection running, never the result taken already.
+    gate.clear()
+    taken = maps_of(game_memory.sample(restarted, cgroup, meminfo, proc, maps=maps))
+    assert "reason" not in taken and taken["rss"] == kib(7000000)
+    again = maps_of(game_memory.sample(restarted, cgroup, meminfo, proc, maps=maps))
+    assert again["reason"] == game_memory.IN_FLIGHT and len(started) == 3
+    gate.set()
+
+
+def test_the_earlier_games_running_collection_holds_the_new_game_to_in_flight(
+        tmp_path, monkeypatch):
+    """While the first game's collection still runs, the new game's samples read
+    `in_flight` and start none of their own; once it ends it is thrown away, and only then
+    does the new game's collection start."""
+    cgroup, meminfo, proc = game_process(tmp_path)
+    restarted = restarted_game(tmp_path, cgroup, proc)
+    gate, started = stalled(proc, monkeypatch)
+    maps = game_memory.MapCollector()
+    game_memory.sample(linux_game(), cgroup, meminfo, proc, maps=maps)
+    for _ in range(2):
+        held = maps_of(game_memory.sample(restarted, cgroup, meminfo, proc, maps=maps))
+        assert held["reason"] == game_memory.IN_FLIGHT and len(started) == 1
+    gate.set()
+    settle(maps)
+    stale = maps_of(game_memory.sample(restarted, cgroup, meminfo, proc, maps=maps))
+    assert stale["reason"] == game_memory.TARGET_CHANGED
+    assert [path.parent.name for path in started] == ["10", "20"]
+    settle(maps)
+    taken = maps_of(game_memory.sample(restarted, cgroup, meminfo, proc, maps=maps))
+    assert "reason" not in taken and taken["rss"] == kib(7000000)
+
+
+def test_no_sample_names_the_game_or_unit_its_maps_came_from(tmp_path):
+    cgroup, meminfo, proc = game_process(tmp_path)
+    taken = collected(cgroup, meminfo, proc)
+    text = json.dumps(taken)
+    assert INSTANCE not in text and "/10" not in text and str(proc) not in text
