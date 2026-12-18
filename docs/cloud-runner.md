@@ -656,10 +656,13 @@ private episode.
   for each placement. These are classifications of whole mappings, not byte locations:
   `smaps` gives a mapping's anonymous bytes, not where they sit in it. No path, address
   or mapping name is kept. A kernel read can't be interrupted, so the maps are collected
-  in a thread of their own, one collection at a time. A sample waits at most two seconds
-  for its collection. One still running then leaves that sample's maps `unavailable`
-  with `reason: timeout`, and no other collection starts until it ends. Each result's
-  `collection` gives when it started and how many milliseconds it took. A collection
+  in a thread of their own, one collection at a time, and no sample waits for one. A
+  sample takes the result of a collection that finished since the last sample, so the
+  maps lag by one sample. While one runs, a sample's maps read `unavailable` with
+  `reason: in_flight`, or `reason: timeout` once it has run two seconds, and no other
+  collection starts until it ends. The episode's end never waits for a collection: one
+  still running is dropped, and the buffered samples are written as before. Each
+  result's `collection` gives when it started and how many milliseconds it took. A collection
   stops at 32 MiB of `smaps`, and a read past that, or one that fails or races the
   process's exit, leaves the mappings `unavailable`. A value
   that cannot be read is `unavailable`. The harness starts its sampler as play

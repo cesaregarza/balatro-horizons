@@ -9,10 +9,11 @@
   placed below, across or above that line as a whole, and each placement gets
   its anonymous total. These classify whole mappings, not byte locations.
 - No path, address or mapping name is kept. The maps are collected in a thread
-  of their own, one at a time, so a stuck kernel read never holds the sample:
-  past two seconds that sample's maps read `unavailable` with `timeout`, and no
-  new collection starts until the stuck one ends. Each result records when its
-  collection started and how long it took.
+  of their own, one at a time, and no sample or the episode's end waits for
+  them. Each sample carries the last finished collection, so the maps lag by
+  one sample. While one runs, the maps read `unavailable` with `in_flight`, or
+  `timeout` past two seconds, and no new collection starts until it ends. Each
+  result records when its collection started and how long it took.
 
 ## 2026-12-18 — Compare models across benchmark launches
 
