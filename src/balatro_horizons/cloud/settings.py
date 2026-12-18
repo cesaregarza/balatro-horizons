@@ -145,6 +145,12 @@ class CloudSettings(BaseModel):
     # An operator's redo is never refused by it. The operator sets the limit here; the run's
     # budget is what bounds the redos' spend.
     max_dnf_redos_per_position: int = Field(default=2, ge=0)
+    # The game's memory cap on a worker: the host's total memory less this reserve, and
+    # never below the cap the game is certified with. A host left less than the floor above
+    # the game's cap takes no game. Any reserve over the 8 GB size's headroom keeps that
+    # size at the certified cap.
+    game_memory_reserve_mib: int = Field(default=2048, gt=0)
+    host_memory_floor_mib: int = Field(default=256, gt=0)
     retry_base_seconds: float = Field(default=2, gt=0)
     retry_max_seconds: float = Field(default=60, gt=0)
     poll_seconds: float = Field(default=15, gt=0)

@@ -31,7 +31,7 @@ from balatro_horizons.cloud import install, model_run, stores
 from balatro_horizons.cloud.ledger import WorkerStatus
 from balatro_horizons.cloud.worker import episode, worker
 from balatro_horizons.evidence import certification
-from balatro_horizons.game.linux_bridge import MACHINE_VARIABLES
+from balatro_horizons.game.linux_bridge import GAME_MEMORY_VARIABLE, MACHINE_VARIABLES
 
 # Setup's stages, then the game's.
 SETUP_STAGES = ["packages", "dependencies"]
@@ -158,13 +158,14 @@ def test_the_episode_is_one_bh_run_with_exactly_the_machine_variables(machine, l
     store = layout.game_dir / "store"
     variables = {"BH_LINUX_DISPLAY": ":99", "BH_LINUX_RUN_HOME": str(layout.home),
                  "BH_LINUX_PROTON_RUNNER": str(layout.runners / "GE-Proton11-14-x86_64"),
-                 "BH_LINUX_WINE_PREFIX": str(layout.prefix)}
+                 "BH_LINUX_WINE_PREFIX": str(layout.prefix),
+                 "BH_LINUX_GAME_MEMORY_MAX": str(6656 << 20)}
     # No calibration, no paid agent and no seed file: the run gate holds and the seed is
     # fresh.
     assert machine.watched == [([str(harness / ".venv/bin/bh"), "--data-dir", str(store), "run",
                                  "--config", str(harness / "configs/smoke.yaml"),
                                  "--agent", "heuristic"], variables, harness)]
-    assert set(variables) == set(MACHINE_VARIABLES.values())
+    assert set(variables) == {*MACHINE_VARIABLES.values(), GAME_MEMORY_VARIABLE}
     assert machine.counts_at_beat == [1, 2] and status["beats"] == 2
     assert stat.S_IMODE(store.stat().st_mode) == 0o700
     assert all(runner.token not in json.dumps(command) for command in machine.commands)

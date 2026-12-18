@@ -88,6 +88,12 @@ RUNTIME_SETTINGS = {
     "WINEDLLOVERRIDES": "version=n,b",
 }
 STARTUP_SECONDS = 180
+# The game's memory cap, which the worker gives the Linux bridge in this variable: the
+# host's total memory less the job's reserve, never below the cap the game is certified
+# with. The bridge keeps its own copy of each; a test pins them equal.
+GAME_MEMORY_VARIABLE = "BH_LINUX_GAME_MEMORY_MAX"
+GAME_MEMORY_FLOOR = 6656 << 20
+MEMORY_TOTAL = re.compile(r"^MemTotal:[ \t]+([0-9]{1,20}) kB$", re.MULTILINE)
 GLXINFO_SECONDS = 20
 CLOUD_INIT_SECONDS = 30
 # The stages whose games the Linux bridge launches, each in its own unit.
@@ -281,6 +287,8 @@ class Worker:
         self.clock = clock
         self.token = secrets.token_hex(32)
         self.job = self.pins = self.setup = self.kind_stages = self.diagnostics = None
+        # The host's total memory and the game's cap, in bytes, once the lock stage set them.
+        self.game_memory = None
         self.reset = None
         # Whether this job holds its seeded game, decided once by its first claim.
         self.claimed = None
@@ -831,6 +839,8 @@ def parse_job(argv):
     parser.add_argument("--stake")
     parser.add_argument("--soul-check")
     parser.add_argument("--run-id")
+    parser.add_argument("--game-memory-reserve-mib", type=int, required=True)
+    parser.add_argument("--host-memory-floor-mib", type=int, required=True)
     job = parser.parse_args(argv)
     certified = job.kind in ("play", "check")
     model = job.agent != HEURISTIC
@@ -854,11 +864,26 @@ def parse_job(argv):
             or (job.soul_check is None) != (job.run_id is None)
             or job.soul_check is not None and not (
                 job.seeded and job.soul_check in SOUL_POLICIES and RUN_ID.fullmatch(job.run_id))
+            or job.game_memory_reserve_mib < 1 or job.host_memory_floor_mib < 1
             or any(model != (cap is not None) for cap in caps)
             or model and not all(0 < cap < float("inf") for cap in caps)):
         raise StageFailed("bad arguments")
     job.mode = "game"
     return job
+
+
+def game_memory(meminfo, reserve_mib, host_floor_mib):
+    """The host's total memory and the game's cap, in bytes, from the host's meminfo: the
+    total less the reserve, never below the certified floor. A host that would be left less
+    than its floor above the cap takes no game."""
+    found = MEMORY_TOTAL.search(meminfo)
+    if found is None:
+        raise StageFailed("host memory unreadable")
+    total = int(found.group(1)) * 1024
+    cap = max(GAME_MEMORY_FLOOR, total - (reserve_mib << 20))
+    if total - cap < host_floor_mib << 20:
+        raise StageFailed("host memory too small for the game")
+    return total, cap
 
 
 def reset_for_next(worker, arguments, module=None):

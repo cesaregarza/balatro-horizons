@@ -361,14 +361,21 @@ Setup runs the first two stages. Each game runs the rest, then its job's own:
    runs as the game user in a bounded transient service with a private keyring.
    Opening a login session for this check left kernel keys behind after teardown
    and prevented the worker from accepting the next game.
-8. `lock`: write `private/machine.yaml` with the platform `linux`, the game's
-   directory as the runtime and the worker's 180-second startup cap as the launch
-   timeout. Write the runtime's token file afresh, owner-only, and its checkpoint
+8. `lock`: set the game's memory cap from the host's `MemTotal`: the total less
+   `game_memory_reserve_mib`, never below 6656 MiB, the cap the game is certified
+   with. A host left less than `host_memory_floor_mib` above the cap fails here, as
+   `host memory too small for the game`, before anything is written. Both settings
+   come from the cloud settings, 2048 and 256 MiB by default, and the start passes
+   them to the worker. With the default reserve, the 8 GB size stays at 6656 MiB
+   and a 16 GB worker gives the game its total less 2 GiB. Then write
+   `private/machine.yaml` with the platform `linux`, the game's directory as the
+   runtime and the worker's 180-second startup cap as the launch timeout. Write the runtime's token file afresh, owner-only, and its checkpoint
    folder for the run user. Then run `bh native lock` with the pushed bundle's
    SHA256.
 
 The job's long commands, the episode's and the battery's, run in the unpacked
-archive with exactly the Linux bridge's four machine variables, and a model run's
+archive with exactly the Linux bridge's four machine variables and the game's
+memory cap, `BH_LINUX_GAME_MEMORY_MAX` in bytes, and a model run's
 episode with its token and its proxy's socket beside them, so the runtime's token
 reaches neither. Their output is dropped. The Linux bridge starts each game they play as
 the run user, in its own transient unit; see
@@ -627,7 +634,8 @@ private episode.
 - `game-log-tail.txt`: the last 256 KiB of the newest Lovely log, the tail the
   failure summary reads.
 - `game-capture.json`: `host_start`, how the worker stood as the episode began: its
-  order among the games the worker has run, available memory, swap, shared memory and
+  order among the games the worker has run, its total memory and the game's memory
+  cap, available memory, swap, shared memory and
   temporary space in use, in bytes, the process count and, for at most 32 process
   names, how many ran and their resident memory; `unit_end`, how the game's unit
   ended, from systemd's records of the newest bridge unit that started after the

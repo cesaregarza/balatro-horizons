@@ -1,8 +1,8 @@
 """The stages both jobs share once the game is installed: unpack the harness and install its
-locked dependencies, then write the machine file and lock the runtime. The harness's long
-commands, the battery's and the episode's, get exactly the Linux bridge's machine
-variables and a heartbeat while they run, and each job packs what the controller copies
-the same way.
+locked dependencies, then set the game's memory cap, write the machine file and lock the
+runtime. The harness's long commands, the battery's and the episode's, get exactly the
+Linux bridge's machine variables, the game's memory cap among them, and a heartbeat while
+they run, and each job packs what the controller copies the same way.
 
 The worker loads this file by its path, as it loads its job's own stages, and hands it the
 worker and the worker's module: these stages run commands through the worker's machine,
@@ -57,9 +57,18 @@ class HarnessSetup:
                                        "UV_PYTHON_INSTALL_DIR": str(root / "uv-python")})
 
     def lock(self):
-        """The machine file, the runtime's token and checkpoint folder, as the Windows
-        bootstrap gives a runtime, then the runtime's lock, written from its files."""
+        """The game's memory cap, from the host's total memory; then the machine file, the
+        runtime's token and checkpoint folder, as the Windows bootstrap gives a runtime, then
+        the runtime's lock, written from its files. A host too small for the cap fails here,
+        before anything is written."""
         worker, base = self.worker, self.base
+        try:
+            meminfo = worker.layout.meminfo.read_text()
+        except OSError:
+            raise base.StageFailed("host memory unreadable") from None
+        total, cap = base.game_memory(meminfo, worker.job.game_memory_reserve_mib,
+                                      worker.job.host_memory_floor_mib)
+        worker.game_memory = {"total": total, "cap": cap}
         private = self.harness / "private"
         private.mkdir(mode=0o700, exist_ok=True)
         base.write_private(private / "machine.yaml", self.machine_file())
@@ -90,7 +99,8 @@ class HarnessSetup:
         layout, base = self.worker.layout, self.base
         return {"BH_LINUX_DISPLAY": base.DISPLAY, "BH_LINUX_RUN_HOME": str(layout.home),
                 "BH_LINUX_PROTON_RUNNER": str(layout.runners / base.runner_name(self.worker.pins)),
-                "BH_LINUX_WINE_PREFIX": str(layout.prefix)}
+                "BH_LINUX_WINE_PREFIX": str(layout.prefix),
+                base.GAME_MEMORY_VARIABLE: str(self.worker.game_memory["cap"])}
 
     def beat(self):
         status = self.worker.status
