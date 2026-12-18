@@ -1,9 +1,9 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState, type Ref } from "react";
 import { benchmarkScores, type BenchmarkScore, type PositionGame, type ProtocolTerm, type Study } from "../api/client";
 import { usePolling } from "../usePolling";
 import { cents, money, when } from "./cloudFormat";
 import { agentStyle, effortFill, markerStyle } from "./benchmarkColor";
-import { meanAnte, ModelBreakdown, panelDepth } from "./ModelBreakdown";
+import { groupsOf, meanAnte, ModelBreakdown, panelDepth, type Group } from "./ModelBreakdown";
 import { ParetoFront } from "./ParetoFront";
 import { StudyScores } from "./StudyScores";
 import { gameChoiceLabel } from "./run-library/RunConfiguration";
@@ -39,14 +39,60 @@ function effortOrder(run: BenchmarkScore) {
 }
 
 const precise = new Intl.NumberFormat("en", { maximumFractionDigits: 3 });
+function Metrics({ row }: { row: BenchmarkScore["rows"][number] }) {
+  return <>
+    <td>{row.wins}/{row.valid}</td><td>{row.mean_ante == null ? "—" : precise.format(row.mean_ante)}</td>
+    <td>{playTime(row.median_play_seconds)}</td>
+    <td>{row.model_usd == null || unrecorded(row) ? "—" : cents(row.model_usd)}</td>
+  </>;
+}
+
+function AllResults({ groups, open, ref }: { groups: Group[]; open: (run: BenchmarkScore) => void; ref: Ref<HTMLElement> }) {
+  const rows = groups.flatMap((group) => group.series);
+  return <section className="panel score-panel overview" aria-label="All results" ref={ref} tabIndex={-1}>
+    <div className="score-heading">
+      <h2>All results</h2>
+      <span>{rows.length} series · {rows.reduce((sum, s) => sum + s.row.valid, 0)} games scored</span>
+    </div>
+    {groups.map((group) => {
+      const stake = group.stake ? gameChoiceLabel(group.stake) + " Stake" : "Stake unknown";
+      const matched = group.verified && group.series.length > 1;
+      const labels = group.series.map(({ row }) => agentName(row));
+      return <div key={group.label} className="result-set">
+        <h3>{stake} · {group.games} {matched ? "shared positions" : "positions"}
+          {!group.verified && " · Match unverified"}
+          {groups.length > 1 && <small> · From {when(group.label)}</small>}</h3>
+        {group.series.some((s) => historical(s.run)) &&
+          <p className="muted">Historical comparison · Harnesses and configurations differ.</p>}
+        <div className="table-wrap"><table className="efforts results-table" aria-label={stake + " results"}>
+          <thead><tr><th scope="col">Model · effort</th><th scope="col">Wins</th>
+            <th scope="col">Mean ante</th><th scope="col">Median time</th><th scope="col">Spend</th></tr></thead>
+          <tbody>{group.series.map(({ id, row, run, color, number }, i) => {
+            const repeated = labels.indexOf(labels[i]) !== labels.lastIndexOf(labels[i]);
+            return <tr key={id}>
+              <th scope="row"><button type="button" onClick={() => open(run)} title={"View " + name(run)}>
+                <span className="breakdown-key" style={markerStyle(row)}>{number}</span>
+                <span><strong style={{ color }}>{row.model ?? row.agent}</strong> <span>{row.effort}</span>
+                  {repeated && <small>{row.preset} · {when(run.created_at)}</small>}
+                  {row.valid < row.planned && <small>{run.state} · {row.valid}/{row.planned} scored</small>}
+                </span>
+              </button></th>
+              <Metrics row={row} />
+            </tr>;
+          })}</tbody>
+        </table></div>
+      </div>;
+    })}
+    <small className="muted">Wins and model spend cover scored games. Select a model for launch details and held charges.</small>
+  </section>;
+}
+
 function EffortSummary({ run }: { run: BenchmarkScore }) {
   return <div className="table-wrap"><table className="efforts" aria-label="Results by reasoning effort">
     <thead><tr><th>Effort</th><th>Wins</th><th>Mean ante</th><th>Median time</th><th>Spend</th></tr></thead>
     <tbody>{run.rows.map((row, i) => <tr key={row.effort}>
       <th scope="row"><span className="breakdown-key" style={markerStyle(row)}>{i + 1}</span>{row.effort ?? "Unknown"}</th>
-      <td>{row.wins}/{row.valid}</td><td>{row.mean_ante == null ? "—" : precise.format(row.mean_ante)}</td>
-      <td>{playTime(row.median_play_seconds)}</td>
-      <td>{row.model_usd == null || unrecorded(row) ? "—" : cents(row.model_usd)}</td>
+      <Metrics row={row} />
     </tr>)}</tbody>
   </table><small className="muted">Measured model spend on scored games. Held charges are listed separately.</small></div>;
 }
@@ -74,7 +120,14 @@ function ProtocolLabel({ run }: { run: BenchmarkScore }) {
   </div>;
 }
 
+function jumpTo(section: HTMLElement | null) {
+  section?.focus({ preventScroll: true });
+  section?.scrollIntoView({ block: "start" });
+}
+
 export function BenchmarkScores({ study, loadingStudy }: { study?: Study | null; loadingStudy?: boolean }) {
+  const summary = useRef<HTMLElement>(null);
+  const details = useRef<HTMLElement>(null);
   const [runs, setRuns] = useState<BenchmarkScore[] | null>(null);
   const [selected, setSelected] = useState("");
   const [failed, setFailed] = useState(false);
@@ -86,9 +139,19 @@ export function BenchmarkScores({ study, loadingStudy }: { study?: Study | null;
   const run = selected === "report" && report ? null
     : runs?.find((item) => item.created_at === selected) ?? runs?.[0];
   const loading = !run && !report && (!runs || loadingStudy);
-  return <><section className="panel score-panel" aria-label="Benchmark scores">
+  const groups = groupsOf(runs ?? []);
+  const overview = runs && runs.length > 1 && groups.length > 0;
+  const charts = <ModelBreakdown groups={groups} />;
+  const open = (item: BenchmarkScore) => {
+    setSelected(item.created_at);
+    jumpTo(details.current);
+  };
+  return <>
+  {overview && <><AllResults groups={groups} open={open} ref={summary} />{charts}</>}
+  <section className="panel score-panel" aria-label="Benchmark scores" ref={details} tabIndex={-1}>
     <div className="score-heading">
       <h2>Benchmark scores</h2>
+      {overview && <button className="results-back" type="button" onClick={() => jumpTo(summary.current)}>↑ All results</button>}
       <a href="#cloud">Compare agents in Cloud Workers →</a>
     </div>
     {failed && <p role="alert" className="error">Couldn’t read benchmark scores. Retrying…</p>}
@@ -104,7 +167,7 @@ export function BenchmarkScores({ study, loadingStudy }: { study?: Study | null;
         : <ParetoFront rows={[]} axis="Mean model cost per game (USD)" note=""
             empty="No scored games yet. Start a benchmark in Cloud Workers with two agents or reasoning levels on the same queue." />)}
   </section>
-  {runs && <ModelBreakdown key={run?.created_at} initial={run?.combined ? run.group?.label : undefined} runs={runs} />}</>;
+  {!overview && charts}</>;
 }
 
 function LaunchScores({ run, showName }: { run: BenchmarkScore; showName: boolean }) {

@@ -490,6 +490,57 @@ test("combined results show one card per effort and no fictitious worker bill", 
   await expect(page.locator(".breakdown-dot")).toHaveCount(6);
 });
 
+for (const width of [390, 1280]) {
+  test(`all results compare a history and separate launches on one verified panel at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await mockStudy(page, () => ({ body: study }), () => []);
+    const { first, second, game } = breakdownLaunches();
+    const levels = ["medium", "none", "low", "high", "xhigh", "max"];
+    const costs = [0.05, 0.004, 0.003, 0.08, 0.11, 0.28];
+    const history = { ...first, combined: true, finished: 18, paired: 3,
+      protocol: { configuration: "differs", harness: "differs", provider: "same", scoring_policy: "same", tool_history: "not_recorded" },
+      rows: levels.map((effort) => ({ ...first.rows[0], model: "gpt-6-luna", effort, wins: 0 })),
+      positions: [1, 2, 3].map((position) => ({ position, games: costs.map((cost, i) =>
+        game("game_loss", [3, 1, 1, 3, 4, 4][i], cost)) })) };
+    const terra = (effort: string, day: number) => ({ ...second, created_at: `2030-01-0${day}T12:00:00Z`,
+      rows: [{ ...second.rows[0], model: "gpt-6.1-terra", effort, wins: effort === "low" ? 1 : 0 }],
+      positions: [1, 2, 3].map((position) => ({ position, games: [effort === "low" && position === 3
+        ? game("win", 8, 0.48) : game("game_loss", 4, 0.42)] })) });
+    await page.route("**/api/cloud/scores", (route) => route.fulfill({ json: [terra("low", 3), terra("none", 2), history] }));
+    await page.goto("/#study");
+    const overview = page.getByRole("region", { name: "All results" });
+    await expect(overview).toContainText("8 series · 24 games scored");
+    await expect(overview).toContainText("Gold Stake · 3 shared positions");
+    await expect(overview).toContainText("Harnesses and configurations differ");
+    const rows = overview.locator("tbody tr");
+    await expect(rows).toHaveCount(8);
+    await expect(rows.first()).toContainText("gpt-6-luna none");
+    await expect(rows.last()).toContainText("gpt-6.1-terra low");
+    expect(await overview.locator(".table-wrap").evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+    const breakdown = page.getByRole("region", { name: "Model breakdown" });
+    const front = breakdown.getByRole("figure", { name: "Frontier" });
+    await expect(breakdown.getByRole("radio", { name: "Mean ante" })).toBeChecked();
+    await expect(front.locator(".pareto-pin")).toHaveCount(8);
+    await expect.poll(() => front.locator(".pareto-pin").evaluateAll((pins) => {
+      const boxes = pins.map((p) => p.getBoundingClientRect());
+      return boxes.every((a, i) => boxes.slice(i + 1).every((b) => Math.hypot(a.x - b.x, a.y - b.y) >= 24));
+    })).toBe(true);
+    await breakdown.getByText(/Compare by position/).click();
+    const grid = breakdown.getByRole("table", { name: "Ante by position" });
+    await expect(grid.locator("tbody td")).toHaveCount(24);
+    await expect(grid.locator("tbody tr").first().locator("td")).toHaveText(["1", "1", "3", "3", "4", "4", "4", "4"]);
+    await expect(grid.locator("tbody td").last()).toHaveText("Win");
+    await rows.first().getByRole("button").click();
+    await expect(page.getByLabel("Benchmark launch")).toHaveValue(history.created_at);
+    await rows.last().getByRole("button").click();
+    await expect(page.getByLabel("Benchmark launch")).toHaveValue(terra("low", 3).created_at);
+    await page.getByRole("button", { name: "↑ All results" }).click();
+    await expect(overview).toBeFocused();
+    await expect(rows).toHaveCount(8);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+}
+
 test("a six-effort history keeps positions aligned and circles readable on a phone", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await mockStudy(page, () => ({ body: study }), () => []);

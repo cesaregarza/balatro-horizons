@@ -128,8 +128,20 @@ games and mean cost per covered game, including model and worker charges.
 A condition needs a measured cost for every covered game to appear on the
 chart. The chart ranks conditions only when they cover the same slots.
 
-Queue results also appear in **Batches & reports**. On **Study & scores**
-you can switch between the published study and the available launches.
+Queue results also appear in **Batches & reports**. When there are multiple
+launches, **Study & scores** opens with **All results**. Each model and
+effort has a row showing wins over scored games, mean ante, median play time
+and measured spend. Partial runs show their coverage. Select the model to
+open its scorecard, including any held charges and harness revisions.
+
+**Model breakdown** compares launches on a verified set of games and stake.
+For multiple models with shared depth measurements, the frontier opens on
+mean ante. Switch to win rate or use **Compare models** to narrow the chart.
+**Compare by position** uses the same series numbers to show ante reached or
+a win at each position. Unverified launches remain visible separately.
+Shared games do not imply identical harnesses or configurations.
+
+In **Benchmark scores** you can switch between the published study and the available launches.
 Choose a launch by queue and time. Each preset, model and reasoning level has
 its own win rate, counts and mean ante, rounds and actions. **Wins on shared
 seeds** compares only positions with a scored result from every selected agent.

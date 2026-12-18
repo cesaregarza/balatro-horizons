@@ -50,6 +50,36 @@
 .efforts th:first-child { text-align: left; }
 .efforts tbody th { text-transform: capitalize; color: #dce7f5; border-color: #243246; white-space: nowrap; }
 .efforts .breakdown-key { margin-right: 7px; vertical-align: middle; }
+.overview .score-heading span { font-size: 13px; color: #b4c3d7; }
+.result-set + .result-set { margin-top: 20px; }
+.result-set h3 { margin: 0; font-size: 15px; }
+.result-set h3 small { font-weight: 400; color: #b4c3d7; }
+.score-heading .results-back { color: #c2d7ed; background: #20344b; padding: 8px 12px; font-size: 13px; }
+.result-set p { margin: 4px 0 10px; font-size: 13px; }
+.results-table { max-width: none; width: 100%; }
+.results-table tbody th { padding-block: 0; white-space: normal; }
+.results-table tbody tr:is(:hover, :focus-within) { background: #1e3043; }
+.results-table button {
+  display: flex; width: 100%; min-height: 42px; align-items: center; gap: 4px;
+  background: transparent; padding: 6px 0; color: #deebfa; text-align: left;
+  border: 0; font-size: inherit; font-weight: 400; text-transform: capitalize;
+}
+.results-table button:is(:hover, :focus-visible) strong { text-decoration: underline; }
+.results-table strong { text-transform: none; }
+.results-table small { display: block; color: #adbdcf; text-transform: none; }
+.results-table td { font-variant-numeric: tabular-nums; }
+.series-picker { margin: 10px 0; }
+.series-picker summary { cursor: pointer; color: #c2d7ed; font-size: 14px; padding: 8px 0; }
+.series-picker .breakdown-series label { white-space: normal; overflow-wrap: anywhere; }
+.position-grid { width: 100%; font-variant-numeric: tabular-nums; }
+.position-grid :is(td, th) { text-align: center; font-size: 12px; padding: 6px 3px; }
+.position-grid thead th { position: sticky; top: 0; background: #162333; z-index: 1; }
+.series-picker .table-wrap { max-height: 60vh; }
+.breakdown, .breakdown select { min-width: 0; max-width: 100%; }
+.breakdown .pareto-plot[data-crowded=true] { min-height: 280px; }
+@container (min-width: 691px) {
+  .breakdown .pareto-agents { max-height: 680px; }
+}
 .chart-measure { display: flex; gap: 6px; margin-top: 18px; }
 .chart-measure button { color: #b4c3d7; background: #162333; font-size: 13px; padding: 8px 14px; }
 .chart-measure button[aria-pressed=true] { background: #c5dafa; color: #0b1726; }
@@ -57,6 +87,11 @@
   .efforts :is(th, td) { font-size: 11px; padding: 9px 3px; }
   .efforts td { white-space: nowrap; }
   .efforts .breakdown-key { margin-right: 3px; }
+  .results-table strong { display: block; }
+  .results-table th:first-child { width: 35%; }
+  .results-table button { font-size: 12px; gap: 1px; }
+  .results-table button strong { font-size: 11px; }
+  .results-table td { font-size: 12px; }
 }
 .protocol-terms { margin: 0 0 14px; font-size: 13px; color: #b4c3d7; }
 .protocol-terms > span { display: block; margin-bottom: 4px; font-size: 12px; color: #899bb2; text-transform: uppercase; letter-spacing: .06em; }
