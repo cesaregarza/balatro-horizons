@@ -48,9 +48,10 @@ def raw(text):
     return httpx.Response(200, headers=SSE, content=data)
 
 
-def episode(store, monkeypatch, provider, replies, cap=5, **settings):
+def episode(store, monkeypatch, provider, replies, cap=5, stopped=False, **settings):
     """A run whose generation calls are answered by `replies` in turn, its last repeated,
-    with the backoff's waits recorded instead of slept; `settings` go on its limits."""
+    with the backoff's waits recorded instead of slept, or, `stopped`, with the run's stop
+    arriving during the first; `settings` go on its limits."""
     limits = Limits(paid_calls_enabled=True, max_episode_cost_usd=cap, max_batch_cost_usd=10,
                     **settings)
     sent = []
@@ -65,7 +66,7 @@ def episode(store, monkeypatch, provider, replies, cap=5, **settings):
     spending = Spending.episode_only(store.root / "private_runs" / "spending.json", cap)
     runner = Runner(store, Config(budgets=limits), FakeGame(), policy, spending)
     waits = []
-    monkeypatch.setattr(runner.stop, "wait", lambda delay: waits.append(delay) or False)
+    monkeypatch.setattr(runner.stop, "wait", lambda delay: waits.append(delay) or stopped)
     result = runner.run()
     events = store.events(result["episode_id"])
     return result, events, json.loads(spending.path.read_text()), waits, policy

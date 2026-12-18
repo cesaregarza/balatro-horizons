@@ -14,9 +14,11 @@ import json
 import httpx
 import pytest
 import test_provider_stream_retry as streams
+from pydantic import ValidationError
 from test_provider_continuations import model
 from test_provider_stream_retry import complete, episode, frame, of_type
 
+from balatro_horizons import config as configuration
 from balatro_horizons.config import Config, Limits
 from balatro_horizons.harness.money import reservation_usd
 from balatro_horizons.harness.transport.errors import MAX_RETRY_DELAY_SECONDS
@@ -172,6 +174,105 @@ def test_unset_overload_settings_leave_every_dump_and_hash_as_it_was():
     # The public view and the config hash take the limits only through that dump.
     config = Config(budgets=capped)
     assert config.public()["budgets"] == capped.model_dump() == config.model_dump()["budgets"]
+
+
+# Each provider's codes: a permanent one, a billing one and a transient one.
+PERMANENT = {"openai": "invalid_request_error", "anthropic": "invalid_request_error"}
+TRANSIENT = {"openai": "server_error", "anthropic": "api_error"}
+
+
+def nested_error(top, nested=None, code=None):
+    """An error event whose error has `top` as its type, `nested` as its detail code and
+    `code` as its own code, each only when given."""
+    error = {"type": top, "message": "secret detail"}
+    if nested is not None:
+        error["details"] = {"error_code": nested}
+    if code is not None:
+        error["code"] = code
+    return frame({"type": "error", "error": error})
+
+
+MIXED = {
+    "transient nested under permanent": (
+        lambda provider: nested_error(PERMANENT[provider], nested=TRANSIENT[provider]), 1),
+    "permanent nested under transient": (
+        lambda provider: nested_error(TRANSIENT[provider], nested=BILLING[provider]), 1),
+    "unknown code beside transient type": (
+        lambda provider: nested_error(TRANSIENT[provider], code="mystery_code"), 1),
+    "type-only transient": (lambda provider: nested_error(TRANSIENT[provider]), 3),
+}
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+@pytest.mark.parametrize("case", MIXED)
+def test_a_stream_error_is_retried_only_when_every_code_it_holds_is_transient(
+        provider, case, store, monkeypatch):
+    """A recognized permanent code anywhere in the event wins, and a code that is present
+    but unrecognized is final too; only an event whose every code is a recognized
+    transient one is retried."""
+    event, calls = MIXED[case]
+    result, events, _, waits, _ = episode(store, monkeypatch, provider, [event(provider)])
+    assert (result["reason"], result["provider_calls"]) == ("PROVIDER_STREAM_ERROR", calls)
+    assert waits == [1, 2][:calls - 1]
+    assert "secret detail" not in json.dumps(events)
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_a_permanent_code_in_a_whole_overload_answer_ends_the_game(provider, store,
+                                                                    monkeypatch):
+    status = 503 if provider == "openai" else 529
+    body = {"error": {"type": PERMANENT[provider],
+                      "details": {"error_code": OVERLOAD[provider]}}}
+    result, _, _, waits, _ = http_episode(store, monkeypatch, provider,
+                                          [httpx.Response(status, json=body)])
+    assert result["provider_calls"] == 1 and waits == []
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_an_unrecognized_code_in_a_whole_overload_answer_keeps_the_overload_schedule(
+        provider, store, monkeypatch):
+    """The status is the provider's own typed signal, so a renamed body code still waits
+    the overload out."""
+    status = 503 if provider == "openai" else 529
+    body = {"error": {"type": "renamed_overload", "code": "renamed_overload"}}
+    result, _, _, waits, _ = http_episode(store, monkeypatch, provider,
+                                          [httpx.Response(status, json=body)])
+    assert result["provider_calls"] == 5 and within_jitter(waits, OVERLOAD_WAITS)
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_a_stop_during_an_overload_wait_ends_the_game_at_once(provider, store, monkeypatch):
+    """The runner knows no deadline of its own; the worker's outer deadline stops the run's
+    unit from outside. The runner's own stop ends a retry's wait at once and sends nothing
+    more."""
+    result, _, _, waits, _ = episode(store, monkeypatch, provider,
+                                     [stream_error(provider, OVERLOAD[provider])],
+                                     stopped=True)
+    assert (result["outcome"], result["provider_calls"]) == ("OPERATOR_ABORT", 1)
+    assert len(waits) == 1
+
+
+# Every wait counts at its longest: the jittered backoff cap, or a retry-after's own cap.
+SCHEDULES = {
+    "default": ({}, True),
+    "six attempts": ({"overload_attempts": 6}, True),
+    "seven attempts": ({"overload_attempts": 7}, False),
+    "ten attempts": ({"overload_attempts": 10}, False),
+    "a long cap": ({"overload_backoff_cap_seconds": 60.0}, True),
+    "a long cap, six attempts": ({"overload_backoff_cap_seconds": 60.0,
+                                  "overload_attempts": 6}, False),
+}
+
+
+@pytest.mark.parametrize("case", SCHEDULES)
+def test_an_overload_schedule_may_wait_at_most_its_stated_limit(case):
+    settings, fits = SCHEDULES[case]
+    assert configuration.MAX_OVERLOAD_WAIT_SECONDS == 300
+    if fits:
+        Limits(**settings)
+    else:
+        with pytest.raises(ValidationError, match="overload"):
+            Limits(**settings)
 
 
 def test_a_set_overload_setting_is_dumped_and_changes_the_hash():
