@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-12-18 — Memory samples show where the game process's memory sits
+
+- Each game memory sample now reads the game process's own memory maps: its
+  resident, anonymous, private dirty, huge-page and swapped totals, and its
+  mappings that hold anonymous pages, with their count and total and the five
+  largest. The game's Lua heap can only sit below 2 GiB, so each mapping is
+  placed below, across or above that line as a whole, and each placement gets
+  its anonymous total. These classify whole mappings, not byte locations.
+- No path, address or mapping name is kept. The maps are collected in a thread
+  of their own, one at a time, and no sample or the episode's end waits for
+  them. Each sample carries the last finished collection, so the maps lag by
+  one sample. While one runs, the maps read `unavailable` with `in_flight`, or
+  `timeout` past two seconds, and no new collection starts until it ends. Each
+  result records when its collection started and how long it took.
+- After a recovery restarts the game, maps read from the earlier game are
+  thrown away and read `target_changed`, never shown as the new game's.
+
 ## 2026-12-18 — Compare models across benchmark launches
 
 - Study & scores opens with all visible benchmark results. Select a model
