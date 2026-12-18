@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-18 — Compare models across benchmark launches
+
+- Study & scores opens with all visible benchmark results. Select a model
+  for the original scorecard or compare ante by position across models.
+- The controller verifies which launches share the same games. The dashboard
+  can compare them without access to private seed records.
+
 ## 2026-12-17 — Compare completed model runs across reasoning levels
 
 - Added an opt-in historical comparison for complete panels across

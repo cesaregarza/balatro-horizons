@@ -5,8 +5,8 @@ On every call `panel_key` checks the configured root and its marker. For each la
 position, it reads the games' private records, their bound seeds and their deck and stake,
 as a continuation does before reusing a panel. It does this only to tell which launches
 played the same games on the same stake, so they can be compared across launches. It
-returns a digest that stays in this process and is never part of a response; a launch it
-can't read or verify is shown on its own.
+returns a digest that stays in this process. A sandboxed reader can use the controller's
+record of which launches matched, without learning the digest or opening the private root.
 """
 
 import hashlib
@@ -340,19 +340,22 @@ def combined(ledger, selection):
 PANELS = {}
 
 
-def panel_key(settings, ledger_root, view):
+def panel_key(settings, ledger_root, view, *, publishing=False):
     """A digest of the launch's stake and, position by position, the seed and deck and stake
     bound to it, or None unless every game at every position has a private record that
     names it and agrees with the others there. The root is checked on every call; a launch's
-    records are read once per process under each verified root."""
+    records are read once per process under each verified root. Publication requires
+    fresh bindings with a known deck and stake for every position."""
     try:
         root = marked_root(settings, ledger_root)
     except ValueError:
         return None
-    memo = (str(root), str(ledger_root), view.history[0].at, tuple(view.order))
-    if memo in PANELS:
-        return PANELS[memo]
     width = len(view.variants)
+    if not width or len(view.order) % width:
+        return None
+    memo = (str(root), str(ledger_root), view.history[0].at, view.stake, width, tuple(view.order))
+    if not publishing and memo in PANELS:
+        return PANELS[memo]
     panel = []
     try:
         for start in range(0, len(view.order), width):
@@ -362,6 +365,8 @@ def panel_key(settings, ledger_root, view):
                 if not bound or bound.run_id != name:
                     return None
                 pair = bound.configuration
+                if publishing and (not pair or pair.stake != view.stake):
+                    return None
                 bindings.add((bound_seed(root, bound.seed_ref), pair and (pair.deck, pair.stake)))
             if len(bindings) != 1:
                 return None
@@ -371,6 +376,62 @@ def panel_key(settings, ledger_root, view):
     key = hashlib.sha256(json.dumps([view.stake, panel]).encode()).hexdigest()
     PANELS[memo] = key
     return key
+
+
+def panel_identity(view, attempts):
+    """Bind a match to this launch, column layout and the exact attempts now displayed.
+    Only ledger identities go into this fingerprint, never seeds or the panel digest."""
+    identity = [view.history[0].at.isoformat(), view.stake, len(view.variants), view.order, attempts]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+def displayed(view, games, workers):
+    chosen = scored_attempts(view, games, workers)
+    return [chosen[name] for name in view.order]
+
+
+def matched_panel(settings, root, view, attempts, *, publishing=False):
+    key = panel_key(settings, root, view, publishing=publishing)
+    if key is not None and attempts != view.order:
+        actual = view.model_copy(update={"order": attempts})
+        if panel_key(settings, root, actual, publishing=publishing) != key:
+            return None
+    return key
+
+
+class ScoreGroups(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    matches: list[list[Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]]]
+
+    @classmethod
+    def read(cls, root):
+        try:
+            data = read_private(root / "score-groups.json", "SCORE_GROUPS_UNREADABLE")
+            matches = cls.model_validate_json(data).matches
+            keys = {member: i for i, group in enumerate(matches) for member in group}
+            if len(keys) == sum(map(len, matches)):
+                return keys
+        except (OSError, ValueError):
+            pass
+        return {}
+
+
+def publish_score_groups(ledger, settings):
+    """With the ledger locked, attest equal ordered inputs independently of scoring.
+    Check replacements too. A receipt never adds a result or inhibits another retry."""
+    marked_root(settings, ledger.root)
+    _, games, workers, history = snapshot(ledger)
+    groups = {}
+    for view, hidden in history:
+        if hidden or not view.variants or view.state not in ("stopped", "complete"):
+            continue
+        attempts = displayed(view, games, workers)
+        key = matched_panel(settings, ledger.root, view, attempts, publishing=True)
+        if key is not None:
+            groups.setdefault(key, []).append(panel_identity(view, attempts))
+    proof = ScoreGroups(matches=[members for members in groups.values() if len(members) > 1])
+    durable_json(ledger.root / "score-groups.json", proof.model_dump(), private=True)
+    return len(proof.matches)
 
 
 def read_cloud_settings(path):
@@ -437,8 +498,20 @@ def benchmark_scores(data_dir, settings_path=None):
         cards = {}
     shown = [p for p in shown if p.key not in cards or cards[p.key] is not None]
     launches = [cards.get(p.key) or compare(ledger, p, games, workers) for p in shown]
-    # A published panel is internally matched even when the dashboard is sandboxed.
-    # Never join it to a different panel without independent proof of equality.
-    group(launches, [object() if p.key in cards else settings and panel_key(settings, ledger.root, p)
-                     for p in shown])
+    # The published columns already match their anchor. Joining that anchor to any
+    # other launch still needs an independent check of the ordered inputs.
+    try:
+        if settings:
+            marked_root(settings, ledger.root)
+    except (ValueError, OSError):
+        settings = None
+    matches = {} if settings else ScoreGroups.read(ledger.root)
+    keys = []
+    for view in shown:
+        attempts = displayed(view, games, workers)
+        key = settings and matched_panel(settings, ledger.root, view, attempts)
+        if matches and view.state in ("complete", "stopped"):
+            key = matches.get(panel_identity(view, attempts))
+        keys.append(object() if key is None and view.key in cards else key)
+    group(launches, keys)
     return launches

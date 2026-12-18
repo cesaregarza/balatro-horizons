@@ -1359,6 +1359,21 @@ against the run budget. A failed redo can be redone the same way.
 
 ### Comparing completed runs
 
+After a benchmark settles, the controller checks the order of the seeds,
+decks and stakes across visible closed launches, including replacement
+attempts. It writes the matching groups to an owner-only `score-groups.json`
+in the cloud ledger. The receipt identifies matching layouts and attempts
+without storing seeds or their hashes. For older runs or after an interrupted
+refresh, rebuild it on the controller with
+`bh cloud publish-score-groups --cloud-config FILE --data-dir DIR`.
+This uses no worker or model calls.
+
+The dashboard uses these groups when it cannot read the private bindings.
+A changed order, stake or displayed retry invalidates that launch's match.
+Missing or unreadable receipts leave the individual scorecards available.
+Grouping affects the comparison charts only. It does not replace results,
+change retry eligibility or relax the publication checks below.
+
 Study & Scores reports median and longest play time for each effort. The
 worker times each episode from the start of play through its final report,
 before packing the results. This includes model calls and excludes setup,

@@ -862,6 +862,15 @@ class Controller:
         self.home.import_stores()
         with self.ledger.lock(LOCK_WAIT_SECONDS):
             pool.settle(self.ledger, self.clock())
+            if self.queue is not None and self.queue.panel is not None:
+                from .scores import publish_score_groups
+
+                try:
+                    publish_score_groups(self.ledger, self.settings)
+                except (OSError, ValueError):
+                    # An unavailable grouping must not fail a completed benchmark.
+                    # The read-only dashboard can still show each launch separately.
+                    pass
         self.queue = None
         if self.failures:
             raise next(iter(self.failures.values()))

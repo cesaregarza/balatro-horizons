@@ -85,22 +85,24 @@ function offsets(points: { x: number; y: number }[], width: number, height: numb
   return anchors.map((point) => {
     const { x, y } = point;
     const near = anchors.filter((q) => q !== point && Math.hypot(x - q.x, y - q.y) < 30);
-    // Fan out above and below a cluster. Keep leaders' endpoints visible,
-    // even when the underlying observations are only a pixel apart.
-    const direction = Math.sign(near.reduce((sum, q) => sum + Math.sign(y - q.y), 0));
-    for (let i = Math.abs(direction); i <= anchors.length; i++) {
-      const step = i * 30 * (direction || -1);
-      for (const dy of [step, -step]) {
-        if (y + dy < 0 || y + dy > height) continue;
-        if (anchors.some((q) => q !== point && Math.hypot(x - q.x, y + dy - q.y) < 17)) continue;
-        if (placed.every((q) => Math.hypot(x - q.x, y + dy - q.y) >= 30)) {
-          placed.push({ x, y: y + dy });
-          return dy;
+    // Fan labels out from the cluster, trying nearby slots before a longer
+    // leader. Leave the actual observation visible at the end of each line.
+    const away = Math.atan2(near.reduce((v, q) => v + y - q.y, 0), near.reduce((v, q) => v + x - q.x, 0));
+    for (let radius = near.length ? 30 : 0; radius <= 30 * anchors.length; radius += 30) {
+      for (const turn of [0, 1, -1, 2, -2, 3, -3, 4]) {
+        const angle = away + turn * Math.PI / 4;
+        const dx = radius * Math.cos(angle), dy = radius * Math.sin(angle);
+        const left = x + dx, top = y + dy;
+        if (left < 0 || left > width || top < 0 || top > height) continue;
+        if (anchors.some((q) => q !== point && Math.hypot(left - q.x, top - q.y) < 17)) continue;
+        if (placed.every((q) => Math.hypot(left - q.x, top - q.y) >= 30)) {
+          placed.push({ x: left, y: top });
+          return { dx, dy, radius, angle };
         }
       }
     }
     placed.push({ x, y });
-    return 0;
+    return { dx: 0, dy: 0, radius: 0, angle: 0 };
   });
 }
 
@@ -178,10 +180,10 @@ export function ParetoFront({ rows, axis, note, empty, title = "Pareto front", m
             <path d={path} fill="none" stroke="#abc7e3" strokeWidth="2" vectorEffect="non-scaling-stroke" />
           </svg>}
           {active && <div className="pareto-guide" style={{ left: active.x + "%", top: active.y + "%" }} />}
-          {plot.map((p, i) => shift[i] !== 0 && <span key={p.id} className="pareto-leader" aria-hidden="true"
-            style={{ left: p.x + "%", top: p.y + "%", height: Math.abs(shift[i]), transform: shift[i] < 0 ? "rotate(180deg)" : undefined }} />)}
+          {plot.map((p, i) => shift[i].radius > 0 && <span key={p.id} className="pareto-leader" aria-hidden="true"
+            style={{ left: p.x + "%", top: p.y + "%", height: shift[i].radius, transform: `rotate(${shift[i].angle - Math.PI / 2}rad)` }} />)}
           {plot.map((p, i) => <button type="button" key={p.id} className="pareto-pin" {...controls(p)}
-            style={{ left: p.x + "%", top: p.y + "%", marginTop: shift[i], ...p.paint }}>{p.number}</button>)}
+            style={{ left: p.x + "%", top: p.y + "%", marginLeft: shift[i].dx, marginTop: shift[i].dy, ...p.paint }}>{p.number}</button>)}
         </div>
         <div className="pareto-axis">{axis}</div>
       </div>

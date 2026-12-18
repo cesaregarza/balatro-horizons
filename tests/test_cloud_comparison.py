@@ -371,6 +371,85 @@ def write_receipt(case, proof):
     receipt.chmod(0o600)
 
 
+def cross_model_panel(tmp_path, monkeypatch):
+    from datetime import timedelta
+
+    case = two_launches(tmp_path)
+    root = case.settings.seeded_root
+    write_receipt(case, comparison.Published.attest(matched(case), case.games, None))
+    first = case.history[0][0]
+    start = first.history[0]
+    other = first.model_copy(update={
+        "order": ["other-model"], "variants": [first.variants[0].model_copy(update={"model": "other"})],
+        "history": [start.model_copy(update={"at": start.at + timedelta(days=1)})]})
+    game = case.games["game-1"].model_copy(deep=True, update={"game_id": other.key})
+    game.model_run.model = "other"
+    case.games[other.key] = game
+    case.history.append((other, False))
+    seeded.bind(root, other.key, 0, SEEDS[0], LaunchPair(deck="RED", stake="GOLD"))
+    assert dashboard_card(case, monkeypatch)
+    return case, other
+
+
+def test_group_receipt_checks_the_displayed_replacement(tmp_path, monkeypatch):
+    from balatro_horizons.cloud import scores
+
+    case, other = cross_model_panel(tmp_path, monkeypatch)
+    assert scores.publish_score_groups(case.ledger, case.settings) == 1
+    root = case.settings.seeded_root
+    seeded.bind(root, "redo", 0, SEEDS[1], LaunchPair(deck="RED", stake="GOLD"))
+    monkeypatch.setattr(scores, "displayed", lambda v, g, w: ["redo"] if v is other else v.order)
+    for _ in range(2):
+        # A new attempt is outside the old proof. A mismatched one stays outside
+        # even after the next refresh.
+        cards = scores.benchmark_scores(case.ledger.root.parent)
+        assert [card["group"]["verified"] for card in cards] == [True, False]
+        scores.publish_score_groups(case.ledger, case.settings)
+
+
+def test_owner_can_match_a_published_panel_to_other_models_without_sharing_seeds(
+        tmp_path, monkeypatch):
+    from balatro_horizons.cloud import scores
+
+    case, other = cross_model_panel(tmp_path, monkeypatch)
+    root = case.settings.seeded_root
+
+    def cards():
+        return scores.benchmark_scores(case.ledger.root.parent)
+
+    def separate():
+        a, b = cards()
+        assert a["group"]["label"] != b["group"]["label"]
+        assert a["group"]["verified"] and not b["group"]["verified"]
+
+    separate()
+    assert scores.publish_score_groups(case.ledger, case.settings) == 1
+    a, b = cards()
+    assert a["group"] == b["group"] and a["group"]["verified"]
+    assert [r["model"] for card in (a, b) for r in card["rows"]] == ["example", "example", "other"]
+    assert a["finished"] == 2 and b["finished"] == 1
+    path = case.ledger.root / "score-groups.json"
+    for sensitive in (SEEDS[0], scores.panel_key(case.settings, case.ledger.root, other), other.key):
+        assert sensitive not in path.read_text() and sensitive not in json.dumps(cards())
+    other.stake = "BLUE"
+    separate()
+    other.stake = "GOLD"
+    other.state = "running"
+    separate()
+    other.state = "complete"
+    path.chmod(0o644)
+    separate()
+    path.chmod(0o600)
+    path.write_text("damaged")
+    separate()
+    # Re-publication must read bindings again, even if this process cached a prior match.
+    binding = seeded.seeded_run(root, other.key)
+    binding.configuration = LaunchPair(deck="BLUE", stake="GOLD")
+    seeded.save_run(root, binding)
+    assert scores.publish_score_groups(case.ledger, case.settings) == 1
+    separate()
+
+
 def test_columns_that_share_every_term_publish_and_the_card_says_so(tmp_path, monkeypatch):
     case = two_launches(tmp_path)
     proof = comparison.Published.attest(matched(case), case.games, None)

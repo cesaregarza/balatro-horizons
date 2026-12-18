@@ -71,6 +71,7 @@ def configure_parser(parser):
         sub.add_argument("--access-config", type=Path, default=ACCESS_PATH,
                          help="The private SSH key, firewall and bundle settings")
     operations.add_parser("status", help="Ledger, launch gate and alerts; no provider call")
+    operations.add_parser("publish-score-groups", help="Verify matching benchmark panels for Scores")
     publish = operations.add_parser("publish-comparison", help="Verify selected results for Scores")
     publish.add_argument("--selection", type=Path, required=True)
     publish.add_argument("--historical", action="store_true",
@@ -108,7 +109,7 @@ def configure_parser(parser):
     for name, sub in operations.choices.items():
         sub.add_argument("--cloud-config", type=Path, default=DEFAULT_PATH)
         sub.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
-        if name not in ("status", "mint-identity", "publish-comparison"):
+        if name not in ("status", "mint-identity", "publish-comparison", "publish-score-groups"):
             sub.add_argument("--allow-provider-calls", action="store_true",
                              help=PROVIDER_FLAG_HELP)
         sub.set_defaults(operation_handler=run, operation_parser=sub)
@@ -141,6 +142,11 @@ def run(args):
         operation = args.cloud_operation
         if operation == "status":
             return show_status(ledger, settings)
+        if operation == "publish-score-groups":
+            from balatro_horizons.cloud.scores import publish_score_groups
+
+            with ledger.lock(RECONCILE_LOCK_WAIT_SECONDS):
+                return emit({"groups": publish_score_groups(ledger, settings)})
         if operation == "publish-comparison":
             from balatro_horizons.cloud.scores import publish_comparison
 

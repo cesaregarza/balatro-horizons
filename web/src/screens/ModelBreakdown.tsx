@@ -8,8 +8,8 @@ import { gameChoiceLabel } from "./run-library/RunConfiguration";
 type Row = BenchmarkScore["rows"][number];
 // One agent in one launch: its games in position order, so position j is the same game in
 // every launch of a group.
-type Series = { id: string; name: string; number: number; color: string; row: Row; games: PositionGame[] };
-type Group = BenchmarkScore["group"] & { series: Series[] };
+type Series = { id: string; name: string; number: number; color: string; row: Row; games: PositionGame[]; run: BenchmarkScore };
+export type Group = BenchmarkScore["group"] & { series: Series[] };
 
 const UTC = { year: "numeric", month: "short", day: "2-digit", timeZone: "UTC" } as const;
 const day = new Intl.DateTimeFormat("en-GB", UTC);
@@ -18,7 +18,7 @@ const share = new Intl.NumberFormat("en", { style: "percent", maximumFractionDig
 const depth = new Intl.NumberFormat("en", { maximumFractionDigits: 3 });
 // A second channel beside color, one per series, so lines tell apart without the legend.
 const DASHES = ["", "7 4", "2 3", "9 3 2 3", "4 4", "12 4"];
-export const meanAnte: Measure = { label: "Mean ante", ceiling: (highest) => highest && highest <= 4 ? 4 : 8,
+export const meanAnte: Measure = { label: "Mean ante", ceiling: (highest) => highest <= 4 ? 4 : highest <= 6 ? 6 : 8,
   tick: String, describe: (value) => "mean ante " + depth.format(value) };
 const ENDS = [["win", "Win", "#7fc29b"], ["game_loss", "Game loss", "#d98c8c"], ["agent_stop", "Agent stop", "#c9b46b"],
   ["budget_stop", "Budget stop", "#c792d9"], ["failure", "Failure", "#e0a45f"], ["not_scored", "Not scored", "#8b97a8"]] as const;
@@ -46,12 +46,12 @@ function end(game: PositionGame) {
   return game.ending === "AGENT_ABORT" ? "agent_stop" : game.ending === "BUDGET_EXHAUSTED" ? "budget_stop" : "failure";
 }
 
-function groupsOf(runs: BenchmarkScore[]) {
+export function groupsOf(runs: BenchmarkScore[]) {
   const groups = new Map<string, Group>();
   for (const run of [...runs].filter((r) => r.group && r.positions).sort((a, b) => a.created_at.localeCompare(b.created_at))) {
     const group: Group = groups.get(run.group.label) ?? { ...run.group, series: [] };
     run.rows.forEach((row, i) => group.series.push({
-      id: run.created_at + "/" + i, row, number: group.series.length + 1, color: agentColor(row),
+      id: run.created_at + "/" + i, row, run, number: group.series.length + 1, color: agentColor(row),
       name: [row.model ?? row.agent, row.effort, !run.combined && minute.format(new Date(run.created_at))].filter(Boolean).join(" · "),
       games: run.positions.map((p) => p.games[i]),
     }));
@@ -63,16 +63,15 @@ function groupsOf(runs: BenchmarkScore[]) {
 const groupName = (g: Group) => [g.stake && gameChoiceLabel(g.stake) + " Stake", g.games + " games",
   "from " + day.format(new Date(g.label))].filter(Boolean).join(" · ") + (g.verified ? "" : " (not verified)");
 
-export function ModelBreakdown({ runs, initial }: { runs: BenchmarkScore[]; initial?: string }) {
-  const groups = groupsOf(runs);
-  const [picked, setPicked] = useState(initial ?? "");
+export function ModelBreakdown({ groups }: { groups: Group[] }) {
+  const [picked, setPicked] = useState("");
   const group = groups.find((g) => g.label === picked) ?? groups[0];
   if (!group) return null;
   return <section className="panel breakdown" aria-label="Model breakdown">
     <h2>Model breakdown</h2>
-    <label>Stake and games<select value={group.label} onChange={(event) => setPicked(event.target.value)}>
+    {groups.length > 1 && <label>Stake and games<select value={group.label} onChange={(event) => setPicked(event.target.value)}>
       {groups.map((g) => <option key={g.label} value={g.label}>{groupName(g)} · {[...new Set(g.series.map((s) => s.row.model ?? s.row.agent))].join(", ")}</option>)}
-    </select></label>
+    </select></label>}
     {!group.verified && <p className="muted">This launch’s games couldn’t be checked against other launches, so it’s shown on its own.</p>}
     <Breakdown key={group.label} series={group.series} />
   </section>;
@@ -86,14 +85,18 @@ function Breakdown({ series }: { series: Series[] }) {
   const shared = shown.length ? shown[0].games.map((_, j) => j).filter((j) => shown.every((s) => scored(s.games[j]))) : [];
   // Depth comparisons also need every shown series' depth at the position.
   const deep = shared.filter((j) => shown.every((s) => known(s.games[j])));
-  const ante = measure ? measure === "ante" : !shown.some((s) => s.games.some((g) => g?.result === "win"));
+  const ante = measure ? measure === "ante" : !shown.some((s) => s.games.some((g) => g?.result === "win"))
+    || (deep.length > 0 && new Set(shown.map((s) => s.row.model)).size > 1);
   const compared = ante ? deep : shared;
   const toggle = (id: string) => setHidden(hidden.includes(id) ? hidden.filter((h) => h !== id) : [...hidden, id]);
-  return <>
-    <fieldset className="breakdown-series"><legend>Series</legend>
+  const choices = <fieldset className="breakdown-series"><legend>Series</legend>
       {series.map((s) => <label key={s.id}><input type="checkbox" checked={!hidden.includes(s.id)} onChange={() => toggle(s.id)} />
         <Key series={s} />{s.name}</label>)}
-    </fieldset>
+    </fieldset>;
+  return <>
+    {series.length > 4 ? <details className="series-picker">
+      <summary>Compare models · {shown.length} of {series.length} shown</summary>{choices}
+    </details> : choices}
     <fieldset className="breakdown-measure"><legend>Frontier measure</legend>
       <label><input type="radio" name="frontier-measure" checked={!ante} onChange={() => setMeasure("win")} />Win rate</label>
       <label><input type="radio" name="frontier-measure" checked={ante} onChange={() => setMeasure("ante")} />Mean ante</label>
@@ -106,9 +109,35 @@ function Breakdown({ series }: { series: Series[] }) {
       <Reach series={shown} />
       <Ends series={shown} />
       <CostDots series={shown} />
-      {shown.length > 1 && <HeadToHead series={shown} shared={deep} />}
+      {shown.length > 1 && shown.length <= 4 && <HeadToHead series={shown} shared={deep} />}
     </div>
+    {shown.length > 4 && <details className="series-picker">
+      <summary>Head to head · {shown.length * (shown.length - 1) / 2} pairs</summary>
+      <HeadToHead series={shown} shared={deep} />
+    </details>}
+    {new Set(shown.map((s) => s.run.created_at)).size > 1 && <PositionGrid series={shown} />}
   </>;
+}
+
+function PositionGrid({ series }: { series: Series[] }) {
+  return <details className="series-picker">
+    <summary>Compare by position · {series[0].games.length} games per series</summary>
+    <p className="muted">Each number is the ante reached. A dash means the depth is unknown or the game was not scored.</p>
+    <div className="table-wrap"><table className="position-grid" aria-label="Ante by position">
+      <thead><tr><th scope="col">#</th>{series.map((s) =>
+        <th scope="col" key={s.id} aria-label={s.name} title={s.name}><Key series={s} /></th>)}</tr></thead>
+      <tbody>{series[0].run.positions.map(({ position }, i) => <tr key={position}>
+        <th scope="row">{position}</th>
+        {series.map((s) => {
+          const g = s.games[i];
+          const step = scored(g) && known(g) ? reached(g) : null;
+          return <td key={s.id} title={s.name} style={step ? {
+            backgroundColor: `color-mix(in srgb, ${s.color} ${step * 6}%, transparent)`,
+          } : undefined}>{step == null ? "—" : stepLabel(step)}</td>;
+        })}
+      </tr>)}</tbody>
+    </table></div>
+  </details>;
 }
 
 function Key({ series }: { series: Series }) {
