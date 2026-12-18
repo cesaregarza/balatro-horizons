@@ -650,11 +650,18 @@ private episode.
   read is counted in `unit_processes_vanished` and skipped. For the game process
   alone, `game_process_maps` adds its `Rss`, `Anonymous`, `Private_Dirty`,
   `AnonHugePages` and `Swap` from `smaps_rollup`, and from `smaps` its mappings that
-  hold anonymous pages: their count and total, the totals below and above 2 GiB, where
-  the game's LuaJIT keeps every Lua object below the line, and the five largest, each
-  with its size and side of 2 GiB. No path, address or mapping name is kept. One read
-  of `smaps` stops at two seconds or 32 MiB, and a read past either bound, or one
-  that fails or races the process's exit, leaves the mappings `unavailable`. A value
+  hold anonymous pages: their count and total, and the five largest with their sizes.
+  The game's LuaJIT keeps every Lua object below 2 GiB, so each mapping is placed
+  `below`, `crossing` or `above` that line as a whole, and the anonymous total is given
+  for each placement. These are classifications of whole mappings, not byte locations:
+  `smaps` gives a mapping's anonymous bytes, not where they sit in it. No path, address
+  or mapping name is kept. A kernel read can't be interrupted, so the maps are collected
+  in a thread of their own, one collection at a time. A sample waits at most two seconds
+  for its collection. One still running then leaves that sample's maps `unavailable`
+  with `reason: timeout`, and no other collection starts until it ends. Each result's
+  `collection` gives when it started and how many milliseconds it took. A collection
+  stops at 32 MiB of `smaps`, and a read past that, or one that fails or races the
+  process's exit, leaves the mappings `unavailable`. A value
   that cannot be read is `unavailable`. The harness starts its sampler as play
   begins, before the first decision, on a background thread with a small queue: a
   decision whose sample would wait is dropped, writes are batched without a sync, at

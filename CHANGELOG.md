@@ -4,13 +4,15 @@
 
 - Each game memory sample now reads the game process's own memory maps: its
   resident, anonymous, private dirty, huge-page and swapped totals, and its
-  mappings that hold anonymous pages, with their count and total, the totals
-  below and above 2 GiB, and the five largest with their size and side of
-  2 GiB. The game's Lua heap can only sit below 2 GiB, so the split shows how
-  much of a swing can be Lua's.
-- No path, address or mapping name is kept. A read that fails, races the
-  process's exit or passes its two-second or 32 MiB bound leaves the maps
-  unavailable, and the rest of the sample stands.
+  mappings that hold anonymous pages, with their count and total and the five
+  largest. The game's Lua heap can only sit below 2 GiB, so each mapping is
+  placed below, across or above that line as a whole, and each placement gets
+  its anonymous total. These classify whole mappings, not byte locations.
+- No path, address or mapping name is kept. The maps are collected in a thread
+  of their own, one at a time, so a stuck kernel read never holds the sample:
+  past two seconds that sample's maps read `unavailable` with `timeout`, and no
+  new collection starts until the stuck one ends. Each result records when its
+  collection started and how long it took.
 
 ## 2026-12-18 — Compare models across benchmark launches
 

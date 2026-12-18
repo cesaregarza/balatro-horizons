@@ -7,7 +7,7 @@ The harness runs as root there, so it reads that unit's cgroup files and the hos
 counts directly, with no command and no call to the game. The cgroup's own `memory.peak`
 sits beside systemd's figure for the same unit, and its process count shows whether the
 game's processes are in that cgroup at all. Every value is a whole number or unavailable,
-except a mapping's side of 2 GiB, which is true or false.
+except a mapping's placement and a map collection's reason, which are words.
 
 Each sample also splits the unit's memory by kind, from its `memory.stat`, and by process,
 from each listed process's `status`, so a unit that grows shows whether a process's heap,
@@ -18,11 +18,18 @@ command line, which can carry paths and arguments.
 For the game process alone, each sample also reads its memory maps, to tell where its own
 memory sits. From `smaps_rollup` come its resident, anonymous, private dirty, huge-page
 and swapped totals. From `smaps` come its mappings that hold anonymous pages: their count
-and total, the totals below and above 2 GiB, and the five largest, each with its size and
-its side of 2 GiB. The game's LuaJIT keeps every Lua object below 2 GiB, so the split
-shows how much of the process's memory can be Lua's at all. No path, address or mapping
-name is kept. Under Wine the process holds thousands of mappings, so one read of `smaps`
-is bounded in time and in bytes, and a read past either bound keeps nothing.
+and total, and the five largest with their sizes. The game's LuaJIT keeps every Lua object
+below 2 GiB, so each mapping is placed below, across or above that line as a whole:
+`smaps` gives a mapping's anonymous bytes but not where in the mapping they sit, so these
+are classifications of whole mappings, not byte locations. No path, address or mapping
+name is kept.
+
+Under Wine the process holds thousands of mappings, and a kernel read can't be
+interrupted, so the maps are read in a thread of their own, one collection at a time. A
+sample waits for its collection only until its deadline. A collection still running then
+leaves that sample's maps unavailable, with the reason `timeout`, and runs on; no other
+collection starts until it ends, so a stuck read costs the maps and nothing else. Each
+result records when its collection started and how long it took.
 
 None of it is on a decision's path. The sampler starts with play, before the first
 decision, and a decision hands it its number without waiting; a full queue drops the
@@ -54,9 +61,14 @@ ROLLUP_SIZES = {"rss": "Rss", "anonymous": "Anonymous", "private_dirty": "Privat
 LUA_HEAP_END = 1 << 31
 # The largest anonymous mappings kept per sample.
 MAPPINGS_KEPT = 5
-# One read of the game process's `smaps`: past either bound, its mappings are unavailable.
+# Where a whole mapping lies against the Lua heap's end.
+PLACEMENTS = ("below", "crossing", "above")
+# The most of the game process's `smaps` one collection reads; past it, its mappings are
+# unavailable.
 MAPS_BYTES = 32 << 20
+# The longest a sample waits for its maps' collection.
 MAPS_SECONDS = 2.0
+TIMEOUT = "timeout"
 # A mapping's first line starts with its address range.
 MAPPING = re.compile(r"([0-9a-f]+)-([0-9a-f]+) ")
 # The most processes read per sample, and the most names kept, the largest first.
@@ -75,7 +87,7 @@ DIAGNOSTICS = "diagnostics"
 SAMPLES = "game-memory.jsonl"
 # Decisions waiting for a sample; one more is dropped rather than waited for.
 WAITING = 4
-# Samples written together, and the most one episode keeps (about 11 MiB with its
+# Samples written together, and the most one episode keeps (about 12 MiB with its
 # processes and the game process's maps).
 BATCH = 16
 SAMPLES_KEPT = 4096
@@ -96,11 +108,10 @@ def unit_instance(game):
     return instance if linux(game) and isinstance(instance, str) else None
 
 
-def sample(game, cgroup_root=CGROUP_ROOT, meminfo=MEMINFO, proc_root=PROC_ROOT,
-           clock=time.monotonic):
+def sample(game, cgroup_root=CGROUP_ROOT, meminfo=MEMINFO, proc_root=PROC_ROOT, maps=None):
     """The game unit's memory, by kind and by process, its out-of-memory kills and its
-    process count, the game process's maps, and the host's available memory and swap in
-    use, in bytes; None for a game with no unit."""
+    process count, the game process's maps from `maps`, the episode's collector, and the
+    host's available memory and swap in use, in bytes; None for a game with no unit."""
     instance = unit_instance(game)
     if instance is None:
         return None
@@ -122,7 +133,8 @@ def sample(game, cgroup_root=CGROUP_ROOT, meminfo=MEMINFO, proc_root=PROC_ROOT,
         "host_swap_used": swap_used(host),
         **{f"unit_memory_{kind}": number(stat.get(kind)) for kind in STAT_KINDS},
         **unit_processes(statuses),
-        "game_process_maps": game_process_maps(statuses, proc_root, clock),
+        "game_process_maps": game_process_maps(statuses, proc_root,
+                                               MapCollector() if maps is None else maps),
     }
 
 
@@ -168,32 +180,86 @@ def process_name(status):
     return NAME_CHARACTER.sub("_", status["Name"])[:15]
 
 
-def game_process_maps(statuses, proc_root, clock):
-    """The game process's totals and anonymous mappings, or unavailable when the unit
-    lists no process of the game's name. The first such process is read."""
+def game_process_maps(statuses, proc_root, maps):
+    """The game process's maps, as `maps` collects them, or unavailable when the unit lists
+    no process of the game's name. The first such process is read."""
     from balatro_horizons.game.environment import GAME_EXECUTABLE
 
     game = GAME_EXECUTABLE[:15]
     pid = next((pid for pid, status in statuses or ()
                 if "Name" in status and process_name(status) == game), None)
-    if pid is None:
-        return UNAVAILABLE
-    rollup = fields(read(proc_root / pid / "smaps_rollup"), ":")
+    return UNAVAILABLE if pid is None else maps.take(proc_root / pid)
+
+
+class Collection:
+    """One collection of a process's maps: when it started, and its result once done."""
+
+    def __init__(self, started_ms):
+        self.started_ms, self.result, self.done = started_ms, None, threading.Event()
+
+    def timed_out(self):
+        return {**dict.fromkeys(ROLLUP_SIZES, UNAVAILABLE), "anonymous_mappings": UNAVAILABLE,
+                "reason": TIMEOUT,
+                "collection": {"started_at_ms": str(self.started_ms),
+                               "milliseconds": UNAVAILABLE}}
+
+
+class MapCollector:
+    """The game process's maps, read in a thread of their own, at most one collection in
+    flight. A sample waits only until its deadline; a collection still running then, or
+    one an earlier sample left running, gives the sample `timeout`, and none starts until
+    it ends."""
+
+    def __init__(self, wall=time.time, clock=time.monotonic):
+        self.wall, self.clock = wall, clock
+        self.lock = threading.Lock()
+        self.in_flight = None
+
+    def take(self, process):
+        with self.lock:
+            if self.in_flight is not None:
+                return self.in_flight.timed_out()
+            collection = self.in_flight = Collection(int(self.wall() * 1000))
+        threading.Thread(target=self._collect, args=(collection, process),
+                         name="game-memory-maps", daemon=True).start()
+        if collection.done.wait(MAPS_SECONDS):
+            return collection.result
+        return collection.timed_out()
+
+    def _collect(self, collection, process):
+        began = self.clock()
+        try:
+            found = process_maps(process)
+        except Exception:
+            found = {**dict.fromkeys(ROLLUP_SIZES, UNAVAILABLE),
+                     "anonymous_mappings": UNAVAILABLE}
+        took = round((self.clock() - began) * 1000)
+        collection.result = found | {"collection": {
+            "started_at_ms": str(collection.started_ms), "milliseconds": str(max(took, 0))}}
+        with self.lock:
+            self.in_flight = None
+        collection.done.set()
+
+
+def process_maps(process):
+    """A process's totals from its `smaps_rollup` and its anonymous mappings from `smaps`,
+    each unavailable on its own when it can't be read."""
+    rollup = fields(read(process / "smaps_rollup"), ":")
     return {**{key: kibibytes(rollup.get(field)) for key, field in ROLLUP_SIZES.items()},
-            "anonymous_mappings": anonymous_mappings(proc_root / pid / "smaps", clock)}
+            "anonymous_mappings": anonymous_mappings(process / "smaps")}
 
 
-def anonymous_mappings(path, clock):
+def anonymous_mappings(path):
     """The mappings in `smaps` that hold anonymous pages, in bytes: their count and total,
-    the totals below and above the Lua heap's end, and the largest few, each with its size
-    and its side of that end. Unavailable for a read that fails, reads empty, as an exited
-    process's does, or passes its time or size bound."""
-    deadline, taken, mappings = clock() + MAPS_SECONDS, 0, []
+    the totals of those lying wholly below, across and wholly above the Lua heap's end, and
+    the largest few, each with its size and the same placement. Unavailable for a read
+    that fails, reads empty, as an exited process's does, or passes its size bound."""
+    taken, mappings = 0, []
     try:
         with path.open("rb") as stream:
             for line in stream:
                 taken += len(line)
-                if taken > MAPS_BYTES or clock() > deadline:
+                if taken > MAPS_BYTES:
                     return UNAVAILABLE
                 mappings = read_mapping_line(line.decode(), mappings)
     except (OSError, ValueError):
@@ -201,22 +267,31 @@ def anonymous_mappings(path, clock):
     if not mappings:
         return UNAVAILABLE
     anonymous = [found for found in mappings if found["anonymous"]]
-    below = sum(found["anonymous"] for found in anonymous if found["low"])
-    total = sum(found["anonymous"] for found in anonymous)
+    totals = {f"{placement}_2gib": str(sum(found["anonymous"] for found in anonymous
+                                           if found["placement"] == placement))
+              for placement in PLACEMENTS}
     largest = sorted(anonymous, key=lambda found: -found["anonymous"])[:MAPPINGS_KEPT]
-    return {"count": str(len(anonymous)), "total": str(total),
-            "below_2gib": str(below), "above_2gib": str(total - below),
+    return {"count": str(len(anonymous)),
+            "total": str(sum(found["anonymous"] for found in anonymous)), **totals,
             "largest": [{"size": str(found["size"]), "anonymous": str(found["anonymous"]),
-                         "below_2gib": found["low"]} for found in largest]}
+                         "placement": found["placement"]} for found in largest]}
+
+
+def placement(start, end):
+    """Where a whole mapping lies against the Lua heap's end."""
+    if end <= LUA_HEAP_END:
+        return "below"
+    return "above" if start >= LUA_HEAP_END else "crossing"
 
 
 def read_mapping_line(line, mappings):
-    """One line of `smaps`: a range starts a mapping, kept only as whether it ends below the
-    Lua heap's end, and its `Size` and `Anonymous` lines give its sizes. A size the kernel
-    did not write as a number makes the whole read unavailable."""
+    """One line of `smaps`: a range starts a mapping, kept only as its placement, and its
+    `Size` and `Anonymous` lines give its sizes. A size the kernel did not write as a
+    number makes the whole read unavailable."""
     head = MAPPING.match(line)
     if head:
-        mappings.append({"low": int(head[2], 16) <= LUA_HEAP_END, "size": 0, "anonymous": 0})
+        mappings.append({"placement": placement(int(head[1], 16), int(head[2], 16)),
+                         "size": 0, "anonymous": 0})
         return mappings
     name, separator, value = line.partition(":")
     if separator and mappings and name in ("Size", "Anonymous"):
@@ -238,6 +313,7 @@ class Sampler:
         self.waiting = queue.Queue(WAITING)
         self.stopping = threading.Event()
         self.batch, self.kept, self.dropped, self.gaps = [], 0, 0, 0
+        self.maps = MapCollector()
         self.thread = threading.Thread(target=self._run, name="game-memory", daemon=True)
         self.thread.start()
 
@@ -265,7 +341,7 @@ class Sampler:
 
     def _take(self, decision):
         try:
-            found = sample(self.game)
+            found = sample(self.game, maps=self.maps)
             if found is None or self.kept >= SAMPLES_KEPT:
                 return
             self.batch.append({"decision": decision, "at_ms": int(time.time() * 1000), **found})
