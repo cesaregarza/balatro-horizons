@@ -13,7 +13,8 @@ OPENAI_BILLING_CODES = frozenset({
     "organization_budget_exceeded", "project_budget_exceeded",
     "organization_billing_limit_reached", "project_billing_limit_reached",
     "usage_limit_reached", "credit_balance_exhausted", "account_deactivated",
-    "organization_spend_limit_exceeded", "project_spend_limit_exceeded",
+    "api_key_spend_limit_exceeded", "organization_spend_limit_exceeded",
+    "project_spend_limit_exceeded",
     "organization_usage_limit_exceeded", "usage_limit_exceeded",
 })
 OPENAI_CODES = OPENAI_BILLING_CODES | {
@@ -63,17 +64,22 @@ def stream_error(event, provider):
 
 
 def error_codes(body):
-    """Every code an error body carries: its detail code, its own code and, for an error
-    nested in the body, its type. An event's own type is its envelope, not a code, and an
-    absent or null field carries none. Used to classify, never to log."""
+    """Every code an error body carries, at its own level and in the error nested in it:
+    each level's detail code, its own code and its type. The `error` type that marks an
+    event's envelope is not a code, and an absent or null field carries none. Used to
+    classify, never to log."""
     if not isinstance(body, dict):
         return []
-    error = body.get("error", body)
-    if not isinstance(error, dict):
-        return []
-    details = error.get("details")
+    nested = body.get("error")
+    found = level_codes(body, envelope=True)
+    return found + (level_codes(nested, envelope=False) if isinstance(nested, dict) else [])
+
+
+def level_codes(level, *, envelope):
+    details = level.get("details")
+    kind = level.get("type")
     found = [details.get("error_code") if isinstance(details, dict) else None,
-             error.get("code"), error.get("type") if error is not body else None]
+             level.get("code"), None if envelope and kind == "error" else kind]
     return [code for code in found if code is not None]
 
 

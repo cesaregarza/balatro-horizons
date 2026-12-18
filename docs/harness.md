@@ -144,14 +144,18 @@ when carried by HTTP 429; bounded transient retries honor Retry-After. Free toke
 counting retries do not consume generation allowance. Missing final usage, stream
 errors and interrupted responses retain uncertain spending. No SDK retry or hidden
 continuation request is permitted.
-An error event inside a response stream fails closed. It is retried only when it holds a
-code and every code it holds, its detail code, its own code and its error type, is a
-recognized transient one: an overload, a rate limit or a server error. A recognized
-billing, quota, permission or invalid-request code anywhere in it, or a code that isn't
+An error event inside a response stream fails closed. Its codes are read at both
+levels, the event's own and its nested error's: each level's detail code, its own code
+and its type, though the `error` type that marks the event's envelope is not a code. It is
+retried only when it holds a code and every code it holds is a recognized transient
+one: an overload, a rate limit or a server error. A recognized billing, quota,
+spend-limit, permission or invalid-request code anywhere in it, or a code that isn't
 recognized, ends the episode at once with `PROVIDER_STREAM_ERROR`. The journal keeps
 only an allowlisted code. A whole HTTP answer is retried by its status, unless a
-recognized permanent code appears anywhere in its body; an unrecognized body code
-doesn't stop the retry, since the status is the provider's own typed signal.
+recognized permanent code appears at either level of its body; an unrecognized body code
+doesn't stop the retry, since the status is the provider's own typed signal. A 429 for
+a spend limit on the key, the project or the organization is final, and nothing is
+reserved again; a plain rate-limit 429 still retries.
 An overload, whether a whole 503 or 529 answer from the provider or an in-stream
 overload code, waits on its own longer schedule: by default 5 attempts, about 5, 10, 20
 and 40 seconds apart, each wait within 20% either way so that games which failed
