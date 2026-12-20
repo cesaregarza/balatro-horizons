@@ -204,8 +204,8 @@ BALATROBOT_FILES = frozenset({
         "debugger", "enums", "errors", "gamestate", "logger", "types")),
 })
 HORIZONS_FILES = frozenset(f"{name}.lua" for name in (
-    "action", "dispatch", "horizons", "horizons_fixtures", "horizons_public", "horizons_reset",
-    "horizons_settlement", "inspect", "settle"))
+    "action", "dispatch", "horizons", "horizons_fixtures", "horizons_hud", "horizons_public",
+    "horizons_reset", "horizons_settlement", "inspect", "settle"))
 # The project's dispatcher rewrites its request ledger, whole, at the runtime's top. It
 # writes a new file and renames it into place; where a rename cannot replace a file, as
 # under Wine, it first moves the old one to the previous name, so for that moment the last

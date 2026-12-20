@@ -1,15 +1,17 @@
 # Changelog
 
-## 2026-12-20 — Stop repeated music loading on Linux workers
+## 2026-12-20 — Reduce memory use on Linux workers
 
-- The Linux bridge now gives OpenAL a silent output device. On an 8 GB worker
-  the muted game had tried to restart five music streams every frame. With
-  the fix, all five started once and stayed running for 4,362 observed frames.
-- In a scripted Gold game, sampled peak anonymous memory for the game process
-  fell from 2,811 to 510 MiB between starting the run and playing the first
-  hand. Both checkpoint files matched byte for byte. The change leaves the
-  game memory limit and worker sizes unchanged and needs fresh Linux native
-  evidence before deployment.
+- The Linux bridge gives OpenAL a silent output device. The muted game had
+  tried to restart five music streams every frame. With the fix the streams
+  started once, with no more restarts across 4,362 observed frames.
+- In a scripted Gold game on an 8 GB worker, changing the audio driver cut
+  sampled peak anonymous memory from 2,811 to 510 MiB between starting the
+  run and playing the first hand. Both checkpoint files matched byte for byte.
+- The blind display reuses each label's graphics object while its text and
+  font stay the same. Animation, layout and rendering run on the same schedule.
+- The new Lua module requires a rebuilt mod bundle and fresh native evidence.
+  Worker size, memory limit, agent prompts and benchmark settings are unchanged.
 
 ## 2026-12-18 — Overloaded providers are retried with backoff
 
