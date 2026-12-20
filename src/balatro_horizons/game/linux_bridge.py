@@ -65,6 +65,10 @@ MOD_SETTINGS = {
 }
 # The worker's runtime settings, apart from the display, which is the machine's.
 RUNTIME_SETTINGS = {
+    # LÖVE plays through OpenAL even when muted. Without a working device the
+    # game keeps reopening all five music streams. SDL's dummy driver alone
+    # leaves OpenAL without a mixer on a cloud worker.
+    "ALSOFT_DRIVERS": "null",
     "BH_CALIBRATION": "0",
     "BH_ISOLATED_RUNTIME": "1",
     "GALLIUM_DRIVER": "llvmpipe",

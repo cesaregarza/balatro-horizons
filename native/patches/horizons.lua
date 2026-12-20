@@ -4,6 +4,7 @@
 local json = require('json')
 local public = assert(SMODS.load_file('horizons_public.lua'))()
 local native_settlement = assert(SMODS.load_file('horizons_settlement.lua'))()
+local hud = assert(SMODS.load_file('horizons_hud.lua'))()
 local reset = assert(SMODS.load_file('horizons_reset.lua'))()
 local function load_piece(name)
   local piece = assert(SMODS.load_file(name))()
@@ -15,6 +16,7 @@ local action = load_piece('action.lua')
 local dispatch = load_piece('dispatch.lua')
 
 native_settlement.install()
+hud.install()
 
 local token = assert(os.getenv('BH_TOKEN'), 'Missing private bridge token')
 local runtime = assert(os.getenv('BH_RUNTIME'), 'Missing isolated runtime directory')

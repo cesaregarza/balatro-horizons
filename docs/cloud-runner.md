@@ -677,6 +677,12 @@ private episode.
   end it is told to stop and waited for at most a quarter of a second. The samples sit in the store's `diagnostics/<episode>/` folder, outside
   the episode, and at most their last 2 MiB is copied, starting at a whole line.
 
+When diagnosing a memory kill, compare the unit's peak with the game limit in
+`game/linux_bridge.py` as well as checking host memory. This bridge sets
+`MemoryMax=6656M` for the whole game unit on every worker size. A worker can
+have several GiB free when the unit hits its limit. Increasing the worker size
+alone leaves that limit unchanged.
+
 The worker skips the capture, logging `capture dropped: no_time`, unless the time left
 before the deadline covers the capture's 60-second budget, one second to reap
 the child and a reserve of 1,005 seconds. The reserve covers 30 seconds for

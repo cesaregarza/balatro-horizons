@@ -318,7 +318,9 @@ def test_launch_starts_the_workers_unit_with_the_token_only_in_a_private_file(br
     assert stat.S_IMODE(environment_file.stat().st_mode) == 0o600
     assert stat.S_IMODE(bridge.private.stat().st_mode) == 0o700
     runtime = "Z:" + str(bridge.root).replace("/", "\\")
-    assert read_environment_file(environment_file) == {
+    settings = read_environment_file(environment_file)
+    assert settings["ALSOFT_DRIVERS"] == "null"
+    assert settings == {
         **linux_bridge.MOD_SETTINGS, **linux_bridge.RUNTIME_SETTINGS,
         "BH_CALIBRATION": "1" if calibration else "0",
         "BH_INSTANCE_ID": instance, "BH_RUNTIME": runtime, "BH_TOKEN": TOKEN,

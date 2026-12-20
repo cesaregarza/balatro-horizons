@@ -262,6 +262,7 @@ SMODS = {
   load_file=function(name)
     if name == 'horizons_public.lua' then return function() return public end end
     if name == 'horizons_settlement.lua' then return function() return settlement end end
+    if name == 'horizons_hud.lua' then return function() return {install=function() end} end end
     if name == 'horizons_reset.lua' then return function() return reset end end
     if name == 'horizons_fixtures.lua' then
       return function() return function() end end
