@@ -76,6 +76,7 @@ MOD_DIRECTORY = "Mods"
 DISPLAY = ":99"
 XVFB = ("Xvfb", DISPLAY, "-screen", "0", "1280x720x24", "-nolisten", "tcp")
 RUNTIME_SETTINGS = {
+    "ALSOFT_DRIVERS": "null",
     "BH_CALIBRATION": "0",
     "BH_ISOLATED_RUNTIME": "1",
     "DISPLAY": DISPLAY,

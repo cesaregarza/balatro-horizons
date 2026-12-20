@@ -117,6 +117,11 @@ that runs under Proton on a throwaway Linux machine. `make_bridge` in
   `BH_LINUX_DISPLAY`, `BH_LINUX_PROTON_RUNNER`, `BH_LINUX_WINE_PREFIX` and
   `BH_LINUX_RUN_HOME`. The game listens on the port those settings give it, so
   the configured `port` applies on Windows only.
+- **Silent audio.** LÖVE uses OpenAL for music. On workers without an audio
+  device, muting the game and setting `SDL_AUDIODRIVER=dummy` still leave
+  playback failing. The game then reopens all five music streams every frame.
+  `ALSOFT_DRIVERS=null` gives OpenAL a silent output device so the streams
+  keep playing. Keep this setting in both Linux launch configurations.
 - **Requests.** Each request is JSON-RPC over HTTP to the loopback port, with the
   runtime's `token.txt` added as `_bh_token`, as the Windows bridge script adds
   it. The method allow-list, the response ID check and the error classification
