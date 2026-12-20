@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-20 — Reuse text in the blind display
+
+- The native bridge reuses each blind label's graphics object across layout
+  passes while its text and font stay the same. The game still runs every
+  update and draws on the same schedule. Removed labels can be collected.
+- The new Lua module requires a rebuilt mod bundle and fresh native evidence.
+  The worker size and game memory limit are unchanged.
+
 ## 2026-12-18 — Overloaded providers are retried with backoff
 
 - An overload or rate-limit error inside a response stream is now retried
